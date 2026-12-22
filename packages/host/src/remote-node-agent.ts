@@ -4,14 +4,29 @@ import { mkdir, readFile, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
 import { timingSafeEqual } from "node:crypto";
 
-interface AgentConfig { instanceId: string; credential: string; port: number; bind?: string; basePort: number; maxBots: number; maintenance?: boolean; }
+interface AgentConfig {
+  instanceId: string; credential: string; port: number; bind?: string; basePort: number;
+  maxBots: number; maintenance?: boolean; draining?: boolean;
+  allowedRoots?: string[]; maxMemoryMb?: number;
+  /** 双凭证过渡：新凭证生效，旧凭证保留到 TTL 过期 */
+  previousCredential?: string; credentialRotatedAt?: number;
+}
 interface ChildState { process: ChildProcess | null; port: number; workspace: string; status: "starting" | "running" | "stopped" | "crashed" | "unknown"; restarts: number; lastError?: string; }
 const base = process.cwd();
 const config: AgentConfig = JSON.parse(await readFile(path.join(base, "config.json"), "utf8"));
 const botsRoot = path.join(base, "bots");
 const children = new Map<string, ChildState>();
 function json(res: http.ServerResponse, status: number, body: unknown): void { res.writeHead(status, { "content-type": "application/json; charset=utf-8" }); res.end(JSON.stringify(body)); }
-function authorized(req: http.IncomingMessage): boolean { const a = Buffer.from((req.headers.authorization || "").replace(/^Bearer /i, "")); const b = Buffer.from(config.credential); return a.length === b.length && timingSafeEqual(a, b); }
+function matchesToken(a: Buffer, b: string): boolean { const bb = Buffer.from(b); return a.length === bb.length && timingSafeEqual(a, bb); }
+function authorized(req: http.IncomingMessage): boolean {
+  const a = Buffer.from((req.headers.authorization || "").replace(/^Bearer /i, ""));
+  if (matchesToken(a, config.credential)) return true;
+  // 双凭证过渡：轮换后 5 分钟内旧凭证仍有效，零停机。
+  if (config.previousCredential && config.credentialRotatedAt && Date.now() - config.credentialRotatedAt < 300_000) {
+    return matchesToken(a, config.previousCredential);
+  }
+  return false;
+}
 async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> { let raw = ""; for await (const chunk of req) { raw += chunk; if (raw.length > 4194304) throw new Error("payload too large"); } return JSON.parse(raw || "{}") as Record<string, unknown>; }
 function botDir(id: string): string { if (!/^[A-Za-z0-9._:-]+$/.test(id) || id === "." || id === "..") throw new Error("invalid botId"); return path.join(botsRoot, id); }
 function portFor(id: string): number { return config.basePort + Math.max(0, [...children.keys()].sort().indexOf(id)) + 1; }
@@ -27,15 +42,31 @@ async function startChild(id: string, state: ChildState): Promise<void> {
 }
 async function ensureChild(id: string, input: Record<string, unknown>): Promise<ChildState> {
   if (config.maintenance) throw new Error("node is in maintenance mode");
+  if (config.draining) throw new Error("node is draining; new bots are not accepted");
   const existing = children.get(id);
   if (existing && existing.status !== "stopped" && existing.status !== "crashed") return existing;
   if (!existing && children.size >= config.maxBots) throw new Error("node bot limit reached");
   const workspace = String(input.workspace ?? "");
   if (!workspace.startsWith("/")) throw new Error("workspace must be absolute POSIX path");
+  // 工作区必须在允许根目录内（策略下发）；默认允许 base 之外的任意绝对路径。
+  if (config.allowedRoots?.length) {
+    const inside = config.allowedRoots.some((root) => {
+      const rel = path.posix.relative(path.posix.resolve(root), path.posix.resolve(workspace));
+      return rel === "" || (!rel.startsWith("..") && !path.posix.isAbsolute(rel));
+    });
+    if (!inside) throw new Error("workspace outside allowed roots");
+  }
   const port = existing?.port ?? portFor(id);
   const dir = botDir(id);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await writeFile(path.join(dir, "config.json"), JSON.stringify({ instanceId: config.instanceId + ":" + id, credential: String(input.credential ?? config.credential), port, bind: "127.0.0.1", workspace, ...(input.systemPrompt ? { systemPrompt: String(input.systemPrompt) } : {}), ...(input.maxSteps ? { maxSteps: Number(input.maxSteps) } : {}), ...(input.maxToolCalls ? { maxToolCalls: Number(input.maxToolCalls) } : {}) }), { mode: 0o600 });
+  await writeFile(path.join(dir, "config.json"), JSON.stringify({
+    instanceId: config.instanceId + ":" + id, credential: String(input.credential ?? config.credential),
+    port, bind: "127.0.0.1", workspace,
+    ...(config.allowedRoots?.length ? { allowedRoots: config.allowedRoots } : {}),
+    ...(input.systemPrompt ? { systemPrompt: String(input.systemPrompt) } : {}),
+    ...(input.maxSteps ? { maxSteps: Number(input.maxSteps) } : {}),
+    ...(input.maxToolCalls ? { maxToolCalls: Number(input.maxToolCalls) } : {}),
+  }), { mode: 0o600 });
   await writeFile(path.join(dir, "template.json"), JSON.stringify(input.template ?? { id: "full", capabilities: ["tools"] }), { mode: 0o600 });
   const state: ChildState = existing ?? { process: null, port, workspace, status: "starting", restarts: 0 };
   state.workspace = workspace; state.status = "starting"; state.lastError = undefined;
@@ -59,10 +90,37 @@ async function proxyExecutor(id: string, sub: string, req: http.IncomingMessage,
 }
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url || "/", "http://localhost").pathname;
-  if (pathname === "/health" && req.method === "GET") { json(res, 200, { ok: true, instanceId: config.instanceId, version: process.env.HL_NODE_VERSION ?? "0.0.0", protocolVersion: 2, maintenance: Boolean(config.maintenance), bots: [...children.entries()].map(([id, s]) => ({ botId: id, status: s.status, port: s.port, restarts: s.restarts, lastError: s.lastError })) }); return; }
+  if (pathname === "/health" && req.method === "GET") { json(res, 200, { ok: true, instanceId: config.instanceId, version: process.env.HL_NODE_VERSION ?? "0.0.0", protocolVersion: 2, maintenance: Boolean(config.maintenance), draining: Boolean(config.draining), bots: [...children.entries()].map(([id, s]) => ({ botId: id, status: s.status, port: s.port, restarts: s.restarts, lastError: s.lastError })) }); return; }
   if (!authorized(req)) { json(res, 401, { ok: false, error: "unauthorized" }); return; }
   try {
-    if (pathname === "/v1/config" && req.method === "PATCH") { const b = await readBody(req); if (typeof b.maintenance === "boolean") config.maintenance = b.maintenance; await writeFile(path.join(base, "config.json"), JSON.stringify(config), { mode: 0o600 }); json(res, 200, { ok: true, maintenance: Boolean(config.maintenance) }); return; }
+    if (pathname === "/v1/config" && req.method === "PATCH") {
+      const b = await readBody(req);
+      if (typeof b.maintenance === "boolean") config.maintenance = b.maintenance;
+      if (typeof b.draining === "boolean") config.draining = b.draining;
+      if (typeof b.maxBots === "number" && b.maxBots > 0) config.maxBots = Math.min(200, Math.floor(b.maxBots));
+      if (typeof b.maxMemoryMb === "number" && b.maxMemoryMb > 0) config.maxMemoryMb = Math.floor(b.maxMemoryMb);
+      if (Array.isArray(b.allowedRoots) && b.allowedRoots.every((r) => typeof r === "string" && r.startsWith("/"))) config.allowedRoots = b.allowedRoots as string[];
+      // 凭证轮换：新凭证替换，旧凭证保留 5 分钟过渡。
+      if (typeof b.credential === "string" && b.credential && b.credential !== config.credential) {
+        config.previousCredential = config.credential;
+        config.credential = b.credential;
+        config.credentialRotatedAt = Date.now();
+      }
+      await writeFile(path.join(base, "config.json"), JSON.stringify(config), { mode: 0o600 });
+      json(res, 200, { ok: true, maintenance: Boolean(config.maintenance), draining: Boolean(config.draining), maxBots: config.maxBots, allowedRoots: config.allowedRoots ?? [] });
+      return;
+    }
+    if (pathname === "/v1/state" && req.method === "GET") {
+      // desired state 汇总，供控制面 reconcile 对比实际进程状态。
+      json(res, 200, {
+        ok: true, instanceId: config.instanceId, protocolVersion: 2,
+        maintenance: Boolean(config.maintenance), draining: Boolean(config.draining),
+        maxBots: config.maxBots, allowedRoots: config.allowedRoots ?? [],
+        credentialRotatedAt: config.credentialRotatedAt ?? null,
+        bots: [...children.entries()].map(([id, s]) => ({ botId: id, status: s.status, port: s.port, workspace: s.workspace, restarts: s.restarts, lastError: s.lastError, pid: s.process?.pid ?? null })),
+      });
+      return;
+    }
     const m = pathname.match(/^\/v1\/bots\/([A-Za-z0-9._:-]+)(?:\/(ensure|start|stop|restart|remove|health|logs|tools\/exec|exec|fs))?$/);
     if (m) {
       const id = m[1]; const action = m[2] ?? "health"; const state = children.get(id);

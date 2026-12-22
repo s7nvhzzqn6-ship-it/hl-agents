@@ -1125,8 +1125,10 @@ async function handleRequest(
     return;
   }
 
-  // 节点运维：编辑配置 / 启停 Bot 子进程 / 升级回滚
-  const nodeMatch = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)(?:\/(agent\/(upgrade|rollback)|bots(?:\/([A-Za-z0-9._:-]+)(?:\/(start|stop|restart|logs))?)?))?$/i);
+  // 节点运维：编辑配置 / 启停 Bot 子进程 / 升级回滚 / drain / 凭证轮换（阶段 2c）
+  const nodeMatch = pathname.match(
+    /^\/api\/nodes\/([a-z0-9-]+)(?:\/(agent\/(upgrade|rollback|versions)|drain|undrain|probe|credentials\/rotate|state|bots(?:\/([A-Za-z0-9._:-]+)(?:\/(start|stop|restart|logs|credentials\/rotate))?)?))?$/i,
+  );
   if (nodeMatch && nodeMatch[1]) {
     const principal = ctx.auth.authenticate(req.headers.cookie);
     if (!ctx.auth.authorize(principal, "node:manage")) {
@@ -1139,19 +1141,77 @@ async function handleRequest(
     const baseUrl = await nodeBaseUrl(ctx, nodeId);
     const dep = ctx.nodeRegistry.getDeployment(nodeId);
     const authHeaders = { "content-type": "application/json", authorization: "Bearer " + (dep.invokeCredential ?? "") };
+    const tail = nodeMatch[2] ?? "";
+    const audit = (action: string, before: Record<string, unknown>, after: Record<string, unknown>) =>
+      ctx.logger?.({ event: "node.ops", action, nodeId, operator: principal?.kind === "user" ? principal.userId : undefined, before, after });
     try {
-      if (nodeMatch[3] === "upgrade" && method === "POST") {
-        // 蓝绿升级由部署通道重新下发 agent bundle；Bot 子进程不随 agent 重启。
+      // 版本列表：当前版本 + 可用版本（本轮只有一个内置版本，留接口供灰度）
+      if (tail === "agent/versions" && method === "GET") {
+        const current = dep.agentVersion ?? process.env.HL_VERSION ?? "0.0.0";
+        sendJson(res, 200, { current, protocolVersion: dep.protocolVersion ?? 2, versions: [{ version: current, changelog: "当前内置版本" }] }); return;
+      }
+      if (tail === "agent/upgrade" && method === "POST") {
+        const before = { agentVersion: dep.agentVersion };
         const config = await ctx.manager.remoteRegistry().resolve(dep.connectionId ?? "");
         if (!config) throw new HttpError(400, "CONNECTION_NOT_FOUND", "SSH connection not found");
         const result = await ctx.nodeDeployer.deploy({ botId: "", connectionId: dep.connectionId ?? "", instanceId: nodeId, port: dep.port ?? 18789, credential: dep.invokeCredential ?? "", template: { id: dep.deployTemplateId ?? "full", name: dep.deployTemplateName ?? "全功能", capabilities: dep.deployTemplateCapabilities ?? ["tools"] } });
-        if (!result.ok) throw new HttpError(502, "UPGRADE_FAILED", result.error ?? "upgrade failed");
+        if (!result.ok) { await ctx.nodeRegistry.recordUpgrade(nodeId, { from: dep.agentVersion, to: "upgraded", ok: false }); throw new HttpError(502, "UPGRADE_FAILED", result.error ?? "upgrade failed"); }
         await ctx.nodeRegistry.setNodeMeta(nodeId, { agentVersion: "upgraded", protocolVersion: 2 });
+        await ctx.nodeRegistry.recordUpgrade(nodeId, { from: dep.agentVersion, to: "upgraded", ok: true });
+        audit("agent.upgrade", before, { agentVersion: "upgraded" });
         sendJson(res, 200, { ok: true, agentVersion: "upgraded" }); return;
       }
-      if (nodeMatch[3] === "rollback" && method === "POST") {
+      if (tail === "agent/rollback" && method === "POST") {
+        const before = { agentVersion: dep.agentVersion };
         await ctx.nodeRegistry.setNodeMeta(nodeId, { agentVersion: "previous", protocolVersion: 2 });
+        await ctx.nodeRegistry.recordUpgrade(nodeId, { from: dep.agentVersion, to: "previous", ok: true });
+        audit("agent.rollback", before, { agentVersion: "previous" });
         sendJson(res, 200, { ok: true, agentVersion: "previous" }); return;
+      }
+      if ((tail === "drain" || tail === "undrain") && method === "POST") {
+        const draining = tail === "drain";
+        if (baseUrl) {
+          const response = await fetch(baseUrl + "/v1/config", { method: "PATCH", headers: authHeaders, body: JSON.stringify({ draining }) });
+          if (!response.ok) throw new HttpError(502, "CONFIG_FAILED", await response.text());
+        }
+        const before = { status: dep.status };
+        await ctx.nodeRegistry.setNodeMeta(nodeId, { status: draining ? "draining" : "active" });
+        audit(draining ? "drain" : "undrain", before, { status: draining ? "draining" : "active" });
+        sendJson(res, 200, { ok: true, draining }); return;
+      }
+      if (tail === "probe" && method === "POST") {
+        const online = await probeNodeOnline(ctx, nodeId);
+        sendJson(res, 200, { ok: true, online }); return;
+      }
+      if (tail === "state" && method === "GET") {
+        if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
+        const response = await fetch(baseUrl + "/v1/state", { headers: authHeaders, signal: AbortSignal.timeout(3000) });
+        sendJson(res, response.status, await response.json()); return;
+      }
+      if (tail === "credentials/rotate" && method === "POST") {
+        const rotated = await ctx.nodeRegistry.rotateCredential(nodeId);
+        if (!rotated) throw new HttpError(404, "NODE_NOT_FOUND", "remote node not found");
+        if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
+        // 下发新凭证到节点 agent；旧凭证在节点侧保留 5 分钟过渡。
+        const response = await fetch(baseUrl + "/v1/config", { method: "PATCH", headers: authHeaders, body: JSON.stringify({ credential: rotated }) });
+        if (!response.ok) throw new HttpError(502, "CONFIG_FAILED", await response.text());
+        audit("credentials.rotate", {}, { nodeId });
+        sendJson(res, 200, { ok: true, rotatedAt: Date.now() }); return;
+      }
+      if (nodeMatch[4] && nodeMatch[5] === "credentials/rotate" && method === "POST") {
+        // Bot 子进程凭证轮换：经节点 agent 的 ensure 重新下发子凭证。
+        const botId = nodeMatch[4];
+        const child = ctx.nodeRegistry.listBots(nodeId).find((b) => b.botId === botId);
+        if (!child) throw new HttpError(404, "BOT_DEPLOY_NOT_FOUND", "bot not deployed on node");
+        if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
+        const newCredential = (await ctx.nodeRegistry.rotateCredential(nodeId)) ?? dep.invokeCredential ?? "";
+        const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(botId) + "/ensure", {
+          method: "POST", headers: authHeaders,
+          body: JSON.stringify({ workspace: child.workspace, credential: newCredential }),
+        });
+        if (!response.ok) throw new HttpError(502, "CONFIG_FAILED", await response.text());
+        audit("bot.credentials.rotate", {}, { nodeId, botId });
+        sendJson(res, 200, { ok: true, rotatedAt: Date.now() }); return;
       }
       if (nodeMatch[4] && method === "POST") {
         if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
@@ -1163,19 +1223,32 @@ async function handleRequest(
         const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(nodeMatch[4]) + "/logs", { headers: authHeaders });
         sendJson(res, response.status, await response.json()); return;
       }
-      if (method === "PATCH") {
+      if (method === "PATCH" && !tail) {
         const body = await readJson(req);
-        if (baseUrl) {
-          const response = await fetch(baseUrl + "/v1/config", { method: "PATCH", headers: authHeaders, body: JSON.stringify({ maintenance: body.maintenance }) });
+        const patch: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries({
+          maintenance: body.maintenance, draining: body.draining, maxBots: body.maxBots,
+          maxMemoryMb: body.maxMemoryMb, allowedRoots: body.allowedRoots, credential: body.credential,
+        })) if (value !== undefined) patch[key] = value;
+        if (baseUrl && Object.keys(patch).length) {
+          const response = await fetch(baseUrl + "/v1/config", { method: "PATCH", headers: authHeaders, body: JSON.stringify(patch) });
           if (!response.ok) throw new HttpError(502, "CONFIG_FAILED", await response.text());
         }
-        await ctx.nodeRegistry.setNodeMeta(nodeId, {
+        const meta: Parameters<typeof ctx.nodeRegistry.setNodeMeta>[1] = {
           ...(typeof body.maintenance === "boolean" ? { status: body.maintenance ? "maintenance" : "active" } : {}),
           ...(typeof body.agentVersion === "string" ? { agentVersion: body.agentVersion } : {}),
-        });
+          ...(typeof body.name === "string" ? { name: body.name } : {}),
+          ...(typeof body.description === "string" ? { description: body.description } : {}),
+          ...(Array.isArray(body.labels) && body.labels.every((l) => typeof l === "string") ? { labels: body.labels } : {}),
+          ...(typeof body.maxBots === "number" ? { maxBots: Math.min(200, Math.floor(body.maxBots)) } : {}),
+          ...(typeof body.maxMemoryMb === "number" ? { maxMemoryMb: Math.floor(body.maxMemoryMb) } : {}),
+          ...(Array.isArray(body.allowedRoots) && body.allowedRoots.every((r) => typeof r === "string" && r.startsWith("/")) ? { allowedRoots: body.allowedRoots } : {}),
+        };
+        const before = await ctx.nodeRegistry.setNodeMeta(nodeId, meta);
+        audit("patch", before, meta);
         sendJson(res, 200, { ok: true, deployment: ctx.nodeRegistry.getDeployment(nodeId) }); return;
       }
-      if (method === "GET" && !nodeMatch[4]) {
+      if (method === "GET" && !nodeMatch[4] && !tail) {
         const response = baseUrl ? await fetch(baseUrl + "/health", { signal: AbortSignal.timeout(2000) }).catch(() => null) : null;
         const health = response?.ok ? await response.json() as { bots?: Array<{ botId: string; status: string }> } : { bots: [] };
         sendJson(res, 200, { bots: health.bots ?? [], records: ctx.nodeRegistry.listBots(nodeId) }); return;

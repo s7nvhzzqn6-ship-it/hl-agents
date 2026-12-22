@@ -48,7 +48,18 @@ interface NodeTokenRecord {
   /** 节点 agent 版本/协议版本/状态 */
   agentVersion?: string;
   protocolVersion?: number;
-  status?: "active" | "maintenance";
+  status?: "active" | "maintenance" | "draining";
+  /** 节点可编辑元数据（阶段 2c） */
+  name?: string;
+  description?: string;
+  labels?: string[];
+  /** 每节点最大 Bot 数 / 每 Bot 资源上限 */
+  maxBots?: number;
+  maxMemoryMb?: number;
+  /** 允许的工作区根目录（POSIX 绝对路径）；策略下发到节点执行器 */
+  allowedRoots?: string[];
+  /** 维护/升级历史（最近 N 条） */
+  upgradeHistory?: Array<{ at: number; from?: string; to: string; ok: boolean }>;
   /** 一个节点可承载多个 Bot，每个 Bot 一个独立子进程 */
   bots?: Record<string, BotProcessRecord>;
 }
@@ -231,6 +242,10 @@ export class NodeRegistry {
     endpoint?: string; port?: number; remoteHost?: string; remoteHome?: string; invokeCredential?: string;
     connectionId?: string; modelName?: string;
     deployTemplateId?: string; deployTemplateName?: string; deployTemplateCapabilities?: string[];
+    ownerUserId?: string; agentVersion?: string; protocolVersion?: number; status?: string;
+    name?: string; description?: string; labels?: string[]; maxBots?: number; maxMemoryMb?: number;
+    allowedRoots?: string[]; upgradeHistory?: Array<{ at: number; from?: string; to: string; ok: boolean }>;
+    bots?: Record<string, BotProcessRecord>;
   } {
     const record = this.tokens.get(instanceId);
     if (!record || record.revokedAt) return {};
@@ -249,6 +264,13 @@ export class NodeRegistry {
       ...(record.agentVersion ? { agentVersion: record.agentVersion } : {}),
       ...(record.protocolVersion !== undefined ? { protocolVersion: record.protocolVersion } : {}),
       ...(record.status ? { status: record.status } : {}),
+      ...(record.name ? { name: record.name } : {}),
+      ...(record.description ? { description: record.description } : {}),
+      ...(record.labels ? { labels: [...record.labels] } : {}),
+      ...(record.maxBots !== undefined ? { maxBots: record.maxBots } : {}),
+      ...(record.maxMemoryMb !== undefined ? { maxMemoryMb: record.maxMemoryMb } : {}),
+      ...(record.allowedRoots ? { allowedRoots: [...record.allowedRoots] } : {}),
+      ...(record.upgradeHistory ? { upgradeHistory: [...record.upgradeHistory] } : {}),
       ...(record.bots ? { bots: { ...record.bots } } : {}),
     };
   }
@@ -261,12 +283,43 @@ export class NodeRegistry {
     return record.ownerUserId === undefined || record.ownerUserId === ownerUserId;
   }
 
-  /** 设置节点属性（租户归属/版本/状态） */
-  async setNodeMeta(instanceId: string, meta: { ownerUserId?: string; agentVersion?: string; protocolVersion?: number; status?: "active" | "maintenance" }): Promise<void> {
+  /** 设置节点属性（租户归属/版本/状态/元数据/配额/维护模式）。返回变更前的字段快照，供审计。 */
+  async setNodeMeta(instanceId: string, meta: {
+    ownerUserId?: string; agentVersion?: string; protocolVersion?: number;
+    status?: "active" | "maintenance" | "draining";
+    name?: string; description?: string; labels?: string[];
+    maxBots?: number; maxMemoryMb?: number; allowedRoots?: string[];
+  }): Promise<Record<string, unknown>> {
     const record = this.tokens.get(instanceId);
-    if (!record || record.revokedAt) return;
+    if (!record || record.revokedAt) return {};
+    const before: Record<string, unknown> = {};
+    for (const key of Object.keys(meta) as Array<keyof typeof meta>) {
+      before[key] = (record as unknown as Record<string, unknown>)[key];
+    }
     Object.assign(record, meta);
     await this.persist();
+    return before;
+  }
+
+  /** 追加升级历史（保留最近 20 条）。 */
+  async recordUpgrade(instanceId: string, entry: { from?: string; to: string; ok: boolean }): Promise<void> {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return;
+    record.upgradeHistory = [...(record.upgradeHistory ?? []), { ...entry, at: Date.now() }].slice(-20);
+    await this.persist();
+  }
+
+  /**
+   * 轮换节点调用凭证（阶段 2c）：生成新凭证并替换内存值，旧凭证立即失效。
+   * 返回明文供控制面经 SSH 下发到节点 agent；节点侧需双凭证过渡时由 agent 自行处理。
+   */
+  async rotateCredential(instanceId: string): Promise<string | null> {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return null;
+    const next = randomBytes(32).toString("hex");
+    record.invokeCredential = next;
+    await this.persist();
+    return next;
   }
 
   /** 更新节点上某个 Bot 子进程记录 */
