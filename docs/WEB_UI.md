@@ -21,14 +21,15 @@ pnpm desktop:build
 
 - 侧栏：主 Bot（显示当前活动与未读徽标）、其他 Bot 与分组（可折叠）、新建与搜索 Bot；底部为「全局设置」。
 - 顶栏：全局搜索、历史对话（窄屏收入「更多」）、Bot 面板、「更多」菜单（长期记忆 / 知识库 / 定时任务）、工作区面板开关与窗口控制按钮。
-- 聊天输入框：`@` 提及其他 Bot 时把消息转发给目标 Bot，结果回填当前对话；任务执行中可以新开排队任务或对当前任务「插话」；支持点击截图按钮框选、标注后作为图片发送。
+- 聊天输入框：`@` 提及其他 Bot 时把消息转发给目标 Bot，结果回填当前对话；任务执行中可以新开排队任务或对当前任务「插话」；支持点击截图按钮框选、标注后作为图片发送；顶部麦克风按钮（`data-testid="open-voice-call"`）发起「语音通话」——当前所选引擎（级联的 STT+TTS 或原生实时）未配置完整时直接打开 设置 → 语音通话，否则进入全屏通话层：持续开麦、流式字幕与语音播报、随时开口打断、手动打断（仅停播/停生成，不发起新回合）、静音与挂断。通话产生的回合带「语音通话」标识留在原 Bot 会话中；被打断回合保留已生成部分文本并标 `interrupted`。同一 Bot 同时只允许一个活动通话；浏览器麦克风需安全上下文（`localhost`/HTTPS/桌面端），局域网 HTTP 访问会提示去配置或改用 HTTPS。
 - 右侧工作区面板：多标签，可新建审阅、浏览器、文件管理器、终端、远程桌面（以及打开的产物文件）；启动时默认收起，由用户或 Agent 操作打开。同一时刻只显示一个面板，产物面板与工作区/浏览器面板互斥。
 - 路由：能力页通过 URL hash（如 `#?p=knowledge`）镜像，可深链分享、浏览器前进/后退；`?overlay=desktop`、`?workflowRun` 查询参数保持兼容。会话状态与 SSE 不受导航影响（页面常驻挂载）。
 - 检查点（顶栏「更多」→ 检查点）：会话级快照，执行任务时自动创建，也可手动创建。恢复会把工作区文件与对话一并回退到该时点；快照存宿主数据目录，敏感文件（`.env`/密钥/Vault）自动跳过、内容脱敏，仅保留最近 10 个。
-- 全局设置左侧新增分区搜索框，输入关键词即可过滤 18 个分区并跳转。
+- 全局设置左侧新增分区搜索框，输入关键词即可过滤 20 个分区并跳转。
 - Bot 身份色：Bot 配置 → 基本页可设置身份色，覆盖按 id 哈希的默认头像色；Bot 的 `ui` 描述符还支持按类型裁剪配置 Tab（缺省全部显示）。
 - Bot 配置（右键 Bot 卡片）：标签页为**基本 / 工具 / Skills / MCP / 连接器 / 编码助手 / 人格 / 自学习**。基本页包含头像、名字、模型、分组、上下文自动摘要状态、工作区与环境（Windows / WSL / 远端 · SSH）、每轮步数、工具调用上限、自动弹出远程桌面等；聊天区模型下拉可切换模型、思考强度与上下文预算。
-- 全局设置：分为三组——常规（通用 / 用户管理 / 模型 / 用量 / 运行日志 / 数据）、能力（保管库 / Skills / MCP / 连接器 / 电脑操作 / 个人微信 / 收件箱 / 已归档 Bot / 模板）、本机（远端主机 (SSH) / 远端 Bot 实例 / 远程连接 / 关于）。
+- 全局设置：分为三组——常规（通用 / 用户管理 / 模型 / 用量 / 运行日志 / 数据）、能力（保管库 / Skills / MCP / 连接器 / 电脑操作 / 语音通话 / 个人微信 / 收件箱 / 已归档 Bot / 模板）、本机（远端主机 (SSH) / 远端 Bot 实例 / 远程连接 / 关于）。
+- 全局设置 → 语音通话：选择并配置两种通话引擎——级联（STT 批量/流式转写 + 任意文本模型 Bot + 流式 TTS，带 VAD 灵敏度/静音端点/最短语音参数；STT 可填 Base URL、模型、Key、语言、端点路径/WS 地址，TTS 可填 Base URL、模型、Key、音色、语速、音频格式含 `pcm`、采样率与「流式输出（优先）」；保存后可用「试录转写」「试听」验证，试听会显示实际生效的流式模式）或原生实时（OpenAI Realtime 兼容协议：Base URL、模型、Key、音色、VAD 模式与静音时长、输入/输出采样率、可选 WS 路径、是否启用 `delegate_to_bot`）。API Key 只存 Host `settings.json`，界面显示占位与“留空保留/清除”，不显示明文；未就绪时对应引擎不可用于通话。具体端点示例、隐私/成本与排障见 [VOICE.md](VOICE.md)。
 - 全局设置 → 运行日志：本地诊断入口，可按宿主日志、每轮指标、错误统计、工具输出、执行手日志查看最近 15 分钟到 7 天的记录（数据来自 `~/.hl/logs` 与 `<dataDir>/metrics`）。
 - 全局设置 → 已归档 Bot：查看、恢复或彻底删除归档 Bot；彻底删除会清理该 Bot 的人格、记忆、知识库、笔记、对话记录、定时任务与工作流，不删除用户工作区文件。
 - 全局设置 → 用量：按 7/30/90 天查看输入/输出/缓存 token、调用次数与预估费用，并按模型和 Bot 拆分；费用依赖「模型」里填写的每百万 token 单价。
@@ -52,7 +53,7 @@ pnpm desktop:build
 - Bot 配置可挂载 pi / CodeBuddy 执行手（Windows / WSL / 远端环境分别安装与切换）；`read/write/edit/bash` 保留，提示词引导编码任务优先走 `code_task`。能力范围里的 Skills 改为列表 + 开关，默认全部关闭，逐项打开才会注入。
 - 内置工具：`read/write/edit/bash`、`http_request`、`web_search`（支持 `queries` 一次提交最多 8 条独立查询并服务端并发返回压缩摘要；默认依次尝试 Bing 与 DuckDuckGo，可用 `HL_SEARCH_BASE_URL` 换 SearXNG）、`workspace_search`、`workspace_file_link`、`image_generate`（保存到 `.hl/generated/`）、`image_view`、`update_plan`、`parallel`（PTC 风格并行批量调用，最多 8 个独立子调用；同一批多个 `tool_calls` 也会并发执行只读/幂等工具与 `bash`）、`context_manage`、`history_search`、`skill_load` / `skill_search` / `skill_author`、`note_*`、`knowledge_*`、`vault_list` / `vault_propose`、`schedule_*`、`workflow_*`、`bot_delegate`、`bot_notify_main`；默认主 Bot 另有 `bot_list`、`bot_create`、`bot_configure`、`notification_mute`、`host_logs`。桌面端 / 无头运行时另有共享浏览器工具组（`browser`、`browser_open` / `snapshot` / `screenshot` / `act` / `read` / `observe` / `wait` / `tabs` / `handoff` / `script`、`browser_space_*`），代理由 `HL_BROWSER_PROXY` 配置；遇到「Verify you are human / 正在进行安全验证」复选框会自动识别并点击等待通过，失败时提示用 `browser_handoff` 请用户协助，详见 README。启用电脑操作后还会注入 21 个 `computer_*` 工具。
 - 全局设置 → 模型：可选 Ollama 本机模型，并指定备用模型；主模型失败且未输出内容时自动切换，模型条目可配保管库备用 Key 在 401 时自动切换。
-- 全局设置 → 通用：界面主题、配置目录与语音输入 / 朗读开关；语音开关只保存在本机浏览器。
+- 全局设置 → 通用：界面主题、配置目录与语音输入 / 朗读开关；这里的语音输入/朗读开关只保存在本机浏览器（文本聊天用），与「语音通话」区分配给独立。
 - 模型编辑弹窗支持「测试连接」，保存前验证 key、baseUrl 与模型 ID。
 - 全局设置「数据」导出 host 数据、Bot 和技能为 JSON；导入后写入待恢复文件，重启 host 后生效。
 
@@ -66,7 +67,7 @@ Bot 级开关语义：
 
 ## API 概览
 
-主要 REST 入口：`/api/meta`、`/api/host`、`/api/events`（SSE）、`/api/bots`、`/api/settings`、`/api/inbox`、`/api/remote`、`/api/remote-connections`、`/api/usage`、`/api/diagnostics`、`/api/search`、`/api/backup`、`/api/wechat/*`、`/api/computer/*`、`/api/fact-proposals`、`/api/scheduled-tasks`、`/api/workflows`、`/api/workflow-runs`、`/api/approvals/:id`。Skills、MCP、Connectors、记忆、知识库、自学习与保管库（Vault）各有独立路由；以 `packages/host/src/server.ts` 为准。
+主要 REST 入口：`/api/meta`、`/api/host`、`/api/events`（SSE）、`/api/bots`、`/api/settings`（`PATCH` 支持 `voice` 合并）、`/api/voice/test/tts`、`/api/voice/test/stt`（需 `node:manage`，用已保存的 Host 语音配置）、`/api/inbox`、`/api/remote`、`/api/remote-connections`、`/api/usage`、`/api/diagnostics`、`/api/search`、`/api/backup`、`/api/wechat/*`、`/api/computer/*`、`/api/fact-proposals`、`/api/scheduled-tasks`、`/api/workflows`、`/api/workflow-runs`、`/api/approvals/:id`。通话 WebSocket 为同源 `/api/voice/call/ws?botId=<id>`（cookie + Origin + Bot 归属校验，文本控制消息 + 二进制 PCM16；协议见 [VOICE.md](VOICE.md)）。Skills、MCP、Connectors、记忆、知识库、自学习与保管库（Vault）各有独立路由；以 `packages/host/src/server.ts` 为准。
 
 数据目录 `~/.hl/web` 使用 0700/0600 权限，`host.lock` 保证同一目录只有一个 host。
 

@@ -1077,6 +1077,39 @@ if (!app.requestSingleInstanceLock()) {
         })
         .catch(() => callback(null));
     });
+    // 语音通话需要麦克风（getUserMedia）：只对受信 Host / 桌面自带页面放行 media，其余权限一律拒绝，
+    // 避免内嵌浏览器里的第三方页面或非受信来源静默申请设备权限。
+    const originOfUrl = (url: string): string => {
+      try { return new URL(url).origin; } catch { return ""; }
+    };
+    const trustedMediaOrigin = (origin: string): boolean => {
+      if (!origin) return false;
+      const allowed = new Set(
+        [
+          mainWindow?.webContents.getURL() ?? "",
+          overlayWindow?.webContents.getURL() ?? "",
+          activeHostUrl,
+          devUiUrl ?? "",
+        ]
+          .map(originOfUrl)
+          .filter(Boolean),
+      );
+      return allowed.has(origin);
+    };
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+      if (permission !== "media") return false;
+      const origin =
+        requestingOrigin || (webContents && !webContents.isDestroyed() ? originOfUrl(webContents.getURL()) : "");
+      return trustedMediaOrigin(origin);
+    });
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+      if (permission !== "media") {
+        callback(false);
+        return;
+      }
+      const origin = webContents && !webContents.isDestroyed() ? originOfUrl(webContents.getURL()) : "";
+      callback(trustedMediaOrigin(origin));
+    });
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     // 全局快捷键唤起/收起桌面悬浮远程桌面窗（Skydive 风格）
     try {

@@ -1888,6 +1888,14 @@ function TurnBlockView({
             <span className="font-medium text-zinc-800">{replyName}</span>
             <span className="text-zinc-700">·</span>
             <span>{formatClock(turn.startedAt)}</span>
+            {turn.channel === "voice" ? (
+              <span
+                className="rounded-full bg-indigo-500/10 px-1.5 py-0.5 text-[11.5px] text-indigo-600"
+                title="来自语音通话"
+              >
+                语音通话
+              </span>
+            ) : null}
             {turn.queued ? (
               <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[12px] text-zinc-600">
                 排队中

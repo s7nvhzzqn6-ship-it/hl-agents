@@ -73,7 +73,7 @@ import type {
   TurnFileView,
   TurnView,
 } from "@hl/contracts";
-import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, type BotStatus, type ComputerUseSettingsView } from "@hl/contracts";
+import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type BotStatus, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
 import {
   compactKeepChars,
   messageChars,
@@ -347,6 +347,14 @@ export class BotManager {
   private readonly settings: SettingsStore;
   /** 全局电脑操作设置（内存副本，与 settings.json 同步） */
   computerSettings: ComputerUseSettingsView = { ...DEFAULT_COMPUTER_SETTINGS };
+  /** 全局语音通话设置（内存副本，含密钥，仅宿主持有） */
+  voiceSettings: VoiceSettings = {
+    ...DEFAULT_VOICE_SETTINGS,
+    vad: { ...DEFAULT_VOICE_VAD },
+    stt: { ...DEFAULT_VOICE_STT },
+    tts: { ...DEFAULT_VOICE_TTS },
+    realtime: { ...DEFAULT_VOICE_REALTIME },
+  };
   /** 已通过 /computer 批准电脑操作的 Bot；仅存内存，重启后需重新批准 */
   readonly computerApprovals = new Set<string>();
   /** 右侧远程桌面面板的用户接管会话：botId -> 到期时间戳（毫秒） */
@@ -805,6 +813,7 @@ export class BotManager {
     await this.refreshFallbackKeys();
     this.remote.load(saved.remoteConnections);
     this.computerSettings = { ...saved.computer };
+    this.voiceSettings = saved.voice;
     this.defaults = {
       maxSteps: saved.defaultMaxSteps,
       maxToolCalls: saved.defaultMaxToolCalls,
@@ -905,6 +914,11 @@ export class BotManager {
   }
 
   /** 远端连接注册表（供各 API/视图门面按 this 访问） */
+  /** 供语音引擎读取当前设置（含密钥）；每次通话实时读取，保存即生效。 */
+  voiceConfig(): VoiceSettings {
+    return this.voiceSettings;
+  }
+
   remoteRegistry(): RemoteRegistry {
     return this.remote;
   }
@@ -3124,6 +3138,64 @@ export class BotManager {
     return turn.id;
   }
 
+  /**
+   * 干净中断（语音打断/委托取消）：中止当前 Turn 并走 interrupted 收尾，
+   * 保留已生成部分回复、不写失败摘要，下一轮上下文不被污染。
+   * 没有可中断的 Turn 时返回 null。
+   */
+  async interruptTurn(botId: string, turnId?: string): Promise<string | null> {
+    const state = await this.ensureState(botId);
+    const queuedIndex = turnId
+      ? state.queuedTurns.findIndex((entry) => entry.turn.id === turnId)
+      : -1;
+    if (queuedIndex >= 0) {
+      const [queued] = state.queuedTurns.splice(queuedIndex, 1);
+      const turn = queued!.turn;
+      turn.status = "interrupted";
+      turn.endedAt = Date.now();
+      delete turn.queued;
+      state.record.clientTurns[turn.clientTurnId] = {
+        turnId: turn.id,
+        status: "interrupted",
+        retryable: true,
+      };
+      if (
+        !state.record.turns.some(
+          (entry) => entry.status === "running" && !entry.forwardedTo,
+        ) &&
+        state.queuedTurns.length === 0
+      ) {
+        state.record.status = "idle";
+      }
+      await this.saveNow(state);
+      this.broadcast(state, (seq) => ({
+        type: "turn.end",
+        turnId: turn.id,
+        status: "interrupted",
+        seq,
+      }));
+      return turn.id;
+    }
+    const turn = turnId
+      ? state.record.turns.find(
+          (entry) => entry.id === turnId && entry.status === "running" && !entry.forwardedTo,
+        ) ?? null
+      : state.record.turns.find(
+          (entry) =>
+            entry.status === "running" &&
+            !entry.forwardedTo &&
+            (state.activeTurnId === entry.id || Boolean(state.activeController)),
+        ) ?? null;
+    if (!turn || !state.activeController) return null;
+    // silent 回合不占 activeTurnId，但同样能在同一 controller 上被干净中断
+    if (state.activeTurnId !== turn.id && state.activeTurnId !== null && !turn.silent) {
+      return null;
+    }
+    state.cleanInterruptTurnId = turn.id;
+    state.activeController.abort();
+    return turn.id;
+  }
+
   /** M2：返回 bot 的归属用户（缺省归 owner），供 SSE 可见性判定 */
   async getBotOwner(botId: string): Promise<string | undefined> {
     const def = await this.registry.get(botId);
@@ -3755,6 +3827,131 @@ export class BotManager {
       epoch: this.epoch,
       seq,
     }));
+  }
+
+  /** 语音通话启动上下文：Bot 名称、人格、近期对话与是否忙碌（仅 Host 内部使用）。 */
+  async voiceCallProfile(botId: string): Promise<{
+    id: string;
+    name: string;
+    soul: string;
+    history: Array<{ role: "user" | "assistant"; content: string }>;
+    busy: boolean;
+  }> {
+    const state = await this.ensureState(botId);
+    const def = await this.registry.get(botId).catch(() => null);
+    const history = state.record.messages
+      .filter((message) => message.role === "user" || message.role === "assistant")
+      .slice(-12)
+      .map((message) => ({
+        role: message.role as "user" | "assistant",
+        content: message.content.slice(0, 600),
+      }));
+    const busy =
+      Boolean(state.activeController) ||
+      state.record.turns.some(
+        (turn) => turn.status === "running" && !turn.forwardedTo,
+      );
+    return {
+      id: botId,
+      name: state.profile.name || def?.name || botId,
+      soul: this.soulCache.get(botId) ?? "",
+      history,
+      busy,
+    };
+  }
+
+  /**
+   * 实时语音引擎落盘一次对话交换：写入会话 Turn（channel=voice）、消息与 runtime 上下文，
+   * 并广播 turn.start / run / turn.end，挂断后在对话页可见且下一轮可继续引用。
+   */
+  async recordVoiceExchange(input: {
+    botId: string;
+    callId: string;
+    userText: string;
+    assistantText: string;
+    interrupted?: boolean;
+    startedAt?: number;
+    endedAt?: number;
+    turnId?: string;
+    clientTurnId?: string;
+  }): Promise<string> {
+    const state = await this.ensureState(input.botId);
+    const now = Date.now();
+    const startedAt = input.startedAt ?? now;
+    const endedAt = input.endedAt ?? now;
+    const turnId = input.turnId ?? "turn-" + randomUUID();
+    const clientTurnId = input.clientTurnId ?? "voice-" + randomUUID();
+    const userText = input.userText.trim();
+    const assistantText = input.assistantText.trim();
+    const userMessage = {
+      id: "msg-" + randomUUID(),
+      role: "user" as const,
+      content: userText,
+      createdAt: startedAt,
+    };
+    const assistantMessage = {
+      id: "msg-" + randomUUID(),
+      role: "assistant" as const,
+      content: assistantText,
+      deliveryStatus:
+        input.interrupted && !assistantText ? ("failed" as const) : ("delivered" as const),
+      createdAt: endedAt,
+    };
+    const turn = {
+      id: turnId,
+      botId: input.botId,
+      clientTurnId,
+      status: input.interrupted ? ("interrupted" as const) : ("done" as const),
+      startedAt,
+      endedAt,
+      channel: "voice" as const,
+      voiceCallId: input.callId,
+      user: userMessage,
+      assistant: assistantMessage,
+      tools: [],
+    };
+    state.record.turns.push(turn);
+    if (userText) state.record.messages.push({ role: "user", content: userText });
+    if (assistantText) state.record.messages.push({ role: "assistant", content: assistantText });
+    state.runtime.appendContextMessage({ role: "user", content: userText });
+    if (assistantText) state.runtime.appendContextMessage({ role: "assistant", content: assistantText });
+    state.record.updatedAt = new Date(endedAt).toISOString();
+    if (userText || !input.interrupted) {
+      state.record.status = state.activeController ? "running" : "idle";
+    }
+    state.record.clientTurns[clientTurnId] = {
+      turnId,
+      status: turn.status,
+      ...(input.interrupted ? { retryable: true } : {}),
+    };
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({
+      type: "turn.start",
+      turnId,
+      clientTurnId,
+      userContent: userText,
+      channel: "voice",
+      voiceCallId: input.callId,
+      ts: startedAt,
+      seq,
+    }));
+    if (assistantText) {
+      this.broadcast(state, (seq) => ({
+        type: "run",
+        turnId,
+        event: { type: "text", delta: assistantText },
+        seq,
+      }));
+    }
+    this.broadcastHost({ type: "bot.changed", id: input.botId, action: "turn.started" });
+    this.broadcastHost({ type: "bot.changed", id: input.botId, action: "turn.ended" });
+    this.broadcast(state, (seq) => ({
+      type: "turn.end",
+      turnId,
+      status: turn.status,
+      seq,
+    }));
+    return turnId;
   }
 
   private scheduleSave(state: ConversationState): void {

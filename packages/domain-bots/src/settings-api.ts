@@ -20,7 +20,23 @@ import type {
 } from "@hl/contracts";
 import { COMPUTER_TASK_TOOL_NAME } from "@hl/contracts";
 import type { BotRegistry } from "./bots.ts";
-import { isReasoningEffortSetting, MAX_STEPS_LIMIT, normalizeAvatar, normalizeComputerSettings, normalizeUi, normalizeModelEntries, normalizeName, normalizeToolList, persistedWorkspaceEnv, resolveWorkspace, type BotSettings, type ModelEntry, type SettingsStore } from "./settings.ts";
+import { availableVoiceView } from "./voice-view.ts";
+import {
+  isReasoningEffortSetting,
+  MAX_STEPS_LIMIT,
+  normalizeAvatar,
+  normalizeComputerSettings,
+  normalizeVoiceSettings,
+  normalizeUi,
+  normalizeModelEntries,
+  normalizeName,
+  normalizeToolList,
+  persistedWorkspaceEnv,
+  resolveWorkspace,
+  type BotSettings,
+  type ModelEntry,
+  type SettingsStore,
+} from "./settings.ts";
 import { adapterFor, ensureGitRepo, isProvider } from "@hl/code-agents";
 import { SkillLibraryError, type SkillLibrary } from "./skills.ts";
 import { HttpError } from "@hl/contracts";
@@ -124,6 +140,8 @@ interface Ctx {
   settings: SettingsStore;
   /** 全局电脑操作设置（内存副本） */
   computerSettings: ComputerUseSettingsView;
+  /** 语音通话设置（内存副本，含密钥，仅宿主持有） */
+  voiceSettings: import("@hl/contracts").VoiceSettings;
   computerResetProbeCache(botId?: string): void;
   registry: BotRegistry;
   states: Map<string, ConversationState>;
@@ -174,6 +192,7 @@ export const settingsApi = {
     uiFontSize?: unknown;
     uiTheme?: unknown;
     computer?: unknown;
+    voice?: unknown;
   }): Promise<SettingsView> {
     let fallbackChanged = false;
     let fastChanged = false;
@@ -323,6 +342,52 @@ export const settingsApi = {
       this.computerSettings = next;
     }
 
+    let voiceChanged = false;
+    if (input.voice !== undefined) {
+      if (!input.voice || typeof input.voice !== "object" || Array.isArray(input.voice)) {
+        throw new HttpError(422, "INVALID_INPUT", "voice must be an object");
+      }
+      const rawVoice = input.voice as Record<string, unknown>;
+      const prev = this.voiceSettings;
+      // 合并一节语音配置：未传字段保留旧值；apiKey 非空替换、null/clearApiKey=true 清除、留空保留
+      const mergeSection = <T extends object>(rawSection: unknown, existing: T): T => {
+        if (!rawSection || typeof rawSection !== "object" || Array.isArray(rawSection)) {
+          return { ...existing };
+        }
+        const incoming = { ...(rawSection as Record<string, unknown>) };
+        const clear = incoming.clearApiKey === true || incoming.apiKey === null;
+        const keyValue = typeof incoming.apiKey === "string" ? incoming.apiKey.trim() : "";
+        delete incoming.clearApiKey;
+        delete incoming.hasApiKey;
+        delete incoming.ready;
+        delete incoming.apiKey;
+        const merged: Record<string, unknown> = { ...existing, ...incoming };
+        const existingKey = (existing as { apiKey?: unknown }).apiKey;
+        if (clear) delete merged.apiKey;
+        else if (keyValue) merged.apiKey = keyValue;
+        else if (typeof existingKey === "string" && existingKey) merged.apiKey = existingKey;
+        else delete merged.apiKey;
+        return merged as T;
+      };
+      const rawVad =
+        rawVoice.vad && typeof rawVoice.vad === "object" && !Array.isArray(rawVoice.vad)
+          ? (rawVoice.vad as Record<string, unknown>)
+          : {};
+      const next = normalizeVoiceSettings(
+        {
+          ...prev,
+          ...rawVoice,
+          vad: { ...prev.vad, ...rawVad },
+          stt: mergeSection(rawVoice.stt, prev.stt),
+          tts: mergeSection(rawVoice.tts, prev.tts),
+          realtime: mergeSection(rawVoice.realtime, prev.realtime),
+        },
+        prev,
+      );
+      voiceChanged = JSON.stringify(next) !== JSON.stringify(prev);
+      this.voiceSettings = next;
+    }
+
     const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
     const previousModel = this.model;
     this.models = nextModels;
@@ -367,6 +432,7 @@ export const settingsApi = {
       uiFontSize: this.defaults.uiFontSize,
       uiTheme: this.defaults.uiTheme,
       computer: this.computerSettings,
+      voice: this.voiceSettings,
     });
     return this.settingsView();
   },

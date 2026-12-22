@@ -43,6 +43,7 @@ export * from "./store.ts";
 export * from "./turn-admission.ts";
 export * from "./turn-runner.ts";
 export * from "./turn-start.ts";
+export * from "./voice-view.ts";
 export * from "./uploads.ts";
 export * from "./workspace-api.ts";
 export const botsDomain: DomainModule = { id: "bots", execution: "control" };

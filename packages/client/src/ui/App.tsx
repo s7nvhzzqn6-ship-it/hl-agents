@@ -1,10 +1,11 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
+import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, VoiceSettingsView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
 import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
-import { ArrowDownIcon, ClockIcon, ListChecksIcon, MenuIcon, FileTextIcon, MoreIcon, PanelRightIcon, SearchIcon, SparkleIcon } from "./icons.tsx";
+import { ArrowDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, SearchIcon, SparkleIcon } from "./icons.tsx";
+import { VoiceCallOverlay } from "./voice-call/voice-call-overlay.tsx";
 
 import {
   CHAT_HISTORY_PAGE_SIZE,
@@ -120,7 +121,9 @@ export function App() {
   const autoReadPendingRef = useRef(false);
   const sidebar = useSidebar();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors" | "inbox">("general");
+  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors" | "inbox" | "voice">("general");
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
   /** 当前整屏页面；null 表示显示对话 */
@@ -1254,7 +1257,7 @@ export function App() {
   }
 
   async function openSettings(
-    section: "general" | "mcp" | "connectors" | "inbox" = "general",
+    section: "general" | "mcp" | "connectors" | "inbox" | "voice" = "general",
   ): Promise<void> {
     const seq = ++navSeqRef.current;
     sidebar.closeDrawer();
@@ -1330,13 +1333,56 @@ export function App() {
     void api.markInboxRead({ botId: nextBotId }).catch(() => undefined);
   }
 
+  // 语音通话配置（只含 ready/hasApiKey 视图），用于决定点通话按钮是直接呼叫还是去配置
+  useEffect(() => {
+    if (!meta || authRequired) return;
+    let alive = true;
+    void api
+      .settings()
+      .then((settings) => {
+        if (alive) setVoiceSettings(settings.voice ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [meta, authRequired]);
+
+  async function openVoiceCall(): Promise<void> {
+    let view = voiceSettings;
+    if (!view) {
+      try {
+        view = (await api.settings()).voice ?? null;
+        setVoiceSettings(view);
+      } catch {
+        // 读取失败时仍尝试呼叫，由 Host 返回明确错误
+      }
+    }
+    if (view) {
+      const ready =
+        view.engine === "realtime"
+          ? view.realtime.ready
+          : view.stt.ready && view.tts.ready;
+      if (!ready) {
+        void openSettings("voice");
+        return;
+      }
+    }
+    setVoiceCallOpen(true);
+  }
+
   /** 设置保存后刷新 Bot 列表与 meta 中的默认模型 */
   const refreshAfterSettings = useCallback(async () => {
     composer.reloadVoice();
     try {
-      const [nextMeta, nextBots] = await Promise.all([api.meta(), api.bots()]);
+      const [nextMeta, nextBots, nextSettings] = await Promise.all([
+        api.meta(),
+        api.bots(),
+        api.settings().catch(() => null),
+      ]);
       setMeta(nextMeta);
       applyBots(nextBots);
+      if (nextSettings) setVoiceSettings(nextSettings.voice ?? null);
     } catch {
       // 设置弹窗内已展示错误；这里静默刷新
     }
@@ -1596,6 +1642,16 @@ export function App() {
               (moreOpen ? "overflow-visible" : "overflow-x-auto sm:overflow-visible")
             }
           >
+            <button
+              type="button"
+              onClick={() => void openVoiceCall()}
+              data-testid="open-voice-call"
+              aria-label="语音通话"
+              title="语音通话"
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-9 max-sm:w-9"
+            >
+              <MicIcon size={15} />
+            </button>
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
@@ -2178,6 +2234,19 @@ export function App() {
         commands={composer.quickCommands}
         onChange={composer.updateQuickCommands}
       />
+      {voiceCallOpen ? (
+        <VoiceCallOverlay
+          botId={bot.id}
+          botName={bot.name}
+          botAvatar={bot.avatar}
+          settings={voiceSettings}
+          onClose={() => setVoiceCallOpen(false)}
+          onOpenVoiceSettings={() => {
+            setVoiceCallOpen(false);
+            void openSettings("voice");
+          }}
+        />
+      ) : null}
       <Suspense fallback={null}>
         {workspaceOpen ? (
           <WorkspacePanel

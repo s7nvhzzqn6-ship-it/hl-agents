@@ -174,6 +174,8 @@ export interface QueuedTurn {
   background?: boolean;
   kind?: "notice" | "scheduled";
   taskName?: string;
+  channel?: "voice";
+  voiceCallId?: string;
 }
 
 /** 单个 Bot 的会话可变状态（编排层核心结构） */
@@ -208,4 +210,6 @@ export interface ConversationState {
   preferencesByTurn: Map<string, string[]>;
   contextPlan?: ContextPlan;
   outerContextPlan?: ContextPlan;
+  /** 干净中断（语音打断）：本轮中止时走 interrupted 路径，不写失败摘要/不污染上下文 */
+  cleanInterruptTurnId?: string | null;
 }

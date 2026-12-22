@@ -66,6 +66,7 @@ import type {
   ScheduledTaskView,
   SearchView,
   SettingsView,
+  VoiceSettingsPatch,
   SkillInstallPreviewView,
   UpdateStatusView,
   UsageView,
@@ -572,9 +573,32 @@ export const api = {
     uiFontSize?: "sm" | "md" | "lg";
     uiTheme?: "light" | "dark" | "system";
     computer?: Partial<ComputerUseSettingsView>;
+    voice?: VoiceSettingsPatch;
   }): Promise<SettingsView> =>
     request<SettingsView>("/api/settings", {
       method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  /** 语音设置测试：用已保存配置试听 TTS（返回音频与探测到的流式模式） */
+  testVoiceTts: (input: { text?: string }): Promise<{
+    audioBase64: string;
+    mime: string;
+    format: string;
+    sampleRate?: number;
+    mode?: string;
+  }> =>
+    request("/api/voice/test/tts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  /** 语音设置测试：用已保存配置转写一段音频 */
+  testVoiceStt: (input: {
+    audioBase64: string;
+    mime?: string;
+    filename?: string;
+  }): Promise<{ text: string }> =>
+    request("/api/voice/test/stt", {
+      method: "POST",
       body: JSON.stringify(input),
     }),
   /** 电脑操作：运行状态（当前 Bot 的批准与急停） */

@@ -48,6 +48,10 @@ export type ServerEvent =
       silent?: boolean;
       /** @ 委托产生的影子 Turn；值为目标 Bot id，客户端不应把它当成来源会话的 activeTurn */
       forwardedTo?: string;
+      /** 输入通道：语音通话产生的回合带 voice */
+      channel?: "voice";
+      /** 语音通话 id */
+      voiceCallId?: string;
       ts: number;
       seq: number;
     }

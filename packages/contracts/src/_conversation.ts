@@ -127,6 +127,10 @@ export interface TurnView {
   silent?: boolean;
   /** 自动通知 / 定时任务；UI 用紧凑卡片展示，不按普通对话轮次渲染 */
   kind?: "notice" | "scheduled";
+  /** 输入通道：语音通话产生的回合带 voice，供对话页标识 */
+  channel?: "voice";
+  /** 语音通话 id（同一次通话内的多个回合共享） */
+  voiceCallId?: string;
   /** 定时任务名称；kind="scheduled" 时展示 */
   taskName?: string;
   /** 本轮模型步数；用于学习和效率统计，旧记录可能没有 */
