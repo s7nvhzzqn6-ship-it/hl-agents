@@ -398,12 +398,42 @@ export interface DiagnosisView {
   usage: { inputTokens: number; outputTokens: number };
 }
 
+export interface LearningImprovementView {
+  id: string;
+  kind: string;
+  targetId: string;
+  title: string;
+  status: string;
+  sourceTurnIds: string[];
+  createdAt: string;
+  updatedAt: string;
+  retiredReason?: string;
+  evaluation?: {
+    before: number;
+    after: number;
+    delta: number;
+    cases: number;
+    passed: boolean;
+    source: string;
+    reason?: string;
+    at: string;
+  };
+  trial?: {
+    successes: number;
+    failures: number;
+    netScore: number;
+    startedAt: string;
+    lastAt?: string;
+  };
+}
+
 export interface LearningView {
   config: LearningConfigView;
   budget: LearningBudgetView;
   effect: LearningEffectView;
   rules: LearningRuleView[];
   preferences: LearningPreferenceView[];
+  improvements: LearningImprovementView[];
   skillOutcomes: LearningSkillOutcomeView[];
   promotions: LearningPromotionView[];
   soul: LearningSoulView;

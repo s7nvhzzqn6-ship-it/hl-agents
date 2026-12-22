@@ -3,11 +3,14 @@ import type { KnowledgeSearchResultView } from "@hl/contracts";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "@hl/domain-memory";
 import { CONCRETE_ACTION, hasInstructionOverride } from "./learning-guard.ts";
+import { matchCorrectionFixtures } from "./learning-eval.ts";
 import { taskOutcomeOf, hasUserCorrection, verificationDigest } from "./learning-outcome.ts";
 import { tryParseJsonObject } from "./json.ts";
 import type { PreferenceDraft } from "./learning-preferences.ts";
 import type { RuleDraft } from "./learning-rules.ts";
+import type { ImprovementLedgerStore } from "./improvement-ledger.ts";
 import type {
+  CorrectionFixture,
   LearningAuditRecord,
   LearningRecallHit,
   LearningStats,
@@ -42,6 +45,8 @@ export interface ReflectDeps {
   toolOutput: (callId: string) => Promise<string | null>;
   /** 技能使用与历史结果摘要，供模型判断失败原因 */
   skillUsage?: string;
+  /** 历史纠正回放样本；用于候选知识写入前的改前/改后覆盖预检 */
+  fixtures?: readonly CorrectionFixture[];
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -472,6 +477,14 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       skipped.push({ title, reason: "missing required sections" });
       continue;
     }
+    const turnFixture = deps.fixtures?.find((fixture) => fixture.turnId === trace.turnId);
+    if (
+      turnFixture &&
+      matchCorrectionFixtures(title + "\n" + body, [turnFixture]).length === 0
+    ) {
+      skipped.push({ title, reason: "replay: does not cover correction fixture" });
+      continue;
+    }
 
     const normalized = normalizeTitle(title);
     const byId =
@@ -553,6 +566,8 @@ export async function applyRecallOutcome(
     };
     knowledge: KnowledgeStore;
     botId: string;
+    /** 改进账本：同步知识改进的试用净收益与转正/回滚状态 */
+    improvements?: Pick<ImprovementLedgerStore, "patch">;
     logger?: (event: Record<string, unknown>) => void;
   },
   trace: TurnTrace,
@@ -571,6 +586,8 @@ export async function applyRecallOutcome(
     if (!doc || !doc.tags.includes("auto") || doc.lockedByUser || doc.userEdited) continue;
     const stat = stats.docs[hit.id];
     if (!stat) continue;
+    let promoted = false;
+    let archived = false;
     if (outcome === "success" && doc.status === "draft") {
       try {
         await deps.knowledge.write(deps.botId, {
@@ -593,6 +610,7 @@ export async function applyRecallOutcome(
           title: doc.title,
           reason: "recalled and turn succeeded",
         });
+        promoted = true;
       } catch (error) {
         deps.logger?.({
           event: "web.learning.promote.error",
@@ -617,6 +635,7 @@ export async function applyRecallOutcome(
           title: doc.title,
           reason: "recalled 3 times without success",
         });
+        archived = true;
       } catch (error) {
         deps.logger?.({
           event: "web.learning.archive.error",
@@ -626,5 +645,12 @@ export async function applyRecallOutcome(
         });
       }
     }
+    await deps.improvements
+      ?.patch(deps.botId, "knowledge", doc.id, {
+        status: archived ? "rolled_back" : promoted || doc.status === "active" ? "active" : "trial",
+        trial: { successes: stat.successes, failures: stat.failures },
+        ...(archived ? { retiredReason: "recalled 3 times without success" } : {}),
+      })
+      .catch(() => undefined);
   }
 }

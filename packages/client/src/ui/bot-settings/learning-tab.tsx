@@ -37,6 +37,21 @@ const VERIFICATION_LABEL: Record<string, string> = {
   rejected: "已回滚",
 };
 
+const IMPROVEMENT_KIND: Record<string, string> = {
+  rule: "规则",
+  preference: "偏好",
+  skill: "技能",
+  knowledge: "知识",
+};
+
+const IMPROVEMENT_STATUS: Record<string, { label: string; cls: string }> = {
+  candidate: { label: "候选", cls: "bg-slate-500/10 text-slate-600" },
+  trial: { label: "试用", cls: "bg-amber-500/10 text-amber-700" },
+  active: { label: "已生效", cls: "bg-emerald-500/10 text-emerald-700" },
+  rejected: { label: "已拒绝", cls: "bg-zinc-500/10 text-zinc-600" },
+  rolled_back: { label: "已回滚", cls: "bg-rose-500/10 text-rose-700" },
+};
+
 function DiagnosisRow({ item }: { item: DiagnosisView }) {
   const verdict = DIAGNOSIS_VERDICT[item.verdict] ?? DIAGNOSIS_VERDICT.failed!;
   const depth = DIAGNOSIS_DEPTH[item.depth] ?? item.depth;
@@ -335,6 +350,65 @@ export function LearningTab({
                 </div>
               ))}
             </div>
+          </Section>
+
+          <Section
+            title="改进账本"
+            hint="候选来源、回放评测、试用净收益与自动回滚；负收益会自动撤下"
+            count={view.improvements.length}
+          >
+            {view.improvements.length === 0 ? (
+              <Empty text="暂无改进记录。后台会从失败/纠正中自动产生候选并记录评测与试用结果。" />
+            ) : (
+              <div className="space-y-1.5">
+                {view.improvements.map((entry) => {
+                  const status = IMPROVEMENT_STATUS[entry.status] ?? {
+                    label: entry.status,
+                    cls: "bg-zinc-500/10 text-zinc-600",
+                  };
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-md bg-zinc-900/[0.06] px-1.5 py-0.5 text-[10.5px] text-zinc-600">
+                          {IMPROVEMENT_KIND[entry.kind] ?? entry.kind}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-800">
+                          {entry.title}
+                        </span>
+                        <span className={`rounded-md px-1.5 py-0.5 text-[10.5px] ${status.cls}`}>
+                          {status.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-zinc-500">
+                        {entry.evaluation ? (
+                          <span>
+                            回放 {entry.evaluation.before} → {entry.evaluation.after}（
+                            {entry.evaluation.cases} 例，{entry.evaluation.passed ? "通过" : "未通过"}）
+                          </span>
+                        ) : (
+                          <span>无回放评测</span>
+                        )}
+                        {entry.trial ? (
+                          <span>
+                            试用 成功 {entry.trial.successes} / 失败 {entry.trial.failures} · 净值{" "}
+                            {entry.trial.netScore}
+                          </span>
+                        ) : null}
+                        <span>更新于 {formatAt(entry.updatedAt)}</span>
+                      </div>
+                      {entry.retiredReason ? (
+                        <div className="mt-0.5 break-words text-[11px] text-rose-600">
+                          {entry.retiredReason}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </Section>
 
           <Section

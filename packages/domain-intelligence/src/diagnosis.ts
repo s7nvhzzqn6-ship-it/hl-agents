@@ -125,6 +125,26 @@ export function screenTrace(trace: TurnTrace, now = Date.now()): ScreenResult {
     escalationReasons.push("复杂任务");
   }
 
+  if (trace.durationMs >= 60_000) {
+    metrics.push({
+      name: "latency",
+      verdict: "bad",
+      reason: `回合耗时 ${Math.round(trace.durationMs / 1000)} 秒，明显偏慢`,
+      evidence: { durationMs: trace.durationMs, steps: trace.steps, toolCalls: trace.toolCalls },
+    });
+    escalationReasons.push("耗时过长");
+  }
+
+  if (trace.steps >= 12 || trace.toolCalls >= 10) {
+    metrics.push({
+      name: "efficiency",
+      verdict: "bad",
+      reason: `步骤/工具调用过多（${trace.steps} 步 / ${trace.toolCalls} 次工具）`,
+      evidence: { steps: trace.steps, toolCalls: trace.toolCalls },
+    });
+    escalationReasons.push("步骤过多");
+  }
+
   const verdict = deriveVerdict(metrics);
   const escalate = verdict !== "good" || escalationReasons.length > 0;
   return { verdict, metrics, escalate, reason: escalate ? escalationReasons.join("；") : "规则快筛未发现异常" };

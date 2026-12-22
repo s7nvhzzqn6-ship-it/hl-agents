@@ -121,6 +121,55 @@ export function skillReplayCasesForSkill(
   return out;
 }
 
+/**
+ * 用自动沉淀的纠正回放样本做改前/改后覆盖对比：
+ * - before：当前生效内容对历史纠正样本的覆盖数；
+ * - after：加入候选后的覆盖数；
+ * - 存在来源纠正样本时，候选还必须命中该样本，避免候选与用户纠正脱节。
+ * 结果同时写入改进账本，供后续追溯与净收益回滚。
+ */
+export function evaluateCaseReplay(
+  fixtures: readonly CorrectionFixture[],
+  beforeTexts: readonly string[],
+  candidateText: string,
+  options?: { requireFixtureId?: string },
+): { before: number; after: number; delta: number; cases: number; passed: boolean; reason?: string } {
+  const candidate = candidateText.trim();
+  if (fixtures.length === 0) {
+    return { before: 0, after: 0, delta: 0, cases: 0, passed: true };
+  }
+  const covers = (texts: readonly string[]) =>
+    fixtures.reduce(
+      (count, fixture) =>
+        count + (matchCorrectionFixtures(texts.join("\n"), [fixture]).length > 0 ? 1 : 0),
+      0,
+    );
+  const before = covers(beforeTexts);
+  const after = covers([...beforeTexts, candidate]);
+  const required = options?.requireFixtureId
+    ? fixtures.find((fixture) => fixture.id === options.requireFixtureId)
+    : undefined;
+  if (required && matchCorrectionFixtures(candidate, [required]).length === 0) {
+    return {
+      before,
+      after,
+      delta: after - before,
+      cases: fixtures.length,
+      passed: false,
+      reason: `candidate does not cover correction fixture ${required.id}`,
+    };
+  }
+  const passed = after >= before;
+  return {
+    before,
+    after,
+    delta: after - before,
+    cases: fixtures.length,
+    passed,
+    ...(passed ? {} : { reason: "case replay coverage decreased" }),
+  };
+}
+
 export function replaySkillBody(body: string, cases: readonly SkillReplayCase[]): number {
   let score = 0;
   for (const item of cases) {

@@ -6,7 +6,12 @@ import type { KnowledgeDocView } from "@hl/contracts";
 import type { LearningDocStat, LearningStore, TurnTrace } from "./learning.ts";
 import { hasInstructionOverride } from "./learning-guard.ts";
 import { canAutoUpgrade, type SkillOutcome } from "./learning-skill-outcomes.ts";
-import { findPreferenceConflict, compareSkillReplay, skillReplayCasesForSkill } from "./learning-eval.ts";
+import {
+  compareSkillReplay,
+  findPreferenceConflict,
+  skillReplayCasesForSkill,
+} from "./learning-eval.ts";
+import type { ImprovementLedgerStore } from "./improvement-ledger.ts";
 import type { KnowledgeStore } from "@hl/domain-memory";
 import { atomicWriteJson } from "@hl/harness";
 
@@ -154,6 +159,8 @@ export interface PromoteDeps {
   preferences?: ReadonlyArray<{ kind: "prefer" | "avoid"; text: string; status?: string }>;
   /** 最近轨迹；技能正文更新前用于历史失败/纠正场景的回归回放 */
   traceHistory?: readonly TurnTrace[];
+  /** 改进账本：记录技能候选的来源、回放评测与最终状态 */
+  improvements?: Pick<ImprovementLedgerStore, "record" | "patch">;
   author: SkillAuthor;
   /** 回滚自建技能到上一快照（宿主技能库提供）；缺省时不自动回滚 */
   rollbackSkill?: (name: string) => Promise<unknown>;
@@ -260,6 +267,25 @@ export async function promoteRunbookSkills(
       lastBody: body.slice(0, MAX_SKILL_BODY),
     });
     result.created.push(response.name ?? name);
+    const cases = skillReplayCasesForSkill(deps.traceHistory ?? [], response.name ?? name);
+    const replay = compareSkillReplay("", body, cases);
+    await deps.improvements
+      ?.record(deps.botId, {
+        kind: "skill",
+        targetId: response.name ?? name,
+        title: doc.title,
+        sourceTurnIds: [trace.turnId],
+        status: "trial",
+        evaluation: {
+          before: 0,
+          after: replay.after,
+          delta: replay.after,
+          cases: cases.length,
+          passed: true,
+          source: "replay",
+        },
+      })
+      .catch(() => undefined);
     await deps.audit({
       action: "skill.promote",
       target: doc.id,
@@ -319,6 +345,12 @@ export async function rollbackDegradedSkills(deps: PromoteDeps): Promise<{
     }
     await deps.promotions.record(deps.botId, { ...promotion, rolledBackAt: at });
     result.rolledBack.push(promotion.skill);
+    await deps.improvements
+      ?.patch(deps.botId, "skill", promotion.skill, {
+        status: "rolled_back",
+        retiredReason: `skill outcomes degraded (success ${outcome.successes} / failure ${outcome.failures})`,
+      })
+      .catch(() => undefined);
     await deps.audit({
       action: "skill.rollback",
       target: promotion.skill,
@@ -384,11 +416,30 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
       result.skipped.push({ docId: doc.id, reason: "revision limit reached" });
       continue;
     }
+    let replayEvaluation:
+      | { before: number; after: number; delta: number; cases: number; passed: boolean }
+      | undefined;
     if (promotion.lastBody && deps.traceHistory?.length) {
       const cases = skillReplayCasesForSkill(deps.traceHistory, promotion.skill);
       const replay = compareSkillReplay(promotion.lastBody, body, cases);
       if (!replay.ok) {
         result.skipped.push({ docId: doc.id, reason: "skill replay regression" });
+        await deps.improvements
+          ?.record(deps.botId, {
+            kind: "skill",
+            targetId: promotion.skill,
+            title: doc.title,
+            evaluation: {
+              before: replay.before,
+              after: replay.after,
+              delta: replay.after - replay.before,
+              cases: cases.length,
+              passed: false,
+              source: "replay",
+              ...(replay.reason ? { reason: replay.reason } : {}),
+            },
+          })
+          .catch(() => undefined);
         await deps.audit({
           action: "skill.skip",
           target: promotion.skill,
@@ -397,6 +448,13 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
         }).catch(() => undefined);
         continue;
       }
+      replayEvaluation = {
+        before: replay.before,
+        after: replay.after,
+        delta: replay.after - replay.before,
+        cases: cases.length,
+        passed: true,
+      };
     }
     const response = await deps.author({
       action: "update",
@@ -418,6 +476,16 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
         reason: response.message,
       }).catch(() => undefined);
       continue;
+    }
+    if (replayEvaluation) {
+      await deps.improvements
+        ?.record(deps.botId, {
+          kind: "skill",
+          targetId: promotion.skill,
+          title: doc.title,
+          evaluation: { ...replayEvaluation, source: "replay" },
+        })
+        .catch(() => undefined);
     }
     const { rolledBackAt: _rolledBackAt, ...upgradedPromotion } = promotion;
     await deps.promotions.record(deps.botId, {
