@@ -10,6 +10,7 @@ import {
   SkillLibrary,
   SkillPromotionStore,
   promoteRunbookSkills,
+  rollbackDegradedSkills,
   syncPromotedSkills,
   type LearningRecallHit,
   type TurnTrace,
@@ -60,6 +61,100 @@ function trace(hits: LearningRecallHit[]): TurnTrace {
     lessons: hits,
   };
 }
+
+test("自升级技能连续失败后自动回滚到上一快照且只回滚一次", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-rollback-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const learning = new LearningStore(root);
+    const promotions = new SkillPromotionStore(root);
+    const skills = new SkillLibrary({ root, localDirs: [], wslSupported: () => false });
+    const audits: Array<{ action: string; target?: string }> = [];
+    const author: SkillAuthor = async (input) => {
+      if (input.action === "create") {
+        const view = await skills.createAuthored({
+          botId: "main",
+          name: input.name ?? "",
+          description: input.description ?? "",
+          triggers: input.triggers ?? [],
+          body: input.body ?? "",
+        });
+        return { ok: true, message: "created", name: view.name };
+      }
+      if (input.action === "update") {
+        const view = await skills.updateAuthored({
+          botId: "main",
+          name: input.name ?? "",
+          description: input.description,
+          triggers: input.triggers,
+          body: input.body,
+        });
+        return { ok: true, message: "updated", name: view.name };
+      }
+      return { ok: true, message: "noop" };
+    };
+    const audit = async (record: { action: string; target?: string }) => {
+      audits.push({ action: record.action, ...(record.target ? { target: record.target } : {}) });
+    };
+    const deps = { botId: "main", knowledge, learning, promotions, author, audit };
+
+    const doc = await knowledge.write("main", {
+      title: HIT.title,
+      type: "runbook",
+      tags: ["auto", "learned", "runbook", "skill:run-node-windows"],
+      body: RUNBOOK,
+      mode: "create",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+    const hit = { ...HIT, id: doc.id };
+    await learning.recordRecallOutcome("main", "t1", [hit], "success");
+    await learning.recordRecallOutcome("main", "t2", [hit], "success");
+    await promoteRunbookSkills(deps, trace([hit]));
+
+    const improved = RUNBOOK.replace(
+      "用 `node app.js` 执行目标脚本。",
+      "用 `node --version` 记录版本，再用完整路径执行 `node app.js`。",
+    );
+    await knowledge.write("main", {
+      id: doc.id,
+      title: HIT.title,
+      type: "runbook",
+      tags: doc.tags,
+      body: improved,
+      mode: "replace",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+    await learning.recordRecallOutcome("main", "t3", [hit], "success");
+    await syncPromotedSkills(deps);
+    assert.match((await skills.detail("run-node-windows")).body, /完整路径执行/);
+
+    const outcome = {
+      skill: "run-node-windows",
+      successes: 0,
+      failures: 3,
+      status: "retired" as const,
+      lastAt: new Date().toISOString(),
+    };
+    const rollbackDeps = {
+      ...deps,
+      skillOutcomes: { "run-node-windows": outcome },
+      rollbackSkill: (name: string) => skills.rollback(name),
+    };
+    const first = await rollbackDegradedSkills(rollbackDeps);
+    assert.deepEqual(first.rolledBack, ["run-node-windows"]);
+    assert.match((await skills.detail("run-node-windows")).body, /where node/);
+    assert.doesNotMatch((await skills.detail("run-node-windows")).body, /完整路径执行/);
+    assert.ok(audits.some((entry) => entry.action === "skill.rollback" && entry.target === "run-node-windows"));
+    const second = await rollbackDegradedSkills(rollbackDeps);
+    assert.deepEqual(second.rolledBack, []);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 
 test("runbook 召回成功两次才升级技能，之后随流程改进继续改写", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-promote-"));

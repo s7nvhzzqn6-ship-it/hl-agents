@@ -23,6 +23,8 @@ export interface SkillPromotion {
   successesAt: number;
   bodyHash: string;
   revisions: number;
+  /** 自动回滚最近一次自升级的时间；避免同一失败结果反复回滚 */
+  rolledBackAt?: string;
 }
 
 export interface SkillPromotionsFile {
@@ -146,8 +148,10 @@ export interface PromoteDeps {
   /** 技能使用结果；有记录时失败技能不自动升级 */
   skillOutcomes?: Readonly<Record<string, SkillOutcome>>;
   author: SkillAuthor;
+  /** 回滚自建技能到上一快照（宿主技能库提供）；缺省时不自动回滚 */
+  rollbackSkill?: (name: string) => Promise<unknown>;
   audit: (record: {
-    action: "skill.promote" | "skill.upgrade" | "skill.skip";
+    action: "skill.promote" | "skill.upgrade" | "skill.rollback" | "skill.skip";
     target?: string;
     title?: string;
     reason?: string;
@@ -254,6 +258,67 @@ export async function promoteRunbookSkills(
 }
 
 /**
+ * 自升级技能效果变差时自动回滚到上一快照：
+ * 技能被自动改写后若出现连续失败（退役或失败多于成功且至少 3 次失败），
+ * 宿主回滚技能库并记录审计；同一失败结果只回滚一次，避免反复抖动。
+ */
+export async function rollbackDegradedSkills(deps: PromoteDeps): Promise<{
+  rolledBack: string[];
+  skipped: Array<{ skill: string; reason: string }>;
+}> {
+  const result: { rolledBack: string[]; skipped: Array<{ skill: string; reason: string }> } = {
+    rolledBack: [],
+    skipped: [],
+  };
+  if (!deps.skillOutcomes || !deps.rollbackSkill) return result;
+  const file = await deps.promotions.read(deps.botId).catch(() => emptyFile(new Date()));
+  for (const promotion of Object.values(file.docs)) {
+    const outcome = deps.skillOutcomes[promotion.skill];
+    if (!outcome) continue;
+    const degraded =
+      outcome.status === "retired" ||
+      (outcome.failures >= 3 && outcome.failures > outcome.successes);
+    if (!degraded) continue;
+    if (promotion.rolledBackAt) continue;
+    if (promotion.revisions <= 1) {
+      result.skipped.push({ skill: promotion.skill, reason: "no earlier skill version to roll back" });
+      continue;
+    }
+    const at = (deps.now ?? (() => new Date()))().toISOString();
+    try {
+      await deps.rollbackSkill(promotion.skill);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      result.skipped.push({ skill: promotion.skill, reason });
+      await deps.audit({
+        action: "skill.skip",
+        target: promotion.skill,
+        title: promotion.docId,
+        reason: "auto rollback failed: " + reason,
+      }).catch(() => undefined);
+      continue;
+    }
+    await deps.promotions.record(deps.botId, { ...promotion, rolledBackAt: at });
+    result.rolledBack.push(promotion.skill);
+    await deps.audit({
+      action: "skill.rollback",
+      target: promotion.skill,
+      title: promotion.docId,
+      reason: `skill outcomes degraded (success ${outcome.successes} / failure ${outcome.failures}); rolled back last self-upgrade`,
+    }).catch(() => undefined);
+    deps.logger?.({
+      event: "web.learning.skill.rolled_back",
+      botId: deps.botId,
+      docId: promotion.docId,
+      skill: promotion.skill,
+      successes: outcome.successes,
+      failures: outcome.failures,
+    });
+  }
+  return result;
+}
+
+/**
  * 已经升级为技能的流程，在正文改进且再次成功使用后同步改写技能。
  * 只有作者自己的自建技能能被改写；用户手改过的技能会被宿主拒绝。
  */
@@ -310,8 +375,9 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
       }).catch(() => undefined);
       continue;
     }
+    const { rolledBackAt: _rolledBackAt, ...upgradedPromotion } = promotion;
     await deps.promotions.record(deps.botId, {
-      ...promotion,
+      ...upgradedPromotion,
       at: (deps.now ?? (() => new Date()))().toISOString(),
       successesAt: stat.successes,
       bodyHash: hash,

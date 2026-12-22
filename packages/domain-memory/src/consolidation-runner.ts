@@ -29,7 +29,12 @@ import {
   type LearningRuleStore,
 } from "@hl/domain-intelligence";
 import { materializeLearnedRules, soulSnapshotDir } from "@hl/domain-intelligence";
-import { promoteRunbookSkills, syncPromotedSkills, type SkillPromotionStore } from "@hl/domain-intelligence";
+import {
+  promoteRunbookSkills,
+  rollbackDegradedSkills,
+  syncPromotedSkills,
+  type SkillPromotionStore,
+} from "@hl/domain-intelligence";
 import type { ConversationState } from "@hl/domain-bots";
 import type { MemoryStore } from "./memory.ts";
 import type { ModelEntry } from "@hl/domain-bots";
@@ -81,6 +86,8 @@ interface Ctx {
   reloadLearnedContext(botId: string): Promise<void>;
   skillAuthorFor(botId: string): SkillAuthor;
   hasOwnRunningTurn(state: ConversationState): boolean;
+  /** 宿主技能库回滚自建技能（由 skillsApi.skillRollback 提供） */
+  skillRollback?(name: string): Promise<unknown>;
   scheduleConsolidation(state: ConversationState): void;
   syncMemoryProjection(state: ConversationState): Promise<void>;
 }
@@ -372,6 +379,7 @@ async function applyReflectItemInner(
         | "preference.retire"
         | "skill.promote"
         | "skill.upgrade"
+        | "skill.rollback"
         | "skill.skip";
       target?: string;
       title?: string;
@@ -407,16 +415,22 @@ async function applyReflectItemInner(
       promotions: ctx.learningSkills,
       skillOutcomes,
       author: ctx.skillAuthorFor(botId),
+      ...(ctx.skillRollback
+        ? { rollbackSkill: (name: string) => ctx.skillRollback!(name) }
+        : {}),
       audit: auditLearning,
       logger: ctx.logger,
     };
+    // 先回滚已经劣化的自升级技能，再考虑是否继续升级。
+    const rolledBack = await rollbackDegradedSkills(promoteDeps).catch(() => null);
     const promoted = await promoteRunbookSkills(promoteDeps, trace).catch(() => null);
     const upgraded = await syncPromotedSkills(promoteDeps).catch(() => null);
     const changed =
       (promoted?.created.length ?? 0) +
       (promoted?.updated.length ?? 0) +
       (upgraded?.created.length ?? 0) +
-      (upgraded?.updated.length ?? 0);
+      (upgraded?.updated.length ?? 0) +
+      (rolledBack?.rolledBack.length ?? 0);
     if (changed > 0) ctx.retrievalCache.invalidate();
   }
 

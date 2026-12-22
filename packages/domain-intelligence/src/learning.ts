@@ -114,6 +114,7 @@ export type LearningAuditAction =
   | "preference.retire"
   | "skill.promote"
   | "skill.upgrade"
+  | "skill.rollback"
   | "skill.skip";
 
 export interface LearningAuditRecord {
