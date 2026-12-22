@@ -13,9 +13,11 @@ import {
   SkillOutcomeStore,
   evaluateCaseReplay,
   evidenceMatchesSource,
+  improvementFeedbackDigest,
   negativeImprovements,
   reapNegativeImprovements,
   reflectTrace,
+  relatedTracesDigest,
   removeLearnedRule,
   scanSelfImprovement,
   screenTrace,
@@ -265,6 +267,8 @@ test("复盘 digest 带入已有自我学习，模型原文证据可放行同义
         signal: new AbortController().signal,
         toolOutput: async () => null,
         knownLearnings: "- 偏好（禁忌）：不要发送超长邮件",
+        relatedHistory: "- [turn-old] 同类工具失败，用户要求按日期排序",
+        improvementFeedback: "- 规则「旧规则」已拒绝：与来源轨迹无关",
         fixtures: [
           {
             id: "turn-corr-known",
@@ -281,9 +285,90 @@ test("复盘 digest 带入已有自我学习，模型原文证据可放行同义
     assert.equal(outcome.written.length, 1, JSON.stringify(outcome.skipped));
     assert.match(requests[0] ?? "", /不要发送超长邮件/);
     assert.match(requests[0] ?? "", /逐字摘录/);
+    assert.match(requests[0] ?? "", /同类工具失败/);
+    assert.match(requests[0] ?? "", /旧规则.*已拒绝/);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("复盘上下文：相关历史轨迹摘要与失败改进反馈会交给模型", () => {
+  const now = new Date();
+  const recent = now.getTime() - 60_000;
+  const old = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+  const current = trace({
+    turnId: "turn-current",
+    user: "整理邮件时 node 报错",
+    tools: [{ callId: "c1", name: "bash", state: "error", errorCode: "EXIT_1", summary: "node sort.js" }],
+    signals: ["tool_error"],
+    startedAt: recent,
+    endedAt: recent,
+  });
+  const related = trace({
+    turnId: "turn-related",
+    status: "failed",
+    user: "整理邮件失败",
+    corrections: ["不对"],
+    correctionInstructions: ["按日期倒序"],
+    tools: [{ callId: "c2", name: "bash", state: "error", errorCode: "EXIT_1", summary: "node sort.js" }],
+    signals: ["failed", "tool_error", "user_correction"],
+    startedAt: recent,
+    endedAt: recent,
+  });
+  const oldTrace = trace({
+    turnId: "turn-old",
+    status: "failed",
+    user: "整理邮件",
+    tools: [{ callId: "c3", name: "bash", state: "error" }],
+    startedAt: old,
+    endedAt: old,
+  });
+  const digest = relatedTracesDigest([current, related, oldTrace], current, { now });
+  assert.match(digest, /turn-related/);
+  assert.match(digest, /EXIT_1/);
+  assert.doesNotMatch(digest, /turn-current/);
+  assert.doesNotMatch(digest, /turn-old/);
+
+  const feedback = improvementFeedbackDigest([
+    {
+      id: "imp-1",
+      botId: "main",
+      kind: "rule",
+      targetId: "rule-1",
+      title: "旧规则",
+      sourceTurnIds: [],
+      status: "rejected",
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      retiredReason: "replay: not grounded in source trace",
+    },
+    {
+      id: "imp-2",
+      botId: "main",
+      kind: "skill",
+      targetId: "bad-skill",
+      title: "坏技能",
+      sourceTurnIds: [],
+      status: "rolled_back",
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      retiredReason: "negative net score",
+    },
+    {
+      id: "imp-3",
+      botId: "main",
+      kind: "rule",
+      targetId: "rule-2",
+      title: "生效规则",
+      sourceTurnIds: [],
+      status: "active",
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    },
+  ]);
+  assert.match(feedback, /旧规则.*已拒绝/);
+  assert.match(feedback, /坏技能.*已回滚/);
+  assert.doesNotMatch(feedback, /生效规则/);
 });
 
 test("改进账本：记录候选来源/评测/试用净收益，支持知识文档 id 与持久化", async () => {

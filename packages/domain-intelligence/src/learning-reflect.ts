@@ -53,6 +53,10 @@ export interface ReflectDeps {
   fixtures?: readonly CorrectionFixture[];
   /** 当前已生效规则/偏好/技能摘要；交给模型判断避免重复与冲突 */
   knownLearnings?: string;
+  /** 近期相关轨迹摘要；帮助模型识别重复模式而非只看单轮 */
+  relatedHistory?: string;
+  /** 近期被拒绝/回滚的改进；帮助模型避免重复失败尝试 */
+  improvementFeedback?: string;
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -283,6 +287,16 @@ async function buildDigest(
     "",
     "当前已生效的自我学习（避免重复，按需改进；与用户本次要求冲突时以本次为准）：",
     clip(deps.knownLearnings || "（无）", 4_000),
+    ...(deps.relatedHistory
+      ? ["", "近期相关轨迹（判断是否重复发生；偶发问题不要过度泛化）：", clip(deps.relatedHistory, 2_500)]
+      : []),
+    ...(deps.improvementFeedback
+      ? [
+          "",
+          "近期被拒绝/回滚的改进（避免重复同类错误；要重试必须给出更强证据或不同做法）：",
+          clip(deps.improvementFeedback, 1_500),
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -311,6 +325,8 @@ const SYSTEM_PROMPT = [
   "11. 若证据里有子代理的『失败模式 / 动作分布 / 步骤序列』，pitfall 的 ## 现象 与 ## 正确做法 必须直接针对这些客观卡点（例如『反复 snapshot 找工具却从不 drag』就写改用快捷键/直接坐标/换工具，而不是泛泛地说拆段或重试）。禁止套用『把大任务拆成多段』『失败就重试』『分阶段存盘』这类万能模板——它们不是从本次证据里得出的教训。",
   "12. 每条 lessons/rules/preferences 都必须带 evidence：从给定轨迹、失败输出或用户纠正原文中逐字摘录的一段连续原文（不编造、不改写）。你的候选措辞可以是对证据的概括或归纳，不要求和原文用词相同；没有真实原文依据就不要写。",
   "13. 当前已生效的自我学习代表这个 Bot 已有的能力：不要重复已有内容；若本次证据说明已有条目与用户最新要求冲突，以最新用户要求为准并提炼新条目。",
+  "14. 若「近期相关轨迹」显示同一工具或同一类任务重复失败/被纠正，优先提炼可跨任务复用的根因与做法；只出现一次的偶发问题不要泛化。",
+  "15. 「近期被拒绝/回滚的改进」是失败实验记录：不要原样重复；除非本次轨迹提供了新的证据或明显不同的做法。",
 ].join("\n");
 
 function lessonDrafts(value: unknown): LessonDraft[] {
