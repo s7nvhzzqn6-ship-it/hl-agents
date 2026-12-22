@@ -91,12 +91,15 @@ export function screenTrace(trace: TurnTrace, now = Date.now()): ScreenResult {
     metrics.push({ name: "tool_success", verdict: "good", reason: "工具调用无失败", evidence: { failures: 0 } });
   }
 
-  if ((trace.corrections?.length ?? 0) > 0 || trace.signals.includes("user_correction")) {
+  if ((trace.corrections?.length ?? 0) > 0 || (trace.correctionInstructions?.length ?? 0) > 0) {
     metrics.push({
       name: "user_alignment",
       verdict: "bad",
-      reason: "用户明确纠正或要求重做",
-      evidence: { corrections: (trace.corrections ?? []).length },
+      reason: "用户明确纠正、改写重跑或要求重做",
+      evidence: {
+        corrections: (trace.corrections ?? []).length,
+        correctionInstructions: (trace.correctionInstructions ?? []).length,
+      },
     });
     escalationReasons.push("用户纠正");
   }
@@ -160,6 +163,10 @@ export function buildLightDigest(trace: TurnTrace, screen: ScreenResult): string
     "",
     "用户纠正原文：",
     (trace.corrections ?? []).length > 0 ? (trace.corrections ?? []).join(" / ") : "无",
+    "用户纠正/改写后的完整要求：",
+    (trace.correctionInstructions ?? []).length > 0
+      ? (trace.correctionInstructions ?? []).map((item) => redactSecrets(item).slice(0, 600)).join("\n---\n")
+      : "无",
   ];
   return lines.join("\n").slice(0, MAX_LIGHT_DIGEST * 2);
 }

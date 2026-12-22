@@ -2077,6 +2077,8 @@ export class BotManager {
         signals: [...trace.signals],
         recallHits: trace.lessons?.length ?? 0,
         ruleHits: trace.rules?.length ?? 0,
+        corrections: trace.corrections?.length ?? 0,
+        correctionInstructions: trace.correctionInstructions?.length ?? 0,
       })),
       audit: audit.map((entry) => ({
         at: entry.at,
@@ -2166,9 +2168,13 @@ export class BotManager {
       signals: [...trace.signals],
       recallHits: trace.lessons?.length ?? 0,
       ruleHits: trace.rules?.length ?? 0,
+      corrections: trace.corrections?.length ?? 0,
+      correctionInstructions: trace.correctionInstructions?.length ?? 0,
       user: trace.user,
       assistant: trace.assistant,
       durationMs: trace.durationMs,
+      correctionsText: [...(trace.corrections ?? [])],
+      correctionInstructionsText: [...(trace.correctionInstructions ?? [])],
       tools: trace.tools.slice(0, 20).map((tool) => ({
         name: tool.name,
         state: tool.state,

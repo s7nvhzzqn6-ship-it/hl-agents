@@ -17,7 +17,7 @@ import {
   type SkillOutcome,
   type SkillOutcomeStore,
 } from "@hl/domain-intelligence";
-import { applyRecallOutcome, reflectTrace, shouldReflect } from "@hl/domain-intelligence";
+import { applyRecallOutcome, reflectTrace, shouldReflect, taskOutcomeOf } from "@hl/domain-intelligence";
 import type { DiagnosisRouteView } from "@hl/contracts";
 import { makeDiagnosis, screenTrace, type DiagnosisWrite } from "@hl/domain-intelligence";
 import { finalizeDepth, lightDiagnosis, routeDepth } from "@hl/domain-intelligence";
@@ -420,12 +420,9 @@ async function applyReflectItemInner(
     if (changed > 0) ctx.retrievalCache.invalidate();
   }
 
-  // 试用期规则与偏好：每次复盘按客观结果结算注入过的条目。
+  // 试用期规则与偏好：每次复盘按统一任务结果口径结算注入过的条目。
   if (config.rules) {
-    const outcome =
-      trace.status === "done" && trace.toolErrors === 0 && trace.steerCount === 0
-        ? "success"
-        : "failure";
+    const outcome = taskOutcomeOf(trace);
     await ctx.learningPreferences
       .recordOutcome(botId, turnId, trace.preferences ?? [], outcome)
       .catch((error) => {
@@ -733,6 +730,18 @@ export const consolidationRunner = {
       return;
     }
     try {
+      // 同一 trace 可能因用户重跑/纠正被再次入队；已有待处理条目时不再重复排。
+      const existing = await this.consolidation.list(state.record.botId).catch(() => []);
+      if (
+        existing.some(
+          (item) =>
+            item.type === "reflect" &&
+            item.status !== "dead" &&
+            (item.payload as { turnId?: unknown }).turnId === trace.turnId,
+        )
+      ) {
+        return;
+      }
       await this.consolidation.enqueue(state.record.botId, {
         type: "reflect",
         payload: { turnId: trace.turnId },

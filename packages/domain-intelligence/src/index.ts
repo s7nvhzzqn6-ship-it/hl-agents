@@ -9,6 +9,7 @@ export * from "./learning-preferences.ts";
 export * from "./learning-soul.ts";
 export * from "./learning-recall.ts";
 export * from "./learning-reflect.ts";
+export * from "./learning-outcome.ts";
 export * from "./learning-skill-outcomes.ts";
 export * from "./learning-skills.ts";
 export * from "./diagnosis.ts";

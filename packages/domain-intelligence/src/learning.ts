@@ -77,6 +77,8 @@ export interface TurnTrace {
   steerCount: number;
   /** 用户明确否定/要求重做的原文片段；只保留触发词，不存整段话 */
   corrections: string[];
+  /** 用户给出/修改后的完整纠正指令（重跑时的新输入或插话全文，脱敏截断） */
+  correctionInstructions?: string[];
   signals: LearningSignal[];
   user: string;
   assistant: string;
@@ -212,6 +214,18 @@ export function correctionsOf(turn: TurnView): string[] {
   for (const message of turn.userMessages ?? []) {
     const phrase = negativeFeedbackOf(message.content);
     if (phrase && !found.includes(phrase)) found.push(phrase);
+    if (found.length >= 3) break;
+  }
+  return found;
+}
+
+/** 用户插话纠正的完整指令（仅明确否定的插话）；脱敏并截断，供复盘提炼偏好/规则。 */
+export function correctionInstructionsOf(turn: TurnView): string[] {
+  const found: string[] = [];
+  for (const message of turn.userMessages ?? []) {
+    if (!negativeFeedbackOf(message.content)) continue;
+    const text = safeClip(message.content.replace(/\s+/g, " ").trim(), 600);
+    if (text && !found.includes(text)) found.push(text);
     if (found.length >= 3) break;
   }
   return found;
@@ -359,6 +373,7 @@ export class LearningStore {
     assertSafe(turn.id, "turn id");
     const toolErrors = turn.tools.filter((tool) => tool.state === "error").length;
     const corrections = correctionsOf(turn);
+    const correctionInstructions = correctionInstructionsOf(turn);
     // 从 computer_task 的子代理步骤里提炼客观失败特征（含动作分布/序列/失败模式），
     // 让复盘能看到主对话背后子代理真正的卡点，而不是只看到"一个工具失败"。
     const subagentOf = (tool: TurnView["tools"][number]): LearningToolTrace["subagent"] =>
@@ -389,6 +404,7 @@ export class LearningStore {
       toolErrors,
       steerCount: turn.userMessages?.length ?? 0,
       corrections,
+      ...(correctionInstructions.length > 0 ? { correctionInstructions } : {}),
       signals: signalsOf(turn, toolErrors, corrections, subagentFailed),
       user: safeClip(turn.user.content, MAX_USER_CHARS),
       assistant: safeClip(turn.assistant?.content, MAX_ASSISTANT_CHARS),
@@ -421,7 +437,7 @@ export class LearningStore {
       code?: string;
       text?: string;
     },
-  ): Promise<void> {
+  ): Promise<TurnTrace | null> {
     assertSafe(botId, "bot id");
     assertSafe(input.turnId, "turn id");
     const record: LearningFeedback = {
@@ -432,26 +448,52 @@ export class LearningStore {
       ...(input.code ? { code: input.code } : {}),
       ...(input.text ? { text: safeClip(input.text, 2_000) } : {}),
     };
+    let updated: TurnTrace | null = null;
     await this.serial(botId, async () => {
       await mkdir(this.learningDir(botId), { recursive: true, mode: 0o700 });
       await appendFile(this.feedbackPath(botId), JSON.stringify(record) + "\n", {
         mode: 0o600,
       });
-      // 重做时用户可能直接写「你理解错了」；补进轨迹，让复盘拿到纠正原文。
+      // 重做：既保留否定短语（兼容旧逻辑），也保存用户改写后的完整纠正指令；
+      // 没有“不对/重做”等触发词时，重跑本身也说明上一轮没满足要求。
       if (input.type === "replayed" && input.text) {
-        const phrase = negativeFeedbackOf(input.text);
-        if (phrase) await this.appendCorrection(botId, input.turnId, phrase);
+        updated = await this.appendCorrection(
+          botId,
+          input.turnId,
+          negativeFeedbackOf(input.text) || undefined,
+          input.text,
+        );
       }
     });
+    return updated;
   }
 
-  /** 把否定短语追加到已落盘的轨迹；队列里尚未复盘的 Turn 才能学到。 */
-  private async appendCorrection(botId: string, turnId: string, phrase: string): Promise<void> {
+  /** 把否定短语与完整纠正指令追加到已落盘的轨迹；返回更新后的轨迹（供重新入队复盘）。 */
+  private async appendCorrection(
+    botId: string,
+    turnId: string,
+    phrase?: string,
+    instruction?: string,
+  ): Promise<TurnTrace | null> {
     const trace = await this.readTrace(botId, turnId);
-    if (!trace || trace.corrections.includes(phrase)) return;
-    trace.corrections = [...trace.corrections, phrase].slice(-3);
+    if (!trace) return null;
+    let changed = false;
+    if (phrase && !trace.corrections.includes(phrase)) {
+      trace.corrections = [...trace.corrections, phrase].slice(-3);
+      changed = true;
+    }
+    const text = instruction ? safeClip(instruction.replace(/\s+/g, " ").trim(), 600) : "";
+    if (text) {
+      const current = trace.correctionInstructions ?? [];
+      if (!current.includes(text)) {
+        trace.correctionInstructions = [...current, text].slice(-3);
+        changed = true;
+      }
+    }
+    if (!changed) return trace;
     if (!trace.signals.includes("user_correction")) trace.signals.push("user_correction");
     await atomicWriteJson(this.tracePath(botId, turnId), trace);
+    return trace;
   }
 
   /**

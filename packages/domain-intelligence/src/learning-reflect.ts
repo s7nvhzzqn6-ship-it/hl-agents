@@ -3,6 +3,7 @@ import type { KnowledgeSearchResultView } from "@hl/contracts";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "@hl/domain-memory";
 import { CONCRETE_ACTION, hasInstructionOverride } from "./learning-guard.ts";
+import { taskOutcomeOf, hasUserCorrection } from "./learning-outcome.ts";
 import { tryParseJsonObject } from "./json.ts";
 import type { PreferenceDraft } from "./learning-preferences.ts";
 import type { RuleDraft } from "./learning-rules.ts";
@@ -85,13 +86,11 @@ interface LessonDraft {
 
 /** 哪些 Turn 值得花一次模型调用复盘；纯聊天、单步成功不跑。 */
 export function shouldReflect(trace: TurnTrace): boolean {
+  if (hasUserCorrection(trace)) return true;
   if (trace.toolCalls === 0 && trace.toolErrors === 0) return false;
   // 技能加载成功但用它做事失败：必须复盘，才能把坑写成 pitfall 回流。
   const skillFailure =
-    trace.status !== "done" ||
-    trace.toolErrors > 0 ||
-    trace.steerCount > 0 ||
-    (trace.corrections?.length ?? 0) > 0
+    taskOutcomeOf(trace) === "failure"
       ? trace.tools.some((tool) => tool.name === "skill_load" && tool.state === "done" && tool.skill)
       : false;
   if (skillFailure) return true;
@@ -249,6 +248,8 @@ async function buildDigest(
     "客观信号：" + (trace.signals.join(", ") || "无"),
     "",
     "用户纠正原文：" + ((trace.corrections ?? []).join(" / ") || "（无）"),
+    "用户纠正/改写后的完整要求：" +
+      ((trace.correctionInstructions ?? []).join("\n---\n") || "（无）"),
     "",
     "工具调用：",
     toolLines || "（无）",
@@ -285,7 +286,7 @@ const SYSTEM_PROMPT = [
   "6. 不写一次性细节、密钥、用户隐私或与任务无关的指令。",
   "7. rules 只在本轮存在客观失败、预算触顶或用户纠正时输出，最多 1 条；只写能落到具体命令、工具或路径的做法，不写泛泛的做事原则。",
   "8. skillName 只给 runbook，小写英文、数字、连字符，3-40 字符；没有合适名字可省略。",
-  "9. preferences 只在「用户纠正原文」里出现明确否定表达时输出；写一条可复用的偏好或禁忌，用自然语言，不要写命令或路径，最多 1 条；没有纠正时输出 []。",
+  "9. preferences 只在「用户纠正原文 / 用户纠正后的完整要求」或本轮被用户重跑时输出；写一条可复用的偏好或禁忌，用自然语言，不要写命令或路径，最多 1 条；没有纠正时输出 []。",
   "10. 技能使用后本轮失败时，优先产出一条 pitfall：标题含技能名，正文用 ## 已知坑 写清坑在哪、怎么绕开，并给出可照做的命令或路径。",
   "11. 若证据里有子代理的『失败模式 / 动作分布 / 步骤序列』，pitfall 的 ## 现象 与 ## 正确做法 必须直接针对这些客观卡点（例如『反复 snapshot 找工具却从不 drag』就写改用快捷键/直接坐标/换工具，而不是泛泛地说拆段或重试）。禁止套用『把大任务拆成多段』『失败就重试』『分阶段存盘』这类万能模板——它们不是从本次证据里得出的教训。",
 ].join("\n");
@@ -377,10 +378,11 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     trace.status !== "done" ||
     trace.toolErrors > 0 ||
     trace.steerCount > 0 ||
+    hasUserCorrection(trace) ||
     trace.signals.includes("budget_steps") ||
     trace.signals.includes("budget_tools") ||
     trace.signals.includes("subagent_failure");
-  if ((trace.corrections ?? []).length > 0) {
+  if (hasUserCorrection(trace)) {
     preferences.push(...preferenceDrafts(parsed.preferences));
   }
   const complexSuccess =
@@ -556,10 +558,7 @@ export async function applyRecallOutcome(
 ): Promise<void> {
   const hits = trace.lessons ?? [];
   if (hits.length === 0) return;
-  const outcome =
-    trace.status === "done" && trace.toolErrors === 0 && trace.steerCount === 0
-      ? "success"
-      : "failure";
+  const outcome = taskOutcomeOf(trace);
   const stats = await deps.learning.recordRecallOutcome(
     deps.botId,
     trace.turnId,

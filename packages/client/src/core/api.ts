@@ -805,6 +805,14 @@ export const api = {
       botPath(botId) + "/learning/rules/" + encodeURIComponent(id) + "/retire",
       { method: "POST" },
     ),
+  retireLearningPreference: (
+    botId: string,
+    id: string,
+  ): Promise<{ result: { retired: boolean } }> =>
+    request<{ result: { retired: boolean } }>(
+      botPath(botId) + "/learning/preferences/" + encodeURIComponent(id) + "/retire",
+      { method: "POST" },
+    ),
   updateLearningConfig: (
     botId: string,
     input: Partial<LearningConfigView>,

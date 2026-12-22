@@ -101,6 +101,7 @@ export function LearningTab({
   onRollback,
   onTrace,
   onRetireRule,
+  onRetirePreference,
   onRetryDead,
   onDeleteDead,
   onRollbackSkill,
@@ -116,6 +117,7 @@ export function LearningTab({
   onRollback: () => void;
   onTrace: (turnId: string) => void;
   onRetireRule: (id: string) => void;
+  onRetirePreference: (id: string) => void;
   onRetryDead: (id: string) => void;
   onDeleteDead: (id: string) => void;
   onRollbackSkill: (name: string) => void;
@@ -392,6 +394,79 @@ export function LearningTab({
             )}
           </Section>
 
+          <Section title="偏好与禁忌" hint="来自用户纠正/重跑；注入后连续失败会自动退役，也可手动淘汰" count={view.preferences.length}>
+            {view.preferences.length === 0 ? (
+              <Empty text="暂无偏好。用户纠正或改写重跑后会自动提炼。" />
+            ) : (
+              <div className="space-y-2">
+                {view.preferences.map((preference) => (
+                  <div
+                    key={preference.id}
+                    className="rounded-xl bg-white/60 p-3 ring-1 ring-black/[0.05]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="rounded-md bg-zinc-900/[0.06] px-1.5 py-0.5 text-[11px] text-zinc-600">
+                        {preference.kind === "avoid" ? "禁忌" : "偏好"}
+                      </span>
+                      <span className="rounded-full bg-zinc-900/[0.06] px-2 py-0.5 text-[11.5px] text-zinc-600">
+                        {preference.status}
+                      </span>
+                    </div>
+                    <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-700">
+                      {preference.text}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11.5px] tabular-nums text-zinc-500">
+                        证据 {preference.evidence} · 成功 {preference.successes} · 失败{" "}
+                        {preference.failures} · 更新于 {formatAt(preference.lastAt)}
+                      </div>
+                      {preference.status !== "retired" ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onRetirePreference(preference.id)}
+                          className="h-7 rounded-lg bg-white px-2.5 text-[11.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                        >
+                          淘汰
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Section>
+
+          <Section title="技能效果" hint="加载技能后的任务结果统计；连续失败且从未成功会暂停自动升级" count={view.skillOutcomes.length}>
+            {view.skillOutcomes.length === 0 ? (
+              <Empty text="暂无技能使用记录。" />
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {view.skillOutcomes.map((item) => (
+                  <div
+                    key={item.skill}
+                    className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
+                  >
+                    <span className="font-mono text-[11.5px] text-zinc-800">{item.skill}</span>
+                    <span className="ml-2 text-[11px] tabular-nums text-zinc-500">
+                      成功 {item.successes} · 失败 {item.failures}
+                    </span>
+                    <span
+                      className={
+                        "ml-2 rounded-md px-1.5 py-0.5 text-[10.5px] " +
+                        (item.status === "retired"
+                          ? "bg-rose-500/10 text-rose-700"
+                          : "bg-emerald-500/10 text-emerald-700")
+                      }
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Section>
+
           <Section title="技能升级" hint="runbook 被成功复用后升级为自建技能" count={view.promotions.length}>
             {view.promotions.length === 0 ? (
               <Empty text="暂无升级记录。" />
@@ -525,6 +600,15 @@ export function LearningTab({
                 <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-700">
                   回复：{trace.assistant || "（空）"}
                 </div>
+                {trace.correctionInstructionsText.length > 0 ? (
+                  <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-amber-800">
+                    用户纠正要求：{trace.correctionInstructionsText.join(" / ")}
+                  </div>
+                ) : trace.correctionsText.length > 0 ? (
+                  <div className="mt-1 text-[12px] leading-5 text-amber-800">
+                    用户否定：{trace.correctionsText.join(" / ")}
+                  </div>
+                ) : null}
                 {trace.tools.length > 0 ? (
                   <div className="mt-2 space-y-1">
                     {trace.tools.map((tool, index) => (

@@ -11,7 +11,7 @@ import type {
 } from "@hl/contracts";
 import type { BotDefinition, BotRegistry } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
-import type { LearningStore, LearningRecallHit } from "@hl/domain-intelligence";
+import type { LearningStore, LearningRecallHit, TurnTrace } from "@hl/domain-intelligence";
 import type { LearningPreferenceStore } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
@@ -133,6 +133,7 @@ interface Ctx {
   flushPendingRuntime(state: ConversationState): void;
   appendTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
   broadcastHost(event: HostEvent): void;
+  enqueueReflect?(state: ConversationState, trace: TurnTrace): Promise<void>;
   startTurn(
     botId: string,
     input: string,
@@ -358,9 +359,13 @@ export const turnStart = {
     }
 
     // 用户重跑是“这次没做好”的最强信号；必须在删除该轮之前落盘。
-    await this.learning
+    const replayedTrace = await this.learning
       .feedback(botId, { turnId, type: "replayed", text })
-      .catch(() => undefined);
+      .catch(() => null);
+    if (replayedTrace && this.enqueueReflect) {
+      // 重跑常发生在该轮已经复盘过之后：带着新的纠正指令重新入队，避免纠正只落在文件里没人学。
+      await this.enqueueReflect(state, replayedTrace).catch(() => undefined);
+    }
     // 隐式验证：把该轮诊断判为 rejected 并自动回滚它写入的经验，不依赖人工复核。
     void this.applyImplicitVerification(botId, turnId, text).catch(() => undefined);
 

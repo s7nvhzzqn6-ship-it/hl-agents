@@ -2375,6 +2375,9 @@ export function BotSettingsDialog({
           onRetireRule={(id) =>
             runLearningAction(() => api.retireLearningRule(botId, id), true)
           }
+          onRetirePreference={(id) =>
+            runLearningAction(() => api.retireLearningPreference(botId, id), true)
+          }
           onRetryDead={(id) =>
             runLearningAction(() => api.retryLearningDeadLetter(botId, id), true)
           }

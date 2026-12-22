@@ -12,6 +12,8 @@ import {
   negativeFeedbackOf,
   reflectTrace,
   shouldReflect,
+  skillTurnOutcome,
+  taskOutcomeOf,
   type TurnTrace,
 } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
@@ -72,18 +74,101 @@ test("负反馈进入轨迹：插话与重做原文都能被复盘看到", async
     } as unknown as Parameters<LearningStore["recordTurn"]>[1];
     const trace = await learning.recordTurn("main", turn);
     assert.deepEqual(trace?.corrections, ["不对"]);
+    assert.deepEqual(trace?.correctionInstructions, ["不对，你理解错了"]);
     assert.ok(trace?.signals.includes("user_correction"));
 
-    await learning.feedback("main", {
+    const updatedTrace = await learning.feedback("main", {
       turnId: "turn-steer",
       type: "replayed",
       text: "重做，这次按日期排序",
     });
     const updated = await learning.readTrace("main", "turn-steer");
     assert.deepEqual(updated?.corrections, ["不对", "重做"]);
+    assert.deepEqual(updated?.correctionInstructions, ["不对，你理解错了", "重做，这次按日期排序"]);
+    assert.equal(updatedTrace?.turnId, "turn-steer");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("重跑改写即使没有否定词也保存完整纠正指令，并允许复盘提炼偏好", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-feedback-instruction-"));
+  try {
+    const learning = new LearningStore(root);
+    const turn = {
+      id: "turn-replay",
+      botId: "main",
+      status: "done",
+      source: "user",
+      clientTurnId: "client-replay",
+      startedAt: Date.now() - 1_000,
+      endedAt: Date.now(),
+      user: { id: "m1", role: "user", content: "整理邮件", createdAt: Date.now() },
+      assistant: { id: "m2", role: "assistant", content: "好的", createdAt: Date.now() },
+      tools: [],
+      files: [],
+      lessons: [],
+    } as unknown as Parameters<LearningStore["recordTurn"]>[1];
+    const trace = await learning.recordTurn("main", turn);
+    assert.ok(trace);
+    assert.deepEqual(trace?.corrections ?? [], []);
+    assert.equal(shouldReflect(trace!), false);
+    const updated = await learning.feedback("main", {
+      turnId: "turn-replay",
+      type: "replayed",
+      text: "按日期倒序整理，只保留未读邮件",
+    });
+    assert.deepEqual(updated?.correctionInstructions, ["按日期倒序整理，只保留未读邮件"]);
+    assert.equal(updated?.signals.includes("user_correction"), true);
+    assert.equal(shouldReflect(updated!), true);
+
+    const events: ProviderEvent[] = [
+      {
+        type: "text",
+        delta: JSON.stringify({
+          selfAssessment: { outcome: "partial", issues: ["排序和范围不对"] },
+          lessons: [],
+          rules: [],
+          preferences: [{ kind: "prefer", text: "整理邮件时按日期倒序并只保留未读" }],
+        }),
+      },
+      { type: "done", stopReason: "end" },
+    ];
+    const outcome = await reflectTrace(
+      {
+        botId: "main",
+        provider: new FakeProvider([events]),
+        model: "fake",
+        knowledge: new KnowledgeStore(root),
+        signal: new AbortController().signal,
+        toolOutput: async () => null,
+      },
+      updated!,
+    );
+    assert.equal(outcome.preferences.length, 1);
+    assert.equal(outcome.preferences[0]?.kind, "prefer");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("任务结果口径：完成且未被纠正算成功，不因中途工具报错误判", () => {
+  const base: TurnTrace = {
+    ...traceWithCorrection([]),
+    status: "done",
+    toolErrors: 2,
+    steerCount: 1,
+    signals: ["tool_error"],
+  };
+  assert.equal(taskOutcomeOf(base), "success");
+  assert.equal(skillTurnOutcome(base), "success");
+  assert.equal(taskOutcomeOf({ ...base, status: "aborted" }), "failure");
+  assert.equal(taskOutcomeOf({ ...base, corrections: ["不对"] }), "failure");
+  assert.equal(
+    taskOutcomeOf({ ...base, correctionInstructions: ["以后不要展示搜索表格"] }),
+    "failure",
+  );
+  assert.equal(taskOutcomeOf({ ...base, signals: ["budget_steps"] }), "failure");
 });
 
 test("技能加载后失败必须复盘，即使工具调用数很少", () => {

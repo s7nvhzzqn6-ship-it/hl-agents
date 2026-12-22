@@ -301,12 +301,17 @@ export interface LearningTraceView {
   signals: string[];
   recallHits: number;
   ruleHits: number;
+  /** 用户否定片段数 / 完整纠正指令数 */
+  corrections: number;
+  correctionInstructions: number;
 }
 
 export interface LearningTraceDetailView extends LearningTraceView {
   user: string;
   assistant: string;
   durationMs: number;
+  correctionsText: string[];
+  correctionInstructionsText: string[];
   tools: Array<{ name: string; state: string; summary?: string; errorCode?: string }>;
 }
 
