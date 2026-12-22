@@ -6,6 +6,7 @@ import type { Usage } from "@hl/ai";
 export type ModelProvider =
   | "deepseek"
   | "openai"
+  | "opencode-go"
   | "qwen"
   | "kimi"
   | "mimo"
@@ -42,6 +43,8 @@ export interface ModelEntryView {
   hasApiKey: boolean;
   /** 备用 key 的 vault 引用；主 key 401 时自动切换（空字符串表示未配置） */
   fallbackApiKeyRef?: string;
+  /** 附加请求头（如 OpenCode Go 必须的 x-opencode-session） */
+  headers?: Record<string, string>;
   /** 生效中的图片输入能力（条目显式设置优先，否则取供应商默认） */
   supportsImages: boolean;
   /** 每百万 token 单价（含缓存命中价与可选高峰档）；用于用量页估算费用 */

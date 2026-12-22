@@ -135,7 +135,7 @@ export interface RuntimeCtx {
   /** 快模型条目的名字；空表示复用当前模型并关闭思考 */
   fastModel: string;
   /** 快模型 provider/model；视觉定位要求快模型支持图片，否则回退主模型 */
-  fastVisionFor(primaryName?: string): { provider: Provider; model: string };
+  fastVisionFor(primaryName?: string, sessionKey?: string): { provider: Provider; model: string };
   codeAgentRevision: number;
   metaHarness: ReturnType<typeof createHarness>;
   states: Map<string, ConversationState>;
@@ -178,10 +178,13 @@ export interface RuntimeCtx {
   prepareBotSkillRegistry(profile: ConversationState["profile"], env: WorkspaceEnvironment): Promise<SkillRegistry>;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
   replaceRuntime(state: ConversationState, options?: RuntimeOptions): void;
-  fallbackFor(primaryName?: string): { provider: Provider; model: string } | undefined;
+  fallbackFor(
+    primaryName?: string,
+    sessionKey?: string,
+  ): { provider: Provider; model: string } | undefined;
   /** 同一模型 + vault 备用 key 的 provider；401 时由 runtime 切换 */
-  authFallbackFor(entry: ModelEntry): Provider | undefined;
-  providerFor(entry: ModelEntry): Provider;
+  authFallbackFor(entry: ModelEntry, sessionKey?: string): Provider | undefined;
+  providerFor(entry: ModelEntry, sessionKey?: string): Provider;
   imageConfigFor(entry: ModelEntry): HarnessOptions["imageGenerate"];
   memoryPrompt(botId: string): { content: string; path: string };
   rolePromptFor(botId: string, codeAgent?: RuntimeOptions["codeAgent"]): string;
@@ -259,6 +262,8 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         fallbackApiKeyRef: entry.fallbackApiKeyRef,
         // 图片输入开关会改变 provider 行为，必须参与指纹，否则设置里打开后不会重建
         supportsImages: entry.supportsImages,
+        // 附加请求头改变 provider 行为（如 x-opencode-session），同样要重建
+        headers: entry.headers,
       },
       ...(options.computerModel && options.computerModel.trim()
         ? {
@@ -609,7 +614,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           screenshotInWorkspace: workspaceEnv !== "remote",
           // 快模型视觉定位：远端桌面截图在远端落盘，暂不注入；本机 Windows/macOS/Linux 可用
           ...(workspaceEnv !== "remote"
-            ? { fastVision: ctx.fastVisionFor(model) }
+            ? { fastVision: ctx.fastVisionFor(model, botId) }
             : {}),
         }
       : undefined;
@@ -693,6 +698,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       supportsImages: [
         "deepseek",
         "openai",
+        "opencode-go",
         "claude",
         "google",
         "qwen",
@@ -701,11 +707,11 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       ].includes(computerEntry.provider),
       videoStream: false,
     });
-    const primaryProvider = ctx.providerFor(entry);
+    const primaryProvider = ctx.providerFor(entry, botId);
     const computerProvider =
-      computerEntry === entry ? primaryProvider : ctx.providerFor(computerEntry);
-    const fallback = ctx.fallbackFor(entry.name);
-    const authFallbackProvider = ctx.authFallbackFor(entry);
+      computerEntry === entry ? primaryProvider : ctx.providerFor(computerEntry, botId);
+    const fallback = ctx.fallbackFor(entry.name, botId);
+    const authFallbackProvider = ctx.authFallbackFor(entry, botId);
     const computerUserInterrupt = computerBackend
       ? async () =>
           computerBackend.userInterrupt

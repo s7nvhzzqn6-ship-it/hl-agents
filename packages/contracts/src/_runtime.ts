@@ -424,6 +424,12 @@ export function providerSupportsImages(provider: ModelProvider, model?: string):
   if (provider === "openai" || provider === "claude" || provider === "google") return true;
   // DeepSeek V4.1 Flash 起原生支持视觉；旧文本模型（chat / reasoner）仍按纯文本处理
   if (provider === "deepseek") return /flash|vision/i.test(model ?? "");
+  // OpenCode Go 混合多家的模型：按已知多模态模型族判断，其余默认关闭（可在模型设置里手动开启）
+  if (provider === "opencode-go") {
+    return /deepseek.*flash|glm-5\.[34]|kimi|mimo|minimax|qwen3\.[78]|gpt-|grok|claude|gemini|step-5|hy4|longcat|muse|subq/i.test(
+      model ?? "",
+    );
+  }
   return false;
 }
 
@@ -448,6 +454,26 @@ export const MODEL_PROVIDER_PRESETS: Array<{
     baseUrl: "https://api.openai.com/v1",
     models: ["gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.5", "gpt-4o"],
     hint: "GPT-5.6 系列 · 支持 reasoning_effort",
+  },
+  {
+    id: "opencode-go",
+    label: "OpenCode Go",
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    models: [
+      "deepseek-v4.1-flash",
+      "deepseek-v4.1-flash-fast",
+      "deepseek-v4-pro",
+      "glm-5.4",
+      "glm-5.3-flash",
+      "kimi-k3.1-pro",
+      "mimo-v2.6-pro",
+      "minimax-m4",
+      "qwen3.8-flash",
+      "gpt-6-luna",
+      "grok-4.7",
+      "claude-haiku-5-5",
+    ],
+    hint: "Go 订阅 · OpenAI 兼容端点 · 自动附带 x-opencode-session 与客户端 User-Agent",
   },
   {
     id: "qwen",

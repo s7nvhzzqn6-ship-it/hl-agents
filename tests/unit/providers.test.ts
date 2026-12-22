@@ -13,6 +13,7 @@ import {
   GoogleProvider,
   KimiProvider,
   MiMoProvider,
+  OpenCodeGoProvider,
   OpenAIProvider,
   QwenProvider,
 } from "@hl/ai";
@@ -72,6 +73,7 @@ test("providers: settings accept every supported provider and reject unknown one
   const entries = normalizeModelEntries(
     [
       { name: "qwen", provider: "qwen", model: "qwen-max", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+      { name: "opencode-go", provider: "opencode-go", model: "deepseek-v4.1-flash", baseUrl: "https://opencode.ai/inference/go/openai/v1" },
       { name: "kimi", provider: "kimi", model: "kimi-k2", baseUrl: "https://api.moonshot.cn/v1" },
       { name: "mimo", provider: "mimo", model: "mimo-v2.6-pro", baseUrl: "https://api.xiaomimimo.com/v1" },
       { name: "claude", provider: "claude", model: "claude-sonnet-4-5", baseUrl: "https://api.anthropic.com/v1" },
@@ -83,7 +85,7 @@ test("providers: settings accept every supported provider and reject unknown one
   );
   assert.deepEqual(
     entries.map((entry) => entry.provider),
-    ["qwen", "kimi", "mimo", "claude", "google", "deepseek"],
+    ["qwen", "opencode-go", "kimi", "mimo", "claude", "google", "deepseek"],
   );
 });
 
@@ -118,6 +120,9 @@ test("providers: 图片输入的默认能力按供应商与模型判断", () => 
   assert.equal(providerSupportsImages("deepseek", "deepseek-v4-flash"), true);
   assert.equal(providerSupportsImages("deepseek", "deepseek-chat"), false);
   assert.equal(providerSupportsImages("qwen", "qwen4-max"), false);
+  assert.equal(providerSupportsImages("opencode-go", "deepseek-v4.1-flash"), true);
+  assert.equal(providerSupportsImages("opencode-go", "deepseek-v4-pro"), false);
+  assert.equal(providerSupportsImages("opencode-go", "glm-5.3-flash"), true);
 });
 
 test("providers: qwen/kimi/mimo/google skip thinking params but keep usage stream option", async () => {
@@ -155,6 +160,83 @@ test("providers: claude omits stream_options and defaults max_tokens", async () 
   assert.equal(explicit.max_tokens, 2048);
 });
 
+test("providers: opencode-go 自动附带稳定的 x-opencode-session 与 User-Agent，并透传 reasoning_effort", async () => {
+  const capturedHeaders: Array<Record<string, string | string[] | undefined>> = [];
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = createServer((request, response) => {
+    capturedHeaders.push(request.headers);
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>);
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(STREAM);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const client = createProvider({
+      apiKey: "test-key",
+      baseUrl: "http://127.0.0.1:" + port,
+      model: "deepseek-v4.1-flash",
+      provider: "opencode-go",
+      sessionId: "ses_fixed_session",
+    });
+    for (const effort of ["high", "off"] as const) {
+      for await (const _event of client.complete({
+        model: "deepseek-v4.1-flash",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [],
+        reasoningEffort: effort,
+      })) {
+        // 只检查请求头与请求体
+      }
+    }
+    assert.equal(capturedHeaders[0]?.["x-opencode-session"], "ses_fixed_session");
+    assert.equal(capturedHeaders[1]?.["x-opencode-session"], "ses_fixed_session");
+    assert.equal(capturedHeaders[0]?.["user-agent"], "hl-agents/1.0");
+    assert.equal(capturedHeaders[0]?.authorization, "Bearer test-key");
+    assert.equal(bodies[0]?.reasoning_effort, "high");
+    assert.equal(bodies[1]?.reasoning_effort, undefined);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // 未显式传入 sessionId 时，同一 provider 实例内保持同一个会话标识；自定义 headers 优先
+  const customHeaders: Array<Record<string, string | string[] | undefined>> = [];
+  const server2 = createServer((request, response) => {
+    customHeaders.push(request.headers);
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(STREAM);
+    });
+  });
+  await new Promise<void>((resolve) => server2.listen(0, "127.0.0.1", resolve));
+  const port2 = (server2.address() as AddressInfo).port;
+  try {
+    const custom = createProvider({
+      apiKey: "test-key",
+      baseUrl: "http://127.0.0.1:" + port2,
+      model: "deepseek-v4.1-flash",
+      provider: "opencode-go",
+      headers: { "x-opencode-session": "ses_custom", "user-agent": "my-agent/2.0" },
+    });
+    for await (const _event of custom.complete({
+      model: "deepseek-v4.1-flash",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+    })) {
+      // 只检查请求头
+    }
+    assert.equal(customHeaders[0]?.["x-opencode-session"], "ses_custom");
+    assert.equal(customHeaders[0]?.["user-agent"], "my-agent/2.0");
+  } finally {
+    await new Promise<void>((resolve) => server2.close(() => resolve()));
+  }
+});
+
 test("providers: 工厂为每种供应商返回独立适配器", () => {
   const config = { apiKey: "k", baseUrl: "http://localhost", model: "m" };
   const cases = [
@@ -163,6 +245,7 @@ test("providers: 工厂为每种供应商返回独立适配器", () => {
     ["qwen", QwenProvider],
     ["kimi", KimiProvider],
     ["mimo", MiMoProvider],
+    ["opencode-go", OpenCodeGoProvider],
     ["claude", ClaudeProvider],
     ["google", GoogleProvider],
   ] as const;
@@ -190,6 +273,27 @@ test("providers: 本地配置接受所有供应商并应用默认端点", async 
     assert.equal(config.model, "qwen4-max");
   } finally {
     delete process.env.TEST_QWEN_KEY;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("providers: 本地配置支持 OpenCode Go 并应用默认端点与 key 环境变量", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-provider-opencode-go-"));
+  const file = path.join(root, "config.yaml");
+  await writeFile(
+    file,
+    `provider:\n  kind: opencode-go\n  api_key_env: TEST_OPENCODE_GO_KEY\nworkspace: ${JSON.stringify(root)}\n`,
+    "utf8",
+  );
+  process.env.TEST_OPENCODE_GO_KEY = "test-opencode-go-key";
+  try {
+    const config = await loadConfig({ path: file });
+    assert.equal(config.provider, "opencode-go");
+    assert.equal(config.apiKey, "test-opencode-go-key");
+    assert.equal(config.baseUrl, "https://opencode.ai/inference/go/openai/v1");
+    assert.equal(config.model, "deepseek-v4.1-flash");
+  } finally {
+    delete process.env.TEST_OPENCODE_GO_KEY;
     await rm(root, { recursive: true, force: true });
   }
 });

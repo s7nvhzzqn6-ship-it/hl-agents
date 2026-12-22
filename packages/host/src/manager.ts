@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
@@ -1177,14 +1177,26 @@ export class BotManager {
    * 同一模型 + 同一接口的备用鉴权 provider（key 来自 vault）。
    * 主 key 返回 401 时由 runtime 切换；模型不变，避免换模型改变回答风格。
    */
-  private authFallbackFor(entry: ModelEntry): Provider | undefined {
+  /** OpenCode Go 的会话标识：同一 Bot/模型稳定、不同 Bot 相互隔离，重启后仍保持一致 */
+  private openCodeSessionId(entry: ModelEntry, sessionKey?: string): string | undefined {
+    if (entry.provider !== "opencode-go") return undefined;
+    const digest = createHash("sha256")
+      .update(`${entry.name}|${sessionKey ?? "shared"}`)
+      .digest("hex")
+      .slice(0, 24);
+    return `ses_${digest}`;
+  }
+
+  private authFallbackFor(entry: ModelEntry, sessionKey?: string): Provider | undefined {
     const ref = entry.fallbackApiKeyRef?.trim();
     if (!ref || !ref.startsWith("vault://")) return undefined;
     const secret = this.fallbackKeyCache.get(ref);
     if (!secret) return undefined;
     const supportsImages =
       entry.supportsImages ?? providerSupportsImages(entry.provider, entry.model);
-    const cacheKey = `auth:${JSON.stringify(entry)}`;
+    const sessionId = this.openCodeSessionId(entry, sessionKey);
+    const cacheKey =
+      `auth:${JSON.stringify(entry)}` + (sessionId ? `|${sessionId}` : "");
     const cached = this.providerCache.get(cacheKey);
     if (cached) return cached;
     const provider = createProvider({
@@ -1193,6 +1205,8 @@ export class BotManager {
       model: entry.model,
       provider: entry.provider,
       supportsImages,
+      headers: entry.headers,
+      ...(sessionId ? { sessionId } : {}),
       temperature: this.config.temperature,
       maxTokens: this.config.maxOutputTokens,
       timeoutMs: this.config.timeoutMs,
@@ -1202,23 +1216,32 @@ export class BotManager {
   }
 
   /** 备用模型解析：名字无效、等于当前模型时都不启用降级 */
-  private fallbackFor(primaryName?: string): { provider: Provider; model: string } | undefined {
+  private fallbackFor(
+    primaryName?: string,
+    sessionKey?: string,
+  ): { provider: Provider; model: string } | undefined {
     if (!this.fallbackModel || this.fallbackModel === primaryName) return undefined;
     const entry = this.models.find((model) => model.name === this.fallbackModel);
     if (!entry) return undefined;
-    return { provider: this.providerFor(entry), model: entry.model };
+    return { provider: this.providerFor(entry, sessionKey), model: entry.model };
   }
 
   /** 快模型解析：显式配置了快模型条目就用它，否则复用主模型（调用时关闭思考） */
-  private fastFor(primaryName?: string): { provider: Provider; model: string } {
+  private fastFor(
+    primaryName?: string,
+    sessionKey?: string,
+  ): { provider: Provider; model: string } {
     const entry =
       (this.fastModel ? this.models.find((model) => model.name === this.fastModel) : undefined) ??
       this.modelEntry(primaryName ?? this.model);
-    return { provider: this.providerFor(entry), model: entry.model };
+    return { provider: this.providerFor(entry, sessionKey), model: entry.model };
   }
 
   /** 视觉快模型：显式快模型必须支持图片输入，否则回退到主模型（避免定位工具丢图） */
-  private fastVisionFor(primaryName?: string): { provider: Provider; model: string } {
+  private fastVisionFor(
+    primaryName?: string,
+    sessionKey?: string,
+  ): { provider: Provider; model: string } {
     const primaryEntry = this.modelEntry(primaryName ?? this.model);
     const fastEntry = this.fastModel
       ? this.models.find((model) => model.name === this.fastModel)
@@ -1228,10 +1251,10 @@ export class BotManager {
       (fastEntry.supportsImages ??
         providerSupportsImages(fastEntry.provider, fastEntry.model));
     const entry = fastEntry && fastSupportsImages ? fastEntry : primaryEntry;
-    return { provider: this.providerFor(entry), model: entry.model };
+    return { provider: this.providerFor(entry, sessionKey), model: entry.model };
   }
 
-  private providerFor(entry: ModelEntry): Provider {
+  private providerFor(entry: ModelEntry, sessionKey?: string): Provider {
     // 使用默认接口地址且未单独配置密钥的条目，沿用启动时注入的 provider
     // （保留调用方自定义实现与全局鉴权配置；模型由请求参数决定）。
     // 图片输入能力与注入的 provider 不一致时必须重建，否则会继续丢弃图片。
@@ -1244,11 +1267,13 @@ export class BotManager {
     if (
       entry.baseUrl === this.config.baseUrl &&
       !entry.apiKey &&
-      supportsImages === injectedSupportsImages
+      supportsImages === injectedSupportsImages &&
+      !(entry.provider === "opencode-go" && sessionKey)
     ) {
       return this.provider;
     }
-    const key = JSON.stringify(entry);
+    const sessionId = this.openCodeSessionId(entry, sessionKey);
+    const key = JSON.stringify(entry) + (sessionId ? `|${sessionId}` : "");
     const cached = this.providerCache.get(key);
     if (cached) return cached;
     const provider = createProvider({
@@ -1258,6 +1283,8 @@ export class BotManager {
       model: entry.model,
       provider: entry.provider,
       supportsImages,
+      headers: entry.headers,
+      ...(sessionId ? { sessionId } : {}),
       temperature: this.config.temperature,
       maxTokens: this.config.maxOutputTokens,
       timeoutMs: this.config.timeoutMs,
@@ -3031,6 +3058,7 @@ export class BotManager {
         model,
         provider,
         timeoutMs: 15_000,
+        headers: existing?.headers,
       });
       for await (const event of client.complete({
         model,
@@ -3645,7 +3673,7 @@ export class BotManager {
       return;
     }
 
-    const fast = this.fastFor(state.profile.model);
+    const fast = this.fastFor(state.profile.model, state.record.botId);
     try {
       const next = await updateSessionState(
         fast.provider,
@@ -3694,7 +3722,7 @@ export class BotManager {
     try {
       const entry = this.modelEntry(state.profile.model);
       const summary = await summarizeHistory(
-        this.providerFor(entry),
+        this.providerFor(entry, state.record.botId),
         entry.model,
         state.record.summary ?? "",
         plan.head,

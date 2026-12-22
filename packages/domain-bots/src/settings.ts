@@ -724,6 +724,7 @@ export class SettingsStore {
 const MODEL_PROVIDERS: ModelProvider[] = [
   "deepseek",
   "openai",
+  "opencode-go",
   "qwen",
   "kimi",
   "mimo",
@@ -741,6 +742,21 @@ function readUnitPrice(input: unknown): number | undefined {
   return typeof input === "number" && Number.isFinite(input) && input >= 0 && input <= 1_000_000
     ? input
     : undefined;
+}
+
+/** 附加请求头：限 16 条，键限 header token，值为非空短字符串（不放密钥，密钥仍走 apiKey） */
+export function normalizeModelHeaders(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (Object.keys(out).length >= 16) break;
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(key)) continue;
+    if (typeof raw !== "string") continue;
+    const val = raw.trim();
+    if (!val || val.length > 400) continue;
+    out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** 校验并归一化单个价格档：input/output 必填，命中价可选（缺省回落到未命中价） */
@@ -802,6 +818,7 @@ export function normalizeModelEntries(
     const supportsImages =
       typeof raw.supportsImages === "boolean" ? raw.supportsImages : undefined;
     const pricing = normalizeModelPricing(raw.pricing);
+    const headers = normalizeModelHeaders(raw.headers);
     out.push({
       name,
       provider,
@@ -811,6 +828,7 @@ export function normalizeModelEntries(
       ...(fallbackApiKeyRef ? { fallbackApiKeyRef } : {}),
       ...(supportsImages === undefined ? {} : { supportsImages }),
       ...(pricing ? { pricing } : {}),
+      ...(headers ? { headers } : {}),
     });
   }
   return out.length ? out : fallback;

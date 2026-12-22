@@ -456,7 +456,12 @@ export function ModelContextPopups({
                               </div>
                               {(() => {
                                 const provider = modelCatalog[botModel || meta.model]?.provider;
-                                if (!provider || provider === "deepseek" || provider === "openai") {
+                                if (
+                                  !provider ||
+                                  provider === "deepseek" ||
+                                  provider === "openai" ||
+                                  provider === "opencode-go"
+                                ) {
                                   return null;
                                 }
                                 return (

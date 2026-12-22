@@ -11,6 +11,7 @@ const PROVIDER_DEFAULTS: Record<
 > = {
   deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com", model: "deepseek-v4-flash", keyEnv: "DEEPSEEK_API_KEY" },
   openai: { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-5.6", keyEnv: "OPENAI_API_KEY" },
+  "opencode-go": { label: "OpenCode Go", baseUrl: "https://opencode.ai/inference/go/openai/v1", model: "deepseek-v4.1-flash", keyEnv: "OPENCODE_API_KEY" },
   qwen: { label: "千问", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen4-max", keyEnv: "QWEN_API_KEY" },
   kimi: { label: "Kimi", baseUrl: "https://api.moonshot.cn/v1", model: "kimi-k3.1-pro", keyEnv: "KIMI_API_KEY" },
   mimo: { label: "MiMo", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.6-pro", keyEnv: "MIMO_API_KEY" },

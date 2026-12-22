@@ -67,6 +67,7 @@ export interface Provider {
 export type ProviderKind =
   | "deepseek"
   | "openai"
+  | "opencode-go"
   | "qwen"
   | "kimi"
   | "mimo"
@@ -84,4 +85,8 @@ export interface ProviderConfig {
   timeoutMs?: number;
   /** 显式开启图片输入；OpenAI / Claude / Google 适配器默认开启 */
   supportsImages?: boolean;
+  /** 附加请求头（如 OpenCode Go 要求的 x-opencode-session）；key 同名时会覆盖默认头之外的值 */
+  headers?: Record<string, string>;
+  /** 会话标识；OpenCode Go 用它生成稳定的 x-opencode-session 请求头，缺省时按 provider 实例生成 */
+  sessionId?: string;
 }

@@ -25,6 +25,7 @@ export {
   KimiProvider,
   MiMoProvider,
   OllamaProvider,
+  OpenCodeGoProvider,
   OpenAICompatibleProvider,
   OpenAIProvider,
   ProviderError,

@@ -26,12 +26,13 @@ max_context_chars: 200000        # 默认 200000
 ```
 
 - `api_key` 必须位于 workspace 之外，否则启动拒绝；推荐 `api_key_env`。
-- `provider.kind` 可选 `deepseek / openai / qwen / kimi / mimo / claude / google / ollama`。省略端点、模型或 key 环境变量时按类型取默认值：
+- `provider.kind` 可选 `deepseek / openai / opencode-go / qwen / kimi / mimo / claude / google / ollama`。省略端点、模型或 key 环境变量时按类型取默认值：
 
 | 类型 | 默认端点 | 默认模型 | 默认 key 环境变量 |
 |---|---|---|---|
 | `deepseek` | `https://api.deepseek.com` | `deepseek-v4-flash` | `DEEPSEEK_API_KEY` |
 | `openai` | `https://api.openai.com/v1` | `gpt-5.6` | `OPENAI_API_KEY` |
+| `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | `deepseek-v4.1-flash` | `OPENCODE_API_KEY` |
 | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen4-max` | `QWEN_API_KEY` |
 | `kimi` | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro` | `KIMI_API_KEY` |
 | `mimo` | `https://api.xiaomimimo.com/v1` | `mimo-v2.6-pro` | `MIMO_API_KEY` |
@@ -41,7 +42,7 @@ max_context_chars: 200000        # 默认 200000
 
 `provider` 内还支持 `temperature`、`max_tokens` / `max_output_tokens`、`timeout_ms`；也兼容 `providers` 映射 + `defaults.model` 的多供应商写法。`config.yaml` 的 `mcp.servers` 配置见 [MCP.md](MCP.md)。
 
-思考参数目前只对 DeepSeek 与 OpenAI 下发；其他供应商使用模型默认，避免兼容端点返回 400。
+思考参数目前只对 DeepSeek、OpenAI 与 OpenCode Go 下发；其他供应商使用模型默认，避免兼容端点返回 400。OpenCode Go 会自动附带稳定的 `x-opencode-session` 请求头（按 Bot 隔离并随设置缓存重建保持稳定）与 `hl-agents/1.0` User-Agent；如模型条目显式配置了同名 `headers` 则以显式值为准。
 - 默认启用 `read / write / edit / bash` 等内置工具（`http_request`、`browser`、`web_search`、`workspace_search`、`image_generate`、`image_view`、`update_plan`、`parallel` 等）；host 的 `--no-bash` 关闭 bash。
 - 运行日志写 `~/.hl/logs/hl-YYYY-MM-DD.jsonl`；按轮指标、错误计数写入 `<dataDir>/metrics/`（见 [ARCHITECTURE.md](ARCHITECTURE.md)）。
 
