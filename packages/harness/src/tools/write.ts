@@ -11,7 +11,9 @@ export function createWriteTool(
   const fs = options.fs ?? localWorkspaceFs;
   return {
     name: "write",
-    description: "Write a UTF-8 file inside the workspace. Creates parent directories and overwrites atomically.",
+    description:
+      "Write a UTF-8 file inside the workspace. Creates parent directories and overwrites atomically. " +
+      "只用于创建或修改真正要保留的交付文件（源码、配置、测试用例、文档、报告等）；不要用它创建一次性探测/检查脚本，多命令探测直接在 bash 调用内联执行（临时文件放 /tmp 并在同一次 bash 调用里清理）。",
     risk: "write",
     idempotent: true,
     inputSchema: {

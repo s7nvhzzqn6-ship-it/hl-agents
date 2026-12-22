@@ -75,7 +75,9 @@ export function createBashTool(options: {
       (environment === "wsl"
         ? "Run a shell command inside the workspace in WSL Linux. Use only when necessary."
         : "Run a shell command inside the workspace. Use only when necessary.") +
-      " 多个独立命令可并行调用本工具；同一条命令内做网络探测/抓取时也要并发（`&` + `wait`、`xargs -P`），单个请求加短超时（curl --connect-timeout 3 --max-time 6），不要用循环串行等 20 秒超时。输出只打印去重后的关键摘要（每项约 500–1000 字），不要把整页正文或原始 HTML 回灌上下文。",
+      " 可直接在 command 里写多行命令或 heredoc，一次完成一组有依赖的命令；不要先把临时探测脚本 write 到工作区再执行并删除（确需临时文件放 /tmp，并在同一次调用里清理）。" +
+      " 多个独立命令可并行调用本工具；同一条命令内做网络探测/抓取时也要并发（`&` + `wait`、`xargs -P`），单个请求加短超时（curl --connect-timeout 3 --max-time 6），不要用循环串行等 20 秒超时。" +
+      " 输出只打印判定所需的关键摘要（用 grep/sed/head/tail 截取，约 100–200 行内），不要把整页正文或原始日志回灌上下文。",
     risk: "destructive",
     idempotent: false,
     parallelSafe: true,
@@ -83,7 +85,10 @@ export function createBashTool(options: {
       type: "object",
       properties: {
         command: { type: "string" },
-        timeout_ms: { type: "number" },
+        timeout_ms: {
+          type: "number",
+          description: "命令超时毫秒（默认 30000，最大 120000）；单条命令需要更久时应在命令内拆分或只打印阶段结果",
+        },
         vaultRefs: {
           type: "array",
           description:
