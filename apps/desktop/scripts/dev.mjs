@@ -151,6 +151,11 @@ const electronArgs = [];
 if (process.platform === "linux" && typeof process.getuid === "function" && process.getuid() === 0) {
   electronArgs.push("--no-sandbox");
 }
+// 排查渲染问题时可用 HL_DESKTOP_DEBUG_PORT 开启 CDP 远程调试（不要在生产打包里开启）
+const debugPort = process.env.HL_DESKTOP_DEBUG_PORT?.trim();
+if (debugPort && /^\d+$/.test(debugPort)) {
+  electronArgs.push("--remote-debugging-port=" + debugPort);
+}
 electronArgs.push(PACKAGE_DIR);
 
 const childEnv = {
