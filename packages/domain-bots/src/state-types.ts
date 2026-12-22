@@ -41,6 +41,8 @@ export interface ModelEntry {
   fallbackApiKeyRef?: string;
   supportsImages?: boolean;
   pricing?: UsagePricing;
+  /** 附加请求头（如 OpenCode Go 必须的 x-opencode-session） */
+  headers?: Record<string, string>;
 }
 
 /** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */

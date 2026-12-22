@@ -218,7 +218,14 @@ export const settingsApi = {
           fallbackApiKeyRef === undefined
             ? existing?.fallbackApiKeyRef
             : fallbackApiKeyRef;
-        return { ...raw, apiKey, ...(resolvedRef ? { fallbackApiKeyRef: resolvedRef } : {}) };
+        // headers：前端未提交该字段时保留原值；显式传 {} 可清除
+        const headers = raw.headers === undefined ? existing?.headers : raw.headers;
+        return {
+          ...raw,
+          apiKey,
+          ...(resolvedRef ? { fallbackApiKeyRef: resolvedRef } : {}),
+          ...(headers !== undefined ? { headers } : {}),
+        };
       });
       const normalized = normalizeModelEntries(merged, this.models, {
         baseUrl: this.config.baseUrl,
