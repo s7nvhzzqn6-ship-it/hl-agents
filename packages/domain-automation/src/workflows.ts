@@ -340,6 +340,29 @@ export class WorkflowStore {
     return updated;
   }
 
+  /** 取消运行中的工作流：running/waiting 步骤与整轮置为 cancelled（阶段 3）。 */
+  async cancelRun(id: string, now = Date.now()): Promise<WorkflowRunView | null> {
+    const data = await this.read();
+    const existing = data.runs.find((entry) => entry.id === id);
+    if (!existing) return null;
+    if (existing.status !== "running" && existing.status !== "waiting" && existing.status !== "waiting_approval") return existing;
+    const updated: WorkflowRunView = {
+      ...existing,
+      status: "cancelled",
+      endedAt: now,
+      stepRecords: existing.stepRecords.map((record) =>
+        record.status === "running" || record.status === "waiting" || record.status === "waiting_approval"
+          ? { ...record, status: "interrupted", endedAt: now, error: "CANCELLED" }
+          : record,
+      ),
+    };
+    await this.commit({
+      ...data,
+      runs: data.runs.map((entry) => (entry.id === id ? updated : entry)),
+    });
+    return updated;
+  }
+
   async view(bots: WorkflowsView["bots"]): Promise<WorkflowsView> {
     const data = await this.read();
     return {

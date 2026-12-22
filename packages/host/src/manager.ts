@@ -224,9 +224,11 @@ import {
 } from "./manager/index.ts";
 import {
   createDelegationBackfill,
+  DelegationLedger,
   type BackfillCtx,
   type DelegationBackfill,
   type DelegationBackfillBook,
+  type DelegationRecord,
 } from "./manager/index.ts";
 export { MAX_UPLOAD_BYTES } from "./manager/index.ts";
 
@@ -470,6 +472,8 @@ export class BotManager {
   private readonly knowledgeSummaryCache = new Map<string, string>();
   /** 进行中的跨 Bot 回填。登记仍在 forward/start，完成在 Turn 结束时。 */
   private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
+  /** 持久化委派账本（阶段 3）：先登记后启动、重启恢复、deadline 扫描 */
+  private readonly delegationLedger: DelegationLedger;
   /** 外部通道（如个人微信）注册的回填结果投递回调，由 server 装配 */
   private backfillDeliveryHook: ((botId: string, text: string, status: string) => void) | null = null;
   /**
@@ -609,6 +613,7 @@ export class BotManager {
     this.proactive = options.proactive ?? new ProactiveStore(this.registry.root);
     this.usage = options.usage ?? new UsageStore(this.store.root);
     this.diagnostics = options.diagnostics ?? new DiagnosticsStore(this.store.root);
+    this.delegationLedger = new DelegationLedger(this.store.root);
     this.diagnosis = options.diagnosis ?? new DiagnosisStore(this.registry.root);
     this.learningRules = new LearningRuleStore(this.registry.root);
     this.learningPreferences = new LearningPreferenceStore(this.registry.root);
@@ -846,6 +851,57 @@ export class BotManager {
     }
     await this.inbox.pruneLegacyTurnReplies();
     await this.recomputeUnread();
+    // 阶段 3：恢复重启前未完成的委派（目标 Turn 已被标 interrupted），并启动 deadline 扫描。
+    void this.recoverDelegations().catch((error) => {
+      this.logger?.({ event: "web.delegate.recover_failed", error: String(error) });
+    });
+    this.startDelegationDeadlineSweep();
+  }
+
+  /** 启动恢复：核对未完成委派的来源，写 Inbox 兜底并标记账本中断。 */
+  private async recoverDelegations(): Promise<void> {
+    const pending = await this.delegationLedger.recoverable();
+    for (const record of pending) {
+      const source = this.states.get(record.fromBotId);
+      if (!source) {
+        await this.delegationLedger.mark(record.id, "interrupted").catch(() => null);
+        continue;
+      }
+      // 目标 Turn 若已完成且有终态，尝试回填；否则在来源 Inbox 留下可读提示。
+      const targetState = this.states.get(record.targetBotId);
+      const targetTurn = targetState?.record.turns.find((t) => t.id === record.targetTurnId);
+      if (targetTurn && targetTurn.status === "done") {
+        await this.delegationLedger.mark(record.id, "done").catch(() => null);
+        continue;
+      }
+      await this.inbox.append({
+        id: "delegate-recover-" + record.id,
+        botId: record.fromBotId,
+        type: "notice",
+        title: "委派在重启中中断：" + record.targetName,
+        detail: "任务「" + record.task + "」因服务重启未完成，请重新发起。",
+        createdAt: Date.now(),
+        read: false,
+      } as import("@hl/domain-bots").InboxEntry).catch(() => undefined);
+      await this.delegationLedger.mark(record.id, "interrupted").catch(() => null);
+    }
+    if (pending.length) await this.recomputeUnread();
+  }
+
+  /** deadline 周期扫描：超时未完成的委派取消目标 Turn 并标记账本。 */
+  private startDelegationDeadlineSweep(): void {
+    const timer = setInterval(() => {
+      if (this.closing) return;
+      void (async () => {
+        const expired = await this.delegationLedger.expired();
+        for (const record of expired) {
+          await this.delegationLedger.mark(record.id, "cancelled").catch(() => null);
+          this.activeDelegations.delete(record.edge ?? "");
+          this.logger?.({ event: "web.delegate.deadline", fromBotId: record.fromBotId, targetBotId: record.targetBotId, turnId: record.targetTurnId });
+        }
+      })().catch(() => undefined);
+    }, 30_000);
+    timer.unref?.();
   }
 
   /** 远端连接注册表（供各 API/视图门面按 this 访问） */
@@ -2439,7 +2495,8 @@ export class BotManager {
     const pendingForFrom = [...this.delegationBackfill.pending.values()].filter(
       (entry) => entry.kind === "tool" && entry.fromBotId === fromBotId,
     );
-    if (pendingForFrom.length >= MAX_PENDING_DELEGATIONS) {
+    const persistedPending = await this.delegationLedger.pendingCount(fromBotId);
+    if (pendingForFrom.length >= MAX_PENDING_DELEGATIONS || persistedPending >= MAX_PENDING_DELEGATIONS) {
       throw new Error("too many pending delegations; wait for one to finish");
     }
     const duplicate = pendingForFrom.find(
@@ -2468,18 +2525,38 @@ export class BotManager {
     if (this.activeDelegations.has(edge)) {
       throw new Error("a delegation to " + target.name + " is already in progress");
     }
-    if (this.activeDelegations.has(reverse)) {
+    if (this.activeDelegations.has(reverse) || await this.delegationLedger.wouldCycle(fromBotId, target.id)) {
       throw new Error("delegation cycle detected between " + fromBotId + " and " + target.id);
     }
     this.activeDelegations.add(edge);
 
+    // 先登记账本（pending），再启动目标 Turn；targetTurnId 启动后回填绑定。
+    const delegationId = randomUUID();
+    const clientTurnId = "tool-" + delegationId;
+    const now = Date.now();
+    await this.delegationLedger.create({
+      id: delegationId,
+      kind: "tool",
+      fromBotId,
+      targetBotId: target.id,
+      targetTurnId: "",
+      targetName: target.name,
+      task,
+      status: "pending",
+      createdAt: now,
+      deadlineAt: now + DELEGATION_TIMEOUT_MS,
+      edge,
+    });
+
     let started: StartTurnResult;
     try {
-      started = await this.startTurn(target.id, task, "tool-" + randomUUID(), {
+      started = await this.startTurn(target.id, task, clientTurnId, {
         forwardedBy: fromBotId,
       });
+      await this.delegationLedger.updateTarget(delegationId, started.turnId);
     } catch (error) {
       this.activeDelegations.delete(edge);
+      await this.delegationLedger.mark(delegationId, "failed").catch(() => null);
       throw error;
     }
 
@@ -2620,6 +2697,13 @@ export class BotManager {
       turnFilesNote,
     };
     await this.delegationBackfill.complete(ctx, targetTurn);
+    // 账本终态：与回填共用 targetTurn 结果，供重启恢复与审计。
+    const ledgerStatus: import("@hl/domain-bots").DelegationStatus =
+      targetTurn.status === "done" ? "done"
+        : targetTurn.status === "failed" ? "failed"
+        : targetTurn.status === "interrupted" ? "interrupted"
+        : "cancelled";
+    await this.delegationLedger.mark(targetTurn.id, ledgerStatus).catch(() => null);
   }
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */

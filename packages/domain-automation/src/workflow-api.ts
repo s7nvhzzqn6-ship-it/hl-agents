@@ -521,6 +521,19 @@ export const workflowApi = {
     void this.continueWorkflowRun(runId).catch(() => undefined);
     return resumed;
   },
+
+  /** 取消运行中的工作流（阶段 3）：置整轮与在途步骤为取消态，并从活动集合移除。 */
+  async cancelWorkflowRun(this: Ctx, runId: string): Promise<WorkflowRunView> {
+    const run = await this.workflows.getRun(runId);
+    if (!run) throw new HttpError(404, "WORKFLOW_RUN_NOT_FOUND", "workflow run not found");
+    if (run.status !== "running" && run.status !== "waiting" && run.status !== "waiting_approval") {
+      return run;
+    }
+    const cancelled = await this.workflows.cancelRun(runId);
+    this.workflowActiveRuns.delete(runId);
+    if (!cancelled) throw new HttpError(404, "WORKFLOW_RUN_NOT_FOUND", "workflow run not found");
+    return cancelled;
+  },
 };
 
 type WorkflowExpressionSteps = NonNullable<

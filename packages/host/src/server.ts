@@ -2501,6 +2501,10 @@ if (segments[1] === "workflow-runs" && segments[2] && method === "POST" && segme
   sendJson(res, 200, await ctx.manager.retryWorkflowRun(decodeURIComponent(segments[2])));
   return true;
 }
+if (segments[1] === "workflow-runs" && segments[2] && method === "POST" && segments[3] === "cancel") {
+  sendJson(res, 200, await ctx.manager.cancelWorkflowRun(decodeURIComponent(segments[2])));
+  return true;
+}
   return false;
 }
 

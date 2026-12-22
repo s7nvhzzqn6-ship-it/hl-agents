@@ -9,3 +9,5 @@ export type {
   BackfillCtx,
   DelegationBackfillBook,
 } from "@hl/domain-bots";
+export { DelegationLedger } from "@hl/domain-bots";
+export type { DelegationRecord, DelegationStatus } from "@hl/domain-bots";

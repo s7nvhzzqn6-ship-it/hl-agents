@@ -679,7 +679,8 @@ export const consolidationRunner = {
 
   /** 在线只落队列：回合事件 +（用户明确记住时）事实提取请求 */
   async enqueueConsolidation(this: Ctx, state: ConversationState, turn: TurnView): Promise<void> {
-    if (turn.forwardedTo) return;
+    // 委派/后台 Turn 不进入目标 Bot 的长期记忆整合
+    if (turn.forwardedTo || turn.forwardedBy) return;
     // 编码执行手的完整过程只存在 code-agents/<botId>/runs/*.log，never 进这里：
     // 这里只处理 turn.user.content（用户输入），且只入队非 internal 的 Turn。
     // 所以「只有输入输出进 Bot，执行细节不进记忆」是结构性保证，不靠约定。

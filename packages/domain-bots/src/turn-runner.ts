@@ -596,7 +596,7 @@ async function failTurn(
       message: safeMessage.slice(0, 500),
     });
   }
-  recordLearning(ctx, state, turn);
+  if (!turn.forwardedBy) recordLearning(ctx, state, turn);
   if (aborted) {
     void ctx.learning
       .feedback(state.record.botId, { turnId: turn.id, type: "aborted", code })
@@ -819,8 +819,9 @@ export const turnRunner = {
           if (finishedPlan) turn.plan = finishedPlan;
           state.record.messages = state.runtime.snapshotMessages();
           this.retrievalCache.invalidate();
-          // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker
-          await this.enqueueConsolidation(state, turn);
+          // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker。
+          // 委派/后台 Turn（forwardedBy）不进入目标 Bot 的长期记忆/学习/知识整理。
+          if (!turn.forwardedBy) await this.enqueueConsolidation(state, turn);
           turn.status = "done";
           turn.endedAt = Date.now();
           turn.usage = usage;
@@ -849,16 +850,16 @@ export const turnRunner = {
           );
           if (changes) turn.changes = changes;
           await this.saveNow(state);
-          this.scheduleConsolidation(state);
+          if (!turn.forwardedBy) this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
           await writeTurnMetric(this, state, turn, {
             meta,
             messages: runtimeMessages,
           }).catch(() => undefined);
-          recordLearning(this, state, turn);
+          if (!turn.forwardedBy) recordLearning(this, state, turn);
           await this.completeDelegationBackfill(turn);
           // Bot 可能在本 Turn 中更新了记忆文件
-          await this.afterTurnMemory(state, turn);
+          if (!turn.forwardedBy) await this.afterTurnMemory(state, turn);
           this.broadcastHost({
             type: "bot.changed",
             id: turn.botId,

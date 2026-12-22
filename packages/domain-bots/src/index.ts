@@ -20,6 +20,7 @@ export * from "./connector-api.ts";
 export * from "./context-reload.ts";
 export * from "./conversation-state.ts";
 export * from "./delegation-backfill.ts";
+export * from "./delegation-ledger.ts";
 export * from "./directory-api.ts";
 export * from "./history-api.ts";
 export * from "./history-tool.ts";
