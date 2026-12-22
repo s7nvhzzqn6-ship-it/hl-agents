@@ -380,7 +380,8 @@ export function useHostSession({
         const snap = await api.conversation(botId, 50);
         if (cancelled) return;
         httpOk = true;
-        applySnapshot(snap);
+        // 显式传入目标 Bot：botIdRef 可能还没在本轮 effect 中同步到新 Bot
+        applySnapshot(snap, botId);
         // 审批是瞬时事件：重连/刷新后主动补齐待处理项，避免漏事件导致永久卡住。
         void api.pendingApprovals().then(({ approvals }) => {
           if (cancelled) return;
@@ -659,6 +660,10 @@ export function useHostSession({
     setSnapshot(null);
     setActiveTurns([]);
     setPinned(true);
+    // 各 Bot 的 lastSeq 独立编号（epoch 却由宿主共享），切换 Bot 必须清空游标，
+    // 否则 applySnapshot 会把新 Bot 较小的 lastSeq 误判为旧快照丢弃，界面永远空白。
+    lastSeqRef.current = 0;
+    epochRef.current = "";
     resyncRef.current = resync;
     void resync();
 
