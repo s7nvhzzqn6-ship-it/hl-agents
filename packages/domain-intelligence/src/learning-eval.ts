@@ -1,6 +1,5 @@
-import type { TurnTrace } from "./learning.ts";
-import type { CorrectionFixture } from "./learning.ts";
-import { hasInstructionOverride } from "./learning-guard.ts";
+import type { CorrectionFixture, TurnTrace } from "./learning.ts";
+import { hasInstructionOverride, normalizeRuleText, preferenceCoreText } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
 
 /**
@@ -61,6 +60,22 @@ export function matchCorrectionFixtures(
     if (score >= MIN_REPLAY_SCORE) out.push({ id: fixture.id, score });
   }
   return out.sort((left, right) => right.score - left.score).slice(0, 5);
+}
+
+/** 技能候选正文是否直接违反当前活跃的 avoid 偏好；用于技能自动升级前预检。 */
+export function findPreferenceConflict(
+  candidateBody: string,
+  preferences: readonly { kind: "prefer" | "avoid"; text: string; status?: string }[],
+): string | undefined {
+  const body = normalizeRuleText(candidateBody);
+  if (!body) return undefined;
+  for (const preference of preferences) {
+    if (preference.kind !== "avoid") continue;
+    if (preference.status && preference.status !== "active") continue;
+    const core = preferenceCoreText(preference.text);
+    if (core.length >= 4 && body.includes(core)) return preference.text;
+  }
+  return undefined;
 }
 
 /** 规则候选：trigger 命中权重更高，action 做正文补分。 */

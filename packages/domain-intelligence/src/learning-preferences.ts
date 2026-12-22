@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
+import { hasInstructionOverride, normalizeRuleText, preferenceCoreText } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
 import { matchCorrectionFixtures, replayCandidateText } from "./learning-eval.ts";
 import type { CorrectionFixture } from "./learning.ts";
@@ -56,19 +56,6 @@ const RETIRE_FAILURES = 3;
 /** 超过该天数仍从未成功使用过的偏好自动退役，避免过期偏好长期占用注入预算。 */
 export const PREFERENCE_STALE_RETIRE_DAYS = 45;
 const MAX_RETIRED_TOMBSTONES = MAX_PREFERENCES;
-
-export function preferenceCoreText(text: string): string {
-  let next = normalizeRuleText(text);
-  const prefix =
-    /^(?:以后|下次)?(?:请不要|请勿|不要再|不用再|不需要|不要|不用|别|禁止|避免|不能|无需|勿|请)/;
-  // 连续剥离前缀（如「以后不要」已在前面去掉，这里处理叠加的否定前缀）
-  for (let i = 0; i < 3; i += 1) {
-    const stripped = next.replace(prefix, "");
-    if (stripped === next) break;
-    next = stripped;
-  }
-  return next;
-}
 
 function emptyFile(now: Date): LearningPreferencesFile {
   return { version: 1, items: [], updatedAt: now.toISOString() };

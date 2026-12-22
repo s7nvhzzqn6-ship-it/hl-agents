@@ -6,6 +6,7 @@ import type { KnowledgeDocView } from "@hl/contracts";
 import type { LearningDocStat, LearningStore, TurnTrace } from "./learning.ts";
 import { hasInstructionOverride } from "./learning-guard.ts";
 import { canAutoUpgrade, type SkillOutcome } from "./learning-skill-outcomes.ts";
+import { findPreferenceConflict } from "./learning-eval.ts";
 import type { KnowledgeStore } from "@hl/domain-memory";
 import { atomicWriteJson } from "@hl/harness";
 
@@ -147,6 +148,8 @@ export interface PromoteDeps {
   promotions: SkillPromotionStore;
   /** 技能使用结果；有记录时失败技能不自动升级 */
   skillOutcomes?: Readonly<Record<string, SkillOutcome>>;
+  /** 当前活跃偏好/禁忌；技能正文直接违反 avoid 偏好时跳过自动写入 */
+  preferences?: ReadonlyArray<{ kind: "prefer" | "avoid"; text: string; status?: string }>;
   author: SkillAuthor;
   /** 回滚自建技能到上一快照（宿主技能库提供）；缺省时不自动回滚 */
   rollbackSkill?: (name: string) => Promise<unknown>;
@@ -208,6 +211,17 @@ export async function promoteRunbookSkills(
     }
     if (hasInstructionOverride(body)) {
       result.skipped.push({ docId: hit.id, reason: "instruction-override text" });
+      continue;
+    }
+    const conflict = findPreferenceConflict(body, deps.preferences ?? []);
+    if (conflict) {
+      result.skipped.push({ docId: hit.id, reason: "conflicts with active preference" });
+      await deps.audit({
+        action: "skill.skip",
+        target: hit.id,
+        title: doc.title,
+        reason: "conflicts with active preference: " + conflict,
+      }).catch(() => undefined);
       continue;
     }
     const name = skillNameForDoc(doc);
@@ -335,6 +349,17 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
     if (!doc || doc.status === "archived" || doc.lockedByUser) continue;
     const body = skillBodyOf(doc.body);
     if (hasInstructionOverride(body) || !hasSections(body)) continue;
+    const conflict = findPreferenceConflict(body, deps.preferences ?? []);
+    if (conflict) {
+      result.skipped.push({ docId: doc.id, reason: "conflicts with active preference" });
+      await deps.audit({
+        action: "skill.skip",
+        target: promotion.skill,
+        title: doc.title,
+        reason: "conflicts with active preference: " + conflict,
+      }).catch(() => undefined);
+      continue;
+    }
     const stat = outcomeStat(stats, doc.id);
     if (!stat) continue;
     const hash = hashBody(body);

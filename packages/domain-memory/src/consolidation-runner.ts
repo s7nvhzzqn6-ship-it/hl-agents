@@ -414,6 +414,7 @@ async function applyReflectItemInner(
       learning: ctx.learning,
       promotions: ctx.learningSkills,
       skillOutcomes,
+      preferences: await ctx.learningPreferences.list(botId).catch(() => []),
       author: ctx.skillAuthorFor(botId),
       ...(ctx.skillRollback
         ? { rollbackSkill: (name: string) => ctx.skillRollback!(name) }

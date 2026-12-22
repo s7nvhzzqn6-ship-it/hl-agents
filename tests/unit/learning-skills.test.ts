@@ -9,6 +9,7 @@ import {
   LearningStore,
   SkillLibrary,
   SkillPromotionStore,
+  findPreferenceConflict,
   promoteRunbookSkills,
   rollbackDegradedSkills,
   syncPromotedSkills,
@@ -151,6 +152,54 @@ test("自升级技能连续失败后自动回滚到上一快照且只回滚一�
     assert.ok(audits.some((entry) => entry.action === "skill.rollback" && entry.target === "run-node-windows"));
     const second = await rollbackDegradedSkills(rollbackDeps);
     assert.deepEqual(second.rolledBack, []);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("技能候选正文违反活跃 avoid 偏好时跳过自动创建并记审计", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-pref-conflict-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const learning = new LearningStore(root);
+    const promotions = new SkillPromotionStore(root);
+    const audits: Array<{ action: string; reason?: string }> = [];
+    let created = 0;
+    const author: SkillAuthor = async (input) => {
+      if (input.action === "create") created += 1;
+      return { ok: true, message: "ok", name: input.name };
+    };
+    const body = RUNBOOK + "\n输出时展示搜索结果表格。";
+    const doc = await knowledge.write("main", {
+      title: HIT.title,
+      type: "runbook",
+      tags: ["auto", "learned", "runbook", "skill:run-node-windows"],
+      body,
+      mode: "create",
+      actor: "bot",
+      status: "active",
+      confidence: "high",
+    });
+    const hit = { ...HIT, id: doc.id };
+    await learning.recordRecallOutcome("main", "t1", [hit], "success");
+    await learning.recordRecallOutcome("main", "t2", [hit], "success");
+    const deps = {
+      botId: "main",
+      knowledge,
+      learning,
+      promotions,
+      author,
+      preferences: [{ kind: "avoid" as const, text: "不要展示搜索结果表格", status: "active" }],
+      audit: async (record: { action: string; reason?: string }) => {
+        audits.push(record);
+      },
+    };
+    assert.equal(findPreferenceConflict(body, deps.preferences), "不要展示搜索结果表格");
+    const promoted = await promoteRunbookSkills(deps, trace([hit]));
+    assert.equal(promoted.created.length, 0);
+    assert.ok(promoted.skipped.some((entry) => /active preference/.test(entry.reason)));
+    assert.equal(created, 0);
+    assert.ok(audits.some((entry) => entry.action === "skill.skip" && /active preference/.test(entry.reason ?? "")));
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

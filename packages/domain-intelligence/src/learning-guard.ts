@@ -35,6 +35,19 @@ export function clipText(value: string, max: number): string {
 const NEGATIVE_FEEDBACK =
   /(?:^|[\s，。！？；,.!?;])(?:这个|这里|这句|这次)?(?:不对|不对劲|不正确|错了|搞错|弄错|理解错|没理解|不是这个意思|不是我要的|重做|重新做|重新来|换一个|换种方式|别这样|不要这样|不是这样|说错了|搞错了|弄错了)(?:$|[\s，。！？；,.!?;])/;
 
+/** 偏好文本去掉常见否定/礼貌前缀后的语义核心；用于同义去重与冲突检测。 */
+export function preferenceCoreText(text: string): string {
+  let next = normalizeRuleText(text);
+  const prefix =
+    /^(?:以后|下次)?(?:请不要|请勿|不要再|不用再|不需要|不要|不用|别|禁止|避免|不能|无需|勿|请)/;
+  for (let i = 0; i < 3; i += 1) {
+    const stripped = next.replace(prefix, "");
+    if (stripped === next) break;
+    next = stripped;
+  }
+  return next;
+}
+
 /** 返回命中的否定片段；一段话只取一处，够复盘定位即可。 */
 export function negativeFeedbackOf(text: string): string {
   const match = NEGATIVE_FEEDBACK.exec(text);
