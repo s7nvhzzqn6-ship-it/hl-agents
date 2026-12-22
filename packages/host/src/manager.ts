@@ -457,6 +457,8 @@ export class BotManager {
   private readonly runtimeFingerprints = new Map<string, string>();
   /** 前台 Turn 名额与排队；startTurn 仍然只通过 admit/release 使用它 */
   private readonly turnAdmission: TurnAdmission = createTurnAdmission();
+  /** 每 Bot 启动互斥：去重检查到 Turn 落盘之间不能插入另一个请求 */
+  private readonly turnStartChains = new Map<string, Promise<void>>();
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** M4：远端节点事件去重（nodeId:taskId:index） */
@@ -2355,10 +2357,14 @@ export class BotManager {
   private async findDelegateTarget(fromBotId: string, raw: string): Promise<BotDefinition | null> {
     const token = raw.replace(/^@/, "").trim().toLowerCase();
     if (!token) return null;
+    const source = await this.registry.get(fromBotId);
+    const sourceOwner = source?.ownerUserId ?? "__owner__";
     for (const state of this.states.values()) {
       if (state.record.botId === fromBotId) continue;
       const definition = await this.registry.get(state.record.botId);
       if (!definition || definition.status !== "active") continue;
+      // 多租户：委派目标必须与来源 Bot 属于同一 owner，避免跨租户数据泄露和权限提升。
+      if ((definition.ownerUserId ?? "__owner__") !== sourceOwner) continue;
       if (
         this.displayName(definition).toLowerCase() === token ||
         definition.id.toLowerCase() === token ||
@@ -3031,6 +3037,7 @@ export class BotManager {
     deployTemplateId?: string;
     deployTemplateName?: string;
     deployTemplateCapabilities?: string[];
+    deployTemplateVersion?: number;
   }): Promise<void> {
     const def = await this.registry.get(botId);
     const next: BotDeployment = {
@@ -3043,6 +3050,7 @@ export class BotManager {
     if (deployment.deployTemplateId !== undefined) next.deployTemplateId = deployment.deployTemplateId;
     if (deployment.deployTemplateName !== undefined) next.deployTemplateName = deployment.deployTemplateName;
     if (deployment.deployTemplateCapabilities !== undefined) next.deployTemplateCapabilities = deployment.deployTemplateCapabilities;
+    if (deployment.deployTemplateVersion !== undefined) next.deployTemplateVersion = deployment.deployTemplateVersion;
     await this.registry.upsert({
       id: botId,
       name: def?.name ?? botId,
@@ -3545,6 +3553,22 @@ export class BotManager {
     this.broadcastHost(event);
   }
 
+  /** 同一 Bot 的 startTurn 串行化：消除“先查后写”跨 await 的并发竞态。 */
+  async withTurnStartLock<T>(botId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.turnStartChains.get(botId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const chain = previous.then(() => gate);
+    this.turnStartChains.set(botId, chain);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.turnStartChains.get(botId) === chain) this.turnStartChains.delete(botId);
+    }
+  }
+
   /** 前台 Turn 准入。逻辑在 turn-admission，startTurn 仍从这里进入。 */
   private async admitTurn(): Promise<void> {
     await this.turnAdmission.admit();
@@ -3742,6 +3766,7 @@ export interface BotManager
     deployTemplateId?: string;
     deployTemplateName?: string;
     deployTemplateCapabilities?: string[];
+    deployTemplateVersion?: number;
   }): Promise<void>;
   clearBotDeployment(botId: string): Promise<void>;
   getBotDeploymentView(botId: string): Promise<BotDeployment>;

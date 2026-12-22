@@ -25,6 +25,8 @@ export interface RemoteBotTemplate {
   name: string;
   description?: string;
   capabilities: RemoteBotCapability[];
+  /** 单调递增版本号；更新模板后可用于同步到已部署 Bot */
+  version: number;
   builtin?: boolean;
   createdAt: number;
   updatedAt: number;

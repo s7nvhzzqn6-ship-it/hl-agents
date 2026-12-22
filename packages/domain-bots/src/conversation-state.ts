@@ -345,6 +345,7 @@ export async function subscribe(ctx: ConversationCtx,
       activeTurn: ctx.activeTurnOf(state),
       activeTurns: ctx.activeTurnsOf(state),
       lastSeq: state.seq,
+      oldestSeq: state.ring.length ? eventSeq(state.ring[0]) : state.seq + 1,
       epoch: ctx.epoch,
     });
     if (after !== undefined && Number.isFinite(after)) {

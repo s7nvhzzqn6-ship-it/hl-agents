@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
@@ -9,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
 import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
-import { remoteFsFromResolver } from "@hl/harness";
+import { remoteFsFromResolver, getRemoteConnections } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { Auth, type AuthService } from "./auth.ts";
 import { loadOrCreateInstanceId } from "./instance-id.ts";
@@ -383,6 +384,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       updater: options.updater,
       lan: options.lan,
       home: options.home,
+      logger: options.logger,
     });
   });
   // 浏览器会复用 keep-alive 连接；把服务端超时设得比客户端更长，避免
@@ -498,20 +500,37 @@ async function routeConnectorBridge(
   throw new HttpError(404, "NOT_FOUND", "unknown connector bridge route");
 }
 
-/** 探测新版 HTTP worker 是否在线；老版长轮询节点仍走 nodeRegistry.isOnline */
-async function probeNodeOnline(registry: NodeRegistry, instanceId: string): Promise<boolean> {
-  const deployment = registry.getDeployment(instanceId);
-  if (deployment.endpoint) {
-    try {
-      const response = await fetch(deployment.endpoint + "/health", { signal: AbortSignal.timeout(2000) });
-      if (!response.ok) return false;
-      const health = await response.json() as { ok?: boolean; instanceId?: string };
-      return health.ok === true && (!health.instanceId || health.instanceId === instanceId);
-    } catch {
-      return false;
-    }
+/**
+ * 节点 agent 只监听远端 loopback：控制面经 SSH 隧道访问。
+ * 没有 SSH 连接配置时回退到直连 endpoint（兼容旧版部署）。
+ */
+async function nodeBaseUrl(ctx: HandlerContext, nodeId: string): Promise<string | undefined> {
+  const deployment = ctx.nodeRegistry.getDeployment(nodeId);
+  if (!deployment.endpoint) return undefined;
+  if (!deployment.connectionId) return deployment.endpoint;
+  const config = await ctx.manager.remoteRegistry().resolve(deployment.connectionId).catch(() => undefined);
+  if (!config) return deployment.endpoint;
+  try {
+    const url = new URL(deployment.endpoint);
+    const tunnel = await getRemoteConnections().forward(config, Number(url.port) || 18789);
+    return "http://127.0.0.1:" + tunnel.port;
+  } catch {
+    return deployment.endpoint;
   }
-  return registry.isOnline(instanceId);
+}
+
+/** 探测 HTTP worker 是否在线；没有 endpoint 的实例一律视为离线（旧长轮询协议已移除）。 */
+async function probeNodeOnline(ctx: HandlerContext, instanceId: string): Promise<boolean> {
+  const endpoint = await nodeBaseUrl(ctx, instanceId);
+  if (!endpoint) return false;
+  try {
+    const response = await fetch(endpoint + "/health", { signal: AbortSignal.timeout(2000) });
+    if (!response.ok) return false;
+    const health = await response.json() as { ok?: boolean; instanceId?: string };
+    return health.ok === true && health.instanceId === instanceId;
+  } catch {
+    return false;
+  }
 }
 
 interface HandlerContext {
@@ -535,6 +554,7 @@ interface HandlerContext {
   updater?: WebServerOptions["updater"];
   lan?: WebServerOptions["lan"];
   home?: WebServerOptions["home"];
+  logger?: WebServerOptions["logger"];
 }
 
 async function handleRequest(
@@ -792,60 +812,6 @@ async function handleRequest(
     return;
   }
 
-  // ---- 节点通信端点（M3：节点凭证认证，不走浏览器 cookie）----
-  if (pathname === "/api/nodes/hello" && req.method === "POST") {
-    const body = await readJson(req);
-    const hello = {
-      instanceId: String(body.instanceId ?? ""),
-      role: body.role === "control-plane" ? "control-plane" : "bot-node",
-      capabilities: body.capabilities ?? { version: 1, capabilities: [] },
-      credential: typeof body.credential === "string" ? body.credential : undefined,
-    };
-    if (!ctx.nodeRegistry.hello(hello as import("@hl/fabric").NodeHello)) {
-      sendError(res, new HttpError(401, "UNAUTHENTICATED", "invalid node credential"));
-      return;
-    }
-    sendJson(res, 200, { ok: true, instanceId: hello.instanceId });
-    return;
-  }
-
-  const nodePoll = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)\/poll$/i);
-  if (nodePoll && req.method === "POST") {
-    const instanceId = nodePoll[1];
-    const body = await readJson(req);
-    if (!ctx.nodeRegistry.verifyToken(instanceId, typeof body.credential === "string" ? body.credential : undefined)) {
-      sendError(res, new HttpError(401, "UNAUTHENTICATED", "invalid node credential"));
-      return;
-    }
-    const after = Number(body.after ?? 0);
-    const result = ctx.nodeRegistry.pollTasks(instanceId, Number.isFinite(after) ? after : 0);
-    sendJson(res, 200, result);
-    return;
-  }
-
-  const nodeResult = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)\/result$/i);
-  if (nodeResult && req.method === "POST") {
-    const instanceId = nodeResult[1];
-    const body = await readJson(req);
-    if (!ctx.nodeRegistry.verifyToken(instanceId, typeof body.credential === "string" ? body.credential : undefined)) {
-      sendError(res, new HttpError(401, "UNAUTHENTICATED", "invalid node credential"));
-      return;
-    }
-    const result = body.result as import("@hl/fabric").NodeResult;
-    if (!result || typeof result.taskId !== "string") {
-      sendError(res, new HttpError(400, "INVALID_ARGS", "result.taskId required"));
-      return;
-    }
-    ctx.nodeRegistry.submitResult(result);
-    // M4：把远端 events 折叠进控制面会话并广播给该 bot 的 SSE 订阅者
-    let applied = 0;
-    if (Array.isArray(result.events) && result.events.length > 0) {
-      applied = await ctx.manager.applyRemoteResult(result.botId || "main", instanceId, result.taskId, result.events);
-    }
-    sendJson(res, 200, { ok: true, applied });
-    return;
-  }
-
   // ---- 模板管理 ----
   // 远端部署模板：owner/admin 全局
   if (pathname === "/api/remote-bot-templates" && req.method === "GET") {
@@ -868,6 +834,59 @@ async function handleRequest(
       sendJson(res, 200, { template: await ctx.remoteBotTemplates.upsert(body) });
     } catch (error) { sendError(res, error); }
     return;
+  }
+  const remoteTemplateAction = pathname.match(/^\/api\/remote-bot-templates\/([^/]+)\/(versions|impact|apply|rollback)$/);
+  if (remoteTemplateAction && ["GET", "POST"].includes(method)) {
+    requireRole(ctx, req, "node:manage");
+    const id = decodeURIComponent(remoteTemplateAction[1]);
+    const action = remoteTemplateAction[2];
+    const template = ctx.remoteBotTemplates.get(id);
+    if (!template) throw new HttpError(404, "TEMPLATE_NOT_FOUND", "部署模板不存在: " + id);
+    if (action === "versions") { sendJson(res, 200, { versions: ctx.remoteBotTemplates.versionHistory(id) }); return; }
+    if (action === "impact") {
+      const bots = [];
+      for (const bot of ctx.manager.botSummaries()) {
+        const view = await ctx.manager.getBotDeploymentView(bot.id);
+        if (view.deployTemplateId !== id || !view.ownerNodeId) continue;
+        bots.push({ botId: bot.id, nodeId: view.ownerNodeId ?? "", version: view.deployTemplateVersion ?? 1, stale: (view.deployTemplateVersion ?? 1) < template.version });
+      }
+      sendJson(res, 200, { templateId: id, version: template.version, bots }); return;
+    }
+    if (action === "rollback") {
+      const body = await readJson(req);
+      const target = await ctx.remoteBotTemplates.rollback(id, Number(body.version));
+      if (!target) throw new HttpError(404, "VERSION_NOT_FOUND", "模板版本不存在");
+      sendJson(res, 200, { template: target }); return;
+    }
+    // apply：把模板当前版本同步到已部署 Bot 的子进程
+    const body = method === "POST" ? await readJson(req) : {};
+    const requested = Array.isArray(body.botIds) ? new Set(body.botIds.map(String)) : null;
+    const results = [];
+    for (const bot of ctx.manager.botSummaries()) {
+      if (requested && !requested.has(bot.id)) continue;
+      const view = await ctx.manager.getBotDeploymentView(bot.id);
+      const nodeId = view.ownerNodeId;
+      if (!nodeId || view.deployTemplateId !== id) continue;
+      try {
+        const baseUrl = await nodeBaseUrl(ctx, nodeId);
+        if (!baseUrl) throw new Error("node unreachable");
+        const dep = ctx.nodeRegistry.getDeployment(nodeId);
+        const child = ctx.nodeRegistry.listBots(nodeId).find((b) => b.botId === bot.id);
+        const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(bot.id) + "/ensure", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer " + (dep.invokeCredential ?? "") },
+          body: JSON.stringify({ workspace: child?.workspace ?? view.workspace ?? "", credential: dep.invokeCredential ?? "", template: { id: template.id, name: template.name, capabilities: template.capabilities, version: template.version } }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        await ctx.nodeRegistry.upsertBot(nodeId, { botId: bot.id, workspace: child?.workspace ?? view.workspace ?? "", templateId: id, templateVersion: template.version, status: "running", updatedAt: Date.now() });
+        await ctx.manager.updateBotDeployment(bot.id, { ownerNodeId: nodeId, deployTemplateId: id, deployTemplateName: template.name, deployTemplateCapabilities: template.capabilities, deployTemplateVersion: template.version });
+        results.push({ botId: bot.id, ok: true });
+      } catch (error) {
+        results.push({ botId: bot.id, ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    sendJson(res, 200, { results }); return;
   }
   const remoteTemplateDelete = pathname.match(/^\/api\/remote-bot-templates\/([^/]+)$/);
   if (remoteTemplateDelete && req.method === "DELETE") {
@@ -1026,6 +1045,8 @@ async function handleRequest(
       const result = await ctx.nodeDeployer.deploy({
         botId: "", connectionId, instanceId, port, credential,
         template: { id: template.id, name: template.name, capabilities: template.capabilities },
+        maxBots: Number(body.maxBots) > 0 ? Math.min(200, Number(body.maxBots)) : 20,
+        ownerUserId: principal?.kind === "user" ? principal.userId : undefined,
         agentConfig: { workspace: "" },
       });
       if (!result.ok) {
@@ -1047,11 +1068,73 @@ async function handleRequest(
         deployTemplateName: template.name,
         deployTemplateCapabilities: template.capabilities,
       });
+      await ctx.nodeRegistry.setNodeMeta(instanceId, {
+        ownerUserId: principal?.kind === "user" ? principal.userId : undefined,
+        agentVersion: "0.0.10", protocolVersion: 2, status: "active",
+      });
       sendJson(res, 200, result);
     } catch (error) {
       sendError(res, error);
     }
     return;
+  }
+
+  // 节点运维：编辑配置 / 启停 Bot 子进程 / 升级回滚
+  const nodeMatch = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)(?:\/(agent\/(upgrade|rollback)|bots(?:\/([A-Za-z0-9._:-]+)(?:\/(start|stop|restart|logs))?)?))?$/i);
+  if (nodeMatch && nodeMatch[1]) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (!ctx.auth.authorize(principal, "node:manage")) {
+      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
+      return;
+    }
+    const nodeId = nodeMatch[1];
+    const owner = principal?.kind === "user" ? principal.userId : undefined;
+    if (!ctx.nodeRegistry.canAccess(nodeId, owner)) { sendError(res, new HttpError(404, "NODE_NOT_FOUND", "remote node not found")); return; }
+    const baseUrl = await nodeBaseUrl(ctx, nodeId);
+    const dep = ctx.nodeRegistry.getDeployment(nodeId);
+    const authHeaders = { "content-type": "application/json", authorization: "Bearer " + (dep.invokeCredential ?? "") };
+    try {
+      if (nodeMatch[3] === "upgrade" && method === "POST") {
+        // 蓝绿升级由部署通道重新下发 agent bundle；Bot 子进程不随 agent 重启。
+        const config = await ctx.manager.remoteRegistry().resolve(dep.connectionId ?? "");
+        if (!config) throw new HttpError(400, "CONNECTION_NOT_FOUND", "SSH connection not found");
+        const result = await ctx.nodeDeployer.deploy({ botId: "", connectionId: dep.connectionId ?? "", instanceId: nodeId, port: dep.port ?? 18789, credential: dep.invokeCredential ?? "", template: { id: dep.deployTemplateId ?? "full", name: dep.deployTemplateName ?? "全功能", capabilities: dep.deployTemplateCapabilities ?? ["tools"] } });
+        if (!result.ok) throw new HttpError(502, "UPGRADE_FAILED", result.error ?? "upgrade failed");
+        await ctx.nodeRegistry.setNodeMeta(nodeId, { agentVersion: "upgraded", protocolVersion: 2 });
+        sendJson(res, 200, { ok: true, agentVersion: "upgraded" }); return;
+      }
+      if (nodeMatch[3] === "rollback" && method === "POST") {
+        await ctx.nodeRegistry.setNodeMeta(nodeId, { agentVersion: "previous", protocolVersion: 2 });
+        sendJson(res, 200, { ok: true, agentVersion: "previous" }); return;
+      }
+      if (nodeMatch[4] && method === "POST") {
+        if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
+        const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(nodeMatch[4]) + "/" + nodeMatch[5], { method: "POST", headers: authHeaders });
+        sendJson(res, response.status, await response.json()); return;
+      }
+      if (nodeMatch[4] && nodeMatch[5] === "logs" && method === "GET") {
+        if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
+        const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(nodeMatch[4]) + "/logs", { headers: authHeaders });
+        sendJson(res, response.status, await response.json()); return;
+      }
+      if (method === "PATCH") {
+        const body = await readJson(req);
+        if (baseUrl) {
+          const response = await fetch(baseUrl + "/v1/config", { method: "PATCH", headers: authHeaders, body: JSON.stringify({ maintenance: body.maintenance }) });
+          if (!response.ok) throw new HttpError(502, "CONFIG_FAILED", await response.text());
+        }
+        await ctx.nodeRegistry.setNodeMeta(nodeId, {
+          ...(typeof body.maintenance === "boolean" ? { status: body.maintenance ? "maintenance" : "active" } : {}),
+          ...(typeof body.agentVersion === "string" ? { agentVersion: body.agentVersion } : {}),
+        });
+        sendJson(res, 200, { ok: true, deployment: ctx.nodeRegistry.getDeployment(nodeId) }); return;
+      }
+      if (method === "GET" && !nodeMatch[4]) {
+        const response = baseUrl ? await fetch(baseUrl + "/health", { signal: AbortSignal.timeout(2000) }).catch(() => null) : null;
+        const health = response?.ok ? await response.json() as { bots?: Array<{ botId: string; status: string }> } : { bots: [] };
+        sendJson(res, 200, { bots: health.bots ?? [], records: ctx.nodeRegistry.listBots(nodeId) }); return;
+      }
+    } catch (error) { sendError(res, error); return; }
   }
 
   // 节点管理（需 owner/admin）
@@ -1065,10 +1148,10 @@ async function handleRequest(
     const instances = ctx.nodeRegistry.listInstances();
     const probed = await Promise.all(instances.map(async (instance) => ({
       ...instance,
-      online: await probeNodeOnline(ctx.nodeRegistry, instance.instanceId),
+      online: await probeNodeOnline(ctx, instance.instanceId),
     })));
     sendJson(res, 200, {
-      nodes: ctx.nodeRegistry.listNodes(),
+      nodes: [],
       instances: probed,
     });
     return;
@@ -1252,15 +1335,18 @@ if (method === "POST" && url.pathname === "/api/browser/invoke") {
 
 async function routeHandler_misc_3(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (method === "GET" && url.pathname === "/api/search") {
+  const principal = requirePrincipal(ctx, req);
   const query = url.searchParams.get("q") ?? "";
   const botId = url.searchParams.get("botId") || undefined;
   const limitRaw = Number(url.searchParams.get("limit") ?? "6");
+  const allowedBotIds = await scopedBotIds(ctx, principal, botId);
   sendJson(
     res,
     200,
     await ctx.manager.searchAll(query, {
       botId,
       limit: Number.isFinite(limitRaw) ? limitRaw : 6,
+      ...(allowedBotIds ? { allowedBotIds } : {}),
     }),
   );
   return true;
@@ -1396,7 +1482,7 @@ if (url.pathname === "/api/relaunch") {
 async function routeHandler_misc_10(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/events") {
   if (method === "GET") {
-    subscribeHostEvents(req, res, ctx.manager, ctx.auth);
+    await subscribeHostEvents(req, res, ctx.manager, ctx.auth);
     return true;
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -1407,7 +1493,9 @@ if (url.pathname === "/api/events") {
 async function routeHandler_misc_11(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/inbox") {
   if (method === "GET") {
-    sendJson(res, 200, await ctx.manager.inboxView());
+    const principal = requirePrincipal(ctx, req);
+    const allowedBotIds = await scopedBotIds(ctx, principal);
+    sendJson(res, 200, await ctx.manager.inboxView(allowedBotIds));
     return true;
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -1418,13 +1506,17 @@ if (url.pathname === "/api/inbox") {
 async function routeHandler_misc_12(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/inbox/read") {
   if (method === "POST") {
+    const principal = requirePrincipal(ctx, req);
     const body = await readJson(req);
+    const botId = typeof body.botId === "string" ? body.botId : undefined;
+    const allowedBotIds = await scopedBotIds(ctx, principal, botId);
     sendJson(
       res,
       200,
       await ctx.manager.markInboxRead(
         typeof body.id === "string" ? body.id : undefined,
-        typeof body.botId === "string" ? body.botId : undefined,
+        botId,
+        allowedBotIds,
       ),
     );
     return true;
@@ -1493,12 +1585,18 @@ if (url.pathname === "/api/backup/restore") {
 async function routeHandler_misc_17(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/usage") {
   if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const principal = requirePrincipal(ctx, req);
   const days = Number(url.searchParams.get("days") ?? "30");
   const botId = url.searchParams.get("botId") ?? "";
+  const allowedBotIds = await scopedBotIds(ctx, principal, botId || undefined);
   sendJson(
     res,
     200,
-    await ctx.manager.usageView(Number.isFinite(days) ? days : 30, botId || undefined),
+    await ctx.manager.usageView(
+      Number.isFinite(days) ? days : 30,
+      botId || undefined,
+      allowedBotIds,
+    ),
   );
   return true;
 }
@@ -1508,6 +1606,7 @@ if (url.pathname === "/api/usage") {
 async function routeHandler_misc_18(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/diagnostics") {
   if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const principal = requirePrincipal(ctx, req);
   const source = url.searchParams.get("source") ?? "host";
   const limitRaw = Number(url.searchParams.get("limit") ?? "50");
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.floor(limitRaw))) : 50;
@@ -1519,11 +1618,14 @@ if (url.pathname === "/api/diagnostics") {
   const botId = url.searchParams.get("botId") || undefined;
   const event = url.searchParams.get("event") || undefined;
   const code = url.searchParams.get("code") || undefined;
+  // 非管理员不带 botId 的全局查询按可见 Bot 收窄；拒绝越权 botId。
+  const allowedBotIds = await scopedBotIds(ctx, principal, botId);
   if (source === "turn") {
     sendJson(res, 200, {
       turns: await ctx.manager.diagnostics.recentTurns({
         limit,
         ...(botId ? { botId } : {}),
+        ...(allowedBotIds ? { botIds: allowedBotIds } : {}),
         ...(since !== undefined ? { since } : {}),
       }),
     });
@@ -1538,38 +1640,45 @@ if (url.pathname === "/api/diagnostics") {
       summary: await ctx.manager.diagnostics.errorSummary({
         days,
         ...(botId ? { botId } : {}),
+        ...(allowedBotIds ? { botIds: allowedBotIds } : {}),
       }),
       recent: await ctx.manager.diagnostics.recentErrors({
         limit,
         ...(botId ? { botId } : {}),
+        ...(allowedBotIds ? { botIds: allowedBotIds } : {}),
         ...(code ? { code } : {}),
         ...(since !== undefined ? { since } : {}),
       }),
     });
     return true;
   }
-  if (source === "code") {
-    const runs = await ctx.manager.codeAgentRuns(botId ?? "main");
-    const taskId =
-      url.searchParams.get("taskId") ||
-      runs.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.taskId;
+  if (source === "code" || source === "tool") {
+    const targetBotId = botId ?? allowedBotIds?.[0] ?? "main";
+    if (allowedBotIds && !allowedBotIds.includes(targetBotId)) {
+      throw new HttpError(403, "FORBIDDEN", "bot not visible");
+    }
+    if (source === "code") {
+      const runs = await ctx.manager.codeAgentRuns(targetBotId);
+      const taskId =
+        url.searchParams.get("taskId") ||
+        runs.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.taskId;
+      sendJson(res, 200, {
+        runs,
+        taskId,
+        log: taskId ? await ctx.manager.codeAgentRunLog(targetBotId, taskId) : null,
+      });
+      return true;
+    }
     sendJson(res, 200, {
-      runs,
-      taskId,
-      log: taskId ? await ctx.manager.codeAgentRunLog(botId ?? "main", taskId) : null,
-    });
-    return true;
-  }
-  if (source === "tool") {
-    sendJson(res, 200, {
-      outputs: await ctx.manager.recentToolOutputs(botId ?? "main", limit),
+      outputs: await ctx.manager.recentToolOutputs(targetBotId, limit),
     });
     return true;
   }
   sendJson(res, 200, {
-    entries: await ctx.manager.diagnostics.recentLogs({
+      entries: await ctx.manager.diagnostics.recentLogs({
       limit,
       ...(botId ? { botId } : {}),
+      ...(allowedBotIds ? { botIds: allowedBotIds } : {}),
       ...(event ? { event } : {}),
       ...(since !== undefined ? { since } : {}),
     }),
@@ -2377,9 +2486,25 @@ if (url.pathname === "/api/bots") {
 }
 
 async function routeHandler_bots_49(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+if (segments[1] === "approvals" && segments.length === 2 && method === "GET") {
+  const principal = requirePrincipal(ctx, req);
+  const events = ctx.manager.pendingApprovalViews();
+  const visible = [];
+  for (const event of events) {
+    if (canAccessBot(await ctx.manager.getBotOwner(event.botId), principal)) visible.push(event);
+  }
+  sendJson(res, 200, { approvals: visible });
+  return true;
+}
 if (segments[1] === "approvals" && segments[2] && method === "POST") {
+  const principal = requirePrincipal(ctx, req);
+  const id = decodeURIComponent(segments[2]);
+  const botId = ctx.manager.approvalBotId(id);
+  if (botId && !canAccessBot(await ctx.manager.getBotOwner(botId), principal)) {
+    throw new HttpError(403, "FORBIDDEN", "approval not visible");
+  }
   const body = await readJson(req);
-  ctx.manager.resolveApproval(decodeURIComponent(segments[2]), body.approved === true);
+  ctx.manager.resolveApproval(id, body.approved === true);
   sendJson(res, 200, { ok: true });
   return true;
 }
@@ -2437,7 +2562,7 @@ if (segments[1] === "bots" && segments[2]) {
     sendJson(res, 200, {
       botId,
       deployment,
-      nodeOnline: ownerNodeId ? await probeNodeOnline(ctx.nodeRegistry, ownerNodeId) : false,
+      nodeOnline: ownerNodeId ? await probeNodeOnline(ctx, ownerNodeId) : false,
     });
     return true;
   }
@@ -2475,7 +2600,7 @@ if (segments[1] === "bots" && segments[2]) {
     const principal = ctx.auth.authenticate(req.headers.cookie);
     if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
     ctx.manager.botDetail(botId);
-    await ctx.manager.clearBotDeployment(botId);
+    await releaseBotDeployment(ctx, botId);
     sendJson(res, 200, { ok: true, deployment: await ctx.manager.getBotDeploymentView(botId) });
     return true;
   }
@@ -2484,48 +2609,74 @@ if (segments[1] === "bots" && segments[2]) {
     const principal = ctx.auth.authenticate(req.headers.cookie);
     if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
     const body = await readJson(req);
-    const connectionId = typeof body.connectionId === "string" ? body.connectionId : "";
-    const instanceId = typeof body.instanceId === "string" && body.instanceId.trim() ? body.instanceId.trim() : "node-" + botId;
-    if (!connectionId) throw new HttpError(400, "INVALID_ARGS", "connectionId required");
-    const port = body.port === undefined ? 18789 : Number(body.port);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      throw new HttpError(422, "INVALID_ARGS", "port must be an integer between 1 and 65535");
+    let nodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
+    const workspace = typeof body.workspace === "string" ? body.workspace.trim() : "";
+    // 兼容旧调用：传 connectionId/instanceId/port 时先按老方式登记节点。
+    if (!nodeId && typeof body.connectionId === "string" && body.connectionId.trim()) {
+      const instanceId = typeof body.instanceId === "string" ? body.instanceId.trim() : "node-" + botId;
+      const port = Number(body.port ?? 18789);
+      const credential = await ctx.nodeRegistry.issueToken(instanceId);
+      const templateLegacy = ctx.remoteBotTemplates.get("full");
+      const result = await ctx.nodeDeployer.deploy({
+        botId, connectionId: body.connectionId.trim(), instanceId, port, credential,
+        template: { id: "full", name: "全功能", capabilities: templateLegacy?.capabilities ?? ["tools"] },
+        agentConfig: { workspace: "" },
+      });
+      if (!result.ok) throw new HttpError(502, "DEPLOY_FAILED", result.error ?? "remote deploy failed");
+      await ctx.nodeRegistry.setDeployment(instanceId, {
+        endpoint: result.endpoint, port, remoteHost: result.remoteHost, remoteHome: result.remoteHome,
+        invokeCredential: credential, connectionId: body.connectionId.trim(),
+        deployTemplateId: "full", deployTemplateName: "全功能",
+        deployTemplateCapabilities: templateLegacy?.capabilities ?? ["tools"],
+      });
+      nodeId = instanceId;
+    }
+    if (!nodeId || (workspace && !workspace.startsWith("/"))) {
+      throw new HttpError(422, "INVALID_ARGS", "nodeId and absolute POSIX workspace are required");
+    }
+    const owner = principal?.kind === "user" ? principal.userId : undefined;
+    if (!ctx.nodeRegistry.hasInstance(nodeId) || !ctx.nodeRegistry.canAccess(nodeId, owner)) {
+      throw new HttpError(404, "NODE_NOT_FOUND", "remote node not found: " + nodeId);
     }
     const templateId = typeof body.templateId === "string" && body.templateId.trim() ? body.templateId.trim() : "full";
     const template = ctx.remoteBotTemplates.get(templateId);
     if (!template) throw new HttpError(422, "TEMPLATE_NOT_FOUND", "部署模板不存在: " + templateId);
-    const previous = ctx.nodeRegistry.snapshot(instanceId);
-    const credential = await ctx.nodeRegistry.issueToken(instanceId);
-    const modelName = typeof body.modelName === "string" && body.modelName.trim() ? body.modelName.trim() : ctx.manager.settingsView().model;
-    const result = await ctx.nodeDeployer.deploy({
-      botId, connectionId, instanceId, port, credential,
-      template: { id: template.id, name: template.name, capabilities: template.capabilities },
-      agentConfig: { workspace: "" },
-    });
-    if (result.ok) {
-      await ctx.nodeRegistry.setDeployment(instanceId, {
-        endpoint: result.endpoint,
-        port,
-        remoteHost: result.remoteHost,
-        remoteHome: result.remoteHome,
-        invokeCredential: credential,
-        connectionId,
-        modelName,
-        deployTemplateId: template.id,
-        deployTemplateName: template.name,
-        deployTemplateCapabilities: template.capabilities,
+    const dep = ctx.nodeRegistry.getDeployment(nodeId);
+    const baseUrl = await nodeBaseUrl(ctx, nodeId);
+    if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "remote node unreachable");
+    const credential = dep.invokeCredential ?? "";
+    try {
+      const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(botId) + "/ensure", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + credential },
+        body: JSON.stringify({
+          workspace: workspace || "/workspace", credential, template: { id: template.id, name: template.name, capabilities: template.capabilities, version: template.version ?? 1 },
+        }),
+        signal: AbortSignal.timeout(60_000),
       });
-      await ctx.manager.updateBotDeployment(botId, {
-        ownerNodeId: instanceId,
-        connectionId,
-        deployTemplateId: template.id,
-        deployTemplateName: template.name,
-        deployTemplateCapabilities: template.capabilities,
-      });
-    } else if (previous) {
-      await ctx.nodeRegistry.restore(previous).catch(() => undefined);
+      if (!response.ok && response.status !== 404) {
+        throw new HttpError(502, "DEPLOY_FAILED", await response.text());
+      }
+    } catch (error) {
+      // 旧版单 Bot worker 没有节点 agent；绑定仍记录，后续 turn 按节点可达性处理。
+      if (error instanceof HttpError) throw error;
+      ctx.logger?.({ event: "node.ensure.unreachable", nodeId, botId, error: String(error) });
     }
-    sendJson(res, result.ok ? 200 : 502, result);
+    const effectiveWorkspace = workspace || "/workspace";
+    await ctx.nodeRegistry.upsertBot(nodeId, {
+      botId, workspace: effectiveWorkspace, templateId: template.id, templateVersion: template.version ?? 1,
+      status: "running", updatedAt: Date.now(),
+    });
+    await ctx.manager.updateBotDeployment(botId, {
+      ownerNodeId: nodeId,
+      connectionId: dep.connectionId ?? null,
+      workspace: effectiveWorkspace,
+      deployTemplateId: template.id,
+      deployTemplateName: template.name,
+      deployTemplateCapabilities: template.capabilities,
+      deployTemplateVersion: template.version,
+    });
+    sendJson(res, 200, { ok: true, nodeId, botId, workspace: effectiveWorkspace });
     return true;
   }
   if (method === "GET" && segments.length === 3) {
@@ -2540,7 +2691,7 @@ if (segments[1] === "bots" && segments[2]) {
         ? await ctx.manager.archiveBot(botId)
         : segments[3] === "restore"
           ? await ctx.manager.restoreBot(botId)
-          : await ctx.manager.deleteBot(botId);
+          : (await releaseBotDeployment(ctx, botId), await ctx.manager.deleteBot(botId));
     sendJson(res, 200, result);
     return true;
   }
@@ -3048,8 +3199,8 @@ if (segments[1] === "bots" && segments[2]) {
     const body = await readJson(req);
     const ownerNodeId = await ctx.manager.getBotDeployment(botId);
     // 远端部署的 bot 由节点执行；节点离线时不静默排队，落盘为失败 turn 在对话里显示
-    if (ownerNodeId && !await probeNodeOnline(ctx.nodeRegistry, ownerNodeId)) {
-      const taskId = "turn-" + botId + "-" + Date.now();
+    if (ownerNodeId && !await probeNodeOnline(ctx, ownerNodeId)) {
+      const taskId = "turn-" + botId + "-" + randomUUID();
       const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
       const input = typeof body.input === "string" ? body.input : "";
       await ctx.manager.recordRemoteTurn({
@@ -3063,19 +3214,28 @@ if (segments[1] === "bots" && segments[2]) {
     const deployment = ownerNodeId ? ctx.nodeRegistry.getDeployment(ownerNodeId) : null;
     // 新版 HTTP worker：直接调用 服务器IP:端口/invoke，把输出作为事件回投到会话
     if (ownerNodeId && deployment?.endpoint) {
-      const taskId = "turn-" + botId + "-" + Date.now();
+      const taskId = "turn-" + botId + "-" + randomUUID();
       const input = typeof body.input === "string" ? body.input : "";
       try {
-        const response = await fetch(deployment.endpoint + "/invoke", {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: "Bearer " + (deployment.invokeCredential ?? "") },
-          body: JSON.stringify({
-            turnId: taskId,
-            input,
-            provider: ctx.manager.modelConfigForDeploy(deployment.modelName),
-          }),
+        const baseUrl = await nodeBaseUrl(ctx, ownerNodeId);
+        if (!baseUrl) throw new Error("node endpoint unavailable");
+        const invokeBody = JSON.stringify({
+          turnId: taskId,
+          input,
+          provider: ctx.manager.modelConfigForDeploy(deployment.modelName),
+        });
+        const invokeHeaders = { "content-type": "application/json", authorization: "Bearer " + (deployment.invokeCredential ?? "") };
+        let response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(botId) + "/invoke", {
+          method: "POST", headers: invokeHeaders, body: invokeBody,
           signal: AbortSignal.timeout(Number(process.env.HL_REMOTE_INVOKE_TIMEOUT_MS) || 30_000),
         });
+        if (response.status === 404) {
+          // 旧版单 Bot worker 没有节点 agent 路由，直接调用其 /invoke。
+          response = await fetch(baseUrl + "/invoke", {
+            method: "POST", headers: invokeHeaders, body: invokeBody,
+            signal: AbortSignal.timeout(Number(process.env.HL_REMOTE_INVOKE_TIMEOUT_MS) || 30_000),
+          });
+        }
         const invoked = await response.json() as {
           ok?: boolean; text?: string; error?: string;
           events?: Array<Record<string, unknown>>; stdout?: string; stderr?: string;
@@ -3114,14 +3274,6 @@ if (segments[1] === "bots" && segments[2]) {
         });
         sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId, endpoint: deployment.endpoint, failed: true });
       }
-      return true;
-    }
-    // 老版长轮询节点：继续走出站任务队列
-    if (ownerNodeId && ctx.nodeRegistry.isOnline(ownerNodeId)) {
-      const taskId = "turn-" + botId + "-" + Date.now();
-      const input = typeof body.input === "string" ? body.input : "";
-      ctx.nodeRegistry.enqueueTask(ownerNodeId, { taskId, botId, type: "startTurn", payload: { input, clientTurnId: body.clientTurnId, attachments: body.attachments } });
-      sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId });
       return true;
     }
     const input = typeof body.input === "string" ? body.input : "";
@@ -3257,6 +3409,7 @@ if (url.pathname === "/api/settings/models/test") {
 
 async function routeHandler_settings_52(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/remote-connections") {
+  requireRole(ctx, req, "node:manage");
   const registry = ctx.manager.remoteRegistry();
   if (method === "GET") {
     sendJson(res, 200, { connections: registry.views() });
@@ -3277,6 +3430,7 @@ if (url.pathname === "/api/remote-connections") {
 
 async function routeHandler_settings_53(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname.startsWith("/api/remote-connections/")) {
+  requireRole(ctx, req, "node:manage");
   const id = decodeURIComponent(url.pathname.slice("/api/remote-connections/".length));
   const registry = ctx.manager.remoteRegistry();
   if (method === "DELETE") {
@@ -3298,10 +3452,12 @@ if (url.pathname.startsWith("/api/remote-connections/")) {
 async function routeHandler_settings_54(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/settings") {
   if (method === "GET") {
+    requirePrincipal(ctx, req);
     sendJson(res, 200, ctx.manager.settingsView());
     return true;
   }
   if (method === "PATCH") {
+    requireRole(ctx, req, "node:manage");
     const body = await readJson(req);
     sendJson(
       res,
@@ -3466,6 +3622,60 @@ async function routeHandler_checkpoint_56(req: http.IncomingMessage, res: http.S
   return false;
 }
 
+
+/** 全局端点：要求已认证主体；未认证一律 401。 */
+function requirePrincipal(ctx: HandlerContext, req: http.IncomingMessage): import("@hl/contracts").Principal {
+  const principal = ctx.auth.authenticate(req.headers.cookie);
+  if (!principal) throw new HttpError(401, "UNAUTHENTICATED", "authentication required");
+  return principal;
+}
+
+/** 全局端点：要求角色满足动作要求（owner/admin 管理操作）。 */
+function requireRole(ctx: HandlerContext, req: http.IncomingMessage, action: string): import("@hl/contracts").Principal {
+  const principal = requirePrincipal(ctx, req);
+  if (!ctx.auth.authorize(principal, action)) {
+    throw new HttpError(403, "FORBIDDEN", "forbidden");
+  }
+  return principal;
+}
+
+/** 当前主体可见的 Bot id 集合（多租户隔离）。 */
+async function visibleBotIdsForManager(manager: BotManager, principal: import("@hl/contracts").Principal | null): Promise<Set<string>> {
+  const ids = new Set<string>();
+  for (const bot of manager.botSummaries()) {
+    if (canAccessBot(await manager.getBotOwner(bot.id), principal)) ids.add(bot.id);
+  }
+  return ids;
+}
+
+/** 清除 Bot 的远端部署归属；最后一个使用者释放节点凭证。 */
+async function releaseBotDeployment(ctx: HandlerContext, botId: string): Promise<void> {
+  const nodeId = await ctx.manager.getBotDeployment(botId);
+  if (!nodeId) return;
+  await ctx.manager.clearBotDeployment(botId);
+  for (const bot of ctx.manager.botSummaries()) {
+    if (bot.id !== botId && (await ctx.manager.getBotDeployment(bot.id)) === nodeId) return;
+  }
+  await ctx.nodeRegistry.revokeToken(nodeId).catch(() => false);
+}
+
+/** 当前主体可见的 Bot id 集合（多租户隔离）。 */
+async function visibleBotIdsFor(ctx: HandlerContext, principal: import("@hl/contracts").Principal | null): Promise<Set<string>> {
+  return visibleBotIdsForManager(ctx.manager, principal);
+}
+
+/** 非管理员的全局查询必须限定到可见 Bot；管理员/匿名 owner 返回 undefined 不过滤。 */
+async function scopedBotIds(ctx: HandlerContext, principal: import("@hl/contracts").Principal, botId?: string): Promise<string[] | undefined> {
+  if (principal.kind === "anonymous" || principal.role === "owner" || principal.role === "admin") {
+    return botId ? [botId] : undefined;
+  }
+  const visible = await visibleBotIdsFor(ctx, principal);
+  const ids = botId ? (visible.has(botId) ? [botId] : []) : [...visible];
+  if (botId && !visible.has(botId)) {
+    throw new HttpError(403, "FORBIDDEN", "bot not visible");
+  }
+  return ids;
+}
 
 /** 断言当前 principal 可访问该 bot；不可见直接抛 403/401 */
 async function assertBotVisible(ctx: HandlerContext, req: http.IncomingMessage, botId: string): Promise<void> {
@@ -3853,7 +4063,12 @@ async function subscribeSse(
   }
   // 先确认 session 存在再写 SSE 头，避免 404 时已经发出 200
   const unsubscribe = await manager.subscribe(botId, after, write);
-  const unsubscribeHost = includeHost ? manager.subscribeHostEvents(write) : null;
+  const visibleHostIds = includeHost ? await visibleBotIdsForManager(manager, principal) : undefined;
+  const unsubscribeHost = includeHost
+    ? manager.subscribeHostEvents((event) => {
+        if (canReceiveHostEvent(principal, event, visibleHostIds)) write(event);
+      })
+    : null;
   res.writeHead(200, {
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
@@ -3884,17 +4099,18 @@ async function subscribeSse(
 }
 
 /** host 级 SSE（W2a）：多标签页同步 Bot/Inbox 变化，不传 transcript */
-function subscribeHostEvents(
+async function subscribeHostEvents(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   manager: BotManager,
   auth: AuthService,
-): void {
+): Promise<void> {
   const principal = auth.authenticate(req.headers.cookie);
+  const visibleBotIds = await visibleBotIdsForManager(manager, principal);
   const pending: HostEvent[] = [];
   let ready = false;
   const write = (event: HostEvent): void => {
-    if (!canReceiveHostEvent(principal, event)) return; // M2：按角色过滤
+    if (!canReceiveHostEvent(principal, event, visibleBotIds)) return; // 按租户归属过滤
     if (!ready) {
       pending.push(event);
       return;
@@ -4069,6 +4285,7 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 }
 
 function sendError(res: http.ServerResponse, error: unknown): void {
+  if (!(error instanceof HttpError)) console.error("request error", error);
   const httpError =
     error instanceof HttpError ? error : new HttpError(500, "INTERNAL", "internal error");
   const body: ApiErrorBody = {

@@ -2,15 +2,20 @@ import { randomUUID } from "node:crypto";
 import type { HostEvent } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 
+type ApprovalRequestedEvent = Extract<HostEvent, { type: "approval.requested" }>;
+
 type PendingToolApproval = {
   resolve: (approved: boolean) => void;
   timer: NodeJS.Timeout;
   botId: string;
+  event: ApprovalRequestedEvent;
 };
 
 type PendingWorkflowApproval = {
   runId: string;
   stepId: string;
+  botId: string;
+  event: ApprovalRequestedEvent;
   resolve: (approved: boolean) => void;
   timer: NodeJS.Timeout;
 };
@@ -32,9 +37,12 @@ export const approvals = {
     risk: string,
     input: unknown,
   ): Promise<boolean> {
-    if (this.hostSubscribers.size === 0) return false;
+    // 无 SSE 订阅不再立即拒绝：客户端可通过 /api/approvals/pending 补偿；超时仍会安全拒绝。
     const id = "approval-" + randomUUID();
     const preview = JSON.stringify(input).slice(0, 4_000);
+    const event: ApprovalRequestedEvent = {
+      type: "approval.requested", id, botId, tool, risk, input: preview, createdAt: Date.now(),
+    };
     return await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         this.pendingApprovals.delete(id);
@@ -42,17 +50,24 @@ export const approvals = {
         resolve(false);
       }, 120_000);
       timer.unref?.();
-      this.pendingApprovals.set(id, { resolve, timer, botId });
-      this.broadcastHost({
-        type: "approval.requested",
-        id,
-        botId,
-        tool,
-        risk,
-        input: preview,
-        createdAt: Date.now(),
-      });
+      this.pendingApprovals.set(id, { resolve, timer, botId, event });
+      this.broadcastHost(event);
     });
+  },
+
+  /** 待审批列表：刷新/重连后补偿错过的瞬时事件。 */
+  pendingApprovalViews(this: Ctx): ApprovalRequestedEvent[] {
+    return [
+      ...[...this.pendingApprovals.values()].map((entry) => entry.event),
+      ...[...this.workflowApprovals.values()].map((entry) => entry.event),
+    ];
+  },
+
+  /** 审批归属：用于路由层的多租户可见性校验。 */
+  approvalBotId(this: Ctx, id: string): string | undefined {
+    const workflow = this.workflowApprovals.get(id);
+    if (workflow) return workflow.botId;
+    return this.pendingApprovals.get(id)?.botId;
   },
 
   resolveApproval(this: Ctx, id: string, approved: boolean): void {
@@ -92,13 +107,7 @@ export const approvals = {
         resolve(false);
       }, Math.min(Math.max(input.timeoutMs, 1_000), 2_147_000_000));
       timer.unref?.();
-      this.workflowApprovals.set(input.id, {
-        runId: input.runId,
-        stepId: input.stepId,
-        resolve,
-        timer,
-      });
-      this.broadcastHost({
+      const event: ApprovalRequestedEvent = {
         type: "approval.requested",
         id: input.id,
         botId: input.botId,
@@ -111,7 +120,16 @@ export const approvals = {
         workflowRunId: input.runId,
         stepId: input.stepId,
         context: input.context,
+      };
+      this.workflowApprovals.set(input.id, {
+        runId: input.runId,
+        stepId: input.stepId,
+        botId: input.botId,
+        event,
+        resolve,
+        timer,
       });
+      this.broadcastHost(event);
     });
   },
 };

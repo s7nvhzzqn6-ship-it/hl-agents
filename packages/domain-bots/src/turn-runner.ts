@@ -428,6 +428,10 @@ async function launchNextQueued(ctx: Ctx, state: ConversationState): Promise<voi
     try {
       await ctx.startTurn(state.record.botId, next.text, next.clientTurnId, {
         resumeQueuedTurnId: next.turn.id,
+        ...(next.silent ? { silent: true } : {}),
+        ...(next.background ? { background: true } : {}),
+        ...(next.kind ? { kind: next.kind } : {}),
+        ...(next.taskName ? { taskName: next.taskName } : {}),
       });
     } catch (error) {
       failed = true;

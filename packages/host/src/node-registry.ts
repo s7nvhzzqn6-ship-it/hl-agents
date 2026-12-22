@@ -2,14 +2,24 @@
  * 控制面节点注册与凭证管理（M3）。
  * - 节点凭证：控制面只存 SHA-256 哈希，明文仅在部署时经 SSH 写入节点；
  * - 部署信息：下发 HTTP worker 后额外保存 endpoint 与调用用凭证（供 /health 探活与 /invoke Bearer 认证）；
- * - 注册状态：NodeHello 握手后登记能力/在线状态/心跳；
- * - 任务队列：poll 拉取待下发任务，result 回投结果。
+ * - 在线状态：由控制面通过 /health 实时探测（旧长轮询注册/任务队列已移除）。
  */
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { NodeHello, NodeResult, NodeTask } from "@hl/fabric";
 import { atomicWriteJson } from "@hl/harness";
+
+export interface BotProcessRecord {
+  botId: string;
+  workspace: string;
+  templateId?: string;
+  templateVersion?: number;
+  status: "starting" | "running" | "stopped" | "crashed" | "unknown";
+  pid?: number;
+  port?: number;
+  lastError?: string;
+  updatedAt: number;
+}
 
 interface NodeTokenRecord {
   instanceId: string;
@@ -21,8 +31,10 @@ interface NodeTokenRecord {
   port?: number;
   remoteHost?: string;
   remoteHome?: string;
-  /** 调用远端 /invoke 用的凭证明文（部署时生成，非握手凭证的替代） */
+  /** 调用远端 /invoke 用的凭证明文（仅内存；落盘时加密） */
   invokeCredential?: string;
+  /** 落盘密文（AES-256-GCM）；明文不写 node-tokens.json */
+  invokeCredentialEnc?: { iv: string; tag: string; ciphertext: string };
   /** 部署时使用的 SSH 连接 id；用于在同一台服务器浏览远端目录 */
   connectionId?: string;
   /** 远端实例在界面选择的模型名 */
@@ -31,16 +43,15 @@ interface NodeTokenRecord {
   deployTemplateId?: string;
   deployTemplateName?: string;
   deployTemplateCapabilities?: string[];
+  /** 节点归属租户（本轮禁止跨租户共享节点） */
+  ownerUserId?: string;
+  /** 节点 agent 版本/协议版本/状态 */
+  agentVersion?: string;
+  protocolVersion?: number;
+  status?: "active" | "maintenance";
+  /** 一个节点可承载多个 Bot，每个 Bot 一个独立子进程 */
+  bots?: Record<string, BotProcessRecord>;
 }
-
-interface RegisteredNode {
-  instanceId: string;
-  capabilities: NodeHello["capabilities"];
-  lastSeen: number;
-  online: boolean;
-}
-
-const HEARTBEAT_TIMEOUT_MS = 60_000;
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -48,34 +59,88 @@ function sha256(value: string): string {
 
 export class NodeRegistry {
   private readonly tokenFile: string;
+  private readonly keyFile: string;
+  private key?: Buffer;
   private readonly tokens = new Map<string, NodeTokenRecord>();
-  private readonly nodes = new Map<string, RegisteredNode>();
-  private readonly tasks = new Map<string, NodeTask[]>();
-  private readonly results = new Map<string, NodeResult[]>();
-  private readonly cursor = new Map<string, number>();
 
   constructor(dataDir: string) {
     this.tokenFile = path.join(dataDir, "node-tokens.json");
+    this.keyFile = path.join(dataDir, "node-credentials.key");
   }
 
   async load(): Promise<void> {
+    this.key = await this.loadOrCreateKey();
     try {
       const raw = JSON.parse(await readFile(this.tokenFile, "utf8")) as NodeTokenRecord[];
       this.tokens.clear();
-      for (const t of raw) if (t && t.instanceId && t.tokenHash) this.tokens.set(t.instanceId, t);
+      for (const t of raw) {
+        if (!t || !t.instanceId || !t.tokenHash) continue;
+        if (t.invokeCredentialEnc) {
+          try { t.invokeCredential = this.decrypt(t.invokeCredentialEnc); } catch { /* 密钥变更：凭证失效 */ }
+          delete t.invokeCredentialEnc;
+        }
+        this.tokens.set(t.instanceId, t);
+      }
     } catch { /* 无文件：空 */ }
   }
 
+  private async loadOrCreateKey(): Promise<Buffer> {
+    try {
+      const raw = await readFile(this.keyFile);
+      if (raw.length === 32) return raw;
+      throw new Error("node credential key has invalid length");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    await mkdir(path.dirname(this.keyFile), { recursive: true, mode: 0o700 });
+    const created = randomBytes(32);
+    try {
+      await writeFile(this.keyFile, created, { mode: 0o600, flag: "wx" });
+      return created;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const raw = await readFile(this.keyFile);
+      if (raw.length !== 32) throw new Error("node credential key has invalid length");
+      return raw;
+    }
+  }
+
+  private encrypt(value: string): { iv: string; tag: string; ciphertext: string } {
+    if (!this.key) throw new Error("node credential key not loaded");
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.key, iv);
+    const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+    return { iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64") };
+  }
+
+  private decrypt(payload: { iv: string; tag: string; ciphertext: string }): string {
+    if (!this.key) throw new Error("node credential key not loaded");
+    const decipher = createDecipheriv("aes-256-gcm", this.key, Buffer.from(payload.iv, "base64"));
+    decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
+    return Buffer.concat([decipher.update(Buffer.from(payload.ciphertext, "base64")), decipher.final()]).toString("utf8");
+  }
+
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.tokenFile, [...this.tokens.values()]);
+    const records = [...this.tokens.values()].map((record) => {
+      if (!record.invokeCredential) return record;
+      const { invokeCredential, ...rest } = record;
+      return { ...rest, invokeCredentialEnc: this.encrypt(invokeCredential) };
+    });
+    await atomicWriteJson(this.tokenFile, records);
   }
 
   /** 签发节点凭证：返回明文（仅部署时交给节点），控制面只存哈希 */
   async issueToken(instanceId: string): Promise<string> {
     const token = randomBytes(32).toString("hex");
     const old = this.tokens.get(instanceId);
-    const record: NodeTokenRecord = { instanceId, tokenHash: sha256(token), createdAt: Date.now() };
-    if (old) record.createdAt = old.createdAt;
+    // 轮换凭证时保留部署元数据，否则已部署实例会从列表中消失、路由失效。
+    const record: NodeTokenRecord = {
+      ...(old ?? {}),
+      instanceId,
+      tokenHash: sha256(token),
+      createdAt: old?.createdAt ?? Date.now(),
+    };
+    delete record.revokedAt;
     this.tokens.set(instanceId, record);
     await this.persist();
     return token;
@@ -149,36 +214,10 @@ export class NodeRegistry {
     return true;
   }
 
-  /** 握手：校验凭证后登记节点 */
-  hello(hello: NodeHello): boolean {
-    if (!this.verifyToken(hello.instanceId, hello.credential)) return false;
-    this.nodes.set(hello.instanceId, {
-      instanceId: hello.instanceId,
-      capabilities: hello.capabilities,
-      lastSeen: Date.now(),
-      online: true,
-    });
-    if (!this.tasks.has(hello.instanceId)) this.tasks.set(hello.instanceId, []);
-    if (!this.results.has(hello.instanceId)) this.results.set(hello.instanceId, []);
-    return true;
-  }
-
-  /** 心跳：刷新在线状态 */
-  heartbeat(instanceId: string): void {
-    const node = this.nodes.get(instanceId);
-    if (node) { node.lastSeen = Date.now(); node.online = true; }
-  }
-
-  /** 判定节点是否在线（心跳超时即离线） */
-  isOnline(instanceId: string): boolean {
-    const node = this.nodes.get(instanceId);
-    return Boolean(node && node.online && Date.now() - node.lastSeen < HEARTBEAT_TIMEOUT_MS);
-  }
-
-  /** 是否已知实例（未撤销凭证或已注册节点） */
+  /** 是否已知实例（仅未撤销凭证；旧长轮询注册状态已移除） */
   hasInstance(instanceId: string): boolean {
     const token = this.tokens.get(instanceId);
-    return Boolean((token && !token.revokedAt) || this.nodes.has(instanceId));
+    return Boolean(token && !token.revokedAt);
   }
 
   /** 是否存在未撤销的节点凭证 */
@@ -206,19 +245,62 @@ export class NodeRegistry {
       ...(record.deployTemplateId ? { deployTemplateId: record.deployTemplateId } : {}),
       ...(record.deployTemplateName ? { deployTemplateName: record.deployTemplateName } : {}),
       ...(record.deployTemplateCapabilities ? { deployTemplateCapabilities: [...record.deployTemplateCapabilities] } : {}),
+      ...(record.ownerUserId ? { ownerUserId: record.ownerUserId } : {}),
+      ...(record.agentVersion ? { agentVersion: record.agentVersion } : {}),
+      ...(record.protocolVersion !== undefined ? { protocolVersion: record.protocolVersion } : {}),
+      ...(record.status ? { status: record.status } : {}),
+      ...(record.bots ? { bots: { ...record.bots } } : {}),
     };
   }
 
-  /** 已接入实例列表：未撤销凭证与已注册节点合并，供绑定远端 Bot 选择 */
+  /** 节点归属校验：节点必须属于当前用户（匿名 owner 兼容） */
+  canAccess(instanceId: string, ownerUserId?: string): boolean {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return false;
+    if (!ownerUserId) return true; // anonymous owner
+    return record.ownerUserId === undefined || record.ownerUserId === ownerUserId;
+  }
+
+  /** 设置节点属性（租户归属/版本/状态） */
+  async setNodeMeta(instanceId: string, meta: { ownerUserId?: string; agentVersion?: string; protocolVersion?: number; status?: "active" | "maintenance" }): Promise<void> {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return;
+    Object.assign(record, meta);
+    await this.persist();
+  }
+
+  /** 更新节点上某个 Bot 子进程记录 */
+  async upsertBot(instanceId: string, bot: BotProcessRecord): Promise<void> {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return;
+    record.bots = { ...(record.bots ?? {}), [bot.botId]: bot };
+    await this.persist();
+  }
+
+  async removeBot(instanceId: string, botId: string): Promise<void> {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return;
+    const bots = { ...(record.bots ?? {}) };
+    delete bots[botId];
+    record.bots = bots;
+    await this.persist();
+  }
+
+  listBots(instanceId: string): BotProcessRecord[] {
+    const record = this.tokens.get(instanceId);
+    if (!record || record.revokedAt) return [];
+    return Object.values(record.bots ?? {});
+  }
+
+  /** 已接入实例列表：未撤销凭证，供绑定远端 Bot 选择 */
   listInstances(): Array<{ instanceId: string; online: boolean; endpoint?: string; port?: number; remoteHost?: string; connectionId?: string; modelName?: string; deployTemplateId?: string; deployTemplateName?: string }> {
     const ids = new Set<string>();
     for (const [id, token] of this.tokens) if (!token.revokedAt) ids.add(id);
-    for (const id of this.nodes.keys()) ids.add(id);
     return [...ids].sort().map((instanceId) => {
       const deployment = this.getDeployment(instanceId);
       return {
         instanceId,
-        online: this.isOnline(instanceId),
+        online: false, // 实际在线状态由 server 通过 /health 探测后覆盖
         ...(deployment.endpoint ? { endpoint: deployment.endpoint } : {}),
         ...(deployment.port ? { port: deployment.port } : {}),
         ...(deployment.remoteHost ? { remoteHost: deployment.remoteHost } : {}),
@@ -230,38 +312,4 @@ export class NodeRegistry {
     });
   }
 
-  listNodes(): Array<{ instanceId: string; online: boolean; capabilities: NodeHello["capabilities"]; lastSeen: number }> {
-    return [...this.nodes.values()].map((n) => ({
-      instanceId: n.instanceId,
-      online: this.isOnline(n.instanceId),
-      capabilities: n.capabilities,
-      lastSeen: n.lastSeen,
-    }));
-  }
-
-  /** 下发任务到节点队列 */
-  enqueueTask(instanceId: string, task: NodeTask): void {
-    if (!this.tasks.has(instanceId)) this.tasks.set(instanceId, []);
-    this.tasks.get(instanceId)!.push(task);
-  }
-
-  /** poll：从游标之后拉取任务（长轮询由上层 Transport 处理） */
-  pollTasks(instanceId: string, after: number): { tasks: NodeTask[]; nextCursor: number } {
-    const all = this.tasks.get(instanceId) ?? [];
-    const tasks = all.slice(this.cursor.get(instanceId) ?? 0);
-    const nextCursor = (this.cursor.get(instanceId) ?? 0) + tasks.length;
-    this.cursor.set(instanceId, nextCursor);
-    this.heartbeat(instanceId);
-    return { tasks, nextCursor };
-  }
-
-  /** 回投结果 */
-  submitResult(result: NodeResult): void {
-    if (!this.results.has(result.taskId)) this.results.set(result.taskId, []);
-    this.results.get(result.taskId)!.push(result);
-  }
-
-  getResults(taskId: string): NodeResult[] {
-    return this.results.get(taskId) ?? [];
-  }
 }

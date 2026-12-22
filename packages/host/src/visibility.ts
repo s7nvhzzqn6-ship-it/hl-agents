@@ -20,16 +20,37 @@ export function canAccessBot(
   return principal.userId === ownerUserId;
 }
 
-/** 过滤该 principal 不应收到的 HostEvent（viewer 不收管理类事件） */
-export function canReceiveHostEvent(principal: Principal | null, event: HostEvent): boolean {
+/** 从 HostEvent 提取归属 Bot（不能明确归属的事件返回 undefined） */
+function hostEventBotId(event: HostEvent): string | undefined {
+  if ("botId" in event && typeof event.botId === "string") return event.botId;
+  if (
+    (event.type === "bot.changed" ||
+      event.type === "inbox.changed" ||
+      event.type === "proactive.changed") &&
+    typeof event.id === "string"
+  ) {
+    return event.id;
+  }
+  return undefined;
+}
+
+/**
+ * 过滤该 principal 不应收到的 HostEvent。
+ * member/viewer 只接收明确归属到自己可见 Bot 的事件；管理类与归属不明的事件一律丢弃。
+ */
+export function canReceiveHostEvent(
+  principal: Principal | null,
+  event: HostEvent,
+  visibleBotIds?: Set<string>,
+): boolean {
   if (!principal) return false;
   if (principal.kind !== "user") return true; // anonymous / node 兼容
   const role = principal.role ?? "viewer";
   if (role === "owner" || role === "admin") return true;
-  // member/viewer 只收与自己相关的 bot 事件，收不到用户/节点/能力管理事件
   const type = event.type;
-  if (/^(user|node|capability|plugin|mcp)\./.test(type)) return false;
-  return true;
+  if (/^(user|node|capability|plugin|mcp|vault|skill|connector|wechat|proposal|code_agent\.install)/.test(type)) return false;
+  const botId = hostEventBotId(event);
+  return Boolean(botId && visibleBotIds?.has(botId));
 }
 
 /** 角色等级比较 */

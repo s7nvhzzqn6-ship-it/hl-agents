@@ -5,6 +5,7 @@
  */
 import type { ResolvedRemoteConnection, WorkspaceFs } from "@hl/harness";
 import { REMOTE_AGENT_WORKER_CODE } from "./remote-agent-worker-bundle.ts";
+import { REMOTE_NODE_AGENT_CODE } from "./remote-node-agent-bundle.ts";
 
 /** 部署模板快照：worker 写入 template.json，/health 声明，/invoke 按 tools 门禁 */
 export interface DeployTemplateSnapshot {
@@ -21,6 +22,10 @@ export interface DeployTarget {
   port: number;
   credential: string;
   template?: DeployTemplateSnapshot;
+  /** 同一节点可承载的 Bot 子进程上限 */
+  maxBots?: number;
+  /** 节点归属租户（禁止跨租户共享节点） */
+  ownerUserId?: string;
   /** 远端 Agent 的会话参数（模型配置不写盘，每次 /invoke 由控制面传入） */
   agentConfig?: {
     workspace: string; systemPrompt?: string; maxSteps?: number; maxToolCalls?: number;
@@ -50,68 +55,6 @@ export interface NodeDeployerDeps {
 const NODE_HOME = ".hl/node";
 export const DEFAULT_NODE_PORT = 18789;
 
-/**
- * 下发到远端的自包含 HTTP worker（Node 18+）：
- * - GET /health  健康检查（无需认证）
- * - POST /invoke 认证后执行命令，返回 stdout/stderr
- * 调用方直接用 服务器IP:配置端口 访问，不需要控制面地址、frp 或反向隧道。
- */
-const NODE_WORKER_SCRIPT = [
-  "import http from \"node:http\";",
-  "import { exec } from \"node:child_process\";",
-  "import { readFileSync } from \"node:fs\";",
-  "const instanceId = process.env.HL_NODE_INSTANCE_ID || \"\";",
-  "const credential = process.env.HL_NODE_CREDENTIAL || \"\";",
-  "const port = Number(process.env.HL_NODE_PORT || 18789);",
-  "if (!instanceId || !credential) {",
-  "  console.error(\"missing HL_NODE_INSTANCE_ID or HL_NODE_CREDENTIAL\");",
-  "  process.exit(1);",
-  "}",
-  "let template = null;",
-  "try { template = JSON.parse(readFileSync(new URL(\"./template.json\", import.meta.url), \"utf8\")); } catch { template = null; }",
-  "const caps = { version: 1, capabilities: Array.isArray(template && template.capabilities) ? template.capabilities : [] };",
-  "const toolsEnabled = caps.capabilities.includes(\"tools\");",
-  "const base = process.cwd();",
-  "function json(res, status, body) {",
-  "  res.writeHead(status, { \"content-type\": \"application/json; charset=utf-8\" });",
-  "  res.end(JSON.stringify(body));",
-  "}",
-  "const server = http.createServer((req, res) => {",
-  "  const path = (req.url || \"\").split(\"?\")[0];",
-  "  if (path === \"/health\" && req.method === \"GET\") {",
-  "    json(res, 200, { ok: true, instanceId, template: template ? { id: template.id, name: template.name, capabilities: caps.capabilities } : null, capabilities: caps });",
-  "    return;",
-  "  }",
-  "  if (path === \"/invoke\" && req.method === \"POST\") {",
-  "    if (!toolsEnabled) { json(res, 403, { ok: false, error: \"CAPABILITY_DISABLED\", message: \"当前部署模板未启用工具能力\" }); return; }",
-  "    const url = new URL(req.url || \"/\", \"http://localhost\");",
-  "    const token = (req.headers.authorization || \"\").replace(/^Bearer /i, \"\") || url.searchParams.get(\"token\") || \"\";",
-  "    if (token !== credential) {",
-  "      json(res, 401, { ok: false, error: \"unauthorized\" });",
-  "      return;",
-  "    }",
-  "    let raw = \"\";",
-  "    req.on(\"data\", (chunk) => { raw += chunk; if (raw.length > 1024 * 1024) req.destroy(); });",
-  "    req.on(\"end\", () => {",
-  "      let input;",
-  "      try { input = JSON.parse(raw || \"{}\"); } catch { json(res, 400, { ok: false, error: \"invalid json\" }); return; }",
-  "      const command = typeof input.command === \"string\" ? input.command : \"\";",
-  "      if (!command) { json(res, 422, { ok: false, error: \"command required\" }); return; }",
-  "      exec(command, { cwd: base, timeout: input.timeoutMs && input.timeoutMs > 0 ? Math.min(input.timeoutMs, 600000) : 120000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {",
-  "        json(res, err ? 500 : 200, { ok: !err, stdout, stderr, code: err ? (err.code ?? 1) : 0, error: err ? err.message : undefined });",
-  "      });",
-  "    });",
-  "    return;",
-  "  }",
-  "  json(res, 404, { ok: false, error: \"not found\" });",
-  "});",
-  "server.on(\"error\", (e) => { console.error(\"listen failed: \" + e.message); process.exit(1); });",
-  "server.listen(port, \"0.0.0.0\", () => console.log(\"node listening on \" + port + \" (\" + instanceId + \")\"));",
-  "process.on(\"SIGTERM\", () => server.close(() => process.exit(0)));",
-  "process.on(\"SIGINT\", () => server.close(() => process.exit(0)));",
-  "",
-].join("\n");
-
 export class NodeDeployer {
   private readonly deps: NodeDeployerDeps;
   constructor(deps: NodeDeployerDeps) { this.deps = deps; }
@@ -128,21 +71,18 @@ export class NodeDeployer {
       await fs.mkdir(base, { recursive: true, mode: 0o700 });
       await fs.writeFile(base + "/node-credential", target.credential, { mode: 0o600 });
       await fs.writeFile(base + "/instance-id", target.instanceId, { mode: 0o600 });
-      const useAgent = Boolean(target.agentConfig);
-      if (useAgent) {
-        await fs.writeFile(base + "/agent-worker.mjs", REMOTE_AGENT_WORKER_CODE, { mode: 0o600 });
-        await fs.writeFile(base + "/config.json", JSON.stringify({
-          instanceId: target.instanceId,
-          credential: target.credential,
-          port: target.port,
-          workspace: target.agentConfig!.workspace,
-          ...(target.agentConfig!.systemPrompt ? { systemPrompt: target.agentConfig!.systemPrompt } : {}),
-          ...(target.agentConfig!.maxSteps ? { maxSteps: target.agentConfig!.maxSteps } : {}),
-          ...(target.agentConfig!.maxToolCalls ? { maxToolCalls: target.agentConfig!.maxToolCalls } : {}),
-        }), { mode: 0o600 });
-      } else {
-        await fs.writeFile(base + "/node-worker.mjs", NODE_WORKER_SCRIPT, { mode: 0o600 });
-      }
+      // 节点 agent 常驻，按 Bot 拉起独立子进程；每个子进程使用同一份 worker bundle。
+      await fs.mkdir(base + "/bots", { recursive: true, mode: 0o700 });
+      await fs.writeFile(base + "/agent-worker.mjs", REMOTE_AGENT_WORKER_CODE, { mode: 0o600 });
+      await fs.writeFile(base + "/node-agent.mjs", REMOTE_NODE_AGENT_CODE, { mode: 0o600 });
+      await fs.writeFile(base + "/config.json", JSON.stringify({
+        instanceId: target.instanceId,
+        credential: target.credential,
+        port: target.port,
+        bind: "127.0.0.1",
+        basePort: target.port,
+        maxBots: target.maxBots ?? 20,
+      }), { mode: 0o600 });
       await fs.writeFile(base + "/template.json", JSON.stringify({
         id: target.template?.id ?? "full",
         name: target.template?.name ?? "全功能",
@@ -179,7 +119,7 @@ export class NodeDeployer {
       "    sleep 0.2",
       "  done",
       "fi",
-      "WORKER=" + JSON.stringify(target.agentConfig ? "agent-worker.mjs" : "node-worker.mjs"),
+      "WORKER=node-agent.mjs",
       "nohup node \"$BASE/$WORKER\" > \"$BASE/worker.log\" 2>&1 &",
       "echo $! > \"$BASE/worker.pid\"",
       "sleep 1",

@@ -50,7 +50,6 @@
     "@hl/domain-observability": "workspace:*",
     "@hl/capabilities": "workspace:*",
     "@hl/orchestration": "workspace:*",
-    "@hl/fabric": "workspace:*",
     "@hl/wechat-ilink": "workspace:*"
   }
 }

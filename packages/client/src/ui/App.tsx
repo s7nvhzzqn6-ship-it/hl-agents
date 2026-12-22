@@ -388,6 +388,7 @@ export function App() {
     stopping,
     setStopping,
     approvalQueue,
+    dismissApproval,
     setApprovalQueue,
     approval,
     approvalBusy,
@@ -2030,6 +2031,14 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => dismissApproval(approval.id)}
+                    disabled={approvalBusy}
+                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40 max-sm:h-11"
+                  >
+                    稍后处理
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       void decideApproval(true);
                       void openPage("workflows");
@@ -2059,6 +2068,14 @@ export function App() {
                     className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40 max-sm:h-11"
                   >
                     拒绝
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissApproval(approval.id)}
+                    disabled={approvalBusy}
+                    className="h-9 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40 max-sm:h-11"
+                  >
+                    稍后处理
                   </button>
                   <button
                     type="button"

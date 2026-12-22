@@ -11,6 +11,7 @@ const HOST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const OUT_DIR = path.join(HOST_DIR, "dist");
 const OUT_FILE = path.join(OUT_DIR, "remote-agent-worker.mjs");
 const TS_FILE = path.join(HOST_DIR, "src", "remote-agent-worker-bundle.ts");
+const NODE_AGENT_TS_FILE = path.join(HOST_DIR, "src", "remote-node-agent-bundle.ts");
 
 export async function buildRemoteAgentWorker() {
   const result = await build({
@@ -36,6 +37,19 @@ export async function buildRemoteAgentWorker() {
     "",
   ].join("\n");
   await writeFile(TS_FILE, ts, { mode: 0o600 });
+
+  // 节点 agent（单节点托管多 Bot 子进程）
+  const agentResult = await build({
+    absWorkingDir: path.resolve(HOST_DIR, "..", ".."),
+    entryPoints: [path.join(HOST_DIR, "src", "remote-node-agent.ts")],
+    bundle: true, platform: "node", target: "node22", format: "esm", write: false, logLevel: "silent", sourcemap: false,
+  });
+  const agentCode = agentResult.outputFiles?.[0]?.text ?? "";
+  await writeFile(NODE_AGENT_TS_FILE, [
+    "/** 由 scripts/build-remote-worker.mjs 生成：节点 agent 单文件 bundle。请勿手工编辑。 */",
+    "export const REMOTE_NODE_AGENT_CODE = " + JSON.stringify(agentCode) + ";",
+    "",
+  ].join("\n"), { mode: 0o600 });
   return OUT_FILE;
 }
 

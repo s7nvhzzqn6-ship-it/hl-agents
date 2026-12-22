@@ -267,6 +267,7 @@ export class UsageStore {
   async summary(options: {
     days: number;
     botId?: string;
+    botIds?: string[];
     prices?: Record<string, UsagePricing>;
     at?: number;
   }): Promise<UsageView> {
@@ -274,6 +275,7 @@ export class UsageStore {
     const until = options.at ?? this.now().getTime();
     const since = startOfDay(until - (days - 1) * 24 * 60 * 60 * 1000);
     const prices = options.prices ?? {};
+    const allowed = options.botIds ? new Set(options.botIds) : null;
     const records: StoredUsage[] = [];
 
     const months = new Set<string>();
@@ -292,6 +294,7 @@ export class UsageStore {
         const parsed = parseLine(line);
         if (!parsed || parsed.at < since || parsed.at > until) continue;
         if (options.botId && parsed.botId !== options.botId) continue;
+        if (allowed && !allowed.has(parsed.botId)) continue;
         records.push(parsed);
       }
     }

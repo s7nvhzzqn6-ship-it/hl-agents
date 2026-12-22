@@ -67,10 +67,15 @@ export function useHostSession({
       context?: string;
     }>
   >([]);
-  /** 兼容旧调用：取最近一个正在执行的任务（排队任务排在后面） */
+  /** 兼容旧调用：只取仍在运行的任务；终态 Turn 等快照移出，不能继续锁住输入框 */
+  const runningTurns = activeTurns.filter((turn) => turn.status === "running");
   const active =
-    [...activeTurns].reverse().find((turn) => !turn.queued) ?? activeTurns[0] ?? null;
+    [...runningTurns].reverse().find((turn) => !turn.queued) ?? runningTurns[0] ?? null;
   const approval = approvalQueue[0] ?? null;
+  /** 仅本地隐藏弹窗，不拒绝审批；可在待审批列表/下次重连中继续处理。 */
+  const dismissApproval = useCallback((id: string) => {
+    setApprovalQueue((current) => current.filter((item) => item.id !== id));
+  }, []);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [connection, setConnection] = useState<
     "connecting" | "open" | "degraded" | "reconnecting"
@@ -123,6 +128,8 @@ export function useHostSession({
   const applySnapshot = useCallback((snap: ConversationSnapshot, targetBotId = botIdRef.current) => {
     // 迟到的旧请求不能覆盖当前 Bot；序号也必须按 Bot 归属，否则 SSE 会从错误的 after 续传
     if (targetBotId !== botIdRef.current) return;
+    // 旧快照不能回退实时状态；epoch 变化说明 Bot 上下文重建，允许覆盖。
+    if (snap.epoch === epochRef.current && snap.lastSeq < lastSeqRef.current) return;
     setSnapshot(snap);
     // 回合刚结束时服务端会把 Turn 从 activeTurns 移到 turns；
     // 先让快照落地再移除本地任务块，避免中间出现一帧空白。
@@ -135,8 +142,16 @@ export function useHostSession({
               userMessages: current.find((entry) => entry.id === turn.id)!.userMessages,
             }
           : turn,
-      ).filter((turn) => !finished.has(turn.id));
+      )
+        .filter((turn) => !finished.has(turn.id))
+        // 尚未被服务端受理的本地 pending 块不能被快照抹掉（全局准入/远端同步调用期间）。
+        .concat(
+          current
+            .filter((turn) => turn.id.startsWith("pending-") && !finished.has(turn.id))
+            .filter((turn) => !(snap.activeTurns ?? []).some((serverTurn) => serverTurn.id === turn.id)),
+        );
     });
+    if (!(snap.activeTurns ?? []).some((turn) => turn.status === "running")) setStopping(false);
     lastSeqRef.current = snap.lastSeq;
     epochRef.current = snap.epoch;
   }, []);
@@ -254,8 +269,9 @@ export function useHostSession({
 
     function scheduleResync(): void {
       if (cancelled) return;
-      // 已确认 HTTP 可用时保留 degraded，不因 SSE 反复失败退回离线
-      setConnection(sseOpen ? "reconnecting" : httpOk ? "degraded" : "reconnecting");
+      // 连接曾打开但刚刚断开：必须复位，否则 degraded 状态永远无法维持。
+      sseOpen = false;
+      setConnection(httpOk ? "degraded" : "reconnecting");
       stop?.();
       stop = null;
       if (retryTimer) clearTimeout(retryTimer);
@@ -360,6 +376,14 @@ export function useHostSession({
         if (cancelled) return;
         httpOk = true;
         applySnapshot(snap);
+        // 审批是瞬时事件：重连/刷新后主动补齐待处理项，避免漏事件导致永久卡住。
+        void api.pendingApprovals().then(({ approvals }) => {
+          if (cancelled) return;
+          setApprovalQueue((current) => {
+            const seen = new Set(current.map((item) => item.id));
+            return [...current, ...approvals.filter((item) => !seen.has(item.id))];
+          });
+        }).catch(() => undefined);
         refreshBotsSoon();
         // HTTP 已确认可用：即便 SSE 连不上也显示在线，靠轮询维持基本刷新
         markDegraded();
@@ -381,7 +405,13 @@ export function useHostSession({
           return;
         }
         epochRef.current = event.epoch;
-        lastSeqRef.current = Math.max(lastSeqRef.current, event.lastSeq);
+        // conversation 是状态同步，不是可消费事件：不能把游标推到 lastSeq，
+        // 否则订阅时回放的 ring 事件（seq <= lastSeq）会被全部当成旧事件丢弃。
+        if (event.oldestSeq !== undefined && lastSeqRef.current < event.oldestSeq - 1) {
+          // 回放窗口已截断，全量补齐，避免静默丢掉已完成的 Turn。
+          void resync();
+          return;
+        }
         setSnapshot((current) =>
           current
             ? {
@@ -659,6 +689,7 @@ export function useHostSession({
     stopping,
     setStopping,
     approvalQueue,
+    dismissApproval,
     setApprovalQueue,
     approval,
     approvalBusy,

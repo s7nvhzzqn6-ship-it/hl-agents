@@ -17,4 +17,6 @@ export interface BotDeployment {
   deployTemplateId?: string;
   deployTemplateName?: string;
   deployTemplateCapabilities?: string[];
+  /** 已应用到远端子进程的版本；小于模板当前版本表示待更新 */
+  deployTemplateVersion?: number;
 }

@@ -69,6 +69,7 @@ export interface ErrorSummary {
 export interface TurnMetricQuery {
   limit?: number;
   botId?: string;
+  botIds?: string[];
   since?: number;
   status?: string;
 }
@@ -76,6 +77,7 @@ export interface TurnMetricQuery {
 export interface LogQuery {
   limit?: number;
   botId?: string;
+  botIds?: string[];
   since?: number;
   /** 事件名子串匹配；如 web.turn.error */
   event?: string;
@@ -104,6 +106,14 @@ function dayKey(ms: number): string {
 function clampLimit(value: unknown): number {
   const parsed = typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : DEFAULT_LIMIT;
   return Math.max(1, Math.min(MAX_LIMIT, parsed));
+}
+
+/** 多租户可见 Bot 过滤：botId 为精确查询，botIds 为允许集合。 */
+function matchesBot(botId: unknown, options: { botId?: string; botIds?: string[] }): boolean {
+  if (typeof botId !== "string") return false;
+  if (options.botId && botId !== options.botId) return false;
+  if (options.botIds && !options.botIds.includes(botId)) return false;
+  return true;
 }
 
 /** 读文件尾部若干字节并按行拆开；大日志不整份读入内存。 */
@@ -213,7 +223,7 @@ export class DiagnosticsStore {
       const records = parseLines<TurnMetricRecord>(await readTailLines(file));
       for (const record of records) {
         if (typeof record?.at !== "number" || record.at < since) continue;
-        if (query.botId && record.botId !== query.botId) continue;
+        if (!matchesBot(record.botId, query)) continue;
         if (query.status && record.status !== query.status) continue;
         out.push(record);
       }
@@ -223,7 +233,7 @@ export class DiagnosticsStore {
   }
 
   /** 最近若干条错误记录，新的在前。 */
-  async recentErrors(options: { limit?: number; botId?: string; code?: string; since?: number } = {}): Promise<ErrorStatRecord[]> {
+  async recentErrors(options: { limit?: number; botId?: string; botIds?: string[]; code?: string; since?: number } = {}): Promise<ErrorStatRecord[]> {
     const limit = clampLimit(options.limit);
     const since = options.since ?? 0;
     const now = this.now();
@@ -233,7 +243,7 @@ export class DiagnosticsStore {
       const records = parseLines<ErrorStatRecord>(await readTailLines(file));
       for (const record of records) {
         if (typeof record?.at !== "number" || record.at < since) continue;
-        if (options.botId && record.botId !== options.botId) continue;
+        if (!matchesBot(record.botId, options)) continue;
         if (options.code && record.code !== options.code) continue;
         out.push(record);
       }
@@ -243,7 +253,7 @@ export class DiagnosticsStore {
   }
 
   /** 按错误码聚合计数；用于判断 AUTH/CONTENT/PROVIDER 各类错误的占比。 */
-  async errorSummary(options: { days?: number; botId?: string } = {}): Promise<ErrorSummary> {
+  async errorSummary(options: { days?: number; botId?: string; botIds?: string[] } = {}): Promise<ErrorSummary> {
     const days = Math.max(1, Math.min(366, Math.floor(options.days ?? 7)));
     const until = this.now();
     const since = until - (days - 1) * 24 * 60 * 60 * 1000;
@@ -256,7 +266,7 @@ export class DiagnosticsStore {
     for (const file of files) {
       for (const record of parseLines<ErrorStatRecord>(await readTailLines(file))) {
         if (typeof record?.at !== "number" || record.at < since || record.at > until) continue;
-        if (options.botId && record.botId !== options.botId) continue;
+        if (!matchesBot(record.botId, options)) continue;
         total += 1;
         const entry = map.get(record.code) ?? {
           code: record.code,
@@ -298,7 +308,7 @@ export class DiagnosticsStore {
       for (const entry of parseLines<Record<string, unknown>>(await readTailLines(file))) {
         const at = typeof entry.ts === "string" ? Date.parse(entry.ts) : NaN;
         if (Number.isFinite(at) && at < since) continue;
-        if (query.botId && entry.botId !== query.botId) continue;
+        if (!matchesBot(entry.botId, query)) continue;
         if (query.event && !String(entry.event ?? "").includes(query.event)) continue;
         out.push(entry);
       }

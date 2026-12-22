@@ -11,7 +11,7 @@ interface Ctx {
 
 /** 全局用量：按日期、模型与 Bot 聚合；费用只统计填写了单价的模型。 */
 export const usageApi = {
-  async usageView(this: Ctx, days = 30, botId?: string): Promise<UsageView> {
+  async usageView(this: Ctx, days = 30, botId?: string, botIds?: string[]): Promise<UsageView> {
     const prices: Record<string, UsagePricing> = {};
     for (const model of this.models) {
       if (model.pricing) prices[model.name] = model.pricing;
@@ -19,6 +19,7 @@ export const usageApi = {
     const view = await this.usage.summary({
       days,
       ...(botId ? { botId } : {}),
+      ...(botIds ? { botIds } : {}),
       prices,
     });
     const names = new Map<string, string>();
@@ -35,5 +36,5 @@ export const usageApi = {
 };
 
 export type UsageApi = {
-  usageView(days?: number, botId?: string): Promise<UsageView>;
+  usageView(days?: number, botId?: string, botIds?: string[]): Promise<UsageView>;
 };

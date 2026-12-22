@@ -27,7 +27,6 @@
       "@hl/domain-observability": ["./packages/domain-observability/src/index.ts"],
       "@hl/capabilities": ["./packages/capabilities/src/index.ts"],
       "@hl/orchestration": ["./packages/orchestration/src/index.ts"],
-      "@hl/fabric": ["./packages/fabric/src/index.ts"],
       "@hl/client": ["./packages/client/src/index.ts"],
       "@hl/client/core": ["./packages/client/src/core/index.ts"],
       "@hl/client/ui": ["./packages/client/src/ui/index.ts"],

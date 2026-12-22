@@ -5,6 +5,7 @@
  * GET /health 返回状态与能力。模型配置不写盘，每次由控制面按界面选择传入。
  */
 import http from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import { readFile, writeFile, mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { exec } from "node:child_process";
@@ -17,6 +18,8 @@ interface WorkerConfig {
   instanceId: string;
   credential: string;
   port: number;
+  /** 默认只监听本机；控制面经 SSH 隧道访问。 */
+  bind?: string;
   workspace: string;
   systemPrompt?: string;
   maxSteps?: number;
@@ -38,8 +41,11 @@ function tool(name: string, description: string, inputSchema: Record<string, unk
 
 function safePath(ctx: ToolContext, value: unknown): string {
   const rel = typeof value === "string" ? value : ".";
-  const target = path.resolve(ctx.workspace, rel);
-  if (!target.startsWith(path.resolve(ctx.workspace))) throw new Error("path outside workspace");
+  const root = path.resolve(ctx.workspace);
+  const target = path.resolve(root, rel);
+  // path.relative 避免了 /ws 与 /ws-evil 这类前缀绕过。
+  const relative = path.relative(root, target);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("path outside workspace");
   return target;
 }
 
@@ -116,14 +122,24 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", "http://localhost");
   const pathname = url.pathname;
   if (pathname === "/health" && req.method === "GET") {
-    json(res, 200, { ok: true, instanceId: config.instanceId, template: { id: "agent", name: "完整 Agent", capabilities: ["tools"] }, capabilities: { version: 1, capabilities: [] } });
+    json(res, 200, { ok: true, instanceId: config.instanceId });
     return;
   }
   if (pathname === "/invoke" && req.method === "POST") {
-    const token = (req.headers.authorization || "").replace(/^Bearer /i, "") || url.searchParams.get("token") || "";
-    if (token !== config.credential) { json(res, 401, { ok: false, error: "unauthorized" }); return; }
+    // 只接受 Authorization 头：query token 会进入代理/访问日志。
+    const token = (req.headers.authorization || "").replace(/^Bearer /i, "");
+    const expected = Buffer.from(config.credential);
+    const actual = Buffer.from(token);
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      json(res, 401, { ok: false, error: "unauthorized" });
+      return;
+    }
     let raw = "";
-    for await (const chunk of req) raw += chunk;
+    const MAX_BODY = 1024 * 1024;
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > MAX_BODY) { json(res, 413, { ok: false, error: "payload too large" }); return; }
+    }
     let input: { turnId?: string; input?: string; provider?: ProviderConfig };
     try { input = JSON.parse(raw || "{}"); } catch { json(res, 400, { ok: false, error: "invalid json" }); return; }
     const turnId = input.turnId || "turn-" + Date.now();
@@ -153,6 +169,6 @@ const server = http.createServer(async (req, res) => {
   json(res, 404, { ok: false, error: "not found" });
 });
 server.on("error", (e) => { console.error("listen failed: " + e.message); process.exit(1); });
-server.listen(config.port, "0.0.0.0", () => console.log("agent worker listening on " + config.port + " (" + config.instanceId + ")"));
+server.listen(config.port, config.bind ?? "127.0.0.1", () => console.log("agent worker listening on " + (config.bind ?? "127.0.0.1") + ":" + config.port + " (" + config.instanceId + ")"));
 process.on("SIGTERM", () => server.close(() => process.exit(0)));
 process.on("SIGINT", () => server.close(() => process.exit(0)));

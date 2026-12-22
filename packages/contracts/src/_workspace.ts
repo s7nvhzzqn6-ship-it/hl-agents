@@ -35,6 +35,8 @@ export interface RemoteConnection {
   passphraseRef?: string;
   /** 连接与命令超时（秒）；留空用默认 15 秒 */
   timeoutSeconds?: number;
+  /** SSH 主机公钥 SHA-256 指纹（hex）；配置后严格校验，防止 MITM。留空为兼容旧配置 */
+  hostFingerprint?: string;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -55,6 +57,7 @@ export interface RemoteConnectionView {
   credentialRef?: string;
   passphraseRef?: string;
   timeoutSeconds?: number;
+  hostFingerprint?: string;
 }
 
 /** 交互终端会话视图：打开终端后返回给前端，说明它实际连到了哪种环境 */

@@ -32,6 +32,8 @@ export type ServerEvent =
       activeTurn: TurnView | null;
       activeTurns?: TurnView[];
       lastSeq: number;
+      /** 服务端回放窗口最小 seq；客户端游标落后于此说明事件已截断，需要全量同步 */
+      oldestSeq?: number;
       epoch: string;
     }
   | {

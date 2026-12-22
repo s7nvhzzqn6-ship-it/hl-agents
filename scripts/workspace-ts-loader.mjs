@@ -18,7 +18,6 @@ const paths = {
   "@hl/domain-observability": "domain-observability/src/index.ts",
   "@hl/capabilities": "capabilities/src/index.ts",
   "@hl/orchestration": "orchestration/src/index.ts",
-  "@hl/fabric": "fabric/src/index.ts",
   "@hl/client": "client/src/index.ts",
   "@hl/client/core": "client/src/core/index.ts",
   "@hl/client/ui": "client/src/ui/index.ts",

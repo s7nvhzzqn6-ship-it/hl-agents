@@ -61,6 +61,7 @@ export class RemoteRegistry {
       ...(c.credentialRef?.trim() ? { credentialRef: c.credentialRef.trim() } : {}),
       ...(c.passphraseRef?.trim() ? { passphraseRef: c.passphraseRef.trim() } : {}),
       ...(c.timeoutSeconds !== undefined ? { timeoutSeconds: c.timeoutSeconds } : {}),
+      ...(c.hostFingerprint ? { hostFingerprint: c.hostFingerprint } : {}),
     }));
   }
 
@@ -80,6 +81,7 @@ export class RemoteRegistry {
       user: config.user,
       auth: config.auth,
       ...(config.timeoutSeconds !== undefined ? { timeoutSeconds: config.timeoutSeconds } : {}),
+      ...(config.hostFingerprint ? { hostFingerprint: config.hostFingerprint } : {}),
     };
     const credentialHint = (detail: string) =>
       `远端连接「${config.name}」的凭证已失效（${detail}）。请到「全局设置 → 远端主机 (SSH)」编辑该连接，重新选择保管库中的密码/私钥后保存。`;
@@ -146,6 +148,7 @@ export class RemoteRegistry {
       user: config.user,
       auth: config.auth,
       ...(config.timeoutSeconds !== undefined ? { timeoutSeconds: config.timeoutSeconds } : {}),
+      ...(config.hostFingerprint ? { hostFingerprint: config.hostFingerprint } : {}),
     };
     if (config.auth === "password" && config.credentialRef) {
       const secret = await this.vault(config.credentialRef);
@@ -177,6 +180,9 @@ function sanitize(input: RemoteConnection): RemoteConnection {
     ...(input.passphraseRef?.trim() ? { passphraseRef: input.passphraseRef.trim() } : {}),
     ...(typeof input.timeoutSeconds === "number" && input.timeoutSeconds > 0
       ? { timeoutSeconds: Math.min(300, Math.max(1, Math.trunc(input.timeoutSeconds))) }
+      : {}),
+    ...(typeof input.hostFingerprint === "string" && /^[a-f0-9]{64}$/i.test(input.hostFingerprint.trim())
+      ? { hostFingerprint: input.hostFingerprint.trim().toLowerCase() }
       : {}),
     ...(input.createdAt ? { createdAt: input.createdAt } : {}),
     updatedAt: Date.now(),

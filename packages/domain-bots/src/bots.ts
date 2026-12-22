@@ -56,6 +56,10 @@ function normalizeDeployment(value: unknown): BotDeployment | undefined {
   if (raw.env === "windows" || raw.env === "wsl" || raw.env === "remote") out.env = raw.env;
   if (typeof raw.connectionId === "string" && raw.connectionId.trim()) out.connectionId = raw.connectionId.trim();
   if (typeof raw.workspace === "string" && raw.workspace.trim()) out.workspace = raw.workspace.trim();
+  if (typeof raw.deployTemplateId === "string" && raw.deployTemplateId.trim()) out.deployTemplateId = raw.deployTemplateId.trim();
+  if (typeof raw.deployTemplateName === "string" && raw.deployTemplateName.trim()) out.deployTemplateName = raw.deployTemplateName.trim();
+  if (Array.isArray(raw.deployTemplateCapabilities)) out.deployTemplateCapabilities = raw.deployTemplateCapabilities.filter((c): c is string => typeof c === "string");
+  if (typeof raw.deployTemplateVersion === "number" && raw.deployTemplateVersion > 0) out.deployTemplateVersion = Math.floor(raw.deployTemplateVersion);
   return Object.keys(out).length ? out : undefined;
 }
 

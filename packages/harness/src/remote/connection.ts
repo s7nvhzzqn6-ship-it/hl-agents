@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import net from "node:net";
 import { Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { RemoteAuthMethod } from "@hl/contracts";
 import type { RemoteExecStream, RemoteShellStream } from "./types.ts";
@@ -19,6 +21,8 @@ export interface ResolvedRemoteConnection {
   /** 私钥口令（auth=privateKey 且密钥加密） */
   passphrase?: string;
   timeoutSeconds?: number;
+  /** SSH 主机公钥 SHA-256 指纹（hex）；配置后严格校验 */
+  hostFingerprint?: string;
   /** 远端真实 home 绝对路径；由管理器首次探测后缓存，用于展开 $HOME 占位符 */
   home?: string;
 }
@@ -66,6 +70,7 @@ function fingerprintOf(config: ResolvedRemoteConnection): string {
     config.password ?? "",
     config.privateKey ?? "",
     config.passphrase ?? "",
+    config.hostFingerprint ?? "",
   ]);
 }
 
@@ -77,6 +82,8 @@ function fingerprintOf(config: ResolvedRemoteConnection): string {
  */
 export class RemoteConnectionManager {
   private readonly connections = new Map<string, ManagedConnection>();
+  /** 本地端口转发缓存：key = connectionId:remotePort */
+  private readonly tunnels = new Map<string, { port: number; close: () => void }>();
   /** 空闲连接回收定时器 */
   private readonly reaper: NodeJS.Timeout;
 
@@ -90,6 +97,8 @@ export class RemoteConnectionManager {
 
   close(): void {
     clearInterval(this.reaper);
+    for (const tunnel of this.tunnels.values()) tunnel.close();
+    this.tunnels.clear();
     for (const conn of this.connections.values()) {
       try {
         conn.client.end();
@@ -235,6 +244,12 @@ export class RemoteConnectionManager {
         keepaliveCountMax: 6,
         readyTimeout: timeoutMs,
         ...auth,
+        ...(config.hostFingerprint
+          ? {
+              hostVerifier: (key: Buffer) =>
+                createHash("sha256").update(key).digest("hex") === config.hostFingerprint,
+            }
+          : {}),
       });
       // 关闭 Nagle：实时桌面/键鼠是大量小帧 + 小指令，被 Nagle + 延迟 ACK
       // 卡成 ~50ms 一次会让接管明显发粘。ssh2 的 socket 在 connect() 后已创建。
@@ -244,6 +259,39 @@ export class RemoteConnectionManager {
         // 旧连接对象不支持时忽略
       }
     });
+  }
+
+  /**
+   * 在 127.0.0.1 上开一个本地端口，转发到远端 loopback 的指定端口。
+   * 用于访问只监听本机的节点 agent；连接复用，进程退出时统一关闭。
+   */
+  async forward(config: ResolvedRemoteConnection, remotePort: number): Promise<{ port: number }> {
+    const key = config.id + ":" + remotePort;
+    const cached = this.tunnels.get(key);
+    if (cached) return { port: cached.port };
+    const conn = await this.connect(config);
+    const server = net.createServer((socket) => {
+      conn.client.forwardOut("127.0.0.1", 0, "127.0.0.1", remotePort, (error, stream) => {
+        if (error) { socket.destroy(); return; }
+        socket.pipe(stream).pipe(socket);
+        socket.on("error", () => stream.destroy());
+        stream.on("error", () => socket.destroy());
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") { server.close(); throw new Error("failed to allocate tunnel port"); }
+    this.tunnels.set(key, { port: address.port, close: () => server.close() });
+    return { port: address.port };
+  }
+
+  closeTunnel(configId: string, remotePort: number): void {
+    const key = configId + ":" + remotePort;
+    const tunnel = this.tunnels.get(key);
+    if (tunnel) { tunnel.close(); this.tunnels.delete(key); }
   }
 
   /** 获取 SFTP 通道（按需创建并缓存） */

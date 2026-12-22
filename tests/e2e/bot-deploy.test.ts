@@ -33,7 +33,7 @@ test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async (
     const fakeDeployer = {
       deploy: async (t: { botId: string; connectionId: string; instanceId: string; credential: string }) => {
         calls.push(t);
-        return { ok: true, botId: t.botId, instanceId: t.instanceId, remoteHome: "/home/root/.hl/node", started: true };
+        return { ok: true, botId: t.botId, instanceId: t.instanceId, remoteHome: "/home/root/.hl/node", endpoint: "http://127.0.0.1:18789", started: true };
       },
     } as unknown as NodeDeployer;
     server = await start(dir, fakeDeployer);
@@ -105,20 +105,13 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     });
     assert.equal(cr.status, 201);
     const bot = await cr.json() as { id: string };
-    // 签发节点凭证 + hello 上线
+    // 签发节点凭证（旧 hello 注册已移除，实例列表按凭证生成，在线状态经 /health 探测）
     const tok = await fetch(base + "/api/nodes/node-remote/token", { method: "POST", headers: { cookie } });
     assert.equal(tok.status, 200);
-    const { token } = await tok.json() as { token: string };
-    const hello = await fetch(base + "/api/nodes/hello", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ instanceId: "node-remote", role: "bot-node", capabilities: { version: 1, capabilities: [] }, credential: token }),
-    });
-    assert.equal(hello.status, 200);
-    // 实例列表包含已接入实例
     const nodesRes = await fetch(base + "/api/nodes", { headers: { cookie } });
     assert.equal(nodesRes.status, 200);
     const nodesBody = await nodesRes.json() as { instances: Array<{ instanceId: string; online: boolean }> };
-    assert.ok(nodesBody.instances.some((n) => n.instanceId === "node-remote" && n.online));
+    assert.ok(nodesBody.instances.some((n) => n.instanceId === "node-remote"));
     // 绑定已有实例（不需要 SSH 下发）
     const bind = await fetch(base + "/api/bots/" + bot.id + "/deployment", {
       method: "POST", headers: { cookie, "content-type": "application/json" },
@@ -133,7 +126,7 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     const view = await status.json() as { deployment: { ownerNodeId?: string; workspace?: string }; nodeOnline: boolean };
     assert.equal(view.deployment.ownerNodeId, "node-remote");
     assert.equal(view.deployment.workspace, "/home/root/proj");
-    assert.equal(view.nodeOnline, true);
+    assert.equal(view.nodeOnline, false);
     // 未知节点 → 404；非绝对路径 → 422
     const unknown = await fetch(base + "/api/bots/" + bot.id + "/deployment", {
       method: "POST", headers: { cookie, "content-type": "application/json" },

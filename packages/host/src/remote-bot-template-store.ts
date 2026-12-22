@@ -10,6 +10,7 @@ import { REMOTE_BOT_CAPABILITIES, HttpError } from "@hl/contracts";
 import { atomicWriteJson } from "@hl/harness";
 
 const FILE = "remote-bot-templates.json";
+const HISTORY_FILE = "remote-bot-template-versions.json";
 const NAME_MAX = 40;
 const DESC_MAX = 200;
 
@@ -19,9 +20,9 @@ function caps(input: RemoteBotCapability[]): RemoteBotCapability[] {
 
 function builtins(now: number): RemoteBotTemplate[] {
   return [
-    { id: "full", name: "全功能", description: "启用全部远端能力（当前仅工具开关即时生效）", capabilities: [...REMOTE_BOT_CAPABILITIES], builtin: true, createdAt: now, updatedAt: now },
-    { id: "coding", name: "编码强化", description: "工具 / Skills / MCP / 编码助手 / 电脑操作", capabilities: caps(["tools", "skills", "mcp", "codeAgent", "computer"]), builtin: true, createdAt: now, updatedAt: now },
-    { id: "minimal", name: "极简", description: "仅保留工具（命令执行）能力", capabilities: caps(["tools"]), builtin: true, createdAt: now, updatedAt: now },
+    { id: "full", name: "全功能", description: "启用全部远端能力（当前仅工具开关即时生效）", capabilities: [...REMOTE_BOT_CAPABILITIES], version: 1, builtin: true, createdAt: now, updatedAt: now },
+    { id: "coding", name: "编码强化", description: "工具 / Skills / MCP / 编码助手 / 电脑操作", capabilities: caps(["tools", "skills", "mcp", "codeAgent", "computer"]), version: 1, builtin: true, createdAt: now, updatedAt: now },
+    { id: "minimal", name: "极简", description: "仅保留工具（命令执行）能力", capabilities: caps(["tools"]), version: 1, builtin: true, createdAt: now, updatedAt: now },
   ];
 }
 
@@ -46,10 +47,13 @@ function normalizeCaps(value: unknown): RemoteBotCapability[] {
 
 export class RemoteBotTemplateStore {
   private readonly file: string;
+  private readonly historyFile: string;
   private templates: RemoteBotTemplate[] = [];
+  private history: Record<string, RemoteBotTemplate[]> = {};
 
   constructor(dataDir: string) {
     this.file = path.join(dataDir, FILE);
+    this.historyFile = path.join(dataDir, HISTORY_FILE);
   }
 
   async load(): Promise<void> {
@@ -71,6 +75,7 @@ export class RemoteBotTemplateStore {
         id: t.id, name: t.name,
         ...(typeof t.description === "string" ? { description: t.description } : {}),
         capabilities: Array.isArray(t.capabilities) ? caps(t.capabilities) : [],
+        version: typeof t.version === "number" && t.version > 0 ? Math.floor(t.version) : 1,
         ...(t.builtin ? { builtin: true } : {}),
         createdAt: typeof t.createdAt === "number" ? t.createdAt : now,
         updatedAt: typeof t.updatedAt === "number" ? t.updatedAt : now,
@@ -78,10 +83,28 @@ export class RemoteBotTemplateStore {
     }
     for (const seed of seeds) if (!parsed.some((t) => t.id === seed.id)) parsed.push(seed);
     this.templates = parsed;
+    try {
+      this.history = JSON.parse(await readFile(this.historyFile, "utf8")) as Record<string, RemoteBotTemplate[]>;
+    } catch { this.history = {}; }
+    for (const template of this.templates) {
+      if (!this.history[template.id]) this.history[template.id] = [template];
+    }
   }
 
   private async persist(): Promise<void> {
     await atomicWriteJson(this.file, this.templates);
+    await atomicWriteJson(this.historyFile, this.history);
+  }
+
+  versionHistory(id: string): RemoteBotTemplate[] {
+    return (this.history[id] ?? []).map((t) => ({ ...t, capabilities: [...t.capabilities] }));
+  }
+
+  /** 回滚到历史版本：生成新版本号（保留审计轨迹），返回新模板。 */
+  async rollback(id: string, version: number): Promise<RemoteBotTemplate | undefined> {
+    const target = (this.history[id] ?? []).find((t) => t.version === version);
+    if (!target) return undefined;
+    return await this.upsert({ id, name: target.name, description: target.description, capabilities: target.capabilities });
   }
 
   list(): RemoteBotTemplate[] {
@@ -111,10 +134,12 @@ export class RemoteBotTemplateStore {
     const now = Date.now();
     const next: RemoteBotTemplate = {
       id, name, ...(description ? { description } : {}), capabilities,
+      version: (existing?.version ?? 0) + 1,
       createdAt: existing?.createdAt ?? now, updatedAt: now,
     };
     if (existing) this.templates[this.templates.indexOf(existing)] = next;
     else this.templates.push(next);
+    this.history[id] = [...(this.history[id] ?? []), next].slice(-50);
     await this.persist();
     return { ...next, capabilities: [...next.capabilities] };
   }
@@ -131,7 +156,7 @@ export class RemoteBotTemplateStore {
     }
     const now = Date.now();
     const next: RemoteBotTemplate = {
-      id, name, ...(description ? { description } : {}), capabilities, createdAt: now, updatedAt: now,
+      id, name, ...(description ? { description } : {}), capabilities, version: 1, createdAt: now, updatedAt: now,
     };
     this.templates.push(next);
     await this.persist();

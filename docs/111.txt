@@ -1,0 +1,390 @@
+远端 Bot 对话 · 委派 · 侧边任务执行展示：商业化加固方案
+Context
+本次从「连接远端 Bot → 对话交流 → 任务委派 → 侧边任务执行展示」逐链路审计了 packages/host、packages/domain-bots、packages/domain-automation、packages/agent-core、packages/client 与远端部署相关代码，核心结论：
+安全与多租户存在确定性越权（P0）：会话认证只查 cookie 是否存在、多个全局端点没有授权、host 级 SSE 事件不按租户过滤、Bot 委派不校验 ownerUserId、节点结果回投信任请求体里的 botId。
+对话/队列状态机不确定（P0/P1）：同一 Bot 的回合准入是"先查后写 + 多个 await"，并发请求会同时启动同一 runtime；静默/定时任务被排除在"运行中"判断之外会与用户回合并发；SSE 重连回放因游标语义被客户端全部丢弃；前端 pending/stopping 与快照存在互相覆盖。
+远端 Bot 链路是原型级（P0）：worker 只能跑自带的简化 AgentRuntime，工作区、工具开关、模板能力、审批都没有真正下发；HTTP 明文、监听 0.0.0.0、凭证明文落盘、API Key 每次明文过网；同步 /invoke 30 秒超时即判失败但远端继续执行；无幂等、无取消、无版本协商、无进程守护；旧版 fabric 长轮询是未完成且无生产入口的另一套协议。
+委派与自动化绕开统一调度（P1）：bot_delegate、@、定时任务、工作流、微信入站都直接调 manager.startTurn，部署到远端节点的 Bot 在这些入口下会在控制面本机执行；委派 pending 只在内存、登记晚于启动、只防 2 节点环、无取消。
+侧边运行态展示缺口（P1/P2）：没有全局任务视图，运行态只在当前对话块和侧栏头像点里，排队位次、来源、进度、取消/重试入口缺失；失败/中断回合没有重试入口；审批依赖瞬时 SSE、后台断流会直接拒绝审批；无 ErrorBoundary、首屏失败永久停 BootScreen。
+已确认决策：多用户共享 host（严格按租户隔离设计）；直接移除旧 fabric 长轮询协议，只保留新版 HTTP worker；分阶段全部实施；单节点托管多 Bot，每 Bot 独立子进程（一次远端部署为节点 agent，可承载多个 Bot，每个 Bot 各自 child_process 子进程，目录/端口/日志/重启互不影响）；节点按租户归属，本轮禁止跨租户共享同一节点；已部署节点支持编辑/更新/回滚，部署模板支持版本化并同步更新到已部署 Bot。
+保留项：工作区当前未提交的 4 个文件（App.tsx、contracts/src/_event.ts、host/src/server.ts、tests/e2e/remote-http-turn.test.ts，远端超时落盘为失败 turn）不得回退，并入阶段 1/2 的统一错误处理。
+目标结果：一条可信、可恢复、可观测的远端执行链路；单节点可托管多个 Bot 且进程级隔离；所有入口（HTTP/委派/定时/工作流/微信）共享同一调度内核与任务状态；侧边有全局任务中心；租户/权限边界有自动化测试保护。
+---
+一、审计发现清单（按链路）
+A. 安全与多租户（横切）
+级别
+问题
+证据
+P0
+`isAuthorized` 只判断 `hl_session` 非空，不校验会话是否存在/过期/撤销，任意伪造 cookie 可通过全局闸门
+`packages/host/src/account-auth.ts:63-67`
+P0
+全局闸门之后无主体校验的端点：`/api/inbox`、`/api/inbox/read`、`/api/search`、`/api/settings`、`/api/usage`、`/api/diagnostics`、`/api/approvals/:id`、`/api/remote-connections*`
+`packages/host/src/server.ts:1099-1104,1253-1266,1407-1434,2379-2386,3298-3326,3259-3306`
+P0
+host SSE 事件只按角色前缀过滤，member/viewer 可收到其他租户的 `approval.requested`（含工具入参）、`proactive.notification`、`bot.changed`、`code_agent.update`、`inbox.changed`
+`packages/host/src/visibility.ts:24-33`、`packages/host/src/server.ts:3887-3928`
+P0
+`@` 与 `bot_delegate` 未校验 owner，任意用户 Bot 可驱动其他用户 Bot 或 owner 的 `main`（后者带管理工具）
+`packages/domain-bots/src/turn-start.ts:142-161`、`packages/host/src/manager.ts:2354-2371,2393-2451,2291-2292`
+P0
+节点结果回投完全信任请求体 `result.botId`/`taskId`/`events`，可向任意 Bot 的 SSE 注入伪造 `run` 事件
+`packages/host/src/server.ts:826-847`、`packages/host/src/manager.ts:3568-3581`
+P1
+`inboxView`/`searchAll` 不按租户过滤；`bot_notify_main` 硬编码全局 `main`，与成员主 Bot `main-<hash>` 冲突
+`packages/domain-bots/src/inbox.ts:36-49,95,105`、`packages/domain-bots/src/history-api.ts:86-132`、`packages/host/src/server.ts:2329-2339`
+P1
+`canAccessBot` 的 `node` 分支全放行；`/api/remote-connections` 普通 member 可增删改全局 SSH 连接
+`packages/host/src/visibility.ts:14-21`、`packages/host/src/server.ts:3259-3306`
+P1
+委派结果 `[后台委派结果]` 以普通 user 消息进入来源上下文，无不可信内容标记；委派 Turn 会进入目标 Bot 记忆/学习
+`packages/domain-bots/src/delegation-backfill.ts:222-249`、`packages/domain-bots/src/turn-runner.ts:819,854-857`
+B. 远端 Bot 连接与生命周期
+级别
+问题
+证据
+P0
+worker 固定 HTTP 明文、监听 `0.0.0.0`、每次 `/invoke` 在 body 中携带模型 `apiKey`；`?token=` 可入日志；token 非恒定时间比较
+`packages/host/src/remote-agent-worker.ts:118-156`、`packages/host/src/node-deployer.ts:156-159`、`packages/host/src/server.ts:3065-3078`、`packages/host/src/manager.ts:984-992`
+P0
+控制面 `node-tokens.json` 明文保存 `invokeCredential`（与文件头"只存哈希"矛盾），且 `dataDir` 进入备份根
+`packages/host/src/node-registry.ts:2-6,24-25,95-111,203`、`packages/host/src/server.ts:380`
+P0
+远端执行策略未生效：部署固定 `agentConfig:{workspace:""}`、Bot 绑定目录只写本地、模板能力被忽略、工具固定 `bash/read/write/list`、无审批；`safePath` 前缀判断可越过 workspace
+`packages/host/src/server.ts:1029,2446-2468,2503,3047-3126`、`packages/host/src/remote-agent-worker.ts:39-54,99,118-124`
+P0
+`issueToken` 重建记录时抹掉已有部署字段；撤销不清 `nodes`，`hasInstance` 仍为真；`undeploy`/删除/归档不停止远端进程、不撤销 token；`/api/bots/:id/deploy` 失败不回滚新 token
+`packages/host/src/node-registry.ts:74-81,134-150,179-182`、`packages/host/src/server.ts:2473-2481`、`packages/host/src/manager.ts:3054-3062`、`packages/domain-bots/src/bot-lifecycle.ts:39-100`
+P0
+同主机多实例共享 `~/.hl/node` 与默认端口 18789，后部署覆盖文件并杀前进程；先写文件后杀进程，失败只回滚控制面元数据；启动后只 `sleep 1 + kill -0`，不校验 `/health`
+`packages/host/src/node-deployer.ts:50-51,125-190`、`packages/host/src/server.ts:1024-1049,2497-2527`
+P0
+SSH 连接无 `hostVerifier`/known_hosts，可被 MITM 窃取凭证并替换下发的 worker
+`packages/harness/src/remote/connection.ts:200-247`
+P1
+同步 `/invoke` 阻塞 HTTP 请求、30s 默认超时 vs worker 侧 120s/600s；无幂等、无取消端点、超时后 worker 继续执行；`taskId` 用 `Date.now()` 可能碰撞；`sessions` 永不清理；`/invoke` 无请求体上限
+`packages/host/src/server.ts:3047-3116`、`packages/host/src/remote-agent-worker.ts:83-152`、`packages/host/src/manager.ts:3584-3643`
+P1
+旧 fabric 长轮询链路：任务/结果/游标仅内存、`pollTasks` 忽略 `after`、无 ACK/租约、结果不落盘、`createNodeWorker` 不重连 hello
+`packages/host/src/node-registry.ts:50-55,243-266`、`packages/fabric/src/worker.ts:25-64`
+P2
+全链路无结构化日志/指标/审计/告警；`/api/health` 仅 `{ok:true}`；`/api/nodes` 每次实时探测（2s×N）；`probeNodeOnline` 接受任意 `{ok:true}`
+`packages/host/src/server.ts:502-515,558-560,1058-1075`
+架构缺口
+部署模型是「1 实例 = 1 固定目录 + 1 端口 + 1 worker 进程 = 1 Bot」，同主机第二个 Bot 会覆盖前一个，无法单节点托管多 Bot
+`packages/host/src/node-deployer.ts:50-51,125-151`、`packages/host/src/server.ts:2446-2468`
+C. 对话与回合内核
+级别
+问题
+证据
+P0
+`startTurn` 去重/运行中判断与登记之间隔多个 `await`，并发请求（含同 `clientTurnId` 并发重试）可同时创建并运行，互相覆盖 `activeController/activeRun`；`runtime` 共享
+`packages/domain-bots/src/turn-start.ts:405-448,480,579-679,723-753`、`packages/domain-bots/src/turn-runner.ts:738-933`
+P0
+静默/后台 Turn 被 `runningTurn` 排除且不设 `activeTurnId`，会与用户 Turn 并发，或把定时 prompt 走插话分支塞进用户对话；finally 互相清空 controller
+`packages/domain-bots/src/turn-start.ts:480-482,541-577,670-672`、`packages/domain-automation/src/scheduled-api.ts:495-504`、`packages/domain-bots/src/turn-runner.ts:922-932`
+P1
+SSE 重连回放确定性失效：服务端先发带 `lastSeq` 的 `conversation` 再回放 `seq > after` 的 ring 事件，客户端收到 `conversation` 即抬高游标并丢弃后续回放
+`packages/domain-bots/src/conversation-state.ts:336-359`、`packages/client/src/ui/app/use-host-session.ts:376-384,417-418,499-500,559-565`
+P1
+`applySnapshot` 不比较 `lastSeq/epoch` 无条件覆盖，旧快照可回退实时状态；`active` 不校验 `status`，快照失败时已完成 Turn 卡在运行态；`stopping` 无复位路径
+`packages/client/src/ui/app/use-host-session.ts:70-72,123-142,563-590`、`packages/client/src/ui/App.tsx:838-850,1033-1041`
+P1
+全局准入排队不可见（无 Turn、无事件、不可取消、30s 超时）；2.5s 兜底触发快照会删掉尚未被服务端受理的本地 pending；`pendingRef` 单槽并发互相覆盖、失败回滚污染新输入/新 Bot
+`packages/domain-bots/src/turn-admission.ts:3-8,49-69`、`packages/domain-bots/src/turn-start.ts:585-587`、`packages/client/src/ui/App.tsx:900-1010,1318-1320`、`packages/client/src/ui/app/use-host-session.ts:123-142`
+P1
+审批只在内存、无待审批查询接口、无 SSE 订阅时直接拒绝、后台标签页主动断 SSE（移动端切后台即触发）；审批弹窗无关闭入口，漏事件即卡死
+`packages/domain-bots/src/approvals.ts:35-55`、`packages/client/src/ui/app/use-host-session.ts:594-601`、`packages/client/src/ui/App.tsx:1044-1055,1993-2075`
+P1
+队列仅内存不持久；取消排队项不触发后续队列；`resumeLeftoverSteer` 的 `setTimeout(0)` 与 `launchNextQueued` 竞争；取消排队项不广播 conv/host
+`packages/domain-bots/src/turn-runner.ts:366-410,930-931`、`packages/host/src/manager.ts:2968-3012`
+P1
+无 Turn 总超时与工具执行超时；崩溃时进行中 Turn 的 user/assistant 未写入 `record.messages`，重启后上下文缺这一轮
+`packages/agent-core/src/runtime/index.ts:1021-1054`、`packages/domain-bots/src/turn-runner.ts:816,563-564`
+P2
+定向插话忽略附件且不校验附件空前置条件；`hasOwnRunningTurn` 把排队 Turn 计入导致设置变更被延后；`finalizePlan` 强制把未确认步骤标 done；错误码未本地化（`interrupted`/`NODE_OFFLINE`/`REMOTE_INVOKE_*` 原样显示）
+`packages/domain-bots/src/turn-start.ts:451-478`、`packages/host/src/manager/runtime.ts:299-341`、`packages/domain-bots/src/turn-runner.ts:814-815`、`packages/contracts/src/_runtime.ts:238-301`
+D. 委派与自动化
+级别
+问题
+证据
+P1
+委派 pending 仅内存，重启后丢失：目标 Turn 被标 interrupted，但不触发回填，来源永久收不到结果；`@` 影子停在 interrupted
+`packages/host/src/manager.ts:471,480`、`packages/domain-bots/src/conversation-state.ts:139-158`
+P1
+登记晚于启动：`await startTurn` 返回后才 `pending.set`，目标立即失败/完成会漏回填并泄漏 `activeDelegations` 边与 timer
+`packages/host/src/manager.ts:2449-2479`、`packages/domain-bots/src/turn-start.ts:258-272`
+P1
+只防 2 节点环；`@` 无超时；无取消委派 API/工具；委派/定时/工作流/微信都绕开远端节点路由，部署到远端的 Bot 会在控制面本机执行
+`packages/host/src/manager.ts:2437-2445,2449,2593`、`packages/domain-bots/src/turn-start.ts:259`、`packages/domain-automation/src/scheduled-api.ts:495-505`、`packages/host/src/wechat-gateway.ts:426-433`
+P2
+来源侧结果仅靠 `bot.changed` 刷新当前页，无未读/提示；`bot_delegate` 回填 Turn 的 user 内容为空；工作流无取消 API，定时执行中卡片无停止/轨迹
+`packages/domain-bots/src/delegation-backfill.ts:204-209,251-270`、`packages/client/src/core/api.ts:1505-1511`、`packages/client/src/ui/app/components.tsx:1657-1701`
+E. 侧边任务执行展示与前端状态同步
+级别
+问题
+证据
+P1
+没有全局运行中任务视图：右侧工作区固定 5 个标签，侧栏仅主 Bot 显示任务标题，其他 Bot 只有 phase/presence，无排队数/耗时/进度；`BotSummary` 不含排队与任务数
+`packages/client/src/ui/app/workspace-tabs.ts:16-22`、`packages/client/src/ui/app/sidebar.tsx:256-261`、`packages/domain-bots/src/bot-views.ts:225-253`
+P1
+远端 Turn 执行期间只有发起标签页的本地 pending 块可见，没有 `turn.start/run` 事件；`applyRemoteResult` 广播的 `run` 找不到对应 activeTurn 被丢弃；成功路径延迟 2.5s 靠兜底快照；`invoked.ok=false` 未返回 `failed`
+`packages/host/src/server.ts:3086-3099`、`packages/host/src/manager.ts:3568-3581`、`packages/client/src/ui/app/use-host-session.ts:495-526`
+P1
+无 ErrorBoundary；懒加载失败白屏；首屏加载失败永远停在 BootScreen（错误分支不渲染、无重试）
+`apps/web/src/main.tsx:12`、`packages/client/src/ui/App.tsx:1204-1215,1373-1375`、`packages/client/src/ui/app/use-host-session.ts:188-207`
+P1
+`view-cache` 无 TTL、无用户/Bot 维度、登出不清；定时/工作流页常驻不按 Bot 重挂，切 Bot 错显；收件箱面板 `inbox.changed` 不重拉列表
+`packages/client/src/ui/app/view-cache.ts:1-14`、`packages/client/src/ui/scheduled-tasks-panel.tsx:618-620`、`packages/client/src/ui/workflows-panel.tsx:542-544`、`packages/client/src/ui/inbox-panel.tsx:125-127,179-181`
+P1
+SSE 断线/降级无横幅，`sseOpen` 不复位导致 `degraded` 状态失效；`/api/events` 不补发初始事件，重连后审批/Inbox/任务页陈旧
+`packages/client/src/ui/app/use-host-session.ts:240-265,270-277,350-366`、`packages/host/src/server.ts:3871-3928`
+P1
+失败/中断/中止 Turn 无重试入口（`retryable` 从未被前端读取）；非静默定时任务卡片不能取消；工作流无取消
+`packages/client/src/ui/App.tsx:1448-1476`、`packages/client/src/ui/app/components.tsx:1657-1701,1968-1990`、`packages/client/src/ui/workflows-panel.tsx:650-679`
+P2
+通知仅覆盖 proactive/连接器/自动化，普通 Turn 完成无 Web/桌面通知（与 README 不符）；移动端全屏工作区遮挡运行态；工作区 tab 与分隔条无键盘操作、模态无焦点陷阱、进度无 `aria-live`；慢客户端无背压，ring 2000 条溢出无信号
+`packages/client/src/ui/app/use-host-session.ts:294-347`、`apps/desktop/src/main.ts:424-472,659-664`、`packages/client/src/ui/WorkspacePanel.tsx:1268-1300,1335-1342`、`packages/domain-bots/src/conversation-state.ts:29`、`packages/host/src/server.ts:3836-3844`
+---
+二、目标设计与关键取舍
+1. 单节点托管多 Bot：节点 agent + 每 Bot 独立子进程，控制面运行 AgentRuntime（核心决策）
+现状两套"远端"重叠且都不完整：workspaceEnv: "remote"（SSH 远端工作区，本地 runtime + SFTP/SSH 工具）与 deployment.ownerNodeId（一个实例一个固定目录/端口的 worker 自带简化 AgentRuntime + 模型调用），且同一主机无法稳定运行第二个 Bot。
+两级模型：
+节点（Node）：一次部署在远端主机上的常驻节点 agent（身份 nodeId，固定目录 ~/.hl/nodes/<nodeId>/，systemd user unit 或随包守护，经 SSH forwardOut 的 127.0.0.1 端口或 TLS 暴露，凭证存 vault）。负责接收控制面指令、管理本机所有 Bot 子进程、健康检查与日志汇总、agent 自升级。
+Bot 子进程（BotRuntime）：节点 agent 为绑定到该节点的每个 Bot 用 child_process.spawn 拉起一个独立子进程（身份 botId），拥有自己的目录 ~/.hl/nodes/<nodeId>/bots/<botId>/（config、run、logs、status.json）、独立本地 unix socket 或 127.0.0.1 随机端口、独立子凭证（控制面签发、agent 只存哈希）、独立环境变量、独立日志与轮转、独立工作区绑定与工具/审批策略、独立内存上限（--max-old-space-size/ulimit，可用时 cgroup）、崩溃自动退避重启与重启次数上限。一个 Bot 崩溃/卡死/重装不影响其他 Bot。
+控制面：BotDefinition.deployment 从 ownerNodeId 改为 nodeId + workspace + template；一个节点可被多个 Bot 绑定（解除 1:1）。节点与每 Bot 子进程状态在 NodeRegistry 拆成 NodeRecord 与 BotDeploymentRecord 两类记录，持久化并支持迁移旧 node-tokens.json。
+执行方式：AgentRuntime、模型调用、上下文/压缩/记忆/学习、审批、计划、事件流全部留在控制面；Bot 子进程作为远程执行代理，只提供受控工具执行（bash/read/write/edit/list，以及后续节点上的编码执行手与 MCP 代为启动），不再持有模型 API Key，不再自带会话/记忆。执行路径仍由 dispatchTurn 统一路由到 deployment.nodeId 下对应 botId 的子进程。
+收益：单节点托管多 Bot 且进程级隔离；一次性消除密钥下发、事件顺序/去重、跨轮记忆缺失、策略下发、超时/取消、Turn 状态机分叉、委派/定时绕路等一整类问题；与现有 WorkspaceFs/SSH 远端工作区抽象对齐，可复用 packages/harness/src/remote 的连接池与通道。
+隔离边界（本轮）：每 Bot 独立子进程与独立目录/端口/凭证/日志/环境变量，同一 SSH 用户下的故障/资源隔离，不是对抗性安全隔离（同用户进程可读同主机文件与 /proc）。因此节点按租户归属（NodeRecord.ownerUserId），本轮禁止跨租户共享同一节点；租户内多个 Bot 互信。操作系统级隔离（每 Bot 独立系统用户 / 容器 / gVisor）作为后续增强（见第六节扩展点）。节点 agent 校验 Bot 工作区必须在允许根目录内且不能指向节点内部目录。
+取舍：每次工具调用多一次网络往返（经 SSH 隧道或 TLS keep-alive，内网/低延迟场景可接受）；节点不再支持"离线自治执行"；节点上多 Bot 共享同一主机 SSH 用户权限（已在隔离边界中声明）。若未来需要节点本地模型/离线执行或每 Bot 系统用户沙箱，再作为独立模式扩展。
+迁移：阶段 2a 先把现有单实例部署拆成节点 + 每 Bot 子进程模型并加固协议/传输/部署，旧 instanceId 映射为 nodeId（每个旧实例作为只托管原 Bot 的节点，或仅在同一租户内合并为同节点下的 Bot，由迁移脚本按绑定关系处理）；阶段 2b 再把 AgentRuntime 收回控制面、Bot 子进程改为执行器，删除 /invoke 模型调用路径。两段之间保持可部署、可回滚。
+2. 唯一回合入口与确定性调度内核
+所有回合来源（HTTP /turns、@、bot_delegate、定时任务、工作流、微信/Webhook 入站、远端节点）都调用同一个 dispatchTurn(botId, input, clientTurnId, options)，由它完成：幂等占位 → 目标解析（本地 runtime / 节点执行）→ 排队（per-bot 串行队列 + 全局准入）→ 创建 Turn 与事件 → 执行或交给远端。
+per-bot 串行：同一 Bot 任何 Turn（含静默/后台）共享串行调度器，从根本上消除共享 runtime 并发改写；后台任务不进入用户可见的 activeTurns，但进入任务中心。
+幂等原子化：clientTurnId 登记在第一个 await 之前同步完成；相同 ID 不同输入/终态有明确 409；定向插话同样登记。
+排队持久化：每 Bot 队列持久化到该 Bot 数据目录，重启后恢复排队任务（当前实现把 running/queued 全部标 interrupted）。
+显式行为：存在运行中 Turn 时，不带 steerTurnId 的请求返回 409 + activeTurnId，由前端弹"新任务 / 追加"选择；不再默认静默插话（堵住多标签陈旧状态串台）。
+全局准入可见：先创建 queued Turn 并广播 turn.start（带 queued/placement），再等待全局名额；等待项可取消，任务中心显示排队位置。
+超时与取消：Turn 总超时、工具执行超时（不依赖工具自行响应 abort）、取消排队项后自动推进队列。
+3. 单一任务事实源与任务中心
+契约新增 TaskView（id、botId、kind: chat|delegation|schedule|workflow|wechat|remote、title、status: waiting|queued|running|waiting_approval|done|failed|interrupted|cancelled、queuePosition、startedAt、updatedAt、plan 进度、tool 计数、errorCode、cancelable、retryable、nodeId）。
+任务状态由回合状态机派生并持久化（Turn + 委派账本 + 自动化运行记录），通过 host SSE task.changed 增量推送；提供 GET /api/tasks/active（按 principal 可见 Bot 过滤）、GET /api/tasks/:id、POST /api/tasks/:id/cancel、POST /api/tasks/:id/retry。
+前端在右侧工作区新增「任务」标签（复用 workspace-tabs.ts 与按需加载登记），展示运行中/排队/等待审批/最近失败，支持取消、重试、跳转对应对话与节点；侧栏每个 Bot 行展示运行任务标题与排队数。
+失败/中断 Turn 前端启用 retryable 重试（服务端 replayTurn 扩展支持非 done Turn，保留原 Turn 并写入 retryOf）。
+4. SSE 可恢复事件流契约
+游标只由带 seq 的普通事件推进；conversation 只作状态同步，不再把客户端已消费游标抬到 lastSeq。
+订阅回放：服务端在 conversation 中返回 oldestSeq；after < oldestSeq - 1 或 ring 已截断时发 resync 标记，客户端拉快照。支持 Last-Event-ID 头。
+快照与实时合并：applySnapshot 仅在 epoch 变化或 snap.lastSeq >= cursor 时应用，否则丢弃并重拉；active 必须校验 status === "running"；快照/重连时复位 stopping、sending 计数并清理已内联的 pending。
+审批可恢复：审批项持久化（带 TTL），新增 GET /api/approvals/pending（按可见 Bot 过滤）；无 SSE 订阅不再立即拒绝；前端进入、重连、聚焦时对账待审批与待处理任务。
+事件背压：SSE 写缓冲超阈值时丢弃并标记该连接需要 resync；host 事件带 botId/ownerUserId 供前台过滤。
+5. 多租户授权矩阵
+AccountAuthService.isAuthorized 必须 sessions.resolve 校验会话有效（及 HMAC 兼容），无效一律 401。
+新增统一授权辅助（requirePrincipal / requireBotAccess / requireRole / requireNodeManage），对上述所有无保护端点补齐；canAccessBot 的 node 分支按部署归属校验。
+canReceiveHostEvent 改为：事件带 botId 时必须 canAccessBot；approval/inbox/proactive/code_agent 等按归属过滤；管理类事件仅 owner/admin。
+resolveMention/findDelegateTarget 只匹配同一 ownerUserId 的 active Bot；bot_notify_main 解析调用方 owner 的主 Bot；默认不开放跨租户委派（如需协作，后续加显式白名单）。
+节点回投只走已登记的 taskId → botId/nodeId 关系，不接受请求体的 botId/任意事件；节点凭证分别用于控制面调用与注册，存储加密。
+/api/remote-connections* 要求 node:manage。
+6. 远端安全与运维基线
+传输：节点 agent 与 Bot 子进程只监听 127.0.0.1/unix socket，控制面经已有 SSH 长连接 forwardOut 访问，可选显式 HTTPS endpoint。移除 ?token=，Bearer 恒定时间比较；/health 返回最小信息或要求凭证；子进程 socket 仅节点 agent 可访问。
+SSH：hostVerifier/known_hosts 校验，首次连接 TOFU 记录指纹并落盘，指纹变化拒绝并告警。
+凭证：节点凭证与每 Bot 子凭证分离（控制面签发、节点 agent/子进程只存哈希或最小权限凭证），invokeCredential 不再明文写 node-tokens.json，改用现有 vault 加密存储；issueToken 不破坏部署字段（拆为独立轮换）；撤销同时清节点/子进程记录、Bot 绑定并尝试停止远端进程。
+部署：节点 agent 安装与自升级（蓝绿：新版本探活成功再切换，不破坏运行中 Bot 或按明确策略平滑重启）；每 Bot 子进程独立目录 ~/.hl/nodes/<nodeId>/bots/<botId>/、独立端口/unix socket、独立日志轮转与重启策略；per-node/per-bot 部署锁；节点掉线/子进程 crashed 时任务走统一失败落盘并可在任务中心重试；提供 POST /api/nodes/:id/agent/upgrade、POST /api/nodes/:id/bots/:botId/start|stop|restart、GET /api/nodes/:id/bots、GET /api/nodes/:id/bots/:botId/logs。
+资源与隔离：节点按租户归属（本轮禁止跨租户共享节点）；同租户多 Bot 独立目录 0700、凭证隔离；每节点最大 Bot 数、每 Bot 内存/日志上限与并发配额；节点 agent 校验 Bot 工作区必须在允许根目录内且禁止指向 ~/.hl/nodes；控制面每次路由校验 Bot 归属。
+版本：节点 agent 与 Bot 子进程分别声明 protocolVersion/workerVersion/templateId/capabilities；控制面记录并在不兼容时拒绝派发并提示重新部署；bundle 生成产物带源码哈希，测试/CI 校验与源码一致。
+模板与工作区：部署下发 Bot 的 workspace、模板能力、工具/审批策略；节点 agent 与执行器按策略生效；normalizeDeployment 保留 deployTemplate* 字段；template-archive.ts 实现真实 sha256 校验与解压前限额。
+移除旧协议：删除 packages/fabric、/api/nodes/hello|poll|result、NODE_WORKER_SCRIPT 与 tests/unit/fabric-*.test.ts、相关 e2e，更新 docs/ARCHITECTURE.md。
+7. 委派账本
+持久化 DelegationRecord（id、fromBotId、fromTurnId、targetBotId、targetTurnId、task、status、createdAt、deadlineAt），先登记后启动；启动恢复时核对目标 Turn 终态并回填/进 Inbox；deadline 由周期扫描触发取消。
+环检测沿委派链检查祖先（不限 2 节点）；最大深度（默认 3）与每来源/全局并发上限；目标忙时明确排队或拒绝；支持取消委派。
+回填结果以不可信外部内容标记注入来源上下文；委派 Turn 不进入目标 Bot 的长期记忆/学习与知识整理。
+所有自动化入口统一走 dispatchTurn；工作流新增取消 API/UI，定时/工作流运行记录关联 taskId 并进入任务中心。
+8. 节点编辑 / 更新与部署模板版本同步（运维闭环）
+已部署节点与部署模板必须可编辑、可升级、可回滚，且每次更新可追溯到每个 Bot：
+节点编辑（控制面元数据与 agent 生效配置分开）：
+接口：PATCH /api/nodes/:id（编辑节点元数据/配额/连接/维护模式，权限 node:manage + canAccessNode）。
+直接生效：节点显示名/描述/标签、最大 Bot 数、每 Bot 资源上限、允许根目录（作为策略下发）、维护模式。
+需下发节点 agent：PATCH /v1/config 或按 Bot POST /v1/bots/:botId/ensure（desired state）；仅影响必要项，不重启运行中 Bot，除非配置变更明确要求（如隔离模式/协议版本），UI 标注并支持"空闲时生效"。
+修改 SSH 连接/主机/端口：重新校验主机指纹与探活成功后才替换节点记录，运行中 Bot 留在原主机；更换整台主机走"迁移"流程（停 → 数据备份/迁移 → 在新节点部署 → 校验 → 清理旧节点），禁止静默覆盖。
+权限：node:manage + canAccessNode（节点归属/租户）；SSH 等敏感字段走 vault 引用；所有修改写审计（操作者、时间、字段前后值）。
+节点更新：
+节点 agent 升级：GET /api/nodes/:id/agent/versions、POST /api/nodes/:id/agent/upgrade（当前版本 vs 可用版本、变更说明、按节点灰度）；蓝绿升级（下发新版本 bundle 校验哈希/签名 → 新版本启动并探活 → 切换控制面连接 → 停旧版本，失败自动回滚旧版本）；Bot 子进程独立 session，不被重装杀死，agent 重启后重新接管。
+节点操作：POST /api/nodes/:id/drain|undrain|restart|stop、POST /api/nodes/:id/probe（重新检测环境）；drain 期间不接受新任务，运行中任务完成后再升级；节点/主机重启后 agent 按 desired state 恢复。
+凭证轮换：POST /api/nodes/:id/credentials/rotate、POST /api/nodes/:id/bots/:botId/credentials/rotate（双凭证过渡、零停机，旧凭证 TTL 后失效）。
+升级预检：node>=22、磁盘余量、可用端口、运行中 Bot 数、节点 agent 与协议兼容性；升级历史与可回滚版本保留。
+部署模板版本化与更新分发：
+RemoteBotTemplate 增加 version（单调递增整数）、updatedBy、可选 changelog；每次保存生成版本快照并保留历史（如 remote-bot-template-versions.json 按模板存最近 N 版）；内置模板不改，可复制为自定义；删除模板时若仍有已部署/绑定 Bot 引用则拒绝并列出引用方。
+每个部署到节点的 Bot 记录 appliedTemplateId / appliedTemplateVersion / appliedCapabilities 与 templateSyncStatus: synced|outdated|updating|failed|pinned，以及 followTemplate（默认跟随最新；可 pin 在指定版本）。
+影响面与差异：GET /api/remote-bot-templates/:id/impact 返回受影响节点/Bot、当前版本 vs 目标版本差异（新增/移除能力、策略变化、是否需重启子进程、是否影响运行中任务）；保存模板后 UI 提示"有 N 个 Bot 使用旧版本"。
+应用更新：POST /api/remote-bot-templates/:id/apply { botIds?, nodeIds?, scope: all|selected, timing: immediate|whenIdle|rolling, concurrency? }；生成模板同步任务（进入任务中心，可取消/重试/回滚），逐 Bot 下发 ensure：无需重启的热更新直接生效；能力减少或需重启时等待当前 Turn 结束（drain Bot 队列）→ 停子进程 → 新配置启动 → /health 校验 → 标记 synced；失败保留旧配置与旧进程并标 failed；批量模式按并发批次滚动，支持跳过失败继续/全部暂停。
+回滚：POST /api/remote-bot-templates/:id/rollback { version } 将模板恢复为历史版本（生成新版本号，保留审计轨迹），并可把受影响 Bot 同步回该版本；Bot 级提供 POST /api/bots/:id/template/sync|rollback。
+运行中任务保护：默认 whenIdle/rolling，禁止在 Turn 执行中禁用其正在使用的工具；tools 能力变更（尤其移除）需 UI 二次确认并列出受影响运行任务。新增能力（mcp/skills/codeAgent/computer 等）更新前在节点做依赖预检（node/npx/python/git、桌面环境等），缺失则该 Bot 更新失败并给出原因，不影响其他 Bot。
+兼容旧数据：已有模板读取时补 version: 1；已有 Bot 部署快照视为 appliedTemplateVersion: 1；修复 normalizeDeployment 以保留模板字段。
+9. 技术取舍
+继续使用 JSON 原子写 + 进程内调度 + SSE，不引入 SQLite/Redis/消息队列（遵循 docs/ARCHITECTURE.md 边界）；若未来多 host 协同再引入外部存储。
+前端不新增框架或测试框架，沿用现有 node:test 风格 + Playwright 冒烟；可测逻辑抽取为纯函数。
+任务中心放右侧工作区标签而非新增第四栏，复用现有面板按需加载/移动端全屏模式，改动面最小。
+---
+三、分阶段实施计划
+每阶段独立可交付、可回滚；每阶段结束跑 pnpm check、pnpm check:web、pnpm arch:check、pnpm test、pnpm web:smoke（远端相关加 pnpm desktop:smoke）。
+阶段 0：安全止血与旧协议移除（P0，优先）
+认证修复：packages/host/src/account-auth.ts:63-67 让 isAuthorized 校验 sessions.resolve 有效；authenticate 保持现有优先顺序；补测试覆盖伪造/过期/登出/改密后的 cookie 访问所有路由均 401。
+授权补齐：在 packages/host/src/server.ts 对各无保护全局端点加主体校验与过滤，统一放到小型 authz 辅助：
+/api/inbox、/api/inbox/read：按 principal 可见 Bot 过滤（inboxView/markInboxRead 增加过滤参数，packages/domain-bots/src/inbox.ts）。
+/api/search：searchAll 接收可见 Bot 集合（packages/domain-bots/src/history-api.ts）。
+/api/settings、/api/usage、/api/diagnostics：authenticate + 角色校验（读写分离），用量/诊断按可见 Bot 聚合。
+/api/approvals/:id：校验审批项归属（packages/domain-bots/src/approvals.ts 记录 botId/ownerUserId）。
+/api/remote-connections*：要求 node:manage。
+SSE 租户过滤：host 事件发出时带 botId/ownerUserId（packages/host/src/manager.ts 广播处与 visibility.ts）；canReceiveHostEvent 按 canAccessBot + 角色过滤；subscribeHostEvents 使用。
+委派归属：resolveMention（packages/domain-bots/src/turn-start.ts:142）与 findDelegateTarget（packages/host/src/manager.ts:2354）按 ownerUserId 过滤；bot_notify_main 按调用方 owner 解析主 Bot；canAccessBot 的 node 分支按部署归属。
+移除节点结果注入面：删除 /api/nodes/hello|poll|result（server.ts:796-847）、NodeRegistry 的 hello/poll/result/tasks/results/cursor 逻辑、packages/fabric 包与其测试、host/根 package.json/tsconfig 引用；撤销/部署路由的 hasInstance 依赖改为仅活跃 token。
+远端 worker 最小加固（与阶段 2 衔接）：packages/host/src/remote-agent-worker.ts 监听 127.0.0.1、去掉 query token、恒定时间比较、请求体上限、safePath 用 path.relative 防前缀逃逸、/health 收敛信息；packages/harness/src/remote/connection.ts 增加 hostVerifier/known_hosts。
+凭证与部署收尾：node-registry.ts 的 invokeCredential 改用 vault 加密存储（复用 packages/domain-security 现有能力，更新 docs/CONFIG.md 数据位置说明）；issueToken 保留部署字段；/api/bots/:id/deploy 失败回滚 token；undeploy/删除/归档 Bot 同步撤销并尝试远端停止；template-archive.ts 实现校验与解压限额（节点与 Bot 记录拆分、旧数据迁移留到阶段 2a，阶段 0 保持当前记录结构向后兼容）。
+验收：新增 tests/e2e/security-tenant.test.ts（跨用户路由/委派/搜索/收件箱/审批/SSE/旧节点结果 401/403/空集）；node-tokens.json 不再含明文凭证；pnpm test 通过。
+阶段 1：回合内核与状态同步确定性（P0/P1）
+新建调度入口：在 packages/domain-bots/src/ 新增回合调度模块（如 turn-dispatch.ts），packages/host/src/manager/ 按现有门面装配方式接入；HTTP /turns、@、委派、定时、工作流、微信统一调用。packages/host/src/server.ts:3047-3152 的远端分支保留为调度模块内部实现（阶段 2 改造）。
+原子登记与串行调度：重构 turn-start.ts：在首个 await 前完成 clientTurnId 占位/冲突校验与 Turn 登记；per-bot 串行队列覆盖所有 Turn（含静默/后台）；静默/后台不进入用户插话分支；显式 steerTurnId/mode 才允许插话，否则 409 带 activeTurnId；定向插话补附件校验与幂等登记；队列持久化并在重启后恢复。
+准入可见与取消：turn-admission.ts 改为先建排队态 Turn + 广播，再后台等待名额；排队项可取消并自动推进队列（修正 manager.cancel 排队分支与广播）。
+结束路径修复：turn-runner.ts 的 finally 只清理自身 Turn；resumeLeftoverSteer 通过调度器排队而非 setTimeout(0)；finalizePlan 不强制标 done；崩溃恢复把进行中 Turn 的 user/assistant 写入 record.messages（与 failTurn 行为一致）。
+超时：packages/agent-core/src/runtime/index.ts 为 Turn 设置总超时，executeTool 与工具 run 做 abort 竞速；超时走统一 failTurn 分类。
+SSE 契约修复：conversation-state.ts 的 subscribe 返回 oldestSeq/gap 处理，snapshot 保持 epoch/lastSeq；server.ts SSE 支持 Last-Event-ID 与写缓冲背压；use-host-session.ts 游标只由 seq 事件推进、applySnapshot 拒绝旧快照、active 校验 running、快照复位 stopping/sending、sseOpen 复位与 degraded 修正、重连后对账 bots/inbox/approvals/tasks。
+发送态修复：packages/client/src/ui/App.tsx 移除 2.5s 兜底删 pending（改为查询任务状态）；pendingRef 改为按 clientTurnId 的 map，回滚只影响对应 Bot/请求；切 Bot 清理定时器与上传结果；STEER_ATTACHMENTS_UNSUPPORTED 清理 pending。
+审批恢复：packages/domain-bots/src/approvals.ts 审批项带归属与 TTL，落盘/内存可查；新增 GET /api/approvals/pending；无 SSE 订阅不再立即拒绝；前端进入/重连/聚焦对账，审批弹窗支持关闭/稍后处理。
+前端健壮性：apps/web/src/main.tsx 与 App.tsx 增加 ErrorBoundary、懒加载失败重试、BootScreen 失败可重试；use-host-session.ts 暴露连接状态供横幅显示。
+验收：新增并发/幂等/静默并发/队列重启/取消排队/SSE 重连回放/快照竞态/审批恢复测试（tests/e2e/web/core.test.ts 扩展 + 新增 tests/unit/turn-cursor.test.ts 等纯函数测试）；现有测试全绿。
+阶段 2：远端节点与多 Bot 托管（协议升级、模型迁移与运维闭环）
+2a：节点 agent + 每 Bot 子进程模型，协议/传输/部署加固
+数据模型拆分（packages/host/src/node-registry.ts、packages/domain-bots/src/bots.ts 的 normalizeDeployment、packages/contracts 部署类型）：
+NodeRecord：nodeId、name、ownerUserId（租户归属）、connectionId、remoteHost、remoteHome、endpoint/port、nodeCredentialRef（vault 加密）、agentVersion、protocolVersion、capabilities、lastSeen、status；BotDeploymentRecord：botId、nodeId、workspace、templateId/name/capabilities、processStatus（starting|running|stopped|crashed|unknown）、isolationMode（预留）、pid、startedAt、lastError、lastHealthAt。
+一个节点可绑定多个 Bot；BotDefinition.deployment 改用 nodeId（读取时兼容旧 ownerNodeId）；维护旧 node-tokens.json → nodes.json 的启动迁移与回滚开关。
+节点与 Bot 路由（packages/host/src/server.ts、packages/host/src/node-deployer.ts）：POST /api/nodes（安装节点 agent 并探活）、GET /api/nodes（节点列表 + 每节点 bots[] 状态）、DELETE /api/nodes/:id（卸载：停止全部子进程，可选保留数据）、POST /api/nodes/:id/agent/upgrade；Bot 维度：POST /api/bots/:id/deploy { nodeId, workspace, templateId }（在节点上创建/更新该 Bot 子进程）、POST /api/bots/:id/undeploy（停止并移除该 Bot 子进程与凭证）、POST /api/nodes/:id/bots/:botId/start|stop|restart、GET /api/nodes/:id/bots/:botId/logs?tail=。
+节点 agent 与子进程协议：新增节点 agent（独立打包，随部署下发；建议放 packages/host/src/node-agent/ 或 packages/fabric 的替代包，bundle 生成沿用 packages/host/scripts/build-remote-worker.mjs 并加版本哈希校验）：
+控制面 → 节点 agent（Bearer 节点凭证，经 SSH 隧道或 TLS）：GET /v1/health、POST /v1/bots/:botId/ensure|start|stop|restart|remove、GET /v1/bots/:botId/health|logs；2b 后新增 POST /v1/bots/:botId/tools/exec（含取消）。
+节点 agent 用 child_process.spawn 拉起/管理每 Bot 子进程：独立目录 ~/.hl/nodes/<nodeId>/bots/<botId>/、独立 unix socket 或 127.0.0.1 随机端口、独立子凭证（仅能操作自身 botId）、独立 env（不含其他 Bot/节点凭证）、独立日志轮转、--max-old-space-size/ulimit（可用时 cgroup）、崩溃指数退避重启（时间窗内次数上限，超限标 crashed 并上报）、优雅停止；写 status.json 供 agent 汇总。
+隔离校验：节点 agent 只接受控制面登记的 botId；工作区必须在允许根目录内且禁止指向 ~/.hl/nodes；节点仅承载同一租户的 Bot（本轮禁止跨租户共享节点，控制面拒绝跨租户部署并校验 Bot 与节点归属）。
+任务协议与可靠性：Bot 子进程任务异步化（POST /v1/bots/:botId/tasks 返回 202+taskId，Idempotency-Key=clientTurnId；GET /v1/bots/:botId/tasks/:id?afterSeq= 返回状态+带 seq 的增量事件；POST /v1/bots/:botId/tasks/:id/cancel）；控制面持久化 RemoteTask，任务事件按 (taskId,seq) 持久化去重；超时/节点失联标为可恢复状态而非直接失败，支持取消与同 clientTurnId 幂等；taskId 用 UUID。节点离线/子进程 crashed 时由 dispatchTurn 统一落失败 turn（NODE_OFFLINE/NODE_PROCESS_DOWN，保留未提交改动语义）并可在任务中心重试。
+部署与运维：节点 agent 蓝绿升级（新版本探活成功再切换，不重装运行中 Bot 子进程或按明确策略平滑重启）；部署锁（per-node/per-bot）；/health 校验 nodeId/Bot 子进程/版本；bundle 生成物与源码一致性 CI 校验；normalizeDeployment 保留 deployTemplate*；部署下发 Bot workspace、模板能力、工具/审批策略；template-archive.ts 校验生效；移除旧 fabric 协议（packages/fabric、/api/nodes/hello|poll|result、NODE_WORKER_SCRIPT 与对应测试）。
+2b：执行器模式切换（核心架构调整）
+Bot 子进程删除内置 AgentRuntime/Provider/模型调用与简化工具，复用 harness 的工具实现，暴露远程工具执行端点（bash/read/write/edit/list，带工作区校验、超时、取消、输出上限、审批策略校验）。
+控制面 packages/host/src/manager/runtime.ts 按 deployment.nodeId 将工具执行路由到对应节点下该 botId 的子进程执行器（与现有 workspaceEnv: "remote" 的 WorkspaceFs/SSH 抽象对齐），Turn 仍由本地 AgentRuntime 运行；删除 server.ts 的 /invoke 模型调用与 recordRemoteTurn/applyRemoteResult 旧路径；节点不可达时走统一失败落盘（保留当前未提交改动的用户可见语义）。
+后续扩展（可同阶段或单列）：节点上承载编码执行手（code_task）与 MCP 启动，由控制面下发任务并拉取事件，复用同一认证/版本/日志/子进程管理通道。
+2c：节点编辑/更新与模板版本同步（运维闭环）
+节点编辑与配置下发：PATCH /api/nodes/:id（节点元数据：名称/描述/标签、配额：最大 Bot 数/每 Bot 资源上限、允许根目录、维护模式、SSH 连接）与 PATCH /v1/config、POST /v1/bots/:botId/ensure、POST /api/nodes/:id/drain|undrain|probe；修改 SSH 连接/主机/端口需重新校验主机指纹与探活，换主机走迁移流程；修改写审计（前后值）。
+节点更新与回滚：GET /api/nodes/:id/agent/versions、POST /api/nodes/:id/agent/upgrade|rollback；agent 蓝绿升级（校验哈希/签名 → 旁路启动探活 → 切换 → 停旧，失败自动回滚），运行中 Bot 子进程不被杀并由新 agent 接管；升级前预检（node 版本、磁盘、端口、协议兼容）与升级历史。
+凭证轮换：POST /api/nodes/:id/credentials/rotate、POST /api/nodes/:id/bots/:botId/credentials/rotate，双凭证过渡、零停机。
+模板版本化与同步：RemoteBotTemplate.version + 历史版本快照；Bot 部署记录 appliedTemplateVersion / templateSyncStatus / followTemplate；GET /api/remote-bot-templates/:id/versions|impact、POST /api/remote-bot-templates/:id/apply|rollback、POST /api/bots/:id/template/sync|rollback；影响面差异预览（能力增减、是否需重启、是否影响运行中任务）、同步任务进入任务中心（可取消/重试/回滚）、whenIdle/rolling 默认策略与运行中任务保护、能力移除二次确认、新增能力依赖预检、失败保留旧配置、模板删除引用保护、旧模板版本迁移为 v1。
+验收：新增单节点多 Bot 集成测试（fake SSH + 本地真实启动节点 agent 与子进程）：同节点部署 botA/botB 后目录/端口/socket/日志/env/凭证互不共享；两 Bot 并行对话互不干扰；杀掉 botA 子进程后 agent 自动重启且 botB 继续运行；stop/restart/remove 只影响目标 Bot；节点 agent 升级不破坏运行中 Bot 或按策略平滑重启；删除/归档 Bot 自动停止子进程；旧 instance 模型迁移正确；工作区/工具策略/审批生效、幂等/取消/超时/事件去重、节点离线与恢复、部署蓝绿失败回滚、版本不兼容拒绝派发；禁止跨租户共享节点/跨租户部署被拒绝。节点编辑（元数据/配额/连接/维护模式）下发与审计、agent 升级/回滚与历史、凭证轮换零中断、模板版本化与旧数据迁移、impact 差异预览、批量/滚动应用到已部署 Bot、运行中任务保护、能力移除确认与新增能力依赖预检、失败保留旧版、同步任务重试/回滚、模板删除引用保护。旧协议测试清理。
+阶段 3：委派与自动化统一调度
+委派账本：扩展 packages/domain-bots/src/delegation-backfill.ts 或新增 delegation-ledger.ts，持久化委派记录；先登记后启动；启动恢复核对并回填/进 Inbox；deadline 扫描与取消 API/工具；祖先链环检测、最大深度与并发上限；目标忙时排队或明确提示。
+上下文与记忆边界：回填结果带不可信外部内容标记（系统区或明确标注规则）；turn-runner/learning 对 forwardedBy Turn 跳过目标 Bot 的长期记忆/学习/知识整理；bot_delegate 回填 Turn 的 user 字段补齐语义。
+统一入口：delegateToBot、forwardTurn、scheduled-api、workflow-glue、wechat-gateway 全部改走 dispatchTurn，远端部署 Bot 的委派/定时/工作流/微信消息正确路由到节点。
+自动化运行态：工作流新增取消 API/UI；定时任务运行记录与任务中心关联，非静默执行中卡片提供停止/轨迹，静默任务只在任务中心显示；工作流/定时页订阅任务事件。
+前端提示：委派完成对非当前 Bot 的未读/提示（任务中心与侧栏），来源侧结果卡片显示目标 Bot 名称与状态。
+验收：委派账本重启恢复、跨用户拒绝、多跳环与深度限制、超时取消、目标远端部署路由到节点、工作流取消、定时与用户回合并发安全等测试。
+阶段 4：侧边任务中心与体验
+契约与后端：packages/contracts/src/_task.ts 新增 TaskView 等类型，_event.ts 增 task.changed；packages/host/src/manager/tasks-api.ts 实现 GET /api/tasks/active、GET /api/tasks/:id、POST /api/tasks/:id/cancel、POST /api/tasks/:id/retry（按可见 Bot 鉴权）；调度、状态迁移、计划/审批、委派、自动化处广播任务事件；packages/domain-bots/src/bot-views.ts 为每个 Bot 输出任务数、标题、排队数。
+任务中心 UI 与节点管理页：packages/client/src/ui/app/workspace-tabs.ts 增加 tasks，WorkspacePanel 新增按需加载的 TaskCenterPanel（在 chunk-preload.ts 登记）：按 Bot 分组，展示来源、标题、耗时、队列位置、计划/工具进度、节点名称与 Bot 子进程状态（running/crashed/offline）；操作：取消、重试、跳转对话/节点、打开审批；空态与断线态。全局设置「远端 Bot 实例」改为「远端节点」：节点列表可展开显示其托管的 Bot 子进程（状态/PID/端口/日志/启停/卸载）；Bot 设置部署目标改为从节点列表选择节点 + 工作区（一个节点可被多个 Bot 选择）。
+侧栏与对话：sidebar.tsx 所有 Bot 行显示运行任务标题与排队数（不只主 Bot）；App.tsx/components.tsx 失败/中断/中止 Turn 显示重试按钮并复用 retryable；错误码补全本地化文案；replayTurn 支持非 done Turn 重试。
+通知：普通任务完成接入 Web Notification 与桌面端 turn.ended 通知（更新 packages/client/src/ui/app/use-host-session.ts 与 apps/desktop/src/main.ts）；后台任务完成/失败在侧栏与标题提示。
+状态与缓存修复：view-cache.ts key 带 userId+botId、TTL/失效 API、登出清理；定时/工作流/收件箱面板响应 host 事件与任务事件实时刷新；WorkspacePanel 审阅/Git 在 turn.end/任务完成时刷新并可手动刷新；TerminalPanel 指数退避重连；BrowserPanel 卸载不关闭共享视图。
+移动端与无障碍：窄屏任务入口（任务中心可从工作区全屏返回并显示运行数）；工作区 tab role=tablist + 方向键、分隔条键盘、模态焦点陷阱、aria-live 播报任务/计划变化。
+节点/模板运维界面：模板页显示版本号、引用该模板的已部署 Bot 数、变更差异与应用更新对话框（范围/时机/并发/确认）、更新进度与历史回滚；节点管理页提供编辑配置（名称/配额/连接/维护模式）、版本与可用升级、升级/回滚历史、凭证轮换、drain/恢复、单 Bot 模板同步状态与"更新到最新模板"；Bot 设置部署区显示当前模板版本/是否最新/同步与回滚按钮；节点/模板更新任务在任务中心可见、可取消、可重试。
+验收：任务中心冒烟（运行中/排队/取消/重试/远端标识/断线恢复）、失败重试、通知、移动端 390px 与键盘/读屏检查；pnpm web:smoke 扩展。
+阶段 5：可观测性、测试矩阵与上线清单
+日志与审计：packages/host/src/ 为节点部署/签发/撤销/停止、节点编辑/配置变更、凭证轮换、节点 agent 升级/回滚、Bot 子进程启停/崩溃重启、模板版本变更/同步/回滚、任务派发/完成/失败/取消、委派、权限拒绝补结构化日志（复用现有 logger 事件与 logs/）；/api/diagnostics 增加节点详情（节点 agent 版本、连接延迟、每 Bot 子进程 PID/内存/重启次数/最后错误、日志读取）；/api/health 返回节点/子进程/队列/SSE 计数；host_logs 可查。
+指标：复用 packages/host/src/metrics 记录任务队列长度、等待时长、执行时长、失败错误码、远端工具时延、每节点/每 Bot 子进程内存与重启次数、SSE 重连/resync 次数。
+测试矩阵补齐：多租户越权全集、并发/幂等/重启恢复、SSE 回放与背压、远端真实 worker 集成、委派恢复、前端纯函数单测、Playwright 冒烟扩展、桌面冒烟扩展。
+文档：更新 README.md、docs/ARCHITECTURE.md、docs/WEB_UI.md、docs/MULTI_AGENT.md、docs/CODE_AGENTS.md、docs/CONFIG.md；新增 docs/REMOTE_NODES.md（协议、安全模型、部署/升级/排障）；同步修正 README 中过度承诺处（通知、模板能力等）。
+上线清单：数据迁移（node-tokens.json 明文凭证迁移到加密存储、旧协议残留清理）、备份不含明文凭证、真实节点部署验收、回滚步骤确认。
+---
+四、验证方案
+基础：pnpm check、pnpm check:web、pnpm arch:check、pnpm test、pnpm test:serial、pnpm web:smoke、pnpm desktop:smoke。
+新增必跑测试：
+安全/多租户：伪造/过期/撤销 cookie、跨用户 Bot 路由、委派、搜索、收件箱、审批、host SSE 过滤、节点结果注入。
+并发/幂等：同 Bot 并发两个请求、同 clientTurnId 并发、静默/定时与用户并发、队列持久化重启恢复、取消排队推进。
+SSE：断线 after 回放、ring 溢出 resync、旧快照丢弃、turn.end 后 active/stopping 复位、审批待处理恢复。
+远端/单节点多 Bot：真实启动节点 agent 与 Bot 子进程（工作区/策略/工具/审批/取消/超时/幂等/事件序号）、同节点部署多个 Bot 时目录/端口/日志/凭证隔离且并行对话互不干扰、单 Bot 子进程崩溃不连坐且自动重启、单 Bot 启停/卸载不影响其他 Bot、节点 agent 升级、节点离线/恢复、部署蓝绿失败回滚、旧 instance 迁移、卸载停止、版本不兼容、跨租户共享节点/节点归属越权被拒绝。
+状态闭环：agent 重启或主机重启按 desired state 拉起 Bot、agent 重启不杀运行中 Bot（重新接管）、desired/actual reconcile 与漂移修复、节点 drain、Bot 跨节点迁移流程。
+工作区工具面：节点 Bot 上 workspace_search/workspace_file_link（控制面代理下载 + 鉴权）/image_view/附件同步与清理/产物回传/审阅 Git/文件管理器/终端 经 WorkspaceProvider 正确工作；workspaceEnv=remote 与节点部署互斥校验；computer_* 按节点能力/模板拒绝或启用；vault 凭证短时注入与不落盘。
+任务模型：工作流/委派父子任务层级、取消级联规则、任务历史分页、重启后运行态恢复；配额/限流拒绝（节点容量、每租户/每 Bot 上限）；部署预检失败提示；节点离线/重启超限告警；备份导出不含节点/子凭证，导入后节点不存在标记待重新部署；审计日志记录操作者。
+节点运维/模板更新：节点编辑（元数据/配额/连接/维护模式）下发与审计、agent 升级/回滚（运行中 Bot 不被杀并接管）、凭证轮换零中断、模板版本化与旧数据迁移、impact 差异预览、批量/滚动应用到已部署 Bot、运行中任务保护、能力移除确认与新增能力依赖预检失败保留旧版、失败重试/回滚、模板删除引用保护、更新任务在任务中心可见可取消。
+协议与兼容：旧客户端连新 host 安全忽略未知事件、minClientVersion 升级提示、feature flag 灰度/回退旧协议。
+委派/自动化：账本重启恢复、多跳环与深度、跨用户拒绝、超时取消、远端 Bot 路由到节点、工作流取消。
+前端：任务中心/重试/排队/远端标识/移动端/键盘，断线重连恢复。
+手动验收脚本：一台远端节点（SSH 可达）部署节点 agent，在其上部署两个 Bot（各自独立子进程）→ 分别在两个 Bot 网页发消息、另一标签页发消息（验证不自动插话）、两 Bot 同时长任务互不阻塞、委派/定时任务、断开一个 Bot 或杀掉其子进程验证另一个不受影响、重启节点 agent 验证两个 Bot 存活并被接管、附件发送与产物下载、断网重连、取消、节点离线与恢复、撤销并卸载单个 Bot、卸载后旧凭证失效、跨租户共享节点被拒绝、备份恢复后节点缺失标记待重新部署。
+五、风险、兼容与回滚
+旧协议移除：@hl/fabric 仅被 node-registry/server.ts 与两份测试引用，移除面小；先更新测试与文档，再删包，避免构建残留；外部若仍有旧节点只能重新部署。
+协议升级窗口：阶段 2a 保留 /invoke 同步路径作为过渡并加鉴权/限制，2b 切换后移除；部署包版本与 protocolVersion 不匹配时拒绝派发并提示重新部署。
+节点/多 Bot 模型迁移：旧 instanceId（node-tokens.json）迁移为 nodeId + 默认 Bot 子进程记录；保留读取旧 ownerNodeId 的兼容与迁移脚本/回滚开关；旧节点需重新下发节点 agent 后才能托管新 Bot（界面提示升级）。nodes.json 与旧文件并存一个版本周期，迁移失败可回退。
+模板版本与同步中断：模板历史/版本字段为新增字段，旧模板读为 v1、旧部署快照视为 v1；同步在 Bot 级幂等，失败保留旧配置与旧进程，控制面重启后未完成同步任务按 pending 恢复或标记失败可重试；运行中任务绝不会在其执行中被禁用工具，默认 whenIdle/rolling 策略避免突然中断。
+数据迁移：node-tokens.json 改为加密字段后需启动迁移（旧字段读取后写回并清除明文）；state.queuedTurns 持久化格式兼容旧会话文件。
+保留未提交改动：现有 failed 字段与超时失败落盘逻辑先保留并测试，阶段 1/2 重构时合并进统一 finishTurn，不得丢失用户消息可见性语义。
+性能：执行器模式下每次工具调用增加远程往返，SSH 隧道复用连接、工具结果批量/上限控制；若延迟显著再评估节点本地模型模式（不在本轮）。
+回滚：各阶段按独立提交推进；阶段 0/1 改动均可按文件回退；远端协议 2a→2b 保留旧端点直到 2b 验收后再删除；执行器模式切换与新节点协议通过 feature flag（按节点/租户）灰度并支持灰度回退。
+六、第二轮审查补充（遗漏、边界与扩展性）
+对初版方案复核后补充的遗漏点、必须明确的边界决策与后续扩展预留；每条标注归属阶段。
+6.1 必须补充的遗漏点
+主题
+遗漏点与补充
+归属
+节点归属与跨租户边界
+节点创建时记录 `ownerUserId`（默认创建者/租户），节点上的 Bot 必须属于同一租户；**本轮禁止跨租户共享同一节点**（同 SSH 用户下 Bot 可用 `bash` 读取其他 Bot 的目录/日志/进程环境，进程隔离不等于安全隔离）。租户内多 Bot 享受故障与资源隔离且互信；跨租户共享必须等每 Bot 独立系统用户/容器（见 6.2）。所有节点/Bot 子进程 API 增加 `canAccessNode(principal, node)`；`/api/nodes` 按归属过滤；部署/启停/日志/卸载记录操作者审计；节点部署权限矩阵（推荐默认）：owner/admin 可创建与全局管理节点，租户内 member 仅能使用所属租户节点且受配额限制。
+阶段 0（授权矩阵预留）、阶段 2a
+状态闭环与漂移修复
+控制面持久化 desired state（`nodes.json` 节点、`BotDeploymentRecord`）；节点 agent 开机自启按 desired state 拉起 Bot；Bot 子进程独立 session（`detached/setsid`）且不随风退出 agent，agent 重启后重新发现/接管存活子进程，避免重装 agent 重启全部 Bot；控制面定时 reconcile（agent `/v1/state` 对比 desired/actual），UI 显示漂移并支持"重新同步/修复"；节点 drain 维护模式；Bot 从节点 A 迁移到 B 的流程（停 → 数据备份/迁移 → 部署 → 校验）。
+阶段 2a
+节点生命周期与部署预检
+安装/部署前预检：远端 `node>=22`、bash、git、磁盘/内存余量、systemd 可选、工作区绝对路径存在且可写、SSH 用户非 nologin、端口/socket 可用；安装/升级进度、错误原因透传到 UI 并支持取消；节点换 IP/改名时更新 SSH 连接与指纹；主机重启恢复；节点数据（工作区）不在控制面备份中，导入后若 `nodeId` 不存在则标记"待重新部署"而非回退本地执行。
+阶段 2a / 4 / 5
+工作区提供者与完整工具面
+`bash` 之外，所有依赖工作区的工具（`read/write/edit/list`、`workspace_search`、`workspace_file_link`、`image_view` 读图、附件读取/上传同步、产物回传、审阅/Git diff、文件管理器、终端）都必须经统一 `WorkspaceProvider`（本地 / SSH / 节点执行器）路由到节点；节点 agent 提供 FS RPC（stat/list/read/write/rename/delete/search/stream）而不只是命令执行；发送附件时同步到节点工作区临时目录并在回合后清理；`workspace_file_link` 下载经控制面代理并做权限校验；`workspaceEnv: "remote"` 与 `deployment.nodeId` 互斥（部署到节点时禁用 SSH 远端环境选择并要求迁移确认）；`computer_*` 在节点仅在节点具备桌面且模板开启 `computer` 能力时启用，否则明确返回不支持；编码执行手/MCP/Skills 在节点的落地方式（控制面下发配置与隔离目录、节点预检依赖、MCP 网络与凭据边界）；vault 凭证注入：控制面按需短时下发或代理执行，不长期明文存节点；`bash` 工具在节点拥有该 SSH 用户权限，部署/设置 UI 必须显式提示并按模板/审批限制。
+阶段 2b
+任务模型层级与持久化
+明确 `TaskRecord` 持久化（保留最近 N 条 + 运行态恢复，存储可替换），`parentTaskId` 支持工作流（一次运行汇总其步骤）与委派父子关系；Task ID 与 Turn ID 映射；取消级联规则（取消父任务是否取消子委派/子步骤，取消子步骤是否影响父）；历史查询与审计视图；`GET /api/tasks` 支持分页过滤。
+阶段 3 / 4
+协议与客户端兼容
+桌面端/移动端与 host 存在版本共存：`/api/meta`（或 `/api/health`）返回 `apiVersion/minClientVersion`，客户端检查并提示升级；新增事件类型旧客户端必须安全忽略（核对并补 `handleEvent` 未知类型默认分支）；新增字段保持向后兼容；执行器切换与新节点协议提供 feature flag（按节点/租户灰度，可回退旧协议）；明确旧接口移除时间线。
+阶段 1 / 2 / 4
+2a 过渡期安全
+2a（worker 仍内置 AgentRuntime）不得直接开放给租户：内部灰度，远端只启用模板白名单内的只读/受限工具，或工具审批回调控制面后再执行；面向租户上线以 2b 执行器模式为准。
+阶段 2a
+配额、限流与告警
+每租户节点数上限、每节点最大 Bot 数、每 Bot 并发任务数、每租户总排队与全局准入公平性、SSE 连接数上限、请求体上限；节点离线超过阈值、子进程重启超限、队列积压告警到 Inbox/通知；部署弹窗显示节点容量与当前 Bot 数。
+阶段 2a / 5
+备份与恢复
+控制面备份包含 Bot 身份/会话/配置与部署元数据（不含节点凭证明文）；节点上的工作区与子进程数据标注为不受控制面备份，恢复流程给出重新部署/数据回迁指引；导出不得携带节点/子凭证。
+阶段 5
+前端细节
+新增节点/子进程/任务中心文案进 `i18n`；部署对话框增加预检结果、进度、失败原因与取消；任务中心与节点管理页在窄屏与键盘/读屏下收口；未知错误码兜底显示。
+阶段 4
+开发与测试底座
+增加"本地模拟节点"启动器（复用节点 agent 代码，仅 127.0.0.1，开发/CI 用，生产禁用）；fake SSH + 真实子进程可重复跑；节点 agent/Bot 子进程日志支持一键打包诊断（脱敏）。
+阶段 2 / 5
+6.2 后续扩展预留（本轮不做，但方案已留钩子）
+扩展方向
+本轮落点（预留方式）
+每 Bot 独立系统用户 / 容器（Docker/K8s Pod）/ gVisor 沙箱
+节点 agent 内 `BotLauncher` 抽象（默认 `child_process`，可切换 systemd-run / runAs 用户 / 容器 runtime）；`BotDeploymentRecord` 预留 `isolationMode` 字段；节点子凭证不落盘设计兼容 uid 隔离。
+节点自动调度与容灾
+控制面 `NodeScheduler` 接口（本轮仅"手动指定 nodeId"实现）；`NodeRecord` 带标签/容量/健康；后续可加按能力或资源自动放置、故障转移、多节点副本。
+节点本地模型 / 离线自治
+`ExecutionBackend` 抽象允许同一 Bot 指向不同执行后端（控制面 runtime + 节点执行器 / 节点自托管 runtime）；`packages/ai` 的 Provider 契约可扩展到节点侧；本轮不暴露。
+高并发 / 多 host 控制面
+任务、节点、队列、委派存储通过 `TaskStore`/`NodeStore`/`DelegationLedger` 适配器隔离（本轮 JSON 原子写），后续可换 SQLite/PG；SSE 游标契约可迁移到 WebSocket/消息总线；事件协议带版本号。
+更丰富的执行目标
+`WorkspaceProvider` 抽象已覆盖本地/SSH/节点，后续可加对象存储/远端容器工作区；`dispatchTurn` 不感知后端实现。
+多租户协作与共享空间
+委派与节点授权统一走 `canAccessBot`/`canAccessNode` 策略函数，后续可加跨租户白名单/共享空间而不改调用点；节点归属字段预留共享模型。
+任务中心演进为运行历史/审计/SLA
+`TaskRecord` 持久化与分页接口，后续可加时间线、重放、SLA 统计、导出、Webhook/IM/移动推送（复用 `task.changed` 与 `/api/tasks`）。
+对外 API / 开放平台
+`docs/REMOTE_NODES.md` 固化节点协议与鉴权契约，任务 API 与 SSE 事件可作为外部集成面。
+模板内容演进与模板市场
+`RemoteBotTemplate` 版本化快照 + 可选扩展字段（配置/依赖清单/脚本/内容包）保持向后兼容；模板导入导出已走 zip manifest 校验（`template-archive.ts`），后续可加签名/来源校验与模板仓库；`impact/apply/rollback` 接口不依赖模板具体内容。
+---
+七、本轮不做 / 后续扩展
+不引入 SQLite、Redis、外部消息队列、Rust/daemon 或新的前端框架/测试框架。
+不做跨租户 Bot 协作白名单 UI（先默认同租户，预留扩展点）。
+不做节点离线自治执行、节点本地模型、移动原生 App。
+不开放跨租户共享节点（需每 Bot 独立系统用户/容器后再做）。
+不默认实现每 Bot 独立系统用户 / cgroup 强隔离 / gVisor 沙箱（本轮为每 Bot 独立子进程 + 目录/端口/凭证/日志/环境变量隔离 + 进程内资源上限，预留后续增强）。
+不重写现有 workspaceEnv: "remote" SSH 工作区功能，只把节点执行器与其抽象对齐复用（两者互斥，部署到节点时禁用）。

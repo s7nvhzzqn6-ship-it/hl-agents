@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Message } from "@hl/ai";
 import { redactSecrets } from "@hl/harness";
+import { HttpError } from "@hl/contracts";
 import type {
   ConversationMeta,
   HostEvent,
@@ -9,14 +10,21 @@ import type {
   ServerEvent,
   TurnView,
 } from "@hl/contracts";
-import { DEFAULT_BOT_ID } from "./bots.ts";
+import { DEFAULT_BOT_ID, type BotRegistry } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
 import { isLegacyInboxReply } from "./store.ts";
 import type { InboxStore } from "./store.ts";
 
+/** 与 server.ts 一致：多用户主 Bot id 规则。 */
+function mainBotIdFor(ownerUserId?: string): string {
+  if (!ownerUserId) return DEFAULT_BOT_ID;
+  return "main-" + ownerUserId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
+}
+
 /** 收件箱视图与未读计数需要的 BotManager 能力。 */
 interface Ctx {
   states: Map<string, ConversationState>;
+  registry: BotRegistry;
   epoch: string;
   inbox: InboxStore;
   inboxUnread: Map<string, number>;
@@ -28,13 +36,16 @@ interface Ctx {
   isNotificationMuted(text: string): Promise<boolean>;
   saveNow(state: ConversationState): Promise<void>;
   appendTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
-  inboxView(): Promise<InboxView>;
+  inboxView(allowedBotIds?: string[]): Promise<InboxView>;
   recomputeUnread(): Promise<void>;
 }
 
 export const inboxApi = {
-  async inboxView(this: Ctx): Promise<InboxView> {
-    const entries = (await this.inbox.list()).filter((entry) => !isLegacyInboxReply(entry));
+  async inboxView(this: Ctx, allowedBotIds?: string[]): Promise<InboxView> {
+    const allowed = allowedBotIds ? new Set(allowedBotIds) : null;
+    const entries = (await this.inbox.list()).filter(
+      (entry) => !isLegacyInboxReply(entry) && (!allowed || allowed.has(entry.botId)),
+    );
     const unread: Record<string, number> = {};
     let unreadTotal = 0;
     for (const entry of entries) {
@@ -49,15 +60,26 @@ export const inboxApi = {
     return { entries: views, unread, unreadTotal };
   },
 
-  async markInboxRead(this: Ctx, id?: string, botId?: string): Promise<InboxView> {
+  async markInboxRead(this: Ctx, id?: string, botId?: string, allowedBotIds?: string[]): Promise<InboxView> {
+    const allowed = allowedBotIds ? new Set(allowedBotIds) : null;
+    const entries = await this.inbox.list();
     if (id) {
+      const entry = entries.find((item) => item.id === id);
+      if (!entry || (allowed && !allowed.has(entry.botId))) {
+        throw new HttpError(403, "FORBIDDEN", "inbox entry not visible");
+      }
       await this.inbox.markRead(id);
+      this.broadcastHost({ type: "inbox.changed", id: entry.botId, action: "read" });
     } else {
+      const target = botId ?? "*";
+      if (botId && allowed && !allowed.has(botId)) {
+        throw new HttpError(403, "FORBIDDEN", "bot not visible");
+      }
       await this.inbox.markAllRead(botId);
+      this.broadcastHost({ type: "inbox.changed", id: target, action: "read" });
     }
     await this.recomputeUnread();
-    this.broadcastHost({ type: "inbox.changed", id: id ?? botId ?? "*", action: "read" });
-    return this.inboxView();
+    return this.inboxView(allowedBotIds);
   },
 
   /**
@@ -75,6 +97,7 @@ export const inboxApi = {
     const detail = redactSecrets((input.detail ?? "").trim()).slice(0, 2_000);
     const source = this.states.get(input.fromBotId)?.profile.name?.trim() || input.fromBotId;
     const title = (source + "：" + rawTitle).slice(0, 120);
+    const mainId = mainBotIdFor((await this.registry?.get(input.fromBotId))?.ownerUserId);
     if (await this.isNotificationMuted(title + "\n" + detail)) {
       return { id: "muted", deduped: true, muted: true };
     }
@@ -92,7 +115,7 @@ export const inboxApi = {
     const noticeTurnId = "turn-" + randomUUID();
     await this.inbox.append({
       id,
-      botId: DEFAULT_BOT_ID,
+      botId: mainId,
       type: "notice",
       title,
       ...(detail ? { detail } : {}),
@@ -102,14 +125,14 @@ export const inboxApi = {
     });
 
     // 同一条通知也落进主 Bot 对话：用户能直接在聊天界面看到，并针对它给出反馈。
-    const main = this.states.get(DEFAULT_BOT_ID);
+    const main = this.states.get(mainId);
     if (main) {
       const now = Date.now();
       // 标题已带来源 Bot 名，正文不再重复「[xx 上报]」前缀，避免聊天里出现双重来源。
       const text = title + (detail ? "\n" + detail : "");
       const turn: TurnView = {
         id: noticeTurnId,
-        botId: DEFAULT_BOT_ID,
+        botId: mainId,
         clientTurnId: "notice-" + randomUUID(),
         kind: "notice",
         status: "done",
@@ -133,7 +156,7 @@ export const inboxApi = {
       main.record.updatedAt = new Date().toISOString();
       await this.saveNow(main);
       await this.appendTurnEnd(main, turn);
-      this.broadcastHost({ type: "bot.changed", id: DEFAULT_BOT_ID, action: "turn.ended" });
+      this.broadcastHost({ type: "bot.changed", id: mainId, action: "turn.ended" });
       this.broadcast(main, (seq) => ({
         type: "conversation",
         conversation: this.metaOf(main),
@@ -145,7 +168,7 @@ export const inboxApi = {
     }
 
     await this.recomputeUnread();
-    this.broadcastHost({ type: "inbox.changed", id: DEFAULT_BOT_ID, action: "appended" });
+    this.broadcastHost({ type: "inbox.changed", id: mainId, action: "appended" });
     return { id, deduped: false };
   },
 

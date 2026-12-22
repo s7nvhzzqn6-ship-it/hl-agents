@@ -19,7 +19,7 @@ async function start(dir: string) {
   });
 }
 
-test("节点注册闭环：签发凭证 → hello → poll → result", async () => {
+test("节点凭证闭环：签发 → 实例列表 → 撤销；旧长轮询协议已移除", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-e2e-"));
   const prevUser = process.env.HL_ADMIN_USER;
   const prevPass = process.env.HL_ADMIN_PASSWORD;
@@ -36,47 +36,30 @@ test("节点注册闭环：签发凭证 → hello → poll → result", async ()
     const ownerCookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
     assert.equal(login.status, 200);
 
-    // 签发节点凭证
     const tok = await fetch(base + "/api/nodes/node-1/token", { method: "POST", headers: { cookie: ownerCookie } });
     assert.equal(tok.status, 200);
     const { token } = await tok.json() as { token: string };
     assert.ok(token);
 
-    // 错误凭证 hello → 401
-    let res = await fetch(base + "/api/nodes/hello", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ instanceId: "node-1", role: "bot-node", capabilities: { version: 1, capabilities: [] }, credential: "wrong" }),
-    });
-    assert.equal(res.status, 401);
+    // 旧协议端点不再存在：结果回投不能向任意 Bot 注入事件。
+    for (const endpoint of ["/api/nodes/hello", "/api/nodes/node-1/poll", "/api/nodes/node-1/result"]) {
+      const res = await fetch(base + endpoint, {
+        method: "POST", headers: { "content-type": "application/json", cookie: ownerCookie },
+        body: JSON.stringify({ instanceId: "node-1", credential: token, result: { taskId: "t1", botId: "main", events: [] } }),
+      });
+      assert.equal(res.status, 404, endpoint + " should be removed");
+    }
 
-    // 正确凭证 hello → 200
-    res = await fetch(base + "/api/nodes/hello", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ instanceId: "node-1", role: "bot-node", capabilities: { version: 1, capabilities: [{ id: "computer", kind: "computer", names: ["computer_use"] }] }, credential: token }),
-    });
+    let res = await fetch(base + "/api/nodes", { headers: { cookie: ownerCookie } });
     assert.equal(res.status, 200);
+    const nodes = await res.json() as { instances: Array<{ instanceId: string; online: boolean }> };
+    assert.ok(nodes.instances.some((n) => n.instanceId === "node-1" && !n.online));
 
-    // poll 任务（空队列）
-    res = await fetch(base + "/api/nodes/node-1/poll", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ credential: token, after: 0 }),
-    });
-    assert.equal(res.status, 200);
-    const poll = await res.json() as { tasks: unknown[]; nextCursor: number };
-    assert.equal(poll.tasks.length, 0);
-
-    // result 回投
-    res = await fetch(base + "/api/nodes/node-1/result", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ credential: token, result: { taskId: "t1", botId: "main", ok: true, events: [] } }),
-    });
-    assert.equal(res.status, 200);
-
-    // 节点列表
+    const revoked = await fetch(base + "/api/nodes/node-1/token", { method: "DELETE", headers: { cookie: ownerCookie } });
+    assert.equal(revoked.status, 200);
     res = await fetch(base + "/api/nodes", { headers: { cookie: ownerCookie } });
-    assert.equal(res.status, 200);
-    const nodes = await res.json() as { nodes: Array<{ instanceId: string; online: boolean }> };
-    assert.ok(nodes.nodes.some((n) => n.instanceId === "node-1"));
+    const after = await res.json() as { instances: Array<{ instanceId: string }> };
+    assert.ok(!after.instances.some((n) => n.instanceId === "node-1"));
   } finally {
     if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
     if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;

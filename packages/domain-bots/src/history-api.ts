@@ -69,8 +69,8 @@ export interface HistoryApi {
     limit?: number,
     before?: number,
   ): Promise<ConversationHistoryView>;
-  /** 全局搜索：会话记录、记忆、知识库、任务、定时任务与 Bot */
-  searchAll(query: string, options?: { botId?: string; limit?: number }): Promise<SearchView>;
+  /** 全局搜索：会话记录、记忆、知识库、任务、定时任务与 Bot；allowedBotIds 用于多租户隔离 */
+  searchAll(query: string, options?: { botId?: string; limit?: number; allowedBotIds?: string[] }): Promise<SearchView>;
 }
 
 export const historyApi: HistoryApi = {
@@ -86,14 +86,19 @@ export const historyApi: HistoryApi = {
   async searchAll(
     this: Ctx,
     query: string,
-    options: { botId?: string; limit?: number } = {},
+    options: { botId?: string; limit?: number; allowedBotIds?: string[] } = {},
   ): Promise<SearchView> {
     const text = query.trim();
     if (!text) return { query: "", hits: [] };
     const limit = Math.max(1, Math.min(Math.trunc(options.limit ?? GROUP_LIMIT), 20));
-    const bots = this.botSummaries().filter((bot) => bot.status !== "retired");
+    const allowed = options.allowedBotIds ? new Set(options.allowedBotIds) : null;
+    const bots = this.botSummaries().filter(
+      (bot) => bot.status !== "retired" && (!allowed || allowed.has(bot.id)),
+    );
     const names = new Map(bots.map((bot) => [bot.id, bot.name]));
-    const botIds = options.botId ? [options.botId] : bots.map((bot) => bot.id);
+    const botIds = options.botId
+      ? (!allowed || allowed.has(options.botId) ? [options.botId] : [])
+      : bots.map((bot) => bot.id);
     const hits: SearchHit[] = [];
     const conversationHits: SearchHit[] = [];
     const memoryHits: SearchHit[] = [];
@@ -259,6 +264,10 @@ export const historyApi: HistoryApi = {
       ...workflowHits,
       ...botHits,
     );
-    return { query: text, hits: hits.slice(0, TOTAL_LIMIT) };
+    // 多租户：工作流命中不带 botId，无法证明归属时一律丢弃，避免跨租户泄露。
+    const visible = allowed
+      ? hits.filter((hit) => hit.botId && allowed.has(hit.botId))
+      : hits;
+    return { query: text, hits: visible.slice(0, TOTAL_LIMIT) };
   },
 };

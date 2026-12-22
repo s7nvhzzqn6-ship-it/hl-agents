@@ -169,6 +169,11 @@ export interface QueuedTurn {
   text: string;
   attachments: AttachmentView[];
   attachmentContent: PreparedAttachmentContent;
+  /** 后台/静默任务排队后恢复执行时必须保留，否则会变成用户可见 Turn */
+  silent?: boolean;
+  background?: boolean;
+  kind?: "notice" | "scheduled";
+  taskName?: string;
 }
 
 /** 单个 Bot 的会话可变状态（编排层核心结构） */

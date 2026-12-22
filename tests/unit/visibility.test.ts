@@ -25,7 +25,10 @@ test("canReceiveHostEvent: viewer/member 收不到管理类事件", () => {
   const adminEvent = { type: "user.changed", action: "created" } as unknown as HostEvent;
   const viewer: Principal = { kind: "user", userId: "v1", role: "viewer" };
   const owner: Principal = { kind: "user", userId: "o1", role: "owner" };
-  assert.equal(canReceiveHostEvent(viewer, userEvent), true);
+  // member/viewer 只收明确归属到自己可见 Bot 的事件
+  assert.equal(canReceiveHostEvent(viewer, userEvent), false);
+  assert.equal(canReceiveHostEvent(viewer, userEvent, new Set(["b1"])), true);
+  assert.equal(canReceiveHostEvent(viewer, userEvent, new Set(["b2"])), false);
   assert.equal(canReceiveHostEvent(viewer, adminEvent), false);
   assert.equal(canReceiveHostEvent(owner, adminEvent), true);
   assert.equal(canReceiveHostEvent({ kind: "anonymous" }, adminEvent), true);

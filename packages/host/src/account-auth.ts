@@ -60,10 +60,11 @@ export class AccountAuthService implements AuthService {
   hostAllowed(hostHeader: string | undefined): boolean { return this.token.hostAllowed(hostHeader); }
   originAllowed(origin: string | undefined): boolean { return this.token.originAllowed(origin); }
 
-  /** 同时接受 HMAC cookie 与 Session token cookie */
+  /** 同时接受 HMAC cookie 与有效的 Session token cookie（必须校验会话未过期/未撤销） */
   isAuthorized(cookieHeader: string | undefined): boolean {
     if (this.token.isAuthorized(cookieHeader)) return true;
-    return this.sessionToken(cookieHeader) !== null;
+    const token = this.sessionToken(cookieHeader);
+    return token !== null && this.sessions.resolve(token) !== null;
   }
 
   private sessionToken(cookieHeader: string | undefined): string | null {

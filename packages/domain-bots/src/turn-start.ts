@@ -62,6 +62,25 @@ interface Ctx {
     reloadAll(botId: string): Promise<void>;
   };
   turnAdmission: { foregroundTurns: Set<string> };
+  /** 每 Bot 启动互斥，由 BotManager 实现 */
+  withTurnStartLock<T>(botId: string, fn: () => Promise<T>): Promise<T>;
+  startTurnUnlocked(
+    botId: string,
+    input: string,
+    clientTurnId: string,
+    options?: {
+      forwardedBy?: string;
+      attachments?: unknown;
+      internal?: boolean;
+      background?: boolean;
+      silent?: boolean;
+      forceNew?: boolean;
+      steerTurnId?: string;
+      resumeQueuedTurnId?: string;
+      kind?: "notice" | "scheduled";
+      taskName?: string;
+    },
+  ): Promise<StartTurnResult>;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
   isClosing(): boolean;
@@ -147,10 +166,14 @@ export const turnStart = {
     const mention = /(?:^|\s)@([^\s@]+)/.exec(text);
     if (!mention) return null;
     const token = mention[1].toLowerCase();
+    const source = await this.registry.get(botId);
+    const sourceOwner = source?.ownerUserId ?? "__owner__";
     for (const state of this.states.values()) {
       if (state.record.botId === botId) continue;
       const definition = await this.registry.get(state.record.botId);
       if (!definition || definition.status !== "active") continue;
+      // 多租户：只能在自己的 Bot 之间协作，禁止 @ 到其他用户的 Bot。
+      if ((definition.ownerUserId ?? "__owner__") !== sourceOwner) continue;
       const name = this.displayName(definition).toLowerCase();
       const alias = definition.alias?.toLowerCase();
       if (name === token || definition.id.toLowerCase() === token || alias === token) {
@@ -377,7 +400,31 @@ export const turnStart = {
     return await this.startTurn(botId, text, clientTurnId, options);
   },
 
+  /** 公共入口：同 Bot 串行化，避免并发请求同时通过运行中检查与幂等检查。 */
   async startTurn(
+    this: Ctx,
+    botId: string,
+    input: string,
+    clientTurnId: string,
+    options: {
+      forwardedBy?: string;
+      attachments?: unknown;
+      internal?: boolean;
+      background?: boolean;
+      silent?: boolean;
+      forceNew?: boolean;
+      steerTurnId?: string;
+      resumeQueuedTurnId?: string;
+      kind?: "notice" | "scheduled";
+      taskName?: string;
+    } = {},
+  ): Promise<StartTurnResult> {
+    return await this.withTurnStartLock(botId, () =>
+      this.startTurnUnlocked(botId, input, clientTurnId, options),
+    );
+  },
+
+  async startTurnUnlocked(
     this: Ctx,
     botId: string,
     input: string,
@@ -417,6 +464,10 @@ export const turnStart = {
       text = resumeEntry.text;
       attachments = resumeEntry.attachments;
       attachmentContent = resumeEntry.attachmentContent;
+      options.silent = resumeEntry.silent;
+      options.background = resumeEntry.background;
+      options.kind = resumeEntry.kind;
+      options.taskName = resumeEntry.taskName;
     }
     if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
@@ -477,10 +528,14 @@ export const turnStart = {
       return { turnId: target.id, steered: true };
     }
 
+    // 静默/后台 Turn 同样占用 Bot 的运行时；不能再被当作“空闲”而并发启动。
     const runningTurn = state.record.turns.find(
-      (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued && !turn.silent,
+      (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued,
     );
-    if (runningTurn && options.forceNew && !resumeEntry) {
+    if (runningTurn?.silent && !options.forceNew && !resumeEntry && !options.steerTurnId) {
+      throw new HttpError(409, "TURN_BUSY", "bot is running a silent background task", true, 5);
+    }
+    if (runningTurn && (options.forceNew || options.background || options.silent) && !resumeEntry) {
       // 显式新任务：先建成独立任务块，等当前执行轮结束后再启动，避免同一个 runtime 被两轮同时改写。
       if (state.queuedTurns.length >= 8) {
         throw new HttpError(429, "RATE_LIMITED", "too many queued turns for this bot", true, 5);
@@ -494,6 +549,9 @@ export const turnStart = {
         status: "running",
         queued: true,
         startedAt: now,
+        ...(options.silent ? { silent: true } : {}),
+        ...(options.kind ? { kind: options.kind } : {}),
+        ...(options.taskName ? { taskName: options.taskName } : {}),
         user: {
           id: "msg-" + randomUUID(),
           role: "user",
@@ -513,7 +571,14 @@ export const turnStart = {
       };
       state.record.turns.push(queuedTurn);
       state.record.clientTurns[clientTurnId] = { turnId, status: "running" };
-      state.queuedTurns.push({ turn: queuedTurn, clientTurnId, text, attachments, attachmentContent });
+      state.queuedTurns.push({
+        turn: queuedTurn,
+        clientTurnId, text, attachments, attachmentContent,
+        ...(options.silent ? { silent: true } : {}),
+        ...(options.background ? { background: true } : {}),
+        ...(options.kind ? { kind: options.kind } : {}),
+        ...(options.taskName ? { taskName: options.taskName } : {}),
+      });
       state.record.status = "running";
       state.record.updatedAt = new Date().toISOString();
       await this.saveNow(state);
@@ -538,7 +603,7 @@ export const turnStart = {
       }));
       return { turnId, queued: true };
     }
-    if (runningTurn) {
+    if (runningTurn && !options.background && !options.silent) {
       // 压缩命令不能插话：它会改上下文，必须等当前 Turn 真正结束。
       if (attachments.length === 0 && isCompactCommand(text)) {
         throw new HttpError(409, "COMPACT_BUSY", "正在执行回合，等它结束后再执行 /compact");
