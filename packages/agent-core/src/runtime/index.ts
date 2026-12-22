@@ -53,6 +53,10 @@ export interface RuntimeOptions {
   maxRequestImages?: number;
   /** 超限时静默裁剪历史；宿主自己管理摘要压缩时应设为 false（默认 true） */
   trimHistory?: boolean;
+  /** 长任务中保留最近多少条工具回显原文，更早的大段输出自动折叠为摘要（默认 8；0 关闭） */
+  keepRecentToolResults?: number;
+  /** 折叠后的旧工具回显目标长度上限（字符，默认 700） */
+  staleToolResultChars?: number;
   temperature?: number;
   maxTokens?: number;
   reasoningEffort?: ReasoningEffort;
@@ -109,6 +113,8 @@ export class AgentRuntime {
   private maxContextChars: number;
   private readonly maxRequestImages: number;
   private readonly trimEnabled: boolean;
+  private readonly keepRecentToolResults: number;
+  private readonly staleToolResultChars: number;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
   private reasoningEffort: ReasoningEffort | undefined;
@@ -162,6 +168,8 @@ export class AgentRuntime {
     this.maxContextChars = options.maxContextChars ?? 200_000;
     this.maxRequestImages = Math.max(0, Math.floor(options.maxRequestImages ?? 2));
     this.trimEnabled = options.trimHistory ?? true;
+    this.keepRecentToolResults = Math.max(0, Math.floor(options.keepRecentToolResults ?? 8));
+    this.staleToolResultChars = Math.max(200, Math.floor(options.staleToolResultChars ?? 700));
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
     this.reasoningEffort = options.reasoningEffort;
@@ -401,6 +409,7 @@ export class AgentRuntime {
       this.drainQueuedUserMessages();
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
+      this.pruneStaleToolResults();
 
       let text = "";
       const calls: ToolCall[] = [];
@@ -900,6 +909,40 @@ export class AgentRuntime {
       };
     }
     return pruned ? result : messages;
+  }
+
+  /**
+   * 折叠较早的工具回显：只保留最近 keepRecentToolResults 条原文，更早的大段输出
+   * 保留首尾并加省略说明。不改 tool_calls 配对/消息顺序，不额外调用模型；
+   * 长 turn 与后续轮次的上下文都能显著变轻，避免每一步都重发几十 KB 历史日志。
+   */
+  private pruneStaleToolResults(): void {
+    const keep = this.keepRecentToolResults;
+    if (keep <= 0) return;
+    const indices: number[] = [];
+    for (let index = 0; index < this.messages.length; index += 1) {
+      if (this.messages[index]?.role === "tool") indices.push(index);
+    }
+    if (indices.length <= keep) return;
+    const cutoff = indices[indices.length - keep] ?? this.messages.length;
+    const cap = this.staleToolResultChars;
+    const headLen = Math.floor(cap * 0.58);
+    const tailLen = cap - headLen;
+    for (const index of indices) {
+      if (index >= cutoff) break;
+      const message = this.messages[index];
+      if (!message) continue;
+      const content = message.content;
+      if (content.length <= cap + 80) continue;
+      const omitted = content.length - headLen - tailLen;
+      this.messages[index] = {
+        ...message,
+        content:
+          `${content.slice(0, headLen)}\n` +
+          `…[较早工具回显已折叠 ${omitted} 字符；需要细节时可重新执行该命令]\n` +
+          content.slice(-tailLen),
+      };
+    }
   }
 
   private trimHistory(): void {
