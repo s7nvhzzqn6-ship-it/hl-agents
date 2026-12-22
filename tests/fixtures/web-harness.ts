@@ -95,8 +95,8 @@ export async function waitForTurns(
     const snap = await conversation(server, headers, botPath);
     const last = snap.turns[snap.turns.length - 1];
     if (snap.turns.length >= count && last && last.status !== "running") {
-      // 内存里先标 done，落盘 saveNow 紧随其后；读文件的测试需要等它完成
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      // 内存里先标 done，落盘 saveNow / turn.end 日志紧随其后；读文件或日志的测试需要等它们完成。
+      await new Promise((resolve) => setTimeout(resolve, 100));
       return snap;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
