@@ -37,6 +37,7 @@ import {
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 import { INITIAL_WORKSPACE_TABS, type TabKind, type WorkspaceTab } from "./app/workspace-tabs.ts";
+import { clearViewCache } from "./app/view-cache.ts";
 import { artifactKey, botIdFromArtifactUrl, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
@@ -132,6 +133,7 @@ export function App() {
   const [workflowsVersion, setWorkflowsVersion] = useState(0);
   const [proactiveVersion, setProactiveVersion] = useState(0);
   const [pluginsVersion, setPluginsVersion] = useState(0);
+  const [tasksVersion, setTasksVersion] = useState(0);
   // 产物预览分栏面板
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
@@ -413,6 +415,7 @@ export function App() {
     setWorkflowsVersion,
     setProactiveVersion,
     setPluginsVersion,
+    setTasksVersion,
     onComputerTool: handleComputerTool,
   });
 
@@ -1344,6 +1347,7 @@ export function App() {
 
   async function logout(): Promise<void> {
     await api.logout().catch(() => undefined);
+    clearViewCache();
     setAuthRequired(true);
     setSettingsOpen(false);
     setBotSettingsId(null);
@@ -1448,6 +1452,11 @@ export function App() {
 
   function renderTurn(turn: TurnView, readOnly = false) {
     const editable = !readOnly && turn.status === "done" && !turn.internal && !turn.forwardedTo;
+    // 失败/中断/中止的 Turn 若服务端标记为可重试，也提供重试入口（阶段 4）
+    const retryable =
+      !readOnly && turn.retryable === true &&
+      (turn.status === "failed" || turn.status === "interrupted" || turn.status === "aborted") &&
+      !turn.internal && !turn.forwardedTo;
     return (
       <TurnBlock
         key={turn.id}
@@ -1473,7 +1482,7 @@ export function App() {
         allArtifactCount={allArtifacts.length}
         onSpeak={composer.voice.output ? composer.speak : undefined}
         onEdit={editable ? editTurn : undefined}
-        onRegenerate={editable ? regenerateTurn : undefined}
+        onRegenerate={editable || retryable ? regenerateTurn : undefined}
       />
     );
   }
@@ -2199,6 +2208,8 @@ export function App() {
             }
             onOpenBrowser={openNativeBrowser}
             browserBridge={browserBridge}
+            tasksVersion={tasksVersion}
+            onOpenBot={setActiveBotId}
             onSaved={() => void refreshSnapshot()}
           />
         ) : null}

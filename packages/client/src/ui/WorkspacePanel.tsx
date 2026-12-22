@@ -35,6 +35,7 @@ import {
 import { BrowserPanel } from "./BrowserPanel.tsx";
 import { RemoteDesktopPanel } from "./remote-desktop-panel.tsx";
 import { TerminalPanel } from "./terminal-panel.tsx";
+import { TaskCenterPanel } from "./task-center-panel.tsx";
 import type { BrowserBridge } from "./desktop-bridge.ts";
 
 const WIDTH_RATIO_KEY = "hl.workspace.panel.widthRatio";
@@ -100,6 +101,7 @@ export function TabIcon({ kind }: { kind: TabKind }) {
   if (kind === "browser") return <ArrowUpRightIcon size={13} />;
   if (kind === "terminal") return <TerminalIcon size={13} />;
   if (kind === "desktop") return <MonitorIcon size={13} />;
+  if (kind === "tasks") return <ListChecksIcon size={13} />;
   if (kind === "file") return <FileTextIcon size={13} />;
   return <FolderIcon size={13} />;
 }
@@ -1184,6 +1186,8 @@ export function WorkspacePanel({
   onOpenBrowser,
   onSaved,
   browserBridge,
+  tasksVersion = 0,
+  onOpenBot,
   reservedWidth = 0,
 }: {
   botId: string;
@@ -1202,6 +1206,8 @@ export function WorkspacePanel({
   onOpenBrowser: (url?: string) => void;
   onSaved?: () => void;
   browserBridge?: BrowserBridge;
+  tasksVersion?: number;
+  onOpenBot?: (botId: string) => void;
   reservedWidth?: number;
 }) {
   const ratioRef = useRef(readRatio(reservedWidth));
@@ -1366,6 +1372,9 @@ export function WorkspacePanel({
         ) : null}
         {activeTab?.kind === "terminal" ? <TerminalPanel botId={botId} /> : null}
         {activeTab?.kind === "desktop" ? <RemoteDesktopPanel botId={botId} /> : null}
+        {activeTab?.kind === "tasks" ? (
+          <TaskCenterPanel version={tasksVersion} onOpenBot={onOpenBot} />
+        ) : null}
         {activeTab?.kind === "file" && activeTab.path ? (
           <FileViewer
             file={files.find((entry) => entry.path === activeTab.path) ?? null}

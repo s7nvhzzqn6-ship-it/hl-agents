@@ -84,6 +84,8 @@ import type {
   SkillView,
   ModelProvider,
   StartTurnResult,
+  TaskView,
+  TasksActiveView,
   ErrorStatView,
   ErrorSummaryView,
   TurnMetricView,
@@ -647,6 +649,18 @@ export const api = {
     request("/api/approvals/" + encodeURIComponent(id), {
       method: "POST",
       body: JSON.stringify({ approved }),
+    }),
+  tasksActive: (): Promise<TasksActiveView> => request("/api/tasks/active"),
+  cancelTask: (id: string): Promise<TaskView> =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/cancel", { method: "POST" }),
+  retryTask: (
+    id: string,
+    input: string,
+    clientTurnId: string,
+  ): Promise<StartTurnResult> =>
+    request("/api/tasks/" + encodeURIComponent(id) + "/retry", {
+      method: "POST",
+      body: JSON.stringify({ input, clientTurnId }),
     }),
   testModel: (input: {
     name?: string;
@@ -1513,6 +1527,10 @@ export const api = {
     }),
   workflowRetry: (runId: string): Promise<WorkflowRunView> =>
     request<WorkflowRunView>("/api/workflow-runs/" + encodeURIComponent(runId) + "/retry", {
+      method: "POST",
+    }),
+  workflowCancel: (runId: string): Promise<WorkflowRunView> =>
+    request<WorkflowRunView>("/api/workflow-runs/" + encodeURIComponent(runId) + "/cancel", {
       method: "POST",
     }),
 };

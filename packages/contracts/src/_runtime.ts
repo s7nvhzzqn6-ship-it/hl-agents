@@ -311,6 +311,9 @@ export const ERROR_LABELS: Record<string, string> = {
   REMOTE_CONNECT_FAILED: "远端连接失败",
   REMOTE_UNAVAILABLE: "远端执行不可用",
   PATH_OUTSIDE_WORKSPACE: "路径超出工作区",
+  interrupted: "已中断",
+  aborted: "已中止",
+  failed: "执行失败",
 };
 
 /** 把错误码换成中文文案；未知码返回空串，让调用方保留原码便于排查。 */

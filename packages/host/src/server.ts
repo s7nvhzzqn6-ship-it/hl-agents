@@ -1379,6 +1379,7 @@ const ROUTE_DEFINITIONS: readonly RouteDefinition[] = [
   { id: "settings_54", domain: "settings", path: "/api/settings", handler: routeHandler_settings_54 },
   { id: "codeagent_55", domain: "codeagent", handler: routeHandler_codeagent_55 },
   { id: "checkpoint_56", domain: "checkpoint", handler: routeHandler_checkpoint_56 },
+  { id: "tasks_57", domain: "tasks", handler: routeHandler_tasks_57 },
 ];
 
 // 冲突检测：id 唯一 + (method,path) 唯一，防止登记重复路由
@@ -3679,6 +3680,36 @@ async function routeHandler_checkpoint_56(req: http.IncomingMessage, res: http.S
       sendJson(res, 200, await ctx.manager.restoreCheckpoint(botId, cpId));
       return true;
     }
+  }
+  return false;
+}
+
+/** 统一任务中心（阶段 4）：GET /api/tasks/active、GET /api/tasks/:id、POST cancel/retry。 */
+async function routeHandler_tasks_57(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+  if (segments[1] !== "tasks") return false;
+  const principal = requirePrincipal(ctx, req);
+  const botIds = await scopedBotIds(ctx, principal);
+
+  if (segments.length === 3 && segments[2] === "active" && method === "GET") {
+    sendJson(res, 200, ctx.manager.tasksActive(botIds));
+    return true;
+  }
+  if (segments.length === 3 && method === "GET") {
+    const task = ctx.manager.tasksGet(decodeURIComponent(segments[2]), botIds);
+    if (!task) throw new HttpError(404, "TASK_NOT_FOUND", "task not found");
+    sendJson(res, 200, task);
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "cancel" && method === "POST") {
+    sendJson(res, 200, await ctx.manager.tasksCancel(decodeURIComponent(segments[2]), botIds));
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "retry" && method === "POST") {
+    const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+    const input = typeof body.input === "string" ? body.input : "";
+    const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "retry-" + Date.now();
+    sendJson(res, 202, await ctx.manager.tasksRetry(decodeURIComponent(segments[2]), input, clientTurnId, botIds));
+    return true;
   }
   return false;
 }

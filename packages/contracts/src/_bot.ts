@@ -90,6 +90,10 @@ export interface BotSummary {
   lastTurn?: BotLastTurn;
   unread: number;
   currentActivity?: CurrentActivity;
+  /** 排队等待执行的任务数（阶段 4：侧栏展示） */
+  queuedTasks?: number;
+  /** 运行中任务数（含静默/后台） */
+  activeTasks?: number;
   budgetUsage?: Usage;
   lastActiveAt: string;
   /** 调用 computer_* 时是否自动弹出远程桌面画面（只读观看） */

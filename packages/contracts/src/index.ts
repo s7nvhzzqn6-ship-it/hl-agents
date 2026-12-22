@@ -21,4 +21,5 @@ export * from "./_provider.ts";
 export * from "./_runtime.ts";
 export * from "./_settings.ts";
 export * from "./_template.ts";
+export * from "./_task.ts";
 export * from "./_workspace.ts";

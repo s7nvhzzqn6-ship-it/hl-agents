@@ -2637,7 +2637,16 @@ export function OtherBotRow({
             <UnreadBadge count={item.unread} />
           </div>
           <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
-            <span className="min-w-0 flex-1 truncate">{statusLabel(phase)}</span>
+            <span className="min-w-0 flex-1 truncate">
+              {item.currentActivity?.title
+                ? item.currentActivity.title
+                : statusLabel(phase)}
+            </span>
+            {item.queuedTasks ? (
+              <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 text-[10px] text-amber-700">
+                排队 {item.queuedTasks}
+              </span>
+            ) : null}
             <span
               title={presenceLabel(presence)}
               className="ml-auto flex shrink-0 items-center gap-1 text-[11.5px] text-zinc-500 transition-opacity md:group-hover:opacity-0 md:group-focus-within:opacity-0"

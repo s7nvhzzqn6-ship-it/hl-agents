@@ -23,6 +23,7 @@ const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "connector.changed",
   "connector.notify",
   "plugin.changed",
+  "task.changed",
 ]);
 
 export interface StreamHandlers {

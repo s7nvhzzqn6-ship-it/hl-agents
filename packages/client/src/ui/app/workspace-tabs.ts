@@ -1,5 +1,5 @@
 /** 工作区标签的轻量类型/默认值：从 WorkspacePanel 拆出，避免首屏静态依赖面板及其重依赖 */
-export type TabKind = "new" | "review" | "browser" | "files" | "terminal" | "desktop" | "file";
+export type TabKind = "new" | "review" | "browser" | "files" | "terminal" | "desktop" | "tasks" | "file";
 
 export interface WorkspaceTab {
   id: string;
@@ -19,4 +19,5 @@ export const WORKSPACE_TAB_KINDS: Array<{ kind: TabKind; title: string }> = [
   { kind: "files", title: "文件管理器" },
   { kind: "terminal", title: "终端" },
   { kind: "desktop", title: "远程桌面" },
+  { kind: "tasks", title: "任务" },
 ];

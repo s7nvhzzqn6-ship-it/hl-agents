@@ -733,6 +733,31 @@ try {
   await page.screenshot({ path: "/tmp/hl-web-models-filtered.png" });
   await page.keyboard.press("Escape");
 
+  // —— 阶段 4：任务中心标签可打开并可拉取任务列表（放在所有对话断言之后，避免遮挡）——
+  const tasksOpen = page.getByRole("button", { name: "打开工作区面板" });
+  if (await tasksOpen.count()) await tasksOpen.first().click();
+  const tasksTab = page.getByRole("button", { name: "任务" });
+  if (await tasksTab.count()) await tasksTab.first().click();
+  let tasksPanel = false;
+  try {
+    await page.getByTestId("task-center-panel").waitFor({ timeout: 5_000 });
+    tasksPanel = true;
+  } catch {
+    tasksPanel = false;
+  }
+  const tasksApi = await page.evaluate(async () => {
+    try {
+      const res = await fetch("/api/tasks/active");
+      if (!res.ok) return null;
+      const data = await res.json();
+      return Array.isArray(data.tasks);
+    } catch {
+      return null;
+    }
+  });
+  const tasksOk = tasksPanel && tasksApi !== false;
+  console.log("ui-tasks", JSON.stringify({ panel: tasksPanel, api: tasksApi }));
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
@@ -849,7 +874,7 @@ try {
     modelSettings.autofill &&
     modelSettings.picker &&
     modelSettings.added;
-  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk || !workflowsOk || !scheduledOk || !route.written || !route.cleared || !route.back || !checkpoint.created || !search.filtered) {
+  if (errors.length > 0 || safety.xss !== 0 || safety.imgs !== 0 || safety.badLinks !== 0 || mobile.overflowX || !panelOk || !uploadOk || !memoryOk || !historyOk || !grokOk || !effortOk || !avatarOk || !createOk || !contextOk || !modelsOk || !knowledgeOk || !vaultOk || !skillsOk || !mcpOk || !connectorsOk || !modelSettingsOk || !sidebarOk || !workflowsOk || !scheduledOk || !route.written || !route.cleared || !route.back || !checkpoint.created || !search.filtered || !tasksOk) {
     process.exitCode = 1;
   }
 } finally {

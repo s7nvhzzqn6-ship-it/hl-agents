@@ -25,6 +25,7 @@ export function useHostSession({
   setWorkflowsVersion,
   setProactiveVersion,
   setPluginsVersion,
+  setTasksVersion,
   onComputerTool,
 }: {
   botId: string;
@@ -40,6 +41,7 @@ export function useHostSession({
   setWorkflowsVersion: (value: number | ((current: number) => number)) => void;
   setProactiveVersion: (value: number | ((current: number) => number)) => void;
   setPluginsVersion: (value: number | ((current: number) => number)) => void;
+  setTasksVersion: (value: number | ((current: number) => number)) => void;
   /** Bot 调用 computer_* 工具时触发（带 botId），供前端决定是否自动弹出远程桌面 */
   onComputerTool?: (botId: string) => void;
 }) {
@@ -330,6 +332,9 @@ export function useHostSession({
           } else if (event.type === "plugin.changed") {
             setPluginsVersion((value) => value + 1);
             refreshBotsSoon(); // 插件工具集变化会影响 Bot 能力，与 mcp.changed 处理一致
+          } else if (event.type === "task.changed") {
+            setTasksVersion((value) => value + 1);
+            refreshBotsSoon(); // 任务态变化更新侧栏与任务中心
           } else if (event.type === "approval.requested") {
             setApprovalQueue((current) =>
               current.some((entry) => entry.id === event.id)

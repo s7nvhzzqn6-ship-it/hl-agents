@@ -168,6 +168,7 @@ import { adminTools, type AdminTools } from "./manager/index.ts";
 import { automationTools, type AutomationTools } from "./manager/index.ts";
 import { scheduledApi, type ScheduledApi } from "./manager/index.ts";
 import { workflowApi, type WorkflowApi } from "./manager/index.ts";
+import { tasksApi, type TasksApi } from "./manager/index.ts";
 import { connectorApi, type ConnectorApi } from "./manager/index.ts";
 import { codeAgentApi, type CodeAgentApi } from "./manager/index.ts";
 import { shellApi, type ShellApi } from "./manager/index.ts";
@@ -3078,6 +3079,11 @@ export class BotManager {
   }
 
 
+  /** tasksApi 门面使用的取消别名，避免与门面 cancel 方法同名。 */
+  async cancelTurn(botId: string, turnId?: string): Promise<string> {
+    return await this.cancel(botId, turnId);
+  }
+
   async cancel(botId: string, turnId?: string): Promise<string> {
     const state = await this.ensureState(botId);
     // 排队中的任务直接撤下，不进 runtime，也不占执行名额。
@@ -3836,6 +3842,7 @@ export interface BotManager
     AutomationTools,
     ScheduledApi,
     WorkflowApi,
+    TasksApi,
     ConnectorApi,
     CodeAgentApi,
     ShellApi,
@@ -3877,7 +3884,7 @@ const MANAGER_FACADES = [
   inboxApi, proactiveApi, usageApi, approvals, workflowGlue, turnRunner,
   botAdmin, botLifecycle, turnStart, collaborationTools, diagnosticsTools,
   contextTools, memoryTools, knowledgeTools, vaultTools, adminTools,
-  automationTools, scheduledApi, workflowApi, connectorApi, codeAgentApi,
+  automationTools, scheduledApi, workflowApi, tasksApi, connectorApi, codeAgentApi,
   shellApi, memoryApi, uploadsApi, settingsApi, computerApi, historyApi,
   directoryApi, workspaceApi, pluginApi,
 ] as const;

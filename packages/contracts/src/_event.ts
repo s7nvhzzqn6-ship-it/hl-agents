@@ -205,7 +205,14 @@ export type HostEvent =
       stepId?: string;
       context?: string;
     }
-  | { type: "approval.resolved"; id: string; approved: boolean };
+  | { type: "approval.resolved"; id: string; approved: boolean }
+  | {
+      type: "task.changed";
+      botId: string;
+      taskId: string;
+      action: "created" | "updated" | "done" | "cancelled";
+      at: number;
+    };
 
 /** 远程访问信息（配对二维码/链接） */
 export interface ApiErrorBody {

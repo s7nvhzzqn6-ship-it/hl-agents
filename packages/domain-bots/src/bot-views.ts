@@ -246,6 +246,8 @@ export const botViews = {
               title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
             }
           : undefined,
+        queuedTasks: (state.queuedTurns ?? []).length,
+        activeTasks: state.record.turns.filter((t) => t.status === "running" && !t.queued).length,
         lastActiveAt: state.record.updatedAt,
         autoOpenRemoteDesktop: state.profile.autoOpenRemoteDesktop ?? false,
         ...(state.profile.ui ? { ui: state.profile.ui } : {}),

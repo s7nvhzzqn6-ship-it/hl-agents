@@ -25,6 +25,7 @@ export * from "./proactive-api.ts";
 export * from "./runtime.ts";
 export * from "./scheduled-api.ts";
 export * from "./settings-api.ts";
+export * from "./tasks-api.ts";
 export * from "./shell-api.ts";
 export * from "./skills-api.ts";
 export * from "./turn-admission.ts";

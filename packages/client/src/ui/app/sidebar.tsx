@@ -254,11 +254,16 @@ export function Sidebar({
                   </div>
                 </div>
                 <div className="mt-2 flex items-center gap-2 text-[12px] text-zinc-500">
-                  {mainBotEntry.currentActivity ? (
-                    <span className="min-w-0 flex-1 truncate text-zinc-600">
-                      · {mainBotEntry.currentActivity.title}
-                    </span>
-                  ) : null}
+                    {mainBotEntry.currentActivity ? (
+                      <span className="min-w-0 flex-1 truncate text-zinc-600">
+                        · {mainBotEntry.currentActivity.title}
+                      </span>
+                    ) : null}
+                    {mainBotEntry.queuedTasks ? (
+                      <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 text-[10px] text-amber-700">
+                        排队 {mainBotEntry.queuedTasks}
+                      </span>
+                    ) : null}
                 </div>
               </div>
             )

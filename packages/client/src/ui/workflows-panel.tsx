@@ -667,7 +667,17 @@ export function WorkflowsPage({
             </button>
           </div>
         ) : null}
-        {run.status === "failed" || run.status === "interrupted" ? (
+        {run.status === "running" || run.status === "waiting" || run.status === "waiting_approval" ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void act(() => api.workflowCancel(run.id))}
+            className="mt-2 rounded-lg border border-black/10 px-3 py-1.5 text-[12px] text-zinc-700 disabled:opacity-40"
+          >
+            停止
+          </button>
+        ) : null}
+        {run.status === "failed" || run.status === "interrupted" || run.status === "cancelled" ? (
           <button
             type="button"
             disabled={busy}
