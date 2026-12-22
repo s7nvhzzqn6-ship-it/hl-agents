@@ -474,6 +474,57 @@ async function launchNextQueued(ctx: Ctx, state: ConversationState): Promise<voi
   }
 }
 
+/** 语音打断等场景的干净中断：保留已生成部分回复，不写失败摘要，不污染下一轮上下文。 */
+async function finalizeInterruptedTurn(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  baseMessages: Message[],
+): Promise<void> {
+  const partial = turn.assistant?.content?.trim() ?? "";
+  turn.status = "interrupted";
+  turn.endedAt = Date.now();
+  delete turn.errorCode;
+  delete turn.retryable;
+  if (turn.assistant) {
+    turn.assistant.deliveryStatus = partial ? "delivered" : "failed";
+  }
+  const rawUserText = turn.user.content.trim()
+    ? turn.user.content
+    : turn.user.attachments?.length
+      ? "（本轮输入为附件：" + turn.user.attachments.map((item) => item.name).join("、") + "）"
+      : "（空输入）";
+  const keptMessages: Message[] = [
+    ...baseMessages,
+    { role: "user", content: rawUserText },
+    ...(partial ? [{ role: "assistant" as const, content: partial }] : []),
+  ];
+  state.record.messages = keptMessages;
+  state.runtime.restoreMessages(keptMessages);
+  state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
+  state.record.updatedAt = new Date().toISOString();
+  state.record.clientTurns[turn.clientTurnId] = {
+    turnId: turn.id,
+    status: "interrupted",
+    retryable: true,
+  };
+  if (state.activeTurnId === turn.id) state.activeTurnId = null;
+  ctx.releaseTurnSlot(turn.id);
+  ctx.flushPendingRuntime(state);
+  await ctx.saveNow(state);
+  await appendTurnEnd(ctx, state, turn);
+  await writeTurnMetric(ctx, state, turn).catch(() => undefined);
+  if (!turn.forwardedBy) recordLearning(ctx, state, turn);
+  await ctx.completeDelegationBackfill(turn);
+  ctx.broadcastHost({ type: "bot.changed", id: turn.botId, action: "turn.ended" });
+  ctx.broadcast(state, (seq) => ({
+    type: "turn.end",
+    turnId: turn.id,
+    status: "interrupted",
+    seq,
+  }));
+}
+
 async function failTurn(
   ctx: Ctx,
   state: ConversationState,
@@ -752,6 +803,8 @@ export const turnRunner = {
     // 真实模型的首轮往返远慢于本地 git 查询，通常能在任何写文件工具之前拿到基线。
     const workspaceBaselinePromise = this.workspaceChangeBaseline(turn.botId).catch(() => null);
     let terminal = false;
+    const cleanInterrupted = (): boolean =>
+      controller.signal.aborted && state.cleanInterruptTurnId === turn.id;
     try {
       const events = isCompactCommand(input)
         ? this.compactCommandEvents(state, input)
@@ -878,6 +931,10 @@ export const turnRunner = {
         }
         if (event.type === "error") {
           terminal = true;
+          if (cleanInterrupted()) {
+            await finalizeInterruptedTurn(this, state, turn, baseMessages);
+            return;
+          }
           await failTurn(
             this,
             state,
@@ -896,6 +953,10 @@ export const turnRunner = {
         }
       }
       if (!terminal) {
+        if (cleanInterrupted()) {
+          await finalizeInterruptedTurn(this, state, turn, baseMessages);
+          return;
+        }
         await failTurn(
           this,
           state,
@@ -911,6 +972,10 @@ export const turnRunner = {
         );
       }
     } catch (error) {
+      if (cleanInterrupted()) {
+        await finalizeInterruptedTurn(this, state, turn, baseMessages);
+        return;
+      }
       await failTurn(
         this,
         state,
@@ -925,6 +990,7 @@ export const turnRunner = {
         await workspaceBaselinePromise,
       );
     } finally {
+      if (state.cleanInterruptTurnId === turn.id) state.cleanInterruptTurnId = null;
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
       this.releaseTurnSlot(turn.id);
       state.activeController = null;

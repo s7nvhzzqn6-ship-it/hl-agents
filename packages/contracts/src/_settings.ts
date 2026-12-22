@@ -6,6 +6,7 @@ import type { Usage } from "@hl/ai";
 import type { ModelEntryView } from "./_provider.ts";
 import type { RemoteConnectionView, UiFontSize, UiTheme, WorkspaceEnvironment } from "./_workspace.ts";
 import type { ComputerUseSettingsView } from "./_computer.ts";
+import type { VoiceSettingsView } from "./_voice.ts";
 
 export interface SettingsView {
   models: ModelEntryView[];
@@ -37,6 +38,8 @@ export interface SettingsView {
   uiTheme: UiTheme;
   /** 电脑操作设置 */
   computer: ComputerUseSettingsView;
+  /** 语音通话设置（只含 hasApiKey/ready，不泄漏密钥） */
+  voice: VoiceSettingsView;
   context: "auto-summary";
 }
 

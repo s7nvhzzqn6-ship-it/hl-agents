@@ -481,6 +481,8 @@ export function useHostSession({
               deliveryStatus: "pending",
               createdAt: event.ts,
             },
+            ...(event.channel ? { channel: event.channel } : {}),
+            ...(event.voiceCallId ? { voiceCallId: event.voiceCallId } : {}),
             tools: [],
           };
           setActiveTurns((current) =>
@@ -517,6 +519,8 @@ export function useHostSession({
               deliveryStatus: event.queued ? "pending" : "streaming",
               createdAt: event.ts,
             },
+            ...(event.channel ? { channel: event.channel } : {}),
+            ...(event.voiceCallId ? { voiceCallId: event.voiceCallId } : {}),
             tools: [],
           };
           // 用服务端 turnId 替换本地 pending 占位，保持任务块在原位置。

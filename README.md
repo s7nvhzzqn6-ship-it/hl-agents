@@ -13,6 +13,7 @@
 
 - TypeScript / Node.js 22+；统一走 OpenAI 兼容 chat/completions，内置支持 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini 与 Ollama，模型可在「全局设置 → 模型」添加条目；全局设置可指定备用模型，模型条目可配保管库备用 Key（主 Key 返回 401 时自动切换重试）；上游内容审核拦截时按规则同义改写并重试一次。
 - Web / 桌面端：HttpOnly cookie 认证、SSE 流式输出、附件上传与输入框截图、多 Bot 管理与侧栏分组、记忆 / 知识库面板、右侧工作区多标签（审阅 / 浏览器 / 文件管理器 / 终端 / 远程桌面 / 任务）与产物预览、运行日志与收件箱。
+- 语音通话（电话式全双工语音）：Bot 聊天页顶部麦克风按钮进入全屏通话层，持续开麦、流式字幕与语音播报、随时开口打断（支持播放中与思考中打断，保留已生成部分回复且不污染上下文）、手动打断、静音与挂断，挂断后语音回合带“语音通话”标识留在原 Bot 会话。全局设置「语音通话」可选两种引擎：**级联**（流式/批量 STT + 现有任意文本模型 Bot + 句级流式 TTS，兼容本地与远端 executor Bot）与**原生实时**（OpenAI Realtime 兼容 WebSocket，支持 `delegate_to_bot` 把需要工具/工作区的任务委托给后台静默 Agent 并播报结果）。密钥只存 Host `settings.json`，音频不落盘，仅转写进入会话；浏览器麦克风需 `localhost`/HTTPS/桌面端。详见 [docs/VOICE.md](docs/VOICE.md)。
 - 统一任务中心：右侧工作区「任务」标签汇总所有 Bot 的运行中 / 排队 / 等待审批 / 最近失败任务，支持取消、重试、跳转对应 Bot；侧栏每个 Bot 显示运行任务标题与排队数。运行态由回合状态机派生经 `task.changed` 增量推送，API 见 `GET /api/tasks/active` 等。
 - 远端节点部署（可回滚）：可把 Bot 部署到 SSH 远端节点，单个节点以独立子进程托管多个 Bot（目录 / 端口 / 凭证 / 日志隔离），AgentRuntime 留在控制面、节点只做受控工具执行与工作区 FS RPC，模型密钥不下发。支持模板版本化、节点编辑 / 配额 / 维护模式 / drain、凭证零停机轮换、agent 升级回滚；节点按租户归属，禁止跨租户共享。协议与安全模型详见 [docs/REMOTE_NODES.md](docs/REMOTE_NODES.md)。
 - 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
@@ -21,7 +22,7 @@
 - 电脑操作：21 个 `computer_*` 工具让 Agent 看屏幕、操作鼠标键盘，并按控件名称操作桌面应用。本机 Bot 使用 Windows PowerShell + GDI + SendInput + UI Automation；工作区设为 SSH 远端的 Bot 经同一连接操作远端 Linux（GNOME Wayland / X11）桌面。截图直接作为图片交给模型（多屏、DPI 感知），支持键鼠输入、窗口控制、条件等待与控件级操作。默认**禁用**，到「全局设置 → 电脑操作」选择只读 / 手动批准 / 自动并启用；手动批准在对话输入 `/computer` 批准或撤销，接管时屏幕顶部显示提示条，默认 `Ctrl+Alt+Esc` 急停。右侧工作区面板的「远程桌面」标签（Bot 设置里可开启「自动弹出远程桌面」，调用 `computer_*` 时只读弹出画面）：连接前检测目标环境（60 秒短缓存，可手动重新检测），支持时通过 WebSocket 常驻推流实时查看 Bot 操作的画面（默认「均衡」，可切「流畅 / 高清」，全屏自动高清；远端 Linux 优先使用 WebCodecs 视频流：H.264 优先、VP8 兜底、JPEG 回退，需远端 `x264enc`/`h264parse` 或 `vp8enc`），并可显式接管键鼠、滚轮、文本与剪贴板**双向**同步（本机↔远端，终端自动用 Ctrl+Shift+V；仅接管期间、文本 ≤64KB），不支持时显示明确原因。无原生模块，详见 [docs/COMPUTER.md](docs/COMPUTER.md)。
 - 个人微信（微信官方 iLink / ClawBot）：「全局设置 → 能力 → 个人微信」扫码把手机上的「微信ClawBot」会话绑到指定 Bot，私聊消息交给该 Bot 处理并回投回复；走微信官方网关、不用公网 IP、凭证只存本机。仅一对一私聊，不能进群，详见 [docs/WECHAT.md](docs/WECHAT.md)。
 - 知识检索：关键词检索始终可用；配置 embeddings 后自动对文档分块建向量缓存，语义命中参与排序，缓存不进知识库 Git 历史。
-- 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启。
+- 模型：支持 Ollama 本机模型预设；全局设置可指定备用模型，主模型失败且未输出内容时自动降级。语音输入与回复朗读可在通用设置中开启（浏览器本地开关，与「语音通话」的通话引擎设置互不影响）。
 - 定时任务：聊天头部「更多」菜单里的「定时任务」入口支持一次 / 每天 / 每周 / cron 表达式，以及文件变化与 webhook 事件触发；执行内容可选 Bot 指令或工作流，自动归属当前 Bot，列表与搜索只显示当前 Bot 的任务，保留运行记录并支持通知通道；可勾选「静默运行」让结果只进运行记录、不进对话。Bot 也可用 `schedule_*` / `workflow_*` 工具创建与管理。宿主休眠或关机错过触发点时，24 小时内会补跑一次并标记延迟；更早的触发点记为「已错过」，不会在开机时集中补跑。
 - 用量看板：全局设置「用量」按天、模型和 Bot 聚合输入/输出/缓存 token 与调用次数；在「模型」里填写每百万 token 单价后显示预估费用，未填单价的模型单独列出，不混入费用合计。
 - 工作流：独立于 Bot 会话的固定步骤流程，支持 Bot 步骤、条件分支、人工卡点、通知与等待；从定时任务页的「工作流」按钮进入，自动归属当前 Bot，列表与搜索只显示当前 Bot 的流程，运行实例使用定义快照。
@@ -271,6 +272,7 @@ git tag v0.0.2 && git push origin v0.0.2
 | [CONNECTORS.md](docs/CONNECTORS.md) | 连接器安装、信任与启用 |
 | [WECHAT.md](docs/WECHAT.md) | 个人微信（iLink / ClawBot）通道的接入、边界与数据 |
 | [COMPUTER.md](docs/COMPUTER.md) | 电脑操作（computer_*）：桌面截图、UI Automation / AT-SPI 控件、键鼠输入、急停与右侧远程桌面 |
+| [VOICE.md](docs/VOICE.md) | 语音通话（电话式全双工语音）：级联/原生实时双引擎、设置与端点配置、通话 WS 协议、干净中断、委托、隐私/成本与排障 |
 | [CODE_AGENTS.md](docs/CODE_AGENTS.md) | 编码执行手挂载、派活提示词与全权委托 |
 | [MEMORY_EVAL.md](docs/MEMORY_EVAL.md) | C1–C8 记忆评测快照 |
 | [THIRD_PARTY.md](docs/THIRD_PARTY.md) | 第三方组件与许可 |

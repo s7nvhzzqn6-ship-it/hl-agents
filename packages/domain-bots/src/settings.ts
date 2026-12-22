@@ -6,7 +6,20 @@ import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_SHAPES,
   DEFAULT_COMPUTER_SETTINGS,
+  DEFAULT_VOICE_REALTIME,
+  DEFAULT_VOICE_SETTINGS,
+  DEFAULT_VOICE_STT,
+  DEFAULT_VOICE_TTS,
+  DEFAULT_VOICE_VAD,
   type BotAvatarStyle,
+  type VoiceAudioFormat,
+  type VoiceCallEngine,
+  type VoiceRealtimeSettings,
+  type VoiceSettings,
+  type VoiceSttMode,
+  type VoiceSttSettings,
+  type VoiceTtsSettings,
+  type VoiceVadSettings,
   type BotUiDescriptor,
   type CodeAgentCapabilitySettings,
   type CodeAgentProvider,
@@ -55,6 +68,156 @@ export interface GlobalSettings {
   uiTheme: UiTheme;
   /** 电脑操作（全局设置 → 电脑操作）；缺省禁用，不向模型注册 computer_* 工具 */
   computer: ComputerUseSettingsView;
+  /** 语音通话设置（全局设置 → 能力 → 语音通话）；含上游密钥，仅宿主持有 */
+  voice: VoiceSettings;
+}
+
+function urlOr(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > 500) return fallback;
+  if (!/^(https?|wss?):\/\//i.test(trimmed)) return fallback;
+  return trimmed;
+}
+
+function textOr(value: unknown, fallback: string, max = 120): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (trimmed.length > max) return fallback;
+  return trimmed;
+}
+
+function numberIn(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function sampleRateIn(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const n = Math.round(value);
+  return n >= 8000 && n <= 96000 ? n : fallback;
+}
+
+/** 校验并归一化语音通话设置；非法字段回退到 fallback，密钥字段保留原样供上层合并。 */
+export function normalizeVoiceSettings(
+  value: unknown,
+  fallback: VoiceSettings = DEFAULT_VOICE_SETTINGS,
+): VoiceSettings {
+  const raw =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const rawVad =
+    raw.vad && typeof raw.vad === "object" ? (raw.vad as Record<string, unknown>) : {};
+  const rawStt =
+    raw.stt && typeof raw.stt === "object" ? (raw.stt as Record<string, unknown>) : {};
+  const rawTts =
+    raw.tts && typeof raw.tts === "object" ? (raw.tts as Record<string, unknown>) : {};
+  const rawRt =
+    raw.realtime && typeof raw.realtime === "object"
+      ? (raw.realtime as Record<string, unknown>)
+      : {};
+
+  const engine: VoiceCallEngine =
+    raw.engine === "realtime" || raw.engine === "cascade" ? raw.engine : fallback.engine;
+  const language = textOr(raw.language, fallback.language, 20);
+
+  const vad: VoiceVadSettings = {
+    sensitivity: numberIn(rawVad.sensitivity, fallback.vad.sensitivity, 0, 1),
+    silenceMs: Math.round(numberIn(rawVad.silenceMs, fallback.vad.silenceMs, 150, 5000)),
+    minSpeechMs: Math.round(numberIn(rawVad.minSpeechMs, fallback.vad.minSpeechMs, 50, 2000)),
+  };
+
+  const sttMode: VoiceSttMode =
+    rawStt.mode === "realtime" || rawStt.mode === "batch"
+      ? rawStt.mode
+      : fallback.stt.mode;
+  const stt: VoiceSttSettings = {
+    mode: sttMode,
+    baseUrl: urlOr(rawStt.baseUrl, fallback.stt.baseUrl),
+    model: textOr(rawStt.model, fallback.stt.model),
+    ...(typeof rawStt.apiKey === "string" && rawStt.apiKey.trim()
+      ? { apiKey: rawStt.apiKey.trim() }
+      : {}),
+    ...(typeof rawStt.language === "string"
+      ? { language: rawStt.language.trim().slice(0, 20) }
+      : { language: fallback.stt.language ?? "" }),
+    ...(typeof rawStt.path === "string"
+      ? rawStt.path.trim().startsWith("/")
+        ? { path: rawStt.path.trim().slice(0, 200) }
+        : {}
+      : fallback.stt.path
+        ? { path: fallback.stt.path }
+        : {}),
+    ...(typeof rawStt.wsUrl === "string"
+      ? /^wss?:\/\//i.test(rawStt.wsUrl.trim())
+        ? { wsUrl: rawStt.wsUrl.trim().slice(0, 500) }
+        : {}
+      : fallback.stt.wsUrl
+        ? { wsUrl: fallback.stt.wsUrl }
+        : {}),
+  };
+
+  const format: VoiceAudioFormat =
+    rawTts.format === "pcm" ||
+    rawTts.format === "mp3" ||
+    rawTts.format === "wav" ||
+    rawTts.format === "opus"
+      ? rawTts.format
+      : fallback.tts.format;
+  const tts: VoiceTtsSettings = {
+    baseUrl: urlOr(rawTts.baseUrl, fallback.tts.baseUrl),
+    model: textOr(rawTts.model, fallback.tts.model),
+    ...(typeof rawTts.apiKey === "string" && rawTts.apiKey.trim()
+      ? { apiKey: rawTts.apiKey.trim() }
+      : {}),
+    voice: textOr(rawTts.voice, fallback.tts.voice, 80),
+    speed: Math.round(numberIn(rawTts.speed, fallback.tts.speed, 0.25, 4) * 100) / 100,
+    format,
+    stream: typeof rawTts.stream === "boolean" ? rawTts.stream : fallback.tts.stream,
+    sampleRate: sampleRateIn(rawTts.sampleRate, fallback.tts.sampleRate ?? 24000),
+    ...(typeof rawTts.path === "string"
+      ? rawTts.path.trim().startsWith("/")
+        ? { path: rawTts.path.trim().slice(0, 200) }
+        : {}
+      : fallback.tts.path
+        ? { path: fallback.tts.path }
+        : {}),
+  };
+
+  const realtime: VoiceRealtimeSettings = {
+    protocol: "openai-realtime",
+    baseUrl: urlOr(rawRt.baseUrl, fallback.realtime.baseUrl),
+    model: textOr(rawRt.model, fallback.realtime.model),
+    ...(typeof rawRt.apiKey === "string" && rawRt.apiKey.trim()
+      ? { apiKey: rawRt.apiKey.trim() }
+      : {}),
+    voice: textOr(rawRt.voice, fallback.realtime.voice, 80),
+    turnDetection:
+      rawRt.turnDetection === "semantic_vad" || rawRt.turnDetection === "server_vad"
+        ? rawRt.turnDetection
+        : fallback.realtime.turnDetection,
+    silenceDurationMs: Math.round(
+      numberIn(rawRt.silenceDurationMs, fallback.realtime.silenceDurationMs, 100, 5000),
+    ),
+    inputSampleRate: sampleRateIn(rawRt.inputSampleRate, fallback.realtime.inputSampleRate),
+    outputSampleRate: sampleRateIn(rawRt.outputSampleRate, fallback.realtime.outputSampleRate),
+    delegateEnabled:
+      typeof rawRt.delegateEnabled === "boolean"
+        ? rawRt.delegateEnabled
+        : fallback.realtime.delegateEnabled,
+    ...(typeof rawRt.wsPath === "string"
+      ? rawRt.wsPath.trim().startsWith("/") || /^wss?:\/\//i.test(rawRt.wsPath.trim())
+        ? { wsPath: rawRt.wsPath.trim().slice(0, 500) }
+        : {}
+      : fallback.realtime.wsPath
+        ? { wsPath: fallback.realtime.wsPath }
+        : {}),
+  };
+
+  return { engine, language, vad, stt, tts, realtime };
 }
 
 const COMPUTER_MODES: ComputerUseMode[] = ["disabled", "readonly", "dry-run", "guide", "background", "manual", "auto"];
@@ -493,6 +656,13 @@ export class SettingsStore {
       uiFontSize: "md",
       uiTheme: "dark",
       computer: { ...DEFAULT_COMPUTER_SETTINGS },
+      voice: {
+        ...DEFAULT_VOICE_SETTINGS,
+        vad: { ...DEFAULT_VOICE_VAD },
+        stt: { ...DEFAULT_VOICE_STT },
+        tts: { ...DEFAULT_VOICE_TTS },
+        realtime: { ...DEFAULT_VOICE_REALTIME },
+      },
     };
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;
@@ -533,6 +703,7 @@ export class SettingsStore {
         uiFontSize: normalizeFontSize(raw.uiFontSize),
         uiTheme: normalizeTheme(raw.uiTheme),
         computer: normalizeComputerSettings(raw.computer, base.computer),
+        voice: normalizeVoiceSettings(raw.voice, base.voice),
         ...(typeof raw.defaultWorkspaceConnectionId === "string" && raw.defaultWorkspaceConnectionId.trim()
           ? { defaultWorkspaceConnectionId: raw.defaultWorkspaceConnectionId.trim() }
           : {}),

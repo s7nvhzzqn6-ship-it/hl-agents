@@ -103,18 +103,10 @@
   - 语音设置提供「流式输出（优先）」开关与协议自动探测（SSE → chunked → 整句回退），并在 UI 标注最终实际使用的模式；TTS 支持格式增加 `pcm`。
 - **进度/状态流式**：连接、聆听、识别、思考、TTS 生成、播放、任务委托等状态变化实时下发；任一阶段错误只影响该阶段并内联提示，不丢弃已经流式输出的文字/音频内容。
 
-### 远端 Bot 流式协议（worker v2）
-- `packages/host/src/remote-agent-worker.ts`：
-  - `GET /health` 增加 `protocol: 2`、`capabilities: ["stream", "cancel", "history"]`（保留原字段），沿用模板与能力声明。
-  - 新增 `POST /invoke/stream`（Bearer 鉴权、`timingSafeEqual` 复用）：请求 `{ turnId, input, provider, history, systemPrompt?, maxSteps?, maxToolCalls? }`；响应 `200 application/x-ndjson`，边运行边写行并 flush：`{type:"started", turnId}`、原始 `RunEvent`（text/tool_call/tool_result/usage/done）、`{type:"error",...}`/`{type:"aborted"}`；连接断开或收到取消即 abort runtime 并清理会话。
-  - 新增 `POST /cancel` `{turnId}`（同一 Bearer 鉴权）：中止活动 `AbortController`，返回 `{ok:true}`；流以 `aborted` 结束（不写失败上下文——worker 本身不落盘 Turn，只需干净结束）。
-  - 多轮上下文：worker 目前在 `sessionOf(turnId)` 里按 `turnId` 新建 runtime，天然无历史；新协议由 Host 在请求里携带从控制面会话记录裁剪出的 `history`（user/assistant 文本消息，限制条数/字符），worker 用现有 `AgentRuntime.restoreMessages(history)`（或构造函数等价入参）初始化后执行；执行完释放该 turn 的 runtime，避免现在 `sessions` 只增不减。历史裁剪放在 Host，便于统一控制上下文预算。
-  - 旧 `/invoke` 路由保留，旧 Host/旧 worker 互操作不崩。
-- 控制面侧（`packages/host/src/remote-turn-stream.ts` 或 `domain-bots` 中）：
-  - 调用前先看 `/health` 能力（缓存到部署记录/每次通话检查）：有 `stream` 走 `POST /invoke/stream`，否则保留旧一次性 `/invoke`（文本聊天仍可用，通话模式提示“远端实例版本过旧，请重新部署”）。
-  - 流式解析 NDJSON：先创建 Turn（`turn.start` 广播），每个事件更新 Turn 并经现有 SSE/订阅广播（复用 `applyEvent`/广播格式），结束时落盘 usage/状态并广播 `turn.end`；把原本普通远端文本回合也切换为流式展示（若 worker 支持），保持与本地回合一致。
-  - 取消/打断：`cancel`/`interruptTurn` 对远端 Turn 先 abort fetch 再调用 worker `/cancel`，最终状态 `interrupted`，不写失败摘要；超时由 30s 总超时改为“空闲超时”（如 120s 无事件或可配置），长任务/通话不被 30s 截断。
-  - 更新 `packages/host/scripts/build-remote-worker.mjs` 重新打包 worker 单文件产物；已有远端实例需重新部署升级，否则自动回退旧协议并禁用通话。
+### 远端 Bot 适配（与当前架构的差异，已落地）
+- 当前 `main` 的远端 Bot 是 **executor-only worker**（`packages/host/src/remote-agent-worker.ts`，`protocolVersion: 2`、`role: "executor"`；仅提供 `/health`、`/tools/exec`、`/exec`、`/fs`），不是运行完整 Agent runtime 的 worker：远端只执行工具/文件读写，模型调用与 Turn 编排都在控制面完成。
+- 因此本次**不新增** worker v2 的 `POST /invoke/stream`、`POST /cancel`、`history` 协议，也不新增 `remote-turn-stream.ts` / `beginRemoteTurn` 等控制面桥接：远端 Bot 的通话回合仍走控制面 `startTurn`，模型文本增量本来就在本地 runtime 流式产生，再经既有 SSE/订阅推送；远端执行只作为 Turn 内的工具调用，自动继承流式输出、干净中断与取消（abort 会取消在途远端请求）。旧远端实例无需重新部署即可通话。
+- 若后续 worker 升级为自带 runtime 的形态，再按原计划补 `/invoke/stream` + `/cancel` + 能力探测与回退；那时旧 worker 才需要“重新部署”提示。
 
 ---
 
@@ -196,20 +188,106 @@
 
 ---
 
+## 实现落地说明（2026-12）
+
+本节记录按上述方案实际落地后的接口、配置与运维要点；上文保留原始设计以供对照。
+
+### 已落地的模块
+
+| 层 | 文件 | 说明 |
+|---|---|---|
+| 契约 | `packages/contracts/src/_voice.ts`、`_settings.ts`、`_conversation.ts`、`_event.ts` | `VoiceSettings/View/Patch`、WS 消息与状态类型；`StartTurnOptions/TurnView/turn.start` 增加可选 `channel?: "voice"` 与 `voiceCallId?` |
+| 协议/适配 | `packages/ai/src/voice/audio-http.ts`、`realtime-openai.ts`、`text.ts` | `packages/ai` 仍零运行时依赖：STT multipart、TTS 流式（SSE → chunked → 整段回退）、OpenAI Realtime 事件映射与端点推导（http→ws / https→wss，支持 `wsPath` / 显式 wsUrl、`intent=transcription`）、流式分句与 `speakableText` |
+| 设置/干净中断 | `packages/domain-bots/src/settings.ts`、`settings-api.ts`、`voice-view.ts`、`turn-runner.ts`、`turn-start.ts` | 语音设置持久化与 PATCH 合并；`availableVoiceView` 只输出 `hasApiKey/ready`；`manager.interruptTurn` + `finalizeInterruptedTurn` 干净中断 |
+| Host 通话 | `packages/host/src/voice/call-ws.ts`、`call-session.ts`、`cascade-engine.ts`、`realtime-engine.ts`、`delegation.ts` | 第三个 WS 升级路 `/api/voice/call/ws`；会话状态机与两个引擎；`delegate_to_bot` 复用 `silent+background` 回合 |
+| 测试接口 | `packages/host/src/server.ts` | `PATCH /api/settings` 支持 `voice`；`POST /api/voice/test/tts`、`POST /api/voice/test/stt`（需 `node:manage`，只用 Host 已保存配置，不接受客户端传入 URL/Key） |
+| 客户端 | `packages/client/src/ui/voice-call/*`、`global-settings/voice-section.tsx`、`global-settings-dialog.tsx`、`App.tsx`、`app/components.tsx`、`app/use-host-session.ts` | 全屏通话层、AudioWorklet 采集/播放/本地 VAD、全局设置「语音通话」分区、聊天页顶部麦克风按钮 `open-voice-call`、语音回合“语音通话”标识 |
+| 桌面/构建 | `apps/desktop/src/main.ts`、`apps/desktop/package.json` | 仅对受信 host 来源放行 `media` 麦克风权限；CSP 见下 |
+
+### 通话 WebSocket 协议
+
+- 地址：同源 `${ws(s)}://<host>/api/voice/call/ws?botId=<botId>`。升级握手校验登录 cookie、`Origin` 白名单，并用 `canAccessBot` 校验 Bot 归属；未授权直接拒绝升级。
+- 同一 Bot 同时只允许一个活动通话：重复发起在关闭前收到 `error { code: "CALL_BUSY" }` 再以 `1008` 关闭。
+- 文本帧为 JSON 控制消息，二进制帧为输入/输出 PCM16（单声道、little-endian）。契约定义见 `packages/contracts/src/_voice.ts`：
+  - C→S：`start { engine? }`、`mute { muted }`、`barge_in { epoch?, playedMs? }`、`utterance_end { epoch? }`、`interrupt`、`end`。
+  - S→C：`ready { callId, engine, inputSampleRate, outputSampleRate, bot }`、`state { state, detail? }`、`transcript { role, delta?/final?, turnId?, interrupted? }`、`tool { name, status, detail? }`、`audio { id, epoch, mime, sampleRate?, final? }`、`speech_end { epoch? }`、`error { code, message, recoverable }`、`ended { reason }`；二进制帧跟随对应 `audio` 段（PCM 直接写入播放队列；MP3/WAV 等压缩格式由客户端按 `audio` 元数据解码后按序播放）。
+- 背压：下行 `bufferedAmount` 超过 4 MiB 时丢弃当前音频块但保留控制消息；上行单帧上限 512 KiB。
+- 常见错误码：`VOICE_NOT_CONFIGURED`（引擎未配置完整）、`BOT_BUSY`（Bot 正在执行其他任务）、`CALL_BUSY`（该 Bot 已有活动通话）、`ENGINE_START_FAILED`、`START_TIMEOUT`、上游服务返回的可读错误。`error.recoverable` 表示可修改配置/重试后重新发起通话。
+
+### 引擎行为要点
+
+- **级联引擎**：
+  - STT 两种模式：`batch`（VAD 收集整段 PCM 打包 WAV 调 `/audio/transcriptions`）与 `realtime`（OpenAI Realtime 转写 WS `/realtime?intent=transcription`，URL 推导规则同下）。空识别结果不启动 Turn。
+  - 用户 `utterance_end`（或 VAD 端点）产生最终文本后调用 `startTurn(botId, text, ..., { channel: "voice", voiceCallId })`，订阅 `manager.subscribe` 按 `turnId` 过滤 `run.text` 增量。
+  - TTS 优先 `synthesizeStream`（`stream_format: "sse"` 解析 `speech.audio.delta`，其次 `stream_format: "audio"` 分块响应体），失败回退整段合成 + 短句并发流水线。分句器在句末（`。！？；.!?;`、换行）切分，并在首个短句的逗号/顿号等早切边界提前产出以降低首音延迟。
+  - 打断：播放中或思考中达到 `minSpeechMs` 即触发 `barge_in`。播放中先清空本地播放队列并淡出，再令 `epoch` 递增、abort 在途 TTS、`manager.interruptTurn` 干净中断当前 Turn；思考/执行中也同样干净中断并继续收集这次新发言。被打断 Turn 状态为 `interrupted`，保留已生成部分文本，不写“上一轮未完成”失败摘要。
+  - 手动 `interrupt` 仅停止当前播放/生成，不把控制消息当作一次用户发言，不启动新 Turn。
+  - `ready` 后首次/每次 VAD 均按设置实时读取 `vad.sensitivity/silenceMs/minSpeechMs`。
+- **原生实时引擎**：
+  - 上游 URL 默认由 `baseUrl` 推导：`http(s)` → `ws(s)`，路径 `/realtime?model=<encodeURIComponent(model)>`；可用 `realtime.wsPath` 或完整 `wsUrl` 覆盖（`packages/ai/src/voice/realtime-openai.ts`）。
+  - 首帧 `session.update`：Bot 人格/名称构造 instructions（控制长度）、PCM16 输入/输出格式、`turn_detection`（`server_vad` / `semantic_vad` + `silence_duration_ms`）、输入转写开启、`interrupt_response: true`、启用时注册 `delegate_to_bot` 工具。
+  - 音频桥接：浏览器 PCM16 → `input_audio_buffer.append`（base64）；上游 `response.output_audio.delta`（兼容旧 `response.audio.delta`）base64 → PCM16 二进制 + `audio` 元数据下发。
+  - 打断：本地 `barge_in` 与上游 `input_audio_buffer.speech_started` 走同一幂等流程——停止本地播放/清队列；对进行中的 response 发 `response.cancel`；用**助手音频 item 的 `item_id`/`content_index` + 实际播放毫秒 `playedMs`** 发 `conversation.item.truncate`（不使用 `speech_started.item_id`）；记录被取消的 `responseId`，丢弃其迟到音频。`response.created` 开启新 epoch，避免旧 `response.done/cancel` 误伤新回应。
+  - 历史落盘：累计用户与助手转写，每个 response 结束/被打断时调用 `manager.recordVoiceExchange` 写入会话并广播 `channel: "voice"` 的 Turn（被打断时保留已收到转写，状态 `interrupted`；有助手文本则 `deliveryStatus: "delivered"`，否则 `"failed"`）。
+  - `delegate_to_bot`：参数 `{ task: string }`。Host 以 `startTurn(botId, task, ..., { silent: true, background: true })` 启动后台 Agent 回合，实时把 `run.text` / 工具进度以 `tool` 事件推给通话 UI；同一通话同时只允许一个委托，忙时返回可读错误给模型。完成后发 `conversation.item.create(function_call_output)` + `response.create` 让语音模型播报。**打断播报不会取消委托任务**；挂断/替换通话时才通过 `interruptTurn` 干净取消委托回合。
+- **干净中断**：`manager.interruptTurn(botId, turnId?)` 在 `turn-runner.ts` 中以 `cleanInterruptTurnId` 标记并 abort，`finalizeInterruptedTurn` 将状态置为 `interrupted`、保留已生成 assistant 文本、不追加失败说明、不写 error/diagnostics；原 `manager.cancel` 行为保持不变（会写失败摘要，仅文本 UI 显式取消使用）。
+- **语音设置**（`~/.hl/web/settings.json` 的 `voice` 字段，默认值为 `DEFAULT_VOICE_SETTINGS`）：
+  - `engine`: `cascade | realtime`（默认 `cascade`）；`language`（默认 `zh`）；`vad { sensitivity: 0.5, silenceMs: 700, minSpeechMs: 260 }`。
+  - `stt { mode: "batch", baseUrl, model: "whisper-1", language, apiKey?, path?, wsUrl? }`。
+  - `tts { baseUrl, model: "tts-1", apiKey?, voice: "alloy", speed: 1, format: "pcm", stream: true, sampleRate: 24000, path? }`。
+  - `realtime { protocol: "openai-realtime", baseUrl, model: "gpt-4o-realtime-preview", apiKey?, voice: "alloy", turnDetection: "server_vad", silenceDurationMs: 500, inputSampleRate: 24000, outputSampleRate: 24000, wsPath?, delegateEnabled: true }`。
+  - 保存语义（`VoiceSettingsPatch`）：`apiKey` 省略或留空保留旧值；`apiKey` 非空替换旧值；`clearApiKey: true` 清除。`normalizeVoiceSettings` 校验 URL（`http(s)://` / `ws(s)://`）、采样率与速度范围、枚举，非法值回退默认。
+  - `ready` 规则：`baseUrl` 与必要字段（`model`；TTS 还需 `voice`）非空，且配置了 `apiKey` 或 URL 指向本机 `localhost/127.0.0.1/::1/0.0.0.0`（本机服务无需鉴权）。设置视图只返回 `hasApiKey/ready`，从不回传密钥明文。
+  - 测试按钮调用 Host 已保存配置：`POST /api/voice/test/tts { text? }` 返回实际探测模式（`sse` / `chunked` / `whole`）；`POST /api/voice/test/stt` 接受 multipart 音频（`file`）并返回转写文本。二者要求 `node:manage`。
+  - 现有文本聊天的浏览器语音开关仍保存在 `localStorage["hl.voice"]`，与通话设置完全独立。
+
+### 兼容端点配置示例
+
+| 用途 | Base URL | 模型示例 | 备注 |
+|---|---|---|---|
+| OpenAI STT/TTS | `https://api.openai.com/v1` | `whisper-1` / `gpt-4o-mini-tts` 或 `tts-1` | 需要 API Key；默认路径 `/audio/transcriptions`、`/audio/speech` |
+| OpenAI Realtime | `https://api.openai.com/v1` | `gpt-4o-realtime-preview` 等 | Host 自动推导 `wss://api.openai.com/v1/realtime?model=...`；需要 API Key |
+| DashScope compatible-mode | `https://dashscope.aliyuncs.com/compatible-mode/v1` | STT/TTS 与 Realtime 模型按账号可用列表填写 | OpenAI 兼容模式下同一 baseUrl 可用于三处；Realtime 需支持 WebSocket 的模型 |
+| 本机 vLLM-Omni | `http://127.0.0.1:8000/v1` | 按部署模型填写 | 本机地址可不填 Key；注意浏览器到 Host 的同源要求见下 |
+| 本机 whisper.cpp / 兼容服务 | `http://127.0.0.1:<port>/v1` | 按服务填写 | `path` 可覆盖端点路径（如 `/audio/transcriptions`） |
+
+- 不兼容 `/audio/speech` 流式参数的服务会自动从 SSE 回退到 chunked 再到整段合成；设置页「试听」会显示最终生效的模式。
+- 若 Realtime 服务端点路径不是 `/realtime`，填 `realtime.wsPath`（如 `/v1/realtime` 或其它兼容路径）。
+
+### 运行环境与安全要求
+
+- **HTTPS / 安全上下文**：`getUserMedia` 与 `AudioWorklet` 仅在安全上下文可用。`http://localhost`、`http://127.0.0.1` 与 Electron 桌面端可用；通过局域网 IP + HTTP 访问（含 `pnpm web:lan` 直连）时浏览器会禁用麦克风，需在前方加 HTTPS 反向代理或隧道（如 Tailscale/Caddy/Cloudflare Tunnel），或在桌面端内打开。
+- **CSP**：静态页 CSP 为 `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob:; worker-src 'self' blob:`。WebSocket 同源连接与 AudioWorklet（`voice-worklet-*.js`，构建进 `apps/web/dist/assets/`）均满足。
+- **Electron**：`apps/desktop/src/main.ts` 为默认 session 设置权限处理器，只对受信 host 来源放行 `media`（麦克风/摄像头 API 中的麦克风请求），其他权限与来源拒绝。macOS 打包配置含 `NSMicrophoneUsageDescription`。
+- **隐私**：麦克风 PCM 只在通话期间经本机 Host 转发给用户配置的 STT/Realtime 上游；不写入磁盘、不写日志、不保留录音。只有转写文本作为普通 Turn/消息进入会话历史（`channel: "voice"` 标识）。挂断后停止采集并释放音频资源。
+- **密钥**：只保存在 Host 侧 `~/.hl/web/settings.json`（与模型配置同级），权限与其他配置文件一致；设置视图、SSE、客户端代码与日志均不含密钥。语音设置写入与测试接口要求管理员/所有者权限（`node:manage`）。上游请求只发往设置中保存的 URL，客户端不能传入任意 URL。
+- **成本**：原生实时模型按音频输入/输出 token 计费，通常显著高于“批量 STT + 文本模型 + TTS”；级联模式下 TTS 音频通常按字符计费。长通话会持续消耗实时音频 token，建议先用级联模式验证，再按需切换实时引擎；`delegate_to_bot` 的文本 Agent 回合按所用文本模型计费。
+
+### 排障
+
+- 点击麦克风按钮直接跳到「设置 → 语音通话」：当前所选引擎的 `stt/tts`（级联）或 `realtime` 未就绪，检查 Base URL、模型、Key（本机地址可免 Key）后保存。
+- `VOICE_NOT_CONFIGURED`：Host 侧引擎配置不完整，刷新设置页重试；`BOT_BUSY`：Bot 正在执行别的任务，等当前回复结束或手动取消后再呼叫；`CALL_BUSY`：该 Bot 已有另一个活动通话（同一浏览器另一个标签页或设备），先挂断那个通话。
+- 麦克风权限被拒/按钮无效：确认是 `https://`、`localhost` 或桌面端；检查系统与浏览器麦克风权限；Chromium 下可检查 `chrome://settings/content/microphone`。
+- 听不到 TTS：在设置页点「试听」，确认显示的模式（`sse`/`chunked`/整句）与上游返回；若日志/提示为上游 4xx，确认模型的 `response_format: "pcm"` 与 `stream_format` 支持情况，或尝试切换 `format`。
+- 易被环境噪声误打断：降低 `vad.sensitivity`、增大 `vad.minSpeechMs`；回声问题建议戴耳机（依赖浏览器 AEC）。
+- 实时引擎连不上或反复报错：确认上游支持 WebSocket 且在设置中填写正确 `wsPath`（部分兼容服务路径不是 `/realtime`）；上游断开不会自动重连恢复进行中的会话，需重新发起通话。
+- 语音回合在对话页有“语音通话”标识；被打断回合状态为 `interrupted` 且保留已生成文本，下一轮上下文没有失败摘要。若需要彻底移除某次通话，按普通消息操作即可。
+
+---
+
 ## 验证
 
-1. 静态检查与自动化测试：
+1. 静态检查与自动化测试（当前落地版本）：
 ```bash
 pnpm check:web && pnpm check && pnpm arch:check
-node --import ./scripts/workspace-ts-loader.mjs --test tests/unit/voice-*.test.ts tests/unit/remote-stream.test.ts tests/e2e/voice-call.test.ts tests/e2e/remote-http-turn.test.ts tests/e2e/remote-stream.test.ts
+node --import ./scripts/workspace-ts-loader.mjs --test tests/unit/voice-*.test.ts tests/e2e/voice-call.test.ts
 pnpm test
 pnpm web:build
 ```
 2. 手动端到端：
-   - 重新部署带有 worker v2 的远端实例（如 `jd-2002`），确认 `/health` 含 stream/cancel 能力；旧实例仍然文本可用但通话入口提示重新部署。
-   - 设置 → 语音通话：分别配置级联（OpenAI 兼容 STT + TTS）与原生实时（OpenAI Realtime 兼容 / DashScope compatible-mode / 本地 vLLM-Omni 任一可用端点），保存后测试按钮可用。
-   - 对本地 Bot 与远端 Bot 各发起通话：连续说话无需按键，**文字字幕与语音播报都随生成增量出现/播放**（远端普通文本聊天也应逐字流式）；在回复中途开口立即停播并转入聆听，随后新问题走新回合；打断后旧回合状态为 interrupted 且下一轮上下文无失败摘要；挂断后对话页能看到语音回合。
+   - 设置 → 语音通话：分别配置级联（OpenAI 兼容 STT + TTS）与原生实时（OpenAI Realtime 兼容 / DashScope compatible-mode / 本地 vLLM-Omni 任一可用端点），保存后“试录转写”“试听”按钮可用。
+   - 对本地 Bot 与远端（executor）Bot 各发起通话：连续说话无需按键，**文字字幕与语音播报都随生成增量出现/播放**；在回复中途开口立即停播并转入聆听，随后新问题走新回合；打断后旧回合状态为 interrupted 且下一轮上下文无失败摘要；挂断后对话页能看到带“语音通话”标识的语音回合。
    - 流式验证：在级联 TTS 端点支持 SSE/PCM 时确认音频块在整轮回复结束前就开始播放；使用仅支持完整文件的 TTS 时确认首句完成即播放而非等整句长回复；委托任务进行中确认通话界面持续显示任务文字增量，完成后语音播报结果。
-   - 原生实时：确认打断时上游收到 `response.cancel`+`conversation.item.truncate`（用假服务日志验证），迟到旧音频不播放；委托任务（如“帮我看下工作区里的 xxx 文件”）走后台 Agent 并语音播报结果。
+   - 原生实时：确认打断时上游收到 `response.cancel`+`conversation.item.truncate`（用假服务日志验证），迟到旧音频不播放；委托任务（如“帮我看下工作区里的 xxx 文件”）走后台 Agent 并语音播报结果；打断播报不会取消委托，挂断会取消委托。
    - 切换静音、挂断、刷新/切换 Bot，确认麦克风轨道、AudioContext、WS、后台任务全部释放；Electron 桌面端与本机浏览器麦克风授权正常，局域网 HTTP 下显示明确提示。
-3. 若暂无真实实时语音模型/麦克风，需用假 STT/TTS/Realtime WS/streaming worker 的自动化测试覆盖握手、字幕、打断、取消与技能委托，并至少完成 UI 层打开/关闭/错误态验证。
+3. 若暂无真实实时语音模型/麦克风，需用假 STT/TTS/Realtime WS 的自动化测试覆盖握手、字幕、打断、取消与技能委托，并至少完成 UI 层打开/关闭/错误态验证。

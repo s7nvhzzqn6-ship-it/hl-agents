@@ -8,14 +8,14 @@
 
 | 路径 | 职责 |
 |---|---|
-| `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量 |
+| `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量；`src/voice/` 为协议无关的语音适配（STT/TTS HTTP 与流式解析、OpenAI Realtime 事件映射与端点推导、分句/朗读文本处理），零运行时依赖 |
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具（`read/write/edit/bash`、`http_request`、`browser`、`web_search`、`workspace_search`、`image_generate` / `image_view`、`parallel`、`update_plan`）、远程工作区 SSH/SFTP 抽象、MCP / Skills / Connectors 客户端与电脑操作后端（`src/computer/`：本机 Windows PowerShell 脚本、远端 SSH Linux Python helper、21 个 `computer_*` 工具与门禁） |
-| `packages/contracts` | host 与 client 共享的 Bot、Memory、Schedule、Workflow、Computer 等类型与工具数据解析（原 `protocol`） |
+| `packages/contracts` | host 与 client 共享的 Bot、Memory、Schedule、Workflow、Computer、Voice 等类型与工具数据解析（原 `protocol`） |
 | `packages/wechat-ilink` | 微信 iLink Bot API 协议层：扫码登录、长轮询、发送、媒体加解密，零宿主依赖 |
-| `packages/host` | HTTP/SSE 服务、BotManager、记忆 / 知识库 / 自学习 / 主动思考、MCP、Skills、Connectors、定时任务、工作流、个人微信网关、用量与诊断存储；`src/manager/` 存放按领域拆出的 API 门面层 |
+| `packages/host` | HTTP/SSE 服务、BotManager、记忆 / 知识库 / 自学习 / 主动思考、MCP、Skills、Connectors、定时任务、工作流、个人微信网关、用量与诊断存储；`src/voice/` 为语音通话会话状态机、WS 升级路由、级联/实时引擎与委托工具；`src/manager/` 存放按领域拆出的 API 门面层 |
 | `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具、执行手配置与会话日志存储 |
-| `packages/client` | React UI：App、聊天、工作区面板（产物 / 浏览器 / 终端 / 远程桌面 / 审阅）、设置、记忆、知识库、技能、MCP、连接器、定时任务、工作流、收件箱与历史搜索 |
+| `packages/client` | React UI：App、聊天、语音通话层（`ui/voice-call/`）、工作区面板（产物 / 浏览器 / 终端 / 远程桌面 / 审阅）、设置、记忆、知识库、技能、MCP、连接器、定时任务、工作流、收件箱与历史搜索 |
 | `apps/web` | Vite 静态站点壳 |
 | `apps/desktop` | Electron 桌面壳；有可用配置时内嵌 host 并启动独立进程，否则显示连接页；含内置浏览器桥接、文件打开关联与云端映射（frpc） |
 
@@ -42,6 +42,7 @@
 2. 首次访问一次性 bootstrap URL 设置 HttpOnly cookie；之后 REST 与 SSE 都依赖 cookie。
 3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
 4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。同一批 `tool_calls` 中只读/幂等工具与显式 `parallelSafe` 的 `bash` 由 `AgentRuntime` 并发执行，写操作与需审批工具仍串行，结果消息按调用顺序写回；`parallel` 工具提供 PTC 风格的多子调用并发入口（最多 8 个）。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除。主模型失败且尚未输出内容时自动降级到备用模型；模型条目可引用保管库备用 Key，401 时自动切换重试。上游内容审核/网关拦截（HTTP 400）时按改写规则做同义改写并重试一次。
+5. 语音通话通过第三个 WebSocket 升级路由 `/api/voice/call/ws?botId=...` 接入（`host/src/voice/call-ws.ts`，复用 cookie + Origin + `canAccessBot`）。`call-session.ts` 管理单次通话状态机并选择 `cascade-engine.ts`（VAD/utterance → STT → 普通 `startTurn({channel:"voice"})` → 流式分句 TTS）或 `realtime-engine.ts`（上游 OpenAI 兼容 Realtime WS 双向桥接，工具调用 `delegate_to_bot` 经 `delegation.ts` 启动 `silent+background` 回合）。打断走 `manager.interruptTurn` 的干净中断路径，被打断 Turn 保留部分文本且不写失败摘要；相关协议与设置见 [VOICE.md](VOICE.md)。
 
 ### 定时任务
 
@@ -51,7 +52,7 @@
 
 host 数据默认在 `~/.hl/web`：
 
-- `settings.json`：全局模型池、默认值、电脑操作设置与远端 SSH 连接
+- `settings.json`：全局模型池、默认值、电脑操作设置、语音通话设置（`voice`，含上游语音服务 Key）与远端 SSH 连接
 - `bots/<id>/`：每 Bot 运行设置 `settings.json`、会话 `conversation.json` 与只追加的 `log.jsonl`
 - `inbox.json`、`notification-preferences.json`、`scheduled-tasks.json`、`workflows.json`、`fact-proposals.jsonl`
 - `mcp.json`、`mcp.d/`、`mcp-catalog.json`：MCP 配置

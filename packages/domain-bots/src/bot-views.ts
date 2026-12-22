@@ -22,6 +22,7 @@ import type {
 import { DEFAULT_BOT_ID } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
 import { availableWorkspaceEnv, type BotSettings, type ModelEntry } from "./settings.ts";
+import { availableVoiceView } from "./voice-view.ts";
 import { HttpError } from "@hl/contracts";
 
 type ToolSummary = { name: string; risk: string; description: string };
@@ -51,6 +52,7 @@ interface Ctx {
   browserRuntime?: BrowserRuntime;
   /** 全局电脑操作设置：非 disabled 时 computer_task 才出现在可选工具里 */
   computerSettings: ComputerUseSettingsView;
+  voiceSettings: import("@hl/contracts").VoiceSettings;
   skills: { wslSupported(): boolean };
   remoteRegistry(): import("./remote-registry.ts").RemoteRegistry;
   soulCache: Map<string, string>;
@@ -398,6 +400,7 @@ export const botViews = {
       uiFontSize: this.defaults.uiFontSize,
       uiTheme: this.defaults.uiTheme,
       computer: { ...this.computerSettings },
+      voice: availableVoiceView(this.voiceSettings),
       context: "auto-summary",
     };
   },

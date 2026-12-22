@@ -79,6 +79,8 @@ interface Ctx {
       resumeQueuedTurnId?: string;
       kind?: "notice" | "scheduled";
       taskName?: string;
+      channel?: "voice";
+      voiceCallId?: string;
     },
   ): Promise<StartTurnResult>;
   epoch: string;
@@ -152,6 +154,8 @@ interface Ctx {
       steerTurnId?: string;
       /** 内部：把已排队的任务取出开始执行 */
       resumeQueuedTurnId?: string;
+      channel?: "voice";
+      voiceCallId?: string;
     },
   ): Promise<StartTurnResult>;
 }
@@ -417,6 +421,8 @@ export const turnStart = {
       resumeQueuedTurnId?: string;
       kind?: "notice" | "scheduled";
       taskName?: string;
+      channel?: "voice";
+      voiceCallId?: string;
     } = {},
   ): Promise<StartTurnResult> {
     return await this.withTurnStartLock(botId, () =>
@@ -444,6 +450,8 @@ export const turnStart = {
       forceNew?: boolean;
       steerTurnId?: string;
       resumeQueuedTurnId?: string;
+      channel?: "voice";
+      voiceCallId?: string;
     } = {},
   ): Promise<StartTurnResult> {
     if (this.isClosing()) {
@@ -468,6 +476,8 @@ export const turnStart = {
       options.background = resumeEntry.background;
       options.kind = resumeEntry.kind;
       options.taskName = resumeEntry.taskName;
+      options.channel = resumeEntry.channel;
+      options.voiceCallId = resumeEntry.voiceCallId;
     }
     if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
@@ -552,6 +562,8 @@ export const turnStart = {
         ...(options.silent ? { silent: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
         ...(options.taskName ? { taskName: options.taskName } : {}),
+        ...(options.channel ? { channel: options.channel } : {}),
+        ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
         user: {
           id: "msg-" + randomUUID(),
           role: "user",
@@ -578,6 +590,8 @@ export const turnStart = {
         ...(options.background ? { background: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
         ...(options.taskName ? { taskName: options.taskName } : {}),
+        ...(options.channel ? { channel: options.channel } : {}),
+        ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
       });
       state.record.status = "running";
       state.record.updatedAt = new Date().toISOString();
@@ -589,6 +603,8 @@ export const turnStart = {
         userContent: text,
         userAttachments: attachments.length ? attachments : undefined,
         queued: true,
+        ...(options.channel ? { channel: options.channel } : {}),
+        ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
         ts: now,
         seq,
       }));
@@ -708,6 +724,8 @@ export const turnStart = {
           silent: options.silent,
           kind: options.kind,
           taskName: options.taskName,
+          ...(options.channel ? { channel: options.channel } : {}),
+          ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
           startedAt: now,
           user: {
             id: "msg-" + randomUUID(),
@@ -780,6 +798,8 @@ export const turnStart = {
           userAttachments: attachments.length ? attachments : undefined,
           queued: false,
           ...(options.silent ? { silent: true } : {}),
+          ...(options.channel ? { channel: options.channel } : {}),
+          ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
           ts: now,
           seq,
         }));

@@ -23,6 +23,7 @@ import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { FrpSection } from "./global-settings/frp-section.tsx";
 import { ComputerSection } from "./global-settings/computer-section.tsx";
+import { VoiceSection } from "./global-settings/voice-section.tsx";
 import { UsersSection } from "./global-settings/users-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
@@ -73,6 +74,7 @@ export type SettingsSection =
   | "mcp"
   | "connectors"
   | "computer"
+  | "voice"
   | "wechat"
   | "inbox"
   | "archived"
@@ -628,6 +630,7 @@ export function GlobalSettingsDialog({
         { key: "mcp", label: "MCP" },
         { key: "connectors", label: "连接器" },
         { key: "computer", label: "电脑操作" },
+        { key: "voice", label: "语音通话" },
         { key: "wechat", label: "个人微信" },
         { key: "inbox", label: "收件箱" },
         { key: "archived", label: "已归档 Bot" },
@@ -993,6 +996,11 @@ export function GlobalSettingsDialog({
           {/* 电脑操作（computer_* 工具） */}
           {section === "computer" ? (
             <ComputerSection active={section === "computer"} onChanged={onChanged} />
+          ) : null}
+
+          {/* 语音通话（电话式全双工语音） */}
+          {section === "voice" ? (
+            <VoiceSection active={section === "voice"} onChanged={onChanged} />
           ) : null}
 
           {/* 个人微信（iLink）通道 */}

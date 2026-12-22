@@ -38,3 +38,4 @@ export type {
   GuardRewriteRules,
   ToolNameAliases,
 } from "./providers/index.ts";
+export * from "./voice/index.ts";

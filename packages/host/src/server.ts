@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
-import { setGuardRewriteRules, type GuardRewriteRules } from "@hl/ai";
+import { setGuardRewriteRules, synthesizeStream, transcribeAudio, type GuardRewriteRules } from "@hl/ai";
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
 import { remoteFsFromResolver, getRemoteConnections } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
@@ -16,6 +16,7 @@ import { Auth, type AuthService } from "./auth.ts";
 import { loadOrCreateInstanceId } from "./instance-id.ts";
 import { NodeRegistry } from "./node-registry.ts";
 import { NodeDeployer } from "./node-deployer.ts";
+import { handleVoiceCallUpgrade } from "./voice/call-ws.ts";
 import { RemoteBotTemplateStore } from "./remote-bot-template-store.ts";
 import { BotTemplateStore } from "./bot-template-store.ts";
 import { buildArchive, previewArchive, importArchive, type ImportDeps as TemplateImportDeps } from "./template-archive.ts";
@@ -438,6 +439,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   // 交互式终端 / 实时桌面 WebSocket：同源 upgrade，复用 cookie + origin 认证
   const shellWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   const computerLiveWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+  const voiceCallWss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
   server.on("upgrade", (req, socket, head) => {
     let pathname = "";
     try {
@@ -448,6 +450,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     }
     if (pathname === "/api/computer/live/ws") {
       void handleComputerLiveUpgrade(req, socket, head, computerLiveWss, auth, manager);
+      return;
+    }
+    if (pathname === "/api/voice/call/ws") {
+      void handleVoiceCallUpgrade(req, socket, head, voiceCallWss, auth, manager);
       return;
     }
     void handleShellUpgrade(req, socket, head, shellWss, auth, manager);
@@ -3476,6 +3482,102 @@ if (url.pathname === "/api/settings/models/test") {
   sendJson(res, 200, await ctx.manager.testModel(body));
   return true;
 }
+if (url.pathname === "/api/voice/test/tts") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  requireRole(ctx, req, "node:manage");
+  const body = (await readJson(req)) as { text?: unknown };
+  const settings = ctx.manager.voiceConfig();
+  const tts = settings.tts;
+  if (!tts.baseUrl || !tts.model || !tts.voice) {
+    throw new HttpError(422, "VOICE_NOT_CONFIGURED", "TTS 尚未配置完整（Base URL / 模型 / 音色）");
+  }
+  const input =
+    typeof body.text === "string" && body.text.trim()
+      ? body.text.trim().slice(0, 500)
+      : "你好，这是一段语音合成测试。";
+  const chunks: Uint8Array[] = [];
+  let mime = "audio/pcm";
+  let mode: string | undefined;
+  let sampleRate = tts.sampleRate;
+  try {
+    for await (const chunk of synthesizeStream(
+      {
+        baseUrl: tts.baseUrl,
+        apiKey: tts.apiKey,
+        model: tts.model,
+        input,
+        voice: tts.voice,
+        format: tts.format,
+        speed: tts.speed,
+        sampleRate: tts.sampleRate,
+        path: tts.path,
+        stream: tts.stream,
+      },
+      AbortSignal.timeout(30_000),
+    )) {
+      mime = chunk.mime || mime;
+      if (chunk.mode) mode = chunk.mode;
+      if (chunk.sampleRate) sampleRate = chunk.sampleRate;
+      if (chunk.data.length > 0) chunks.push(chunk.data);
+    }
+  } catch (error) {
+    throw new HttpError(502, "VOICE_TTS_ERROR", error instanceof Error ? error.message : String(error));
+  }
+  const audio = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+  sendJson(res, 200, {
+    audioBase64: audio.toString("base64"),
+    mime,
+    format: tts.format,
+    ...(sampleRate ? { sampleRate } : {}),
+    ...(mode ? { mode } : {}),
+  });
+  return true;
+}
+if (url.pathname === "/api/voice/test/stt") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  requireRole(ctx, req, "node:manage");
+  const body = (await readJson(req)) as {
+    audioBase64?: unknown;
+    mime?: unknown;
+    filename?: unknown;
+  };
+  const settings = ctx.manager.voiceConfig();
+  const stt = settings.stt;
+  if (!stt.baseUrl || !stt.model) {
+    throw new HttpError(422, "VOICE_NOT_CONFIGURED", "STT 尚未配置完整（Base URL / 模型）");
+  }
+  if (
+    typeof body.audioBase64 !== "string" ||
+    body.audioBase64.length === 0 ||
+    body.audioBase64.length > 16 * 1024 * 1024
+  ) {
+    throw new HttpError(422, "INVALID_INPUT", "audioBase64 缺失或过大");
+  }
+  const mime = typeof body.mime === "string" && body.mime.trim() ? body.mime.trim() : "audio/webm";
+  const filename =
+    typeof body.filename === "string" && body.filename.trim()
+      ? body.filename.trim()
+      : mime.includes("wav")
+        ? "test.wav"
+        : "test.webm";
+  const language = stt.language?.trim() || settings.language?.trim() || undefined;
+  try {
+    const text = await transcribeAudio({
+      baseUrl: stt.baseUrl,
+      apiKey: stt.apiKey,
+      model: stt.model,
+      audio: new Uint8Array(Buffer.from(body.audioBase64, "base64")),
+      filename,
+      mime,
+      ...(language ? { language } : {}),
+      ...(stt.path ? { path: stt.path } : {}),
+    });
+    sendJson(res, 200, { text });
+  } catch (error) {
+    throw new HttpError(502, "VOICE_STT_ERROR", error instanceof Error ? error.message : String(error));
+  }
+  return true;
+}
   return false;
 }
 
@@ -3547,6 +3649,7 @@ if (url.pathname === "/api/settings") {
           uiFontSize: body.uiFontSize,
           uiTheme: body.uiTheme,
           computer: body.computer,
+          voice: body.voice,
         }),
     );
     return true;
@@ -4454,7 +4557,7 @@ async function sendFile(
     ? "no-store"
     : "public, max-age=31536000, immutable";
   const contentSecurityPolicy =
-    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'";
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob:; worker-src 'self' blob:";
   // 前端产物是几 MB 的文本资源：压缩后再发给手机，否则局域网/隧道下首屏会被拖得很慢
   const compressible =
     isCompressibleContentType(contentType) &&
