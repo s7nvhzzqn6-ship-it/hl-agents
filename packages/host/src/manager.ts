@@ -43,7 +43,7 @@ import {
 import { appendFile, chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import { RemoteRegistry } from "./remote-registry.ts";
-import type { NodeExecutorOptions } from "./node-executor.ts";
+import { NodeExecutorClient, NodeExecutorWorkspaceFs, type NodeExecutorOptions } from "./node-executor.ts";
 import type {
   AttachmentView,
   BotDeployment,
@@ -944,8 +944,18 @@ export class BotManager {
     }
   }
 
-  /** 工作面板用的文件系统：按 Bot 工作区环境选择本地 fs 或远端 SFTP */
+  /** 节点部署 Bot 的文件系统/工作区根；非节点 Bot 返回 null */
+  private async nodeWorkspaceInfo(botId: string): Promise<{ fs: WorkspaceFs; root: string } | null> {
+    const options = await this.nodeExecutorFor(botId).catch(() => null);
+    if (!options) return null;
+    const client = async () => new NodeExecutorClient(options);
+    return { fs: new NodeExecutorWorkspaceFs(client, options.workspace), root: options.workspace };
+  }
+
+  /** 工作面板用的文件系统：节点部署走节点执行器，远端环境走 SFTP，其余本地 */
   async workspaceFs(botId: string): Promise<WorkspaceFs> {
+    const node = await this.nodeWorkspaceInfo(botId);
+    if (node) return node.fs;
     const state = await this.ensureState(botId);
     const env = state.profile.workspaceEnv ?? "windows";
     if (env !== "remote") return workspaceFsFor(env);
@@ -956,11 +966,18 @@ export class BotManager {
     return workspaceFsFor(env, remote);
   }
 
+  /** Bot 实际工作区根：节点部署用节点记录的工作区，否则按本地/WSL/远端环境解析 */
+  async workspaceRootPath(botId: string): Promise<string> {
+    const node = await this.nodeWorkspaceInfo(botId);
+    if (node) return node.root;
+    const state = await this.ensureState(botId);
+    return runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows");
+  }
+
   /** 构造某 Bot 的检查点存储（快照存宿主数据目录，工作区经 WorkspaceFs 访问） */
   private async checkpointStore(botId: string): Promise<CheckpointStore> {
-    const state = await this.ensureState(botId);
     const fs = await this.workspaceFs(botId);
-    const workspaceRoot = state.profile.workspace;
+    const workspaceRoot = await this.workspaceRootPath(botId);
     return new CheckpointStore({ dataDir: this.store.root, fs, workspaceRoot });
   }
 
@@ -992,6 +1009,23 @@ export class BotManager {
 
   /** 工作区对应环境的操作运行时：remote 时带上已解析连接与探测到的 home */
   async workspaceRuntime(botId: string): Promise<AgentRuntimeEnv> {
+    const nodeOptions = await this.nodeExecutorFor(botId).catch(() => null);
+    if (nodeOptions) {
+      return {
+        environment: "remote",
+        distro: "",
+        nodeExec: async (command, cwd, timeoutMs) => {
+          const client = new NodeExecutorClient(nodeOptions);
+          const result = await client.exec(command, cwd ?? nodeOptions.workspace, timeoutMs ?? 15_000);
+          return {
+            code: result.code ?? null,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            timedOut: Boolean(result.timedOut),
+          };
+        },
+      };
+    }
     const state = await this.ensureState(botId);
     const env = state.profile.workspaceEnv ?? "windows";
     if (env !== "remote") return resolveAgentRuntimeEnv(env);
@@ -3370,10 +3404,12 @@ export class BotManager {
     botId: string,
     rawPath: string,
   ): Promise<{ path: string; name: string; size: number; bytes?: Buffer }> {
+    const node = await this.nodeWorkspaceInfo(botId);
     const state = await this.ensureState(botId);
     const env = state.profile.workspaceEnv ?? "windows";
-    if (env === "remote") {
-      const fs = await this.workspaceFs(botId);
+    if (node || env === "remote") {
+      const fs = node?.fs ?? await this.workspaceFs(botId);
+      const root = node?.root ?? state.profile.workspace;
       const rel = typeof rawPath === "string" ? rawPath.trim() : "";
       if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
       const cacheKey = botId + "\u0000" + rel;
@@ -3388,7 +3424,7 @@ export class BotManager {
       }
       let resolved;
       try {
-        resolved = await resolveWorkspacePath(state.profile.workspace, rel, { fs });
+        resolved = await resolveWorkspacePath(root, rel, { fs });
       } catch {
         throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
       }
@@ -3419,13 +3455,15 @@ export class BotManager {
       throw new HttpError(413, "TOO_LARGE", "file too large to import");
     }
     const relative = "opened/" + Date.now() + "-" + randomUUID().slice(0, 8) + "-" + name;
+    const node = await this.nodeWorkspaceInfo(botId);
     const state = await this.ensureState(botId);
     const env = state.profile.workspaceEnv ?? "windows";
-    if (env === "remote") {
-      const fs = await this.workspaceFs(botId);
+    if (node || env === "remote") {
+      const fs = node?.fs ?? await this.workspaceFs(botId);
+      const root = node?.root ?? state.profile.workspace;
       let resolved;
       try {
-        resolved = await resolveWorkspacePath(state.profile.workspace, relative, { fs, forWrite: true });
+        resolved = await resolveWorkspacePath(root, relative, { fs, forWrite: true });
       } catch {
         throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
       }
@@ -3455,15 +3493,17 @@ export class BotManager {
     if (typeof content !== "string") throw new HttpError(422, "INVALID_INPUT", "content must be a string");
     const bytes = Buffer.byteLength(content, "utf8");
     if (bytes > 1024 * 1024) throw new HttpError(413, "TOO_LARGE", "content too large");
+    const node = await this.nodeWorkspaceInfo(botId);
     const state = await this.ensureState(botId);
     const env = state.profile.workspaceEnv ?? "windows";
-    if (env === "remote") {
-      const fs = await this.workspaceFs(botId);
+    if (node || env === "remote") {
+      const fs = node?.fs ?? await this.workspaceFs(botId);
+      const root = node?.root ?? state.profile.workspace;
       const rel = typeof rawPath === "string" ? rawPath.trim() : "";
       if (!rel) throw new HttpError(422, "INVALID_INPUT", "path is required");
       let resolved;
       try {
-        resolved = await resolveWorkspacePath(state.profile.workspace, rel, { fs, forWrite: true });
+        resolved = await resolveWorkspacePath(root, rel, { fs, forWrite: true });
       } catch {
         throw new HttpError(403, "FORBIDDEN", "path escapes workspace");
       }

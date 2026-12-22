@@ -30,8 +30,8 @@ async function execGit(
     });
     return { code: result.code, stdout: result.stdout, stderr: result.stderr };
   }
-  if (runtime?.environment === "remote" && runtime.remote) {
-    // 远端仓库用远端 git：cwd 是远端绝对路径，经 SSH exec 执行，不碰宿主 git。
+  if (runtime?.environment === "remote" && (runtime.remote || runtime.nodeExec)) {
+    // 远端仓库用远端 git：cwd 是远端绝对路径，经节点执行器或 SSH exec 执行，不碰宿主 git。
     const result = await runAgentCommand("git", ["-C", cwd, ...args], { timeoutMs, runtime });
     return { code: result.code, stdout: result.stdout, stderr: result.stderr };
   }
@@ -90,7 +90,7 @@ async function fingerprint(
   file: string,
   runtime?: AgentRuntimeEnv,
 ): Promise<string> {
-  if (runtime?.environment === "remote" && runtime.remote) {
+  if (runtime?.environment === "remote" && (runtime.remote || runtime.nodeExec)) {
     // 远端文件在宿主 fs 不存在，用远端 stat 取「大小:修改时间」指纹。
     // GNU stat 用 %y（纳秒精度，避免同一秒同大小的改动漏检），BSD/macOS 退回 %m（秒）。
     // 目标路径用 shellQuote 嵌入，避免空格/引号破坏命令。
@@ -180,7 +180,7 @@ export async function collectChanges(
   const lines: string[] = [];
   for (const file of files) {
     const content =
-      runtime?.environment === "remote" && runtime.remote
+      runtime?.environment === "remote" && (runtime.remote || runtime.nodeExec)
         ? await readRemoteText(cwd, file, runtime)
         : await readFile(path.join(cwd, file), "utf8").catch(() => null);
     if (content === null) continue; // 被删除的文件读不到，跳过
@@ -292,7 +292,7 @@ export async function gitDiff(
   if (!patch.trim()) {
     // 未跟踪文件：git diff HEAD 为空，直接把内容作为新文件展示
     const content =
-      runtime?.environment === "remote" && runtime.remote
+      runtime?.environment === "remote" && (runtime.remote || runtime.nodeExec)
         ? await readRemoteText(cwd, file, runtime)
         : await readFile(path.join(cwd, file), "utf8").catch(() => null);
     if (content === null) {

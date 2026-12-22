@@ -21,6 +21,12 @@ export interface AgentRuntimeEnv {
   distro: string;
   /** remote 环境的已解析 SSH 连接（凭证明文只在内存） */
   remote?: ResolvedRemoteConnection;
+  /** 远端节点部署的 Bot：命令经节点执行器 /exec 执行（不走 SSH） */
+  nodeExec?: (
+    command: string,
+    cwd?: string,
+    timeoutMs?: number,
+  ) => Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>;
 }
 
 export function agentRuntimeEnv(
@@ -187,8 +193,8 @@ export async function runAgentCommand(
   const timeoutMs = options.timeoutMs ?? 8_000;
   const runtime = options.runtime ?? agentRuntimeEnv("windows");
 
-  // remote：经 SSH exec 执行短命令（安装、版本探测等）
-  if (runtime.environment === "remote" && runtime.remote) {
+  // remote：节点执行器（部署 Bot）或经 SSH exec 执行短命令（安装、版本探测等）
+  if (runtime.environment === "remote" && (runtime.nodeExec || runtime.remote)) {
     const { getRemoteConnections, shellQuote } = await import("@hl/harness");
     const envParts = Object.entries(options.env ?? {})
       .filter(([key]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
@@ -198,7 +204,16 @@ export async function runAgentCommand(
       ...envParts,
       [shellQuote(command), ...args.map(shellQuote)].join(" "),
     ];
-    const result = await getRemoteConnections().exec(runtime.remote, parts.join(" && "), {
+    if (runtime.nodeExec) {
+      const result = await runtime.nodeExec(parts.join(" && "), options.cwd, timeoutMs);
+      return {
+        code: result.code,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        timedOut: result.timedOut,
+      };
+    }
+    const result = await getRemoteConnections().exec(runtime.remote!, parts.join(" && "), {
       timeoutMs,
     });
     return {

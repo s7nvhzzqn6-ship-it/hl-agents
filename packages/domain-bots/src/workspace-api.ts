@@ -61,9 +61,11 @@ interface Ctx {
   ensureState(botId: string): Promise<{
     profile: { workspace: string; workspaceEnv?: WorkspaceEnvironment };
   }>;
-  /** 与该 bot 工作区环境匹配的文件系统：本地 fs 或远端 SFTP */
+  /** 与该 bot 工作区环境匹配的文件系统：节点执行器 / 本地 fs / 远端 SFTP */
   workspaceFs(botId: string): Promise<WorkspaceFs>;
-  /** 与该 bot 工作区环境匹配的操作运行时（remote 时带已解析连接） */
+  /** 该 bot 实际工作区根（节点部署为节点工作区，否则按本地/WSL/远端环境解析） */
+  workspaceRootPath(botId: string): Promise<string>;
+  /** 与该 bot 工作区环境匹配的操作运行时（remote 时带已解析连接/节点执行器） */
   workspaceRuntime(botId: string): Promise<AgentRuntimeEnv>;
   workspaceChangeBaseline(botId: string): Promise<WorkspaceChangeEntry[] | null>;
 }
@@ -86,12 +88,8 @@ async function safeRelativePath(
 
 /** 拿到 Bot 工作区根目录，并做一次 realpath 防逃逸校验 */
 async function workspaceRoot(ctx: Ctx, botId: string): Promise<{ fs: WorkspaceFs; root: string }> {
-  const state = await ctx.ensureState(botId);
   const fs = await ctx.workspaceFs(botId);
-  const base = runtimeWorkspace(
-    state.profile.workspace,
-    state.profile.workspaceEnv ?? "windows",
-  );
+  const base = await ctx.workspaceRootPath(botId);
   const resolved = await fs.realpath(base).catch(() => {
     throw new HttpError(404, "WORKSPACE_NOT_FOUND", "工作区目录不存在");
   });
@@ -274,10 +272,8 @@ export const workspaceApi = {
   },
 
   async workspaceGitDiff(this: Ctx, botId: string, rawPath: string): Promise<WorkspaceGitDiffView> {
-    const state = await this.ensureState(botId);
     const fs = await this.workspaceFs(botId);
-    const env = state.profile.workspaceEnv ?? "windows";
-    const workspace = runtimeWorkspace(state.profile.workspace, env);
+    const workspace = await this.workspaceRootPath(botId);
     const rel = await safeRelativePath(fs, workspace, rawPath);
     const runtime = await this.workspaceRuntime(botId);
     const result = await gitDiff(workspace, rel, runtime);

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
@@ -936,7 +936,7 @@ async function handleRequest(
         const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(bot.id) + "/ensure", {
           method: "POST",
           headers: { "content-type": "application/json", authorization: "Bearer " + (dep.invokeCredential ?? "") },
-          body: JSON.stringify({ workspace: child?.workspace ?? view.workspace ?? "", credential: dep.invokeCredential ?? "", template: { id: template.id, name: template.name, capabilities: template.capabilities, version: template.version } }),
+          body: JSON.stringify({ workspace: child?.workspace ?? view.workspace ?? "", template: { id: template.id, name: template.name, capabilities: template.capabilities, version: template.version } }),
           signal: AbortSignal.timeout(60_000),
         });
         if (!response.ok) throw new Error(await response.text());
@@ -1143,7 +1143,7 @@ async function handleRequest(
 
   // 节点运维：编辑配置 / 启停 Bot 子进程 / 升级回滚 / drain / 凭证轮换（阶段 2c）
   const nodeMatch = pathname.match(
-    /^\/api\/nodes\/([a-z0-9-]+)(?:\/(agent\/(upgrade|rollback|versions)|drain|undrain|probe|credentials\/rotate|state|bots(?:\/([A-Za-z0-9._:-]+)(?:\/(start|stop|restart|logs|credentials\/rotate))?)?))?$/i,
+    /^\/api\/nodes\/([a-z0-9-]+)(?:\/(agent\/(upgrade|rollback|versions)|drain|undrain|probe|credentials\/rotate|state|bots(?:\/([A-Za-z0-9._:-]+)(?:\/(start|stop|restart|logs|health|credentials\/rotate))?)?))?$/i,
   );
   if (nodeMatch && nodeMatch[1]) {
     const principal = ctx.auth.authenticate(req.headers.cookie);
@@ -1215,19 +1215,33 @@ async function handleRequest(
         sendJson(res, 200, { ok: true, rotatedAt: Date.now() }); return;
       }
       if (nodeMatch[4] && nodeMatch[5] === "credentials/rotate" && method === "POST") {
-        // Bot 子进程凭证轮换：经节点 agent 的 ensure 重新下发子凭证。
+        // Bot 子进程凭证轮换：为子进程生成独立新凭证，经 ensure 更新其 config 并重启；节点 agent 凭证不变。
         const botId = nodeMatch[4];
         const child = ctx.nodeRegistry.listBots(nodeId).find((b) => b.botId === botId);
         if (!child) throw new HttpError(404, "BOT_DEPLOY_NOT_FOUND", "bot not deployed on node");
         if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
-        const newCredential = (await ctx.nodeRegistry.rotateCredential(nodeId)) ?? dep.invokeCredential ?? "";
+        const newCredential = randomBytes(32).toString("hex");
         const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(botId) + "/ensure", {
           method: "POST", headers: authHeaders,
-          body: JSON.stringify({ workspace: child.workspace, credential: newCredential }),
+          body: JSON.stringify({
+            workspace: child.workspace,
+            credential: newCredential,
+            template: {
+              id: child.templateId ?? dep.deployTemplateId ?? "full",
+              name: dep.deployTemplateName ?? "全功能",
+              capabilities: dep.deployTemplateCapabilities ?? ["tools"],
+              version: child.templateVersion ?? 1,
+            },
+          }),
         });
         if (!response.ok) throw new HttpError(502, "CONFIG_FAILED", await response.text());
         audit("bot.credentials.rotate", {}, { nodeId, botId });
         sendJson(res, 200, { ok: true, rotatedAt: Date.now() }); return;
+      }
+      if (nodeMatch[4] && nodeMatch[5] === "health" && method === "GET") {
+        if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
+        const response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(nodeMatch[4]) + "/health", { headers: authHeaders });
+        sendJson(res, response.status, await response.json()); return;
       }
       if (nodeMatch[4] && method === "POST") {
         if (!baseUrl) throw new HttpError(502, "NODE_OFFLINE", "node unreachable");
@@ -1262,7 +1276,8 @@ async function handleRequest(
         };
         const before = await ctx.nodeRegistry.setNodeMeta(nodeId, meta);
         audit("patch", before, meta);
-        sendJson(res, 200, { ok: true, deployment: ctx.nodeRegistry.getDeployment(nodeId) }); return;
+        const { invokeCredential: _secret, ...publicDeployment } = ctx.nodeRegistry.getDeployment(nodeId);
+        sendJson(res, 200, { ok: true, deployment: publicDeployment }); return;
       }
       if (method === "GET" && !nodeMatch[4] && !tail) {
         const response = baseUrl ? await fetch(baseUrl + "/health", { signal: AbortSignal.timeout(2000) }).catch(() => null) : null;
@@ -3853,10 +3868,24 @@ async function visibleBotIdsForManager(manager: BotManager, principal: import("@
   return ids;
 }
 
-/** 清除 Bot 的远端部署归属；最后一个使用者释放节点凭证。 */
+/** 清除 Bot 的远端部署归属；停止并移除远端 Bot 子进程，最后一个使用者释放节点凭证。 */
 async function releaseBotDeployment(ctx: HandlerContext, botId: string): Promise<void> {
   const nodeId = await ctx.manager.getBotDeployment(botId);
   if (!nodeId) return;
+  try {
+    const baseUrl = await nodeBaseUrl(ctx, nodeId);
+    const deployment = ctx.nodeRegistry.getDeployment(nodeId);
+    if (baseUrl) {
+      await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(botId) + "/remove", {
+        method: "POST",
+        headers: { authorization: "Bearer " + (deployment.invokeCredential ?? "") },
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => undefined);
+    }
+  } catch {
+    // 节点离线时仍清除控制面部署归属，避免 Bot 卡在不可达节点
+  }
+  await ctx.nodeRegistry.removeBot(nodeId, botId).catch(() => undefined);
   await ctx.manager.clearBotDeployment(botId);
   await ctx.refreshNodeBots?.();
   for (const bot of ctx.manager.botSummaries()) {

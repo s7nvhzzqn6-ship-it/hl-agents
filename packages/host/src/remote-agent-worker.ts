@@ -221,13 +221,25 @@ async function fsRpc(req: NodeFsRequest, workspace: string): Promise<NodeFsResul
         if (req.withFileTypes) return { ok: true, dirents: filtered.map(toFsDirent) };
         return { ok: true, entries: filtered.map((e) => e.name) };
       }
-      case "mkdir": await mkdir(target, { recursive: req.recursive, mode: req.mode }); return { ok: true };
+      case "mkdir": {
+        const options: { recursive?: boolean; mode?: number } = {};
+        if (req.recursive !== undefined) options.recursive = req.recursive;
+        if (req.mode !== undefined) options.mode = req.mode;
+        await mkdir(target, options);
+        return { ok: true };
+      }
       case "rename": {
         if (!req.newPath) return fail("INVALID_ARGS", "newPath is required");
         await rename(target, safePath(workspace, req.newPath));
         return { ok: true };
       }
-      case "rm": await rm(target, { force: req.force, recursive: req.recursive }); return { ok: true };
+      case "rm": {
+        const options: { force?: boolean; recursive?: boolean } = {};
+        if (req.force !== undefined) options.force = req.force;
+        if (req.recursive !== undefined) options.recursive = req.recursive;
+        await rm(target, options);
+        return { ok: true };
+      }
       case "chmod": await chmod(target, req.mode ?? 0o644); return { ok: true };
       case "isDirectory": return { ok: true, stats: toFsStats(await stat(target)) };
       default: return fail("UNKNOWN_OP", `unknown fs op: ${req.op}`);

@@ -259,7 +259,12 @@ export class NodeExecutorWorkspaceFs implements WorkspaceFs {
   }
 
   async mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<void> {
-    const r = await (await this.client).fs({ op: "mkdir", path: this.abs(path), recursive: options?.recursive, mode: options?.mode });
+    const r = await (await this.client).fs({
+      op: "mkdir",
+      path: this.abs(path),
+      ...(options?.recursive !== undefined ? { recursive: options.recursive } : {}),
+      ...(options?.mode !== undefined ? { mode: options.mode } : {}),
+    });
     if (!r.ok) throw fsError(r, "mkdir");
   }
 
@@ -269,7 +274,12 @@ export class NodeExecutorWorkspaceFs implements WorkspaceFs {
   }
 
   async rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void> {
-    const r = await (await this.client).fs({ op: "rm", path: this.abs(path), force: options?.force, recursive: options?.recursive });
+    const r = await (await this.client).fs({
+      op: "rm",
+      path: this.abs(path),
+      ...(options?.force !== undefined ? { force: options.force } : {}),
+      ...(options?.recursive !== undefined ? { recursive: options.recursive } : {}),
+    });
     if (!r.ok) throw fsError(r, "rm");
   }
 

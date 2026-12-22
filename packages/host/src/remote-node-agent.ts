@@ -1,6 +1,6 @@
 import http from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readFile, writeFile, appendFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, appendFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { timingSafeEqual } from "node:crypto";
 
@@ -11,7 +11,17 @@ interface AgentConfig {
   /** 双凭证过渡：新凭证生效，旧凭证保留到 TTL 过期 */
   previousCredential?: string; credentialRotatedAt?: number;
 }
-interface ChildState { process: ChildProcess | null; port: number; workspace: string; status: "starting" | "running" | "stopped" | "crashed" | "unknown"; restarts: number; lastError?: string; }
+interface ChildState {
+  process: ChildProcess | null;
+  pid: number | null;
+  port: number;
+  workspace: string;
+  /** 该 Bot 子进程自己的调用凭证；节点代理转发时使用，与节点 agent 凭证分离 */
+  credential: string;
+  status: "starting" | "running" | "stopped" | "crashed" | "unknown";
+  restarts: number;
+  lastError?: string;
+}
 const base = process.cwd();
 const config: AgentConfig = JSON.parse(await readFile(path.join(base, "config.json"), "utf8"));
 const botsRoot = path.join(base, "bots");
@@ -29,22 +39,97 @@ function authorized(req: http.IncomingMessage): boolean {
 }
 async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> { let raw = ""; for await (const chunk of req) { raw += chunk; if (raw.length > 4194304) throw new Error("payload too large"); } return JSON.parse(raw || "{}") as Record<string, unknown>; }
 function botDir(id: string): string { if (!/^[A-Za-z0-9._:-]+$/.test(id) || id === "." || id === "..") throw new Error("invalid botId"); return path.join(botsRoot, id); }
-function portFor(id: string): number { return config.basePort + Math.max(0, [...children.keys()].sort().indexOf(id)) + 1; }
+function pidFile(id: string): string { return path.join(botDir(id), "worker.pid"); }
+function portFor(_id: string): number {
+  const used = new Set([...children.values()].map((state) => state.port));
+  let port = config.basePort + 1;
+  while (used.has(port)) port += 1;
+  if (port > 65535) throw new Error("no free bot port");
+  return port;
+}
+function isProcessAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+async function checkHealth(port: number, timeoutMs = 500): Promise<boolean> {
+  try {
+    const r = await fetch("http://127.0.0.1:" + port + "/health", { signal: AbortSignal.timeout(timeoutMs) });
+    return r.ok;
+  } catch { return false; }
+}
 async function startChild(id: string, state: ChildState): Promise<void> {
   const dir = botDir(id);
   const child = spawn(process.execPath, [path.join(base, "agent-worker.mjs")], { cwd: dir, env: { ...process.env, HL_NODE_INSTANCE_ID: config.instanceId + ":" + id }, stdio: ["ignore", "pipe", "pipe"], detached: true });
   state.process = child;
+  state.pid = child.pid ?? null;
+  state.status = "starting";
+  if (state.pid) await writeFile(pidFile(id), String(state.pid), { mode: 0o600 }).catch(() => undefined);
   child.stdout?.on("data", (c) => void appendFile(path.join(dir, "worker.log"), c));
   child.stderr?.on("data", (c) => void appendFile(path.join(dir, "worker.log"), c));
-  child.on("exit", () => { if (state.status === "stopped") return; state.status = "crashed"; state.lastError = "child exited"; if (state.restarts < 5) { state.restarts += 1; setTimeout(() => void startChild(id, state).catch(() => undefined), Math.min(30000, 500 * state.restarts)); } });
-  for (let i = 0; i < 25; i += 1) { await new Promise((r) => setTimeout(r, 200)); try { const r = await fetch("http://127.0.0.1:" + state.port + "/health", { signal: AbortSignal.timeout(500) }); if (r.ok) { state.status = "running"; return; } } catch { /* retry */ } }
+  child.on("exit", () => {
+    if (state.process !== child) return;
+    state.process = null;
+    state.pid = null;
+    void rm(pidFile(id), { force: true }).catch(() => undefined);
+    if (state.status === "stopped") return;
+    state.status = "crashed"; state.lastError = "child exited";
+    if (state.restarts < 5) { state.restarts += 1; setTimeout(() => { if (state.status !== "stopped") void startChild(id, state).catch(() => undefined); }, Math.min(30000, 500 * state.restarts)); }
+  });
+  for (let i = 0; i < 25; i += 1) {
+    await new Promise((r) => setTimeout(r, 200));
+    if (await checkHealth(state.port)) { state.status = "running"; state.lastError = undefined; return; }
+  }
   state.status = "crashed"; state.lastError = "health check failed"; throw new Error(state.lastError);
 }
+/** 启动时接管上一次 node agent 留下的 Bot 子进程（detached 进程仍监听原端口）。 */
+async function adoptExistingChildren(): Promise<void> {
+  let entries;
+  try { entries = await readdir(botsRoot, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const id = entry.name;
+    if (!/^[A-Za-z0-9._:-]+$/.test(id) || id === "." || id === "..") continue;
+    try {
+      const dir = botDir(id);
+      const raw = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")) as Record<string, unknown>;
+      const port = Number(raw.port);
+      const workspace = typeof raw.workspace === "string" ? raw.workspace : "";
+      const credential = typeof raw.credential === "string" && raw.credential ? raw.credential : config.credential;
+      if (!Number.isInteger(port) || port <= 0 || !workspace.startsWith("/")) continue;
+      const pidText = await readFile(pidFile(id), "utf8").catch(() => "");
+      const pidValue = Number(pidText.trim());
+      const pid = Number.isInteger(pidValue) && pidValue > 0 ? pidValue : null;
+      const healthy = await checkHealth(port, 700);
+      children.set(id, healthy
+        ? { process: null, pid, port, workspace, credential, status: "running", restarts: 0 }
+        : { process: null, pid, port, workspace, credential, status: "crashed", restarts: 0, lastError: "adopted child not running" });
+    } catch { /* 跳过损坏的 Bot 目录 */ }
+  }
+}
+function stopChild(id: string, state: ChildState): void {
+  state.status = "stopped";
+  const pid = state.pid ?? state.process?.pid ?? null;
+  state.process = null;
+  state.pid = null;
+  if (pid) {
+    try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch { /* ignore */ } }
+  }
+  void rm(pidFile(id), { force: true }).catch(() => undefined);
+}
+async function stopChildAndWait(id: string, state: ChildState): Promise<void> {
+  const pid = state.pid ?? state.process?.pid ?? null;
+  stopChild(id, state);
+  if (!pid) return;
+  for (let i = 0; i < 40; i += 1) {
+    if (!isProcessAlive(pid)) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch { /* ignore */ } }
+  await new Promise((r) => setTimeout(r, 100));
+}
 async function ensureChild(id: string, input: Record<string, unknown>): Promise<ChildState> {
-  if (config.maintenance) throw new Error("node is in maintenance mode");
-  if (config.draining) throw new Error("node is draining; new bots are not accepted");
   const existing = children.get(id);
-  if (existing && existing.status !== "stopped" && existing.status !== "crashed") return existing;
+  if (!existing && config.maintenance) throw new Error("node is in maintenance mode");
+  if (!existing && config.draining) throw new Error("node is draining; new bots are not accepted");
   if (!existing && children.size >= config.maxBots) throw new Error("node bot limit reached");
   const workspace = String(input.workspace ?? "");
   if (!workspace.startsWith("/")) throw new Error("workspace must be absolute POSIX path");
@@ -59,20 +144,46 @@ async function ensureChild(id: string, input: Record<string, unknown>): Promise<
   const port = existing?.port ?? portFor(id);
   const dir = botDir(id);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  await writeFile(path.join(dir, "config.json"), JSON.stringify({
-    instanceId: config.instanceId + ":" + id, credential: String(input.credential ?? config.credential),
-    port, bind: "127.0.0.1", workspace,
+  const credential =
+    typeof input.credential === "string" && input.credential.trim()
+      ? input.credential.trim()
+      : existing?.credential ?? config.credential;
+  const nextConfig = JSON.stringify({
+    instanceId: config.instanceId + ":" + id,
+    credential,
+    port,
+    bind: "127.0.0.1",
+    workspace,
     ...(config.allowedRoots?.length ? { allowedRoots: config.allowedRoots } : {}),
     ...(input.systemPrompt ? { systemPrompt: String(input.systemPrompt) } : {}),
     ...(input.maxSteps ? { maxSteps: Number(input.maxSteps) } : {}),
     ...(input.maxToolCalls ? { maxToolCalls: Number(input.maxToolCalls) } : {}),
-  }), { mode: 0o600 });
+  });
+  const previousConfig = await readFile(path.join(dir, "config.json"), "utf8").catch(() => null);
+  const configChanged = previousConfig !== nextConfig;
+  await writeFile(path.join(dir, "config.json"), nextConfig, { mode: 0o600 });
   await writeFile(path.join(dir, "template.json"), JSON.stringify(input.template ?? { id: "full", capabilities: ["tools"] }), { mode: 0o600 });
-  const state: ChildState = existing ?? { process: null, port, workspace, status: "starting", restarts: 0 };
-  state.workspace = workspace; state.status = "starting"; state.lastError = undefined;
-  children.set(id, state); await startChild(id, state); return state;
+  const state: ChildState = existing ?? { process: null, pid: null, port, workspace, credential, status: "starting", restarts: 0 };
+  const wasRunning = state.status === "running" || state.status === "starting";
+  state.workspace = workspace; state.credential = credential; state.port = port;
+  children.set(id, state);
+  if (existing && wasRunning && !configChanged) {
+    if (state.process) state.status = "running";
+    else if (state.pid && isProcessAlive(state.pid) && await checkHealth(port, 700)) state.status = "running";
+    else {
+      await stopChildAndWait(id, state);
+      state.restarts = 0;
+      await startChild(id, state);
+    }
+    return state;
+  }
+  if (state.pid && isProcessAlive(state.pid)) await stopChildAndWait(id, state);
+  else if (state.process) await stopChildAndWait(id, state);
+  state.restarts = 0;
+  state.lastError = undefined;
+  await startChild(id, state);
+  return state;
 }
-function stopChild(id: string, state: ChildState): void { state.status = "stopped"; const child = state.process; if (child && child.pid) { try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch { /* ignore */ } } } state.process = null; }
 /** 把执行器子端点（tools/exec、exec、fs）转发到目标 Bot 子进程。 */
 async function proxyExecutor(id: string, sub: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const state = children.get(id);
@@ -80,7 +191,7 @@ async function proxyExecutor(id: string, sub: string, req: http.IncomingMessage,
   const body = await readBody(req);
   const r = await fetch("http://127.0.0.1:" + state.port + "/" + sub, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: req.headers.authorization ?? "" },
+    headers: { "content-type": "application/json", authorization: "Bearer " + (state.credential || config.credential) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(Number(process.env.HL_NODE_INVOKE_TIMEOUT_MS) || 120000),
   });
@@ -88,9 +199,10 @@ async function proxyExecutor(id: string, sub: string, req: http.IncomingMessage,
   res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
   res.end(text);
 }
+await adoptExistingChildren();
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url || "/", "http://localhost").pathname;
-  if (pathname === "/health" && req.method === "GET") { json(res, 200, { ok: true, instanceId: config.instanceId, version: process.env.HL_NODE_VERSION ?? "0.0.0", protocolVersion: 2, maintenance: Boolean(config.maintenance), draining: Boolean(config.draining), bots: [...children.entries()].map(([id, s]) => ({ botId: id, status: s.status, port: s.port, restarts: s.restarts, lastError: s.lastError })) }); return; }
+  if (pathname === "/health" && req.method === "GET") { json(res, 200, { ok: true, instanceId: config.instanceId, version: process.env.HL_NODE_VERSION ?? "0.0.0", protocolVersion: 2, maintenance: Boolean(config.maintenance), draining: Boolean(config.draining), bots: [...children.entries()].map(([id, s]) => ({ botId: id, status: s.status, port: s.port, pid: s.pid ?? s.process?.pid ?? null, restarts: s.restarts, lastError: s.lastError })) }); return; }
   if (!authorized(req)) { json(res, 401, { ok: false, error: "unauthorized" }); return; }
   try {
     if (pathname === "/v1/config" && req.method === "PATCH") {
@@ -117,7 +229,7 @@ const server = http.createServer(async (req, res) => {
         maintenance: Boolean(config.maintenance), draining: Boolean(config.draining),
         maxBots: config.maxBots, allowedRoots: config.allowedRoots ?? [],
         credentialRotatedAt: config.credentialRotatedAt ?? null,
-        bots: [...children.entries()].map(([id, s]) => ({ botId: id, status: s.status, port: s.port, workspace: s.workspace, restarts: s.restarts, lastError: s.lastError, pid: s.process?.pid ?? null })),
+        bots: [...children.entries()].map(([id, s]) => ({ botId: id, status: s.status, port: s.port, workspace: s.workspace, restarts: s.restarts, lastError: s.lastError, pid: s.pid ?? s.process?.pid ?? null })),
       });
       return;
     }
@@ -125,9 +237,26 @@ const server = http.createServer(async (req, res) => {
     if (m) {
       const id = m[1]; const action = m[2] ?? "health"; const state = children.get(id);
       if (action === "ensure") { const next = await ensureChild(id, await readBody(req)); json(res, 200, { ok: true, botId: id, status: next.status, port: next.port }); return; }
-      if (action === "start") { if (!state) { json(res, 404, { ok: false, error: "BOT_NOT_FOUND" }); return; } await startChild(id, state); json(res, 200, { ok: true, status: state.status }); return; }
-      if (action === "stop" || action === "remove") { if (state) stopChild(id, state); if (action === "remove") children.delete(id); json(res, 200, { ok: true }); return; }
-      if (action === "restart") { if (!state) { json(res, 404, { ok: false, error: "BOT_NOT_FOUND" }); return; } stopChild(id, state); await startChild(id, state); json(res, 200, { ok: true, status: state.status }); return; }
+      if (action === "start") {
+        if (!state) { json(res, 404, { ok: false, error: "BOT_NOT_FOUND" }); return; }
+        if (state.status === "running" && await checkHealth(state.port, 500)) { json(res, 200, { ok: true, status: "running" }); return; }
+        if (state.pid && isProcessAlive(state.pid)) await stopChildAndWait(id, state);
+        state.restarts = 0;
+        await startChild(id, state);
+        json(res, 200, { ok: true, status: state.status }); return;
+      }
+      if (action === "stop" || action === "remove") {
+        if (state) await stopChildAndWait(id, state);
+        if (action === "remove") { children.delete(id); await rm(botDir(id), { recursive: true, force: true }).catch(() => undefined); }
+        json(res, 200, { ok: true }); return;
+      }
+      if (action === "restart") {
+        if (!state) { json(res, 404, { ok: false, error: "BOT_NOT_FOUND" }); return; }
+        await stopChildAndWait(id, state);
+        state.restarts = 0;
+        await startChild(id, state);
+        json(res, 200, { ok: true, status: state.status }); return;
+      }
       if (action === "tools/exec" || action === "exec" || action === "fs") { await proxyExecutor(id, action, req, res); return; }
       if (action === "logs") { const text = await readFile(path.join(botDir(id), "worker.log"), "utf8").catch(() => ""); json(res, 200, { ok: true, tail: text.slice(-65536) }); return; }
       json(res, 200, { ok: true, botId: id, status: state?.status ?? "unknown", port: state?.port, restarts: state?.restarts, lastError: state?.lastError }); return;
@@ -136,5 +265,7 @@ const server = http.createServer(async (req, res) => {
   json(res, 404, { ok: false, error: "not found" });
 });
 server.listen(config.port, config.bind ?? "127.0.0.1", () => console.log("node agent listening on " + config.port));
-process.on("SIGTERM", () => { for (const [id, s] of children) stopChild(id, s); server.close(() => process.exit(0)); });
-process.on("SIGINT", () => { for (const [id, s] of children) stopChild(id, s); server.close(() => process.exit(0)); });
+// 重启 / 升级 node agent 时不杀已拉起的 Bot 子进程：它们以独立进程组 detached 运行，
+// 新 agent 启动时通过 adoptExistingChildren 重新发现并接管。
+process.on("SIGTERM", () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 500).unref(); });
+process.on("SIGINT", () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 500).unref(); });
