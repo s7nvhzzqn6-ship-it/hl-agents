@@ -3,6 +3,7 @@ import path from "node:path";
 import { redactSecrets } from "@hl/harness";
 import type { TurnView } from "@hl/contracts";
 import { negativeFeedbackOf } from "./learning-guard.ts";
+import { extractVerificationFromTools, type LearningVerification } from "./learning-outcome.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /** 每个 Bot 每天允许外环复盘的默认次数与 token 上限；-1 表示不限。 */
@@ -77,6 +78,10 @@ export interface TurnTrace {
   steerCount: number;
   /** 用户明确否定/要求重做的原文片段；只保留触发词，不存整段话 */
   corrections: string[];
+  /** 用户给出/修改后的完整纠正指令（重跑时的新输入或插话全文，脱敏截断） */
+  correctionInstructions?: string[];
+  /** 客观验证结果（mdrun 报告 / 测试命令退出码），有则用于任务结果判定与界面排查 */
+  verification?: LearningVerification;
   signals: LearningSignal[];
   user: string;
   assistant: string;
@@ -109,6 +114,7 @@ export type LearningAuditAction =
   | "preference.retire"
   | "skill.promote"
   | "skill.upgrade"
+  | "skill.rollback"
   | "skill.skip";
 
 export interface LearningAuditRecord {
@@ -148,7 +154,7 @@ export interface LearningBudget {
   tokenLimit: number;
 }
 
-export type LearningFeedbackType = "replayed" | "aborted";
+export type LearningFeedbackType = "replayed" | "aborted" | "corrected";
 
 export interface LearningFeedback {
   at: string;
@@ -167,6 +173,24 @@ export interface LearningStoreOptions {
   /** 轨迹最长保留天数 */
   retentionDays?: number;
 }
+
+/** 自动沉淀的纠正回放样本：原任务请求 + 用户纠正指令，用于候选规则/偏好的 grounded 回放。 */
+export interface CorrectionFixture {
+  id: string;
+  turnId: string;
+  query: string;
+  correction: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CorrectionFixturesFile {
+  version: 1;
+  fixtures: CorrectionFixture[];
+  updatedAt: string;
+}
+
+const MAX_FIXTURES = 40;
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 const MAX_USER_CHARS = 8_000;
@@ -212,6 +236,18 @@ export function correctionsOf(turn: TurnView): string[] {
   for (const message of turn.userMessages ?? []) {
     const phrase = negativeFeedbackOf(message.content);
     if (phrase && !found.includes(phrase)) found.push(phrase);
+    if (found.length >= 3) break;
+  }
+  return found;
+}
+
+/** 用户插话纠正的完整指令（仅明确否定的插话）；脱敏并截断，供复盘提炼偏好/规则。 */
+export function correctionInstructionsOf(turn: TurnView): string[] {
+  const found: string[] = [];
+  for (const message of turn.userMessages ?? []) {
+    if (!negativeFeedbackOf(message.content)) continue;
+    const text = safeClip(message.content.replace(/\s+/g, " ").trim(), 600);
+    if (text && !found.includes(text)) found.push(text);
     if (found.length >= 3) break;
   }
   return found;
@@ -346,6 +382,78 @@ export class LearningStore {
     return path.join(this.learningDir(botId), "feedback.jsonl");
   }
 
+  fixturesPath(botId: string): string {
+    return path.join(this.learningDir(botId), "fixtures.json");
+  }
+
+  /** 自动积累的纠正回放样本（最近在前）；旧数据迁移时为空，新纠正会持续写入。 */
+  async listCorrectionFixtures(botId: string, limit = 20): Promise<CorrectionFixture[]> {
+    const file = await this.readFixtures(botId);
+    return file.fixtures.slice(0, Math.max(0, Math.floor(limit)));
+  }
+
+  private async readFixtures(botId: string): Promise<CorrectionFixturesFile> {
+    try {
+      const raw = JSON.parse(await readFile(this.fixturesPath(botId), "utf8")) as Partial<CorrectionFixturesFile>;
+      if (raw && raw.version === 1 && Array.isArray(raw.fixtures)) {
+        const fixtures: CorrectionFixture[] = [];
+        for (const item of raw.fixtures) {
+          if (!item || typeof item !== "object") continue;
+          const f = item as Partial<CorrectionFixture>;
+          if (typeof f.id !== "string" || typeof f.turnId !== "string") continue;
+          if (typeof f.query !== "string" || typeof f.correction !== "string") continue;
+          fixtures.push({
+            id: f.id,
+            turnId: f.turnId,
+            query: f.query,
+            correction: f.correction,
+            createdAt: typeof f.createdAt === "string" ? f.createdAt : new Date().toISOString(),
+            updatedAt: typeof f.updatedAt === "string" ? f.updatedAt : new Date().toISOString(),
+          });
+        }
+        return {
+          version: 1,
+          fixtures: fixtures.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+          updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
+        };
+      }
+    } catch {
+      // 首次或损坏：从空集合开始
+    }
+    return { version: 1, fixtures: [], updatedAt: this.now().toISOString() };
+  }
+
+  private async updateFixture(botId: string, trace: TurnTrace): Promise<void> {
+    const correction = (trace.correctionInstructions ?? trace.corrections ?? [])
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    if (!correction) return;
+    const at = this.now().toISOString();
+    const file = await this.readFixtures(botId);
+    const query = trace.user.replace(/\s+/g, " ").trim().slice(0, 1_000);
+    const existing = file.fixtures.find((item) => item.id === trace.turnId);
+    if (existing) {
+      existing.query = query;
+      existing.correction = correction.slice(0, 1_200);
+      existing.updatedAt = at;
+    } else {
+      file.fixtures.push({
+        id: trace.turnId,
+        turnId: trace.turnId,
+        query,
+        correction: correction.slice(0, 1_200),
+        createdAt: at,
+        updatedAt: at,
+      });
+    }
+    file.fixtures = file.fixtures
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, MAX_FIXTURES);
+    file.updatedAt = at;
+    await atomicWriteJson(this.fixturesPath(botId), file);
+  }
+
   /** 记录一轮已结束的 Turn；内部 Turn、影子 Turn 和排队占位不产生轨迹。 */
   async recordTurn(
     botId: string,
@@ -359,6 +467,15 @@ export class LearningStore {
     assertSafe(turn.id, "turn id");
     const toolErrors = turn.tools.filter((tool) => tool.state === "error").length;
     const corrections = correctionsOf(turn);
+    const correctionInstructions = correctionInstructionsOf(turn);
+    const verification = extractVerificationFromTools(
+      turn.tools.map((tool) => ({
+        name: tool.name,
+        state: tool.state,
+        summary: tool.summary,
+        preview: tool.preview,
+      })),
+    );
     // 从 computer_task 的子代理步骤里提炼客观失败特征（含动作分布/序列/失败模式），
     // 让复盘能看到主对话背后子代理真正的卡点，而不是只看到"一个工具失败"。
     const subagentOf = (tool: TurnView["tools"][number]): LearningToolTrace["subagent"] =>
@@ -389,6 +506,8 @@ export class LearningStore {
       toolErrors,
       steerCount: turn.userMessages?.length ?? 0,
       corrections,
+      ...(correctionInstructions.length > 0 ? { correctionInstructions } : {}),
+      ...(verification ? { verification } : {}),
       signals: signalsOf(turn, toolErrors, corrections, subagentFailed),
       user: safeClip(turn.user.content, MAX_USER_CHARS),
       assistant: safeClip(turn.assistant?.content, MAX_ASSISTANT_CHARS),
@@ -408,6 +527,9 @@ export class LearningStore {
       preferences: (options.preferences ?? []).slice(0, 5),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
+    if (correctionInstructions.length > 0) {
+      await this.serial(botId, () => this.updateFixture(botId, trace)).catch(() => undefined);
+    }
     // 剪枝由整合 Worker 统一触发，因为它知道哪些轨迹还在复盘队列里。
     return trace;
   }
@@ -421,7 +543,7 @@ export class LearningStore {
       code?: string;
       text?: string;
     },
-  ): Promise<void> {
+  ): Promise<TurnTrace | null> {
     assertSafe(botId, "bot id");
     assertSafe(input.turnId, "turn id");
     const record: LearningFeedback = {
@@ -432,26 +554,86 @@ export class LearningStore {
       ...(input.code ? { code: input.code } : {}),
       ...(input.text ? { text: safeClip(input.text, 2_000) } : {}),
     };
+    let updated: TurnTrace | null = null;
     await this.serial(botId, async () => {
       await mkdir(this.learningDir(botId), { recursive: true, mode: 0o700 });
       await appendFile(this.feedbackPath(botId), JSON.stringify(record) + "\n", {
         mode: 0o600,
       });
-      // 重做时用户可能直接写「你理解错了」；补进轨迹，让复盘拿到纠正原文。
+      // 重做：既保留否定短语（兼容旧逻辑），也保存用户改写后的完整纠正指令；
+      // 没有“不对/重做”等触发词时，重跑本身也说明上一轮没满足要求。
       if (input.type === "replayed" && input.text) {
-        const phrase = negativeFeedbackOf(input.text);
-        if (phrase) await this.appendCorrection(botId, input.turnId, phrase);
+        updated = await this.appendCorrection(
+          botId,
+          input.turnId,
+          negativeFeedbackOf(input.text) || undefined,
+          input.text,
+        );
       }
     });
+    return updated;
   }
 
-  /** 把否定短语追加到已落盘的轨迹；队列里尚未复盘的 Turn 才能学到。 */
-  private async appendCorrection(botId: string, turnId: string, phrase: string): Promise<void> {
+  /** 紧邻上一轮的纠正性追问（未点重跑）：把完整纠正指令挂到上一轮轨迹并返回更新后的轨迹。 */
+  async recordCorrection(
+    botId: string,
+    turnId: string,
+    text: string,
+  ): Promise<TurnTrace | null> {
+    assertSafe(botId, "bot id");
+    assertSafe(turnId, "turn id");
+    const safe = safeClip(text.replace(/\s+/g, " ").trim(), 600);
+    if (!safe) return null;
+    let updated: TurnTrace | null = null;
+    await this.serial(botId, async () => {
+      await mkdir(this.learningDir(botId), { recursive: true, mode: 0o700 });
+      const record: LearningFeedback = {
+        at: this.now().toISOString(),
+        botId,
+        turnId,
+        type: "corrected",
+        text: safe,
+      };
+      await appendFile(this.feedbackPath(botId), JSON.stringify(record) + "\n", {
+        mode: 0o600,
+      });
+      updated = await this.appendCorrection(
+        botId,
+        turnId,
+        negativeFeedbackOf(text) || undefined,
+        text,
+      );
+    });
+    return updated;
+  }
+
+  /** 把否定短语与完整纠正指令追加到已落盘的轨迹；返回更新后的轨迹（供重新入队复盘）。 */
+  private async appendCorrection(
+    botId: string,
+    turnId: string,
+    phrase?: string,
+    instruction?: string,
+  ): Promise<TurnTrace | null> {
     const trace = await this.readTrace(botId, turnId);
-    if (!trace || trace.corrections.includes(phrase)) return;
-    trace.corrections = [...trace.corrections, phrase].slice(-3);
+    if (!trace) return null;
+    let changed = false;
+    if (phrase && !trace.corrections.includes(phrase)) {
+      trace.corrections = [...trace.corrections, phrase].slice(-3);
+      changed = true;
+    }
+    const text = instruction ? safeClip(instruction.replace(/\s+/g, " ").trim(), 600) : "";
+    if (text) {
+      const current = trace.correctionInstructions ?? [];
+      if (!current.includes(text)) {
+        trace.correctionInstructions = [...current, text].slice(-3);
+        changed = true;
+      }
+    }
+    if (!changed) return trace;
     if (!trace.signals.includes("user_correction")) trace.signals.push("user_correction");
     await atomicWriteJson(this.tracePath(botId, turnId), trace);
+    await this.updateFixture(botId, trace).catch(() => undefined);
+    return trace;
   }
 
   /**

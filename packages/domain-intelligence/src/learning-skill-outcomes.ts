@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteJson } from "@hl/harness";
 import type { TurnTrace } from "./learning.ts";
+import { taskOutcomeOf } from "./learning-outcome.ts";
 
 /**
  * 技能使用结果：skill_load 成功只说明加载到了正文，真正的问题是加载后有没有把任务做成。
@@ -152,7 +153,7 @@ export function skillUsageDigest(
     ),
   ];
   if (used.length === 0) return "";
-  const failed = trace.status !== "done" || trace.toolErrors > 0 || trace.steerCount > 0;
+  const failed = taskOutcomeOf(trace) === "failure";
   const lines = ["技能使用：" + used.join("、"), "本轮技能使用后结果：" + (failed ? "失败" : "成功")];
   for (const item of used) {
     const name = item.replace(/^加载(失败)? /, "");
@@ -162,11 +163,9 @@ export function skillUsageDigest(
   return lines.join("\n");
 }
 
-/** 审计与统计共用的结果判定；和规则/偏好口径一致。 */
+/** 审计与统计共用的结果判定；中间工具报错但最终完成且未被纠正仍算成功。 */
 export function skillTurnOutcome(trace: TurnTrace): "success" | "failure" {
-  return trace.status === "done" && trace.toolErrors === 0 && trace.steerCount === 0
-    ? "success"
-    : "failure";
+  return taskOutcomeOf(trace);
 }
 
 /** 供升级链判断：退役或失败多于成功的技能不再自动改写。 */

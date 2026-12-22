@@ -475,6 +475,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
         response = await fetch(endpoint, {
           method: "POST",
           headers: {
+            ...(this.config.headers ?? {}),
             "content-type": "application/json",
             authorization: `Bearer ${this.config.apiKey}`,
           },

@@ -11,7 +11,8 @@ import type {
 } from "@hl/contracts";
 import type { BotDefinition, BotRegistry } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
-import type { LearningStore, LearningRecallHit } from "@hl/domain-intelligence";
+import { followUpCorrectionOf } from "@hl/domain-intelligence";
+import type { LearningStore, LearningRecallHit, TurnTrace } from "@hl/domain-intelligence";
 import type { LearningPreferenceStore } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
@@ -133,6 +134,7 @@ interface Ctx {
   flushPendingRuntime(state: ConversationState): void;
   appendTurnEnd(state: ConversationState, turn: TurnView): Promise<void>;
   broadcastHost(event: HostEvent): void;
+  enqueueReflect?(state: ConversationState, trace: TurnTrace): Promise<void>;
   startTurn(
     botId: string,
     input: string,
@@ -358,9 +360,13 @@ export const turnStart = {
     }
 
     // 用户重跑是“这次没做好”的最强信号；必须在删除该轮之前落盘。
-    await this.learning
+    const replayedTrace = await this.learning
       .feedback(botId, { turnId, type: "replayed", text })
-      .catch(() => undefined);
+      .catch(() => null);
+    if (replayedTrace && this.enqueueReflect) {
+      // 重跑常发生在该轮已经复盘过之后：带着新的纠正指令重新入队，避免纠正只落在文件里没人学。
+      await this.enqueueReflect(state, replayedTrace).catch(() => undefined);
+    }
     // 隐式验证：把该轮诊断判为 rejected 并自动回滚它写入的经验，不依赖人工复核。
     void this.applyImplicitVerification(botId, turnId, text).catch(() => undefined);
 
@@ -670,6 +676,44 @@ export const turnStart = {
     let turn: TurnView | null = null;
     try {
       this.preemptConsolidation(state);
+      // 用户没点“重跑”，而是直接在下一句里纠正/提出长期偏好（如“以后不要展示表格”）。
+      // 把这条纠正挂到紧邻的上一轮轨迹上并重新复盘，避免纠正只停留在当前对话里。
+      if (
+        !resumeEntry &&
+        !options.steerTurnId &&
+        !options.internal &&
+        !options.background &&
+        !options.silent &&
+        !options.forwardedBy &&
+        !options.kind
+      ) {
+        const previousTurn = state.record.turns[state.record.turns.length - 1];
+        if (
+          previousTurn &&
+          previousTurn.status === "done" &&
+          !previousTurn.internal &&
+          !previousTurn.queued &&
+          !previousTurn.forwardedTo &&
+          !previousTurn.forwardedBy &&
+          !previousTurn.clientTurnId.startsWith("sched-") &&
+          followUpCorrectionOf(text)
+        ) {
+          const correctedTrace = await this.learning
+            .recordCorrection(botId, previousTurn.id, text)
+            .catch(() => null);
+          if (correctedTrace) {
+            void this.enqueueReflect?.(state, correctedTrace).catch(() => undefined);
+            void this.applyImplicitVerification(botId, previousTurn.id, text).catch(
+              () => undefined,
+            );
+            this.logger?.({
+              event: "web.learning.followup_correction",
+              botId,
+              turnId: previousTurn.id,
+            });
+          }
+        }
+      }
       // 消费上一轮模型顺带写下的上下文决策：keep 进摘要器、compact 作为压缩信号，
       // focus/need 稍后并入本轮动态上下文。消费后清空，避免跨轮重复注入。
       // 主环 context_manage 优先；外环主动审核写入独立槽位，合并时补空字段。

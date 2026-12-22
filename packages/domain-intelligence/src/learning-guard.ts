@@ -35,8 +35,35 @@ export function clipText(value: string, max: number): string {
 const NEGATIVE_FEEDBACK =
   /(?:^|[\s，。！？；,.!?;])(?:这个|这里|这句|这次)?(?:不对|不对劲|不正确|错了|搞错|弄错|理解错|没理解|不是这个意思|不是我要的|重做|重新做|重新来|换一个|换种方式|别这样|不要这样|不是这样|说错了|搞错了|弄错了)(?:$|[\s，。！？；,.!?;])/;
 
+/** 偏好文本去掉常见否定/礼貌前缀后的语义核心；用于同义去重与冲突检测。 */
+export function preferenceCoreText(text: string): string {
+  let next = normalizeRuleText(text);
+  const prefix =
+    /^(?:以后|下次)?(?:请不要|请勿|不要再|不用再|不需要|不要|不用|别|禁止|避免|不能|无需|勿|请)/;
+  for (let i = 0; i < 3; i += 1) {
+    const stripped = next.replace(prefix, "");
+    if (stripped === next) break;
+    next = stripped;
+  }
+  return next;
+}
+
 /** 返回命中的否定片段；一段话只取一处，够复盘定位即可。 */
 export function negativeFeedbackOf(text: string): string {
   const match = NEGATIVE_FEEDBACK.exec(text);
   return match ? match[0].replace(/^[\s，。！？；,.!?;]+|[\s，。！？；,.!?;]+$/g, "") : "";
+}
+
+/**
+ * 识别「紧接着上一轮发言的纠正性追问」：
+ * 用户没有点重跑，而是直接在下一句里说“以后不要… / 你理解错了 / 我说的是…”等。
+ * 只匹配明确纠正/长期偏好表达，普通任务指令（如“不要删除文件，先备份”）不会命中。
+ */
+const FOLLOW_UP_CORRECTION =
+  /(?:^|[\s，。！？；,.!?;])(?:(?:这个|这里|这句|这次)?(?:不对|错了|理解错|搞错|弄错|不是这个意思|不是我要的|不要这样|别这样|不是这样|重做|重新做|重新来)|(?:以后|下次)(?:不要|不用|别|都|也|必须|要|记得)|(?:不要|不用|别)再|你记住|记住以后|我再说一遍|我说的是|我要的是|应该是)/;
+
+/** 返回命中的纠正触发片段；没有命中返回空串。调用方只应把它用于“紧邻的上一轮”。 */
+export function followUpCorrectionOf(text: string): string {
+  const match = FOLLOW_UP_CORRECTION.exec(text);
+  return match ? match[0].trim() : "";
 }

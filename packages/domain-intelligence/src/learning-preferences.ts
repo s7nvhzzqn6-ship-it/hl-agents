@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
+import { hasInstructionOverride, normalizeRuleText, preferenceCoreText } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
+import { firstValidEvidence, matchCorrectionFixtures, replayCandidateText } from "./learning-eval.ts";
+import type { CorrectionFixture } from "./learning.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /**
@@ -16,6 +18,8 @@ export type PreferenceKind = "prefer" | "avoid";
 export interface PreferenceDraft {
   kind: PreferenceKind;
   text: string;
+  /** 模型从来源轨迹原样摘录的原文依据；命中后可跳过固定词面门槛 */
+  evidence?: string;
 }
 
 export interface LearningPreference {
@@ -51,9 +55,23 @@ const MAX_SOURCE_TURNS = 5;
 const MAX_INJECT = 3;
 const MIN_RELEVANCE_SCORE = 2;
 const RETIRE_FAILURES = 3;
+/** 超过该天数仍从未成功使用过的偏好自动退役，避免过期偏好长期占用注入预算。 */
+export const PREFERENCE_STALE_RETIRE_DAYS = 45;
+const MAX_RETIRED_TOMBSTONES = MAX_PREFERENCES;
 
 function emptyFile(now: Date): LearningPreferencesFile {
   return { version: 1, items: [], updatedAt: now.toISOString() };
+}
+
+/** 退役条目保留为墓碑（防止自动学习重新写回），但超过上限时丢掉最旧墓碑。 */
+function compactRetiredPreferences(file: LearningPreferencesFile, at: string): void {
+  const retired = file.items
+    .filter((item) => item.status === "retired")
+    .sort((left, right) => (Date.parse(right.lastAt) || 0) - (Date.parse(left.lastAt) || 0));
+  if (retired.length <= MAX_RETIRED_TOMBSTONES) return;
+  const drop = new Set(retired.slice(MAX_RETIRED_TOMBSTONES).map((item) => item.id));
+  file.items = file.items.filter((item) => !drop.has(item.id));
+  file.updatedAt = at;
 }
 
 function oneLine(value: unknown): string {
@@ -123,6 +141,7 @@ export class LearningPreferenceStore {
     botId: string,
     drafts: readonly PreferenceDraft[],
     turnId: string,
+    context?: { sourceText?: string; fixtures?: readonly CorrectionFixture[] },
   ): Promise<PreferenceUpsertResult> {
     return await this.serial(botId, async () => {
       const file = await this.read(botId);
@@ -162,9 +181,56 @@ export class LearningPreferenceStore {
           reinforced.push(existing);
           continue;
         }
-        if (file.items.length >= MAX_PREFERENCES) {
+        // 语义核心相同（仅否定词/措辞变体）：
+        // - 同 kind → 视为同一条偏好，累计证据而不是新增重复项；
+        // - 相反 kind → 用户改变主意，自动淘汰旧偏好后再写入新偏好。
+        const core = preferenceCoreText(text);
+        const sameCore = file.items.find(
+          (item) =>
+            item.status !== "retired" &&
+            preferenceCoreText(item.text) === core &&
+            preferenceCoreText(item.text).length > 0,
+        );
+        if (sameCore) {
+          if (sameCore.kind === draft.kind) {
+            if (sameCore.lastTurnId === turnId) {
+              rejected.push({ text, reason: "duplicate turn" });
+              continue;
+            }
+            sameCore.evidence += 1;
+            sameCore.lastAt = at;
+            sameCore.lastTurnId = turnId;
+            sameCore.sourceTurns = [...new Set([...sameCore.sourceTurns, turnId])].slice(-MAX_SOURCE_TURNS);
+            reinforced.push(sameCore);
+            continue;
+          }
+          sameCore.status = "retired";
+          sameCore.lastAt = at;
+        }
+        const liveCount = file.items.filter((item) => item.status !== "retired").length;
+        if (liveCount >= MAX_PREFERENCES) {
           rejected.push({ text, reason: "preference store limit reached" });
           continue;
+        }
+        const evidenceSource =
+          context?.sourceText ??
+          (context?.fixtures ?? [])
+            .map((fixture) => fixture.query + "\n" + fixture.correction)
+            .join("\n");
+        const evidence = firstValidEvidence(draft.evidence, evidenceSource);
+        if (context?.sourceText) {
+          if (!evidence) {
+            const replay = replayCandidateText(text, context.sourceText);
+            if (!replay.ok) {
+              rejected.push({ text, reason: "replay: " + (replay.reason ?? "rejected") });
+              continue;
+            }
+          }
+        } else if (context?.fixtures?.length) {
+          if (!evidence && matchCorrectionFixtures(text, context.fixtures).length === 0) {
+            rejected.push({ text, reason: "replay: no matching correction fixture" });
+            continue;
+          }
         }
         const preference: LearningPreference = {
           id: "pref-" + randomUUID().slice(0, 8),
@@ -182,9 +248,36 @@ export class LearningPreferenceStore {
         file.items.push(preference);
         created.push(preference);
       }
+      compactRetiredPreferences(file, at);
       file.updatedAt = at;
       await atomicWriteJson(this.file(botId), file);
       return { created, reinforced, rejected };
+    });
+  }
+
+  /** 自动清理：长期（45 天）从未成功使用的活跃偏好退役，并裁剪过旧墓碑。 */
+  async revalidate(botId: string): Promise<string[]> {
+    return await this.serial(botId, async () => {
+      const file = await this.read(botId);
+      const nowMs = this.now().getTime();
+      const cutoff = PREFERENCE_STALE_RETIRE_DAYS * 24 * 60 * 60 * 1000;
+      const at = this.now().toISOString();
+      const retired: string[] = [];
+      for (const item of file.items) {
+        if (item.status !== "active" || item.successes > 0) continue;
+        const last = Date.parse(item.lastAt) || Date.parse(item.createdAt) || 0;
+        if (last > 0 && nowMs - last >= cutoff) {
+          item.status = "retired";
+          item.lastAt = at;
+          retired.push(item.id);
+        }
+      }
+      compactRetiredPreferences(file, at);
+      if (retired.length > 0) {
+        file.updatedAt = at;
+        await atomicWriteJson(this.file(botId), file);
+      }
+      return retired;
     });
   }
 

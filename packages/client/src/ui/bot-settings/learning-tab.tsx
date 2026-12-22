@@ -37,6 +37,21 @@ const VERIFICATION_LABEL: Record<string, string> = {
   rejected: "已回滚",
 };
 
+const IMPROVEMENT_KIND: Record<string, string> = {
+  rule: "规则",
+  preference: "偏好",
+  skill: "技能",
+  knowledge: "知识",
+};
+
+const IMPROVEMENT_STATUS: Record<string, { label: string; cls: string }> = {
+  candidate: { label: "候选", cls: "bg-slate-500/10 text-slate-600" },
+  trial: { label: "试用", cls: "bg-amber-500/10 text-amber-700" },
+  active: { label: "已生效", cls: "bg-emerald-500/10 text-emerald-700" },
+  rejected: { label: "已拒绝", cls: "bg-zinc-500/10 text-zinc-600" },
+  rolled_back: { label: "已回滚", cls: "bg-rose-500/10 text-rose-700" },
+};
+
 function DiagnosisRow({ item }: { item: DiagnosisView }) {
   const verdict = DIAGNOSIS_VERDICT[item.verdict] ?? DIAGNOSIS_VERDICT.failed!;
   const depth = DIAGNOSIS_DEPTH[item.depth] ?? item.depth;
@@ -101,6 +116,7 @@ export function LearningTab({
   onRollback,
   onTrace,
   onRetireRule,
+  onRetirePreference,
   onRetryDead,
   onDeleteDead,
   onRollbackSkill,
@@ -116,6 +132,7 @@ export function LearningTab({
   onRollback: () => void;
   onTrace: (turnId: string) => void;
   onRetireRule: (id: string) => void;
+  onRetirePreference: (id: string) => void;
   onRetryDead: (id: string) => void;
   onDeleteDead: (id: string) => void;
   onRollbackSkill: (name: string) => void;
@@ -336,6 +353,70 @@ export function LearningTab({
           </Section>
 
           <Section
+            title="改进账本"
+            hint="候选来源、回放评测、试用净收益与自动回滚；负收益会自动撤下"
+            count={view.improvements.length}
+          >
+            {view.improvements.length === 0 ? (
+              <Empty text="暂无改进记录。后台会从失败/纠正中自动产生候选并记录评测与试用结果。" />
+            ) : (
+              <div className="space-y-1.5">
+                {view.improvements.map((entry) => {
+                  const status = IMPROVEMENT_STATUS[entry.status] ?? {
+                    label: entry.status,
+                    cls: "bg-zinc-500/10 text-zinc-600",
+                  };
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-md bg-zinc-900/[0.06] px-1.5 py-0.5 text-[10.5px] text-zinc-600">
+                          {IMPROVEMENT_KIND[entry.kind] ?? entry.kind}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-zinc-800">
+                          {entry.title}
+                        </span>
+                        <span className={`rounded-md px-1.5 py-0.5 text-[10.5px] ${status.cls}`}>
+                          {status.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-zinc-500">
+                        {entry.evaluation ? (
+                          <span>
+                            {entry.evaluation.source === "model"
+                              ? "模型证据"
+                              : entry.evaluation.source === "preflight"
+                                ? "预检"
+                                : "回放"}{" "}
+                            {entry.evaluation.before} → {entry.evaluation.after}（
+                            {entry.evaluation.cases} 例，{entry.evaluation.passed ? "通过" : "未通过"}）
+                          </span>
+                        ) : (
+                          <span>无回放评测</span>
+                        )}
+                        {entry.trial ? (
+                          <span>
+                            试用 成功 {entry.trial.successes} / 失败 {entry.trial.failures} · 净值{" "}
+                            {entry.trial.netScore}
+                          </span>
+                        ) : null}
+                        <span>更新于 {formatAt(entry.updatedAt)}</span>
+                      </div>
+                      {entry.retiredReason ? (
+                        <div className="mt-0.5 break-words text-[11px] text-rose-600">
+                          {entry.retiredReason}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Section>
+
+          <Section
             title="AI 诊断"
             hint="规则快筛 → 轻度诊断 → 深度复盘；用户重跑会让该轮诊断自动回滚"
             count={view.diagnosis.length}
@@ -386,6 +467,79 @@ export function LearningTab({
                         </button>
                       ) : null}
                     </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Section>
+
+          <Section title="偏好与禁忌" hint="来自用户纠正/重跑；注入后连续失败会自动退役，也可手动淘汰" count={view.preferences.length}>
+            {view.preferences.length === 0 ? (
+              <Empty text="暂无偏好。用户纠正或改写重跑后会自动提炼。" />
+            ) : (
+              <div className="space-y-2">
+                {view.preferences.map((preference) => (
+                  <div
+                    key={preference.id}
+                    className="rounded-xl bg-white/60 p-3 ring-1 ring-black/[0.05]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="rounded-md bg-zinc-900/[0.06] px-1.5 py-0.5 text-[11px] text-zinc-600">
+                        {preference.kind === "avoid" ? "禁忌" : "偏好"}
+                      </span>
+                      <span className="rounded-full bg-zinc-900/[0.06] px-2 py-0.5 text-[11.5px] text-zinc-600">
+                        {preference.status}
+                      </span>
+                    </div>
+                    <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-700">
+                      {preference.text}
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11.5px] tabular-nums text-zinc-500">
+                        证据 {preference.evidence} · 成功 {preference.successes} · 失败{" "}
+                        {preference.failures} · 更新于 {formatAt(preference.lastAt)}
+                      </div>
+                      {preference.status !== "retired" ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onRetirePreference(preference.id)}
+                          className="h-7 rounded-lg bg-white px-2.5 text-[11.5px] text-zinc-600 ring-1 ring-black/[0.08] transition hover:text-rose-700 disabled:opacity-40"
+                        >
+                          淘汰
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Section>
+
+          <Section title="技能效果" hint="加载技能后的任务结果统计；连续失败且从未成功会暂停自动升级" count={view.skillOutcomes.length}>
+            {view.skillOutcomes.length === 0 ? (
+              <Empty text="暂无技能使用记录。" />
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {view.skillOutcomes.map((item) => (
+                  <div
+                    key={item.skill}
+                    className="rounded-xl bg-white/60 px-3 py-2 ring-1 ring-black/[0.05]"
+                  >
+                    <span className="font-mono text-[11.5px] text-zinc-800">{item.skill}</span>
+                    <span className="ml-2 text-[11px] tabular-nums text-zinc-500">
+                      成功 {item.successes} · 失败 {item.failures}
+                    </span>
+                    <span
+                      className={
+                        "ml-2 rounded-md px-1.5 py-0.5 text-[10.5px] " +
+                        (item.status === "retired"
+                          ? "bg-rose-500/10 text-rose-700"
+                          : "bg-emerald-500/10 text-emerald-700")
+                      }
+                    >
+                      {item.status}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -525,6 +679,24 @@ export function LearningTab({
                 <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-zinc-700">
                   回复：{trace.assistant || "（空）"}
                 </div>
+                {trace.correctionInstructionsText.length > 0 ? (
+                  <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-amber-800">
+                    用户纠正要求：{trace.correctionInstructionsText.join(" / ")}
+                  </div>
+                ) : trace.correctionsText.length > 0 ? (
+                  <div className="mt-1 text-[12px] leading-5 text-amber-800">
+                    用户否定：{trace.correctionsText.join(" / ")}
+                  </div>
+                ) : null}
+                {trace.verification ? (
+                  <div className="mt-1 text-[12px] leading-5 text-zinc-600">
+                    客观验证：
+                    {trace.verification.source === "mdrun"
+                      ? `mdrun · PASS ${trace.verification.passedSteps ?? 0} / FAIL ${trace.verification.failedSteps ?? 0} / ABORT ${trace.verification.abortedSteps ?? 0}${trace.verification.reportDone ? " · 已生成报告" : ""}`
+                      : `测试命令 · ${trace.verification.ok ? "exit 0" : "非 0 失败"}`}
+                    {trace.verification.reportPath ? ` · ${trace.verification.reportPath}` : ""}
+                  </div>
+                ) : null}
                 {trace.tools.length > 0 ? (
                   <div className="mt-2 space-y-1">
                     {trace.tools.map((tool, index) => (

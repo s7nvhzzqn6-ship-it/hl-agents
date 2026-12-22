@@ -94,6 +94,7 @@ import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import {
+  ImprovementLedgerStore,
   LearningStore,
   listTraces,
   type LearningPhase,
@@ -395,6 +396,8 @@ export class BotManager {
   private readonly learningSkillOutcomes: SkillOutcomeStore;
   private readonly learningSkills: SkillPromotionStore;
   private readonly learningConfig: LearningConfigStore;
+  /** 统一改进账本：候选来源、回放评测、试用净收益与回滚状态 */
+  private readonly improvements: ImprovementLedgerStore;
   /** 执行手会话与运行记录，落在 <home>/web/code-agents/<botId> */
   private codeAgentSessions = new CodeAgentSessionStore("");
   /** 执行手安装状态快照；由 refreshCodeAgentViews 刷新，视图读取缓存避免每次探测 */
@@ -436,6 +439,9 @@ export class BotManager {
     { runId: string; stepId: string; resolve: (approved: boolean) => void; timer: NodeJS.Timeout }
   >();
   private schedulerTimer: NodeJS.Timeout | null = null;
+  private selfImprovementTimer: NodeJS.Timeout | null = null;
+  private selfImprovementKickoff: NodeJS.Timeout | null = null;
+  private selfImprovementRunning = false;
   private readonly scheduledCompletionCleanups = new Set<() => void>();
   private readonly factProposals: FactProposalStore;
   private readonly vault: CredentialVault;
@@ -629,6 +635,7 @@ export class BotManager {
     this.learningSkillOutcomes = new SkillOutcomeStore(this.registry.root);
     this.learningSkills = new SkillPromotionStore(this.registry.root);
     this.learningConfig = new LearningConfigStore(this.registry.root);
+    this.improvements = new ImprovementLedgerStore(this.registry.root);
     this.scheduledTasks = options.scheduledTasks;
     this.workflows = options.workflows ?? new WorkflowStore(this.store.root);
     this.factProposals = options.factProposals;
@@ -866,6 +873,7 @@ export class BotManager {
       this.logger?.({ event: "web.delegate.recover_failed", error: String(error) });
     });
     this.startDelegationDeadlineSweep();
+    this.startSelfImprovementWorker();
   }
 
   /** 启动恢复：核对未完成委派的来源，写 Inbox 兜底并标记账本中断。 */
@@ -912,6 +920,50 @@ export class BotManager {
       })().catch(() => undefined);
     }, 30_000);
     timer.unref?.();
+  }
+
+  /**
+   * 后台自进化 Worker：定期扫描失败/纠正/性能指标并补复盘，不等待用户新提问。
+   * 默认每 5 分钟一次；HL_SELF_IMPROVEMENT_INTERVAL_MS 可覆盖（<=0 关闭）。
+   */
+  private startSelfImprovementWorker(): void {
+    const raw = Number(process.env.HL_SELF_IMPROVEMENT_INTERVAL_MS ?? 5 * 60 * 1000);
+    const intervalMs = Number.isFinite(raw) ? raw : 5 * 60 * 1000;
+    if (intervalMs <= 0) return;
+    this.selfImprovementKickoff = setTimeout(() => {
+      this.selfImprovementKickoff = null;
+      if (this.closing) return;
+      void this.sweepSelfImprovement().catch(() => undefined);
+    }, Math.min(15_000, intervalMs));
+    this.selfImprovementKickoff.unref?.();
+    this.selfImprovementTimer = setInterval(() => {
+      if (this.closing) return;
+      void this.sweepSelfImprovement().catch(() => undefined);
+    }, Math.max(5_000, intervalMs));
+    this.selfImprovementTimer.unref?.();
+  }
+
+  private async sweepSelfImprovement(): Promise<void> {
+    if (this.closing || this.selfImprovementRunning) return;
+    this.selfImprovementRunning = true;
+    try {
+      const result = await this.runSelfImprovementSweep();
+      if (result.enqueued > 0 || result.reaped > 0) {
+        this.logger?.({
+          event: "web.learning.worker_done",
+          scannedBots: result.scannedBots,
+          enqueued: result.enqueued,
+          reaped: result.reaped,
+        });
+      }
+    } catch (error) {
+      this.logger?.({
+        event: "web.learning.worker_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      this.selfImprovementRunning = false;
+    }
   }
 
   /** 远端连接注册表（供各 API/视图门面按 this 访问） */
@@ -1974,7 +2026,7 @@ export class BotManager {
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
     const config = await this.learningConfig.read(botId);
-    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces, diagnosis] =
+    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces, diagnosis, improvements] =
       await Promise.all([
         this.learningRules.list(botId).catch(() => []),
         this.learningPreferences.list(botId).catch(() => []),
@@ -1994,6 +2046,7 @@ export class BotManager {
         this.knowledge.view(botId).catch(() => null),
         listTraces(this.learning, botId, 10).catch(() => []),
         this.diagnosis.list(botId, 30).catch(() => []),
+        this.improvements.list(botId, 40).catch(() => []),
       ]);
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
     // 队列 payload 可能含用户原话；视图只暴露 Turn / 消息 id。
@@ -2041,6 +2094,7 @@ export class BotManager {
         status: preference.status,
         lastAt: preference.lastAt,
       })),
+      improvements,
       skillOutcomes: skillOutcomes.map((outcome) => ({
         skill: outcome.skill,
         successes: outcome.successes,
@@ -2077,6 +2131,8 @@ export class BotManager {
         signals: [...trace.signals],
         recallHits: trace.lessons?.length ?? 0,
         ruleHits: trace.rules?.length ?? 0,
+        corrections: trace.corrections?.length ?? 0,
+        correctionInstructions: trace.correctionInstructions?.length ?? 0,
       })),
       audit: audit.map((entry) => ({
         at: entry.at,
@@ -2127,6 +2183,12 @@ export class BotManager {
         const store = write.kind === "rule" ? this.learningRules : this.learningPreferences;
         await store.retire(botId, write.id).catch(() => undefined);
       }
+      await this.improvements
+        .patch(botId, write.kind, write.id, {
+          status: "rolled_back",
+          retiredReason: "implicit verification rejected by user replay",
+        })
+        .catch(() => undefined);
       await this.learning
         .audit(botId, {
           turnId,
@@ -2166,9 +2228,14 @@ export class BotManager {
       signals: [...trace.signals],
       recallHits: trace.lessons?.length ?? 0,
       ruleHits: trace.rules?.length ?? 0,
+      corrections: trace.corrections?.length ?? 0,
+      correctionInstructions: trace.correctionInstructions?.length ?? 0,
       user: trace.user,
       assistant: trace.assistant,
       durationMs: trace.durationMs,
+      correctionsText: [...(trace.corrections ?? [])],
+      correctionInstructionsText: [...(trace.correctionInstructions ?? [])],
+      ...(trace.verification ? { verification: trace.verification } : {}),
       tools: trace.tools.slice(0, 20).map((tool) => ({
         name: tool.name,
         state: tool.state,
@@ -2204,6 +2271,12 @@ export class BotManager {
     }
     const retired = await this.learningRules.retire(botId, id);
     if (!retired) throw new HttpError(404, "RULE_NOT_FOUND", "rule not found or already retired");
+    await this.improvements
+      .patch(botId, "rule", id, {
+        status: "rolled_back",
+        retiredReason: "retired by user",
+      })
+      .catch(() => undefined);
     this.retrievalCache.invalidate();
     this.logger?.({ event: "web.learning.rule.retire", botId, id });
     return { retired };
@@ -2218,6 +2291,12 @@ export class BotManager {
     if (!retired) {
       throw new HttpError(404, "PREFERENCE_NOT_FOUND", "preference not found or already retired");
     }
+    await this.improvements
+      .patch(botId, "preference", id, {
+        status: "rolled_back",
+        retiredReason: "retired by user",
+      })
+      .catch(() => undefined);
     this.retrievalCache.invalidate();
     this.logger?.({ event: "web.learning.preference.retire", botId, id });
     return { retired };
@@ -3613,6 +3692,14 @@ export class BotManager {
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
+    }
+    if (this.selfImprovementTimer) {
+      clearInterval(this.selfImprovementTimer);
+      this.selfImprovementTimer = null;
+    }
+    if (this.selfImprovementKickoff) {
+      clearTimeout(this.selfImprovementKickoff);
+      this.selfImprovementKickoff = null;
     }
     this.fileWatcher?.close();
     this.fileWatcher = null;

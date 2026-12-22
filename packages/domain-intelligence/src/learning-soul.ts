@@ -241,6 +241,39 @@ export async function materializeLearnedRules(
   return { materialized: ids };
 }
 
+/** 从 SOUL 受管区块移除单条规则；用于负收益规则自动撤下，区块外内容保持不变。 */
+export async function removeLearnedRule(deps: {
+  botId: string;
+  soulDir: string;
+  readSoul: () => Promise<string>;
+  writeSoul: (content: string) => Promise<void>;
+  reload: (botId: string) => Promise<void>;
+  rule: Pick<LearningRule, "trigger" | "action">;
+  now?: () => Date;
+}): Promise<boolean> {
+  const soul = await deps.readSoul();
+  const parsed = parseLearnedRules(soul);
+  if (parsed.malformed) return false;
+  const key = normalizeRuleText(deps.rule.trigger) + "|" + normalizeRuleText(deps.rule.action);
+  const remaining = parsed.rules.filter(
+    (rule) => normalizeRuleText(rule.trigger) + "|" + normalizeRuleText(rule.action) !== key,
+  );
+  if (remaining.length === parsed.rules.length) return false;
+  const start = soul.indexOf(LEARNED_START);
+  const end = soul.indexOf(LEARNED_END);
+  if (start < 0 || end < start) return false;
+  const before = soul.slice(0, start);
+  const after = soul.slice(end + LEARNED_END.length);
+  const block = remaining.length > 0 ? renderLearnedRules(remaining) : "";
+  const withoutBlock = (before + after).replace(/\n{3,}/g, "\n\n").trim();
+  const next = block ? before + block + after : withoutBlock ? withoutBlock + "\n" : "";
+  if (next === soul) return false;
+  await snapshotSoul(deps.soulDir, soul, deps.now ?? (() => new Date()));
+  await deps.writeSoul(next);
+  await deps.reload(deps.botId);
+  return true;
+}
+
 /**
  * 显式回滚：恢复最近一份 SOUL 快照，并淘汰已物化规则，防止下次重新写回。
  * 使用过的快照改名为 .restored，再回滚一次会退到更早的版本。

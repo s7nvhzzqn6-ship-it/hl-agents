@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Provider } from "@hl/ai";
 import type { SkillAuthor } from "@hl/harness";
 import type { HostEvent, TurnView } from "@hl/contracts";
@@ -17,7 +18,22 @@ import {
   type SkillOutcome,
   type SkillOutcomeStore,
 } from "@hl/domain-intelligence";
-import { applyRecallOutcome, reflectTrace, shouldReflect } from "@hl/domain-intelligence";
+import {
+  applyRecallOutcome,
+  evaluateCaseReplay,
+  firstValidEvidence,
+  listTraces,
+  negativeImprovements,
+  reapNegativeImprovements,
+  reflectTrace,
+  removeLearnedRule,
+  scanSelfImprovement,
+  shouldReflect,
+  syncImprovementLedger,
+  taskOutcomeOf,
+  traceGroundingText,
+} from "@hl/domain-intelligence";
+import type { ImprovementLedgerStore } from "@hl/domain-intelligence";
 import type { DiagnosisRouteView } from "@hl/contracts";
 import { makeDiagnosis, screenTrace, type DiagnosisWrite } from "@hl/domain-intelligence";
 import { finalizeDepth, lightDiagnosis, routeDepth } from "@hl/domain-intelligence";
@@ -29,8 +45,14 @@ import {
   type LearningRuleStore,
 } from "@hl/domain-intelligence";
 import { materializeLearnedRules, soulSnapshotDir } from "@hl/domain-intelligence";
-import { promoteRunbookSkills, syncPromotedSkills, type SkillPromotionStore } from "@hl/domain-intelligence";
+import {
+  promoteRunbookSkills,
+  rollbackDegradedSkills,
+  syncPromotedSkills,
+  type SkillPromotionStore,
+} from "@hl/domain-intelligence";
 import type { ConversationState } from "@hl/domain-bots";
+import { shareVerifiedKnowledge } from "./knowledge-share.ts";
 import type { MemoryStore } from "./memory.ts";
 import type { ModelEntry } from "@hl/domain-bots";
 import { applyProactiveItem, enqueueProactiveIfDue } from "@hl/domain-intelligence";
@@ -41,6 +63,54 @@ import type { UsageStore } from "@hl/domain-observability";
 /** 自动归档的内存节流：每 Bot 最多每 24h 触发一次，重启后重置可接受。 */
 const AUTO_ARCHIVE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const autoArchiveAt = new Map<string, number>();
+
+/** 被预检拒绝的候选也需要稳定 id 写入改进账本，便于统计反复失败的候选来源。 */
+function rejectedTargetId(kind: "rule" | "preference", turnId: string, text: string): string {
+  return (
+    kind +
+    "-rejected-" +
+    createHash("sha256").update(turnId + "|" + text).digest("hex").slice(0, 10)
+  );
+}
+
+/** 按改进账本净收益撤下负收益的规则/偏好/技能；供复盘结束与后台 Worker 共用。 */
+async function reapNegativeFor(ctx: Ctx, state: ConversationState): Promise<number> {
+  const botId = state.record.botId;
+  const ledger = await ctx.improvements.list(botId, 200).catch(() => []);
+  const decisions = negativeImprovements(ledger);
+  if (decisions.length === 0) return 0;
+  const reaped = await reapNegativeImprovements(botId, decisions, {
+    rules: ctx.learningRules,
+    preferences: ctx.learningPreferences,
+    ledger: ctx.improvements,
+    removeSoulRule: (rule) =>
+      removeLearnedRule({
+        botId,
+        soulDir: soulSnapshotDir(ctx.registry.root, botId),
+        readSoul: () => ctx.registry.readSoul(botId, { name: state.profile.name || botId }),
+        writeSoul: (content) => ctx.registry.writeSoul(botId, content),
+        reload: () => ctx.reloadLearnedContext(botId),
+        rule,
+      }),
+    ...(ctx.skillRollback
+      ? { rollbackSkill: (name: string) => ctx.skillRollback!(name) }
+      : {}),
+    markSkillRolledBack: async (skill) => {
+      const file = await ctx.learningSkills.read(botId).catch(() => null);
+      if (!file) return;
+      const promotion = Object.values(file.docs).find((entry) => entry.skill === skill);
+      if (!promotion || promotion.rolledBackAt) return;
+      await ctx.learningSkills.record(botId, {
+        ...promotion,
+        rolledBackAt: new Date().toISOString(),
+      });
+    },
+    audit: (record) =>
+      ctx.learning.audit(botId, { ...record, turnId: "worker" }).catch(() => undefined),
+  });
+  if (reaped.length > 0) ctx.retrievalCache.invalidate();
+  return reaped.length;
+}
 
 /** 整合任务需要的 BotManager 能力；只声明本模块实际使用的部分。 */
 interface Ctx {
@@ -59,6 +129,7 @@ interface Ctx {
   learningSkills: SkillPromotionStore;
   learningSkillOutcomes: SkillOutcomeStore;
   learningConfig: LearningConfigStore;
+  improvements: Pick<ImprovementLedgerStore, "record" | "patch" | "list">;
   proactive: ProactiveStore;
   inbox: InboxStore;
   memoryCache: Map<string, string>;
@@ -81,6 +152,8 @@ interface Ctx {
   reloadLearnedContext(botId: string): Promise<void>;
   skillAuthorFor(botId: string): SkillAuthor;
   hasOwnRunningTurn(state: ConversationState): boolean;
+  /** 宿主技能库回滚自建技能（由 skillsApi.skillRollback 提供） */
+  skillRollback?(name: string): Promise<unknown>;
   scheduleConsolidation(state: ConversationState): void;
   syncMemoryProjection(state: ConversationState): Promise<void>;
 }
@@ -210,6 +283,47 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
       await ctx.syncMemoryProjection(state);
     }
     ctx.logger?.({ event: "web.consolidation.done", botId, processed: done.length });
+    if (done.length > 0) {
+      // 跨 Bot 通用经验自动共享：只扩散已在本 Bot 验证过的通用 pitfall/runbook，
+      // 目标 Bot 只收 draft（仍需自己召回验证），且不覆盖同名用户文档。
+      try {
+        const sourceDef = await ctx.registry.get(botId);
+        const ownerKey = sourceDef?.ownerUserId ?? "__owner__";
+        const targetBotIds = (await ctx.registry.list())
+          .filter(
+            (bot) =>
+              bot.id !== botId &&
+              bot.status === "active" &&
+              (bot.ownerUserId ?? "__owner__") === ownerKey,
+          )
+          .map((bot) => bot.id);
+        const shared = await shareVerifiedKnowledge({
+          sourceBotId: botId,
+          targetBotIds,
+          knowledge: ctx.knowledge,
+          learning: ctx.learning,
+          sourceWorkspace: state.profile.workspace,
+          logger: ctx.logger,
+        });
+        if (shared.shared.length > 0) {
+          ctx.retrievalCache.invalidate();
+          for (const targetId of new Set(shared.shared.map((entry) => entry.toBotId))) {
+            await ctx.refreshKnowledgeSummary(targetId).catch(() => undefined);
+          }
+          ctx.logger?.({
+            event: "web.learning.cross_bot_shared_batch",
+            botId,
+            count: shared.shared.length,
+          });
+        }
+      } catch (error) {
+        ctx.logger?.({
+          event: "web.learning.cross_bot_share_error",
+          botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   })()
     .catch((error) => {
       ctx.logger?.({
@@ -345,6 +459,7 @@ async function applyReflectItemInner(
       learning: ctx.learning,
       knowledge: ctx.knowledge,
       botId,
+      improvements: ctx.improvements,
       logger: ctx.logger,
     },
     trace,
@@ -372,6 +487,7 @@ async function applyReflectItemInner(
         | "preference.retire"
         | "skill.promote"
         | "skill.upgrade"
+        | "skill.rollback"
         | "skill.skip";
       target?: string;
       title?: string;
@@ -406,26 +522,37 @@ async function applyReflectItemInner(
       learning: ctx.learning,
       promotions: ctx.learningSkills,
       skillOutcomes,
+      preferences: await ctx.learningPreferences.list(botId).catch(() => []),
+      traceHistory: await listTraces(ctx.learning, botId, 100).catch(() => []),
+      improvements: ctx.improvements,
       author: ctx.skillAuthorFor(botId),
+      ...(ctx.skillRollback
+        ? { rollbackSkill: (name: string) => ctx.skillRollback!(name) }
+        : {}),
       audit: auditLearning,
       logger: ctx.logger,
     };
+    // 先回滚已经劣化的自升级技能，再考虑是否继续升级。
+    const rolledBack = await rollbackDegradedSkills(promoteDeps).catch(() => null);
     const promoted = await promoteRunbookSkills(promoteDeps, trace).catch(() => null);
     const upgraded = await syncPromotedSkills(promoteDeps).catch(() => null);
     const changed =
       (promoted?.created.length ?? 0) +
       (promoted?.updated.length ?? 0) +
       (upgraded?.created.length ?? 0) +
-      (upgraded?.updated.length ?? 0);
+      (upgraded?.updated.length ?? 0) +
+      (rolledBack?.rolledBack.length ?? 0);
     if (changed > 0) ctx.retrievalCache.invalidate();
+    await syncImprovementLedger({
+      botId,
+      ledger: ctx.improvements,
+      skillOutcomes: skillOutcomeFile?.skills ?? {},
+    }).catch(() => undefined);
   }
 
-  // 试用期规则与偏好：每次复盘按客观结果结算注入过的条目。
+  // 试用期规则与偏好：每次复盘按统一任务结果口径结算注入过的条目。
   if (config.rules) {
-    const outcome =
-      trace.status === "done" && trace.toolErrors === 0 && trace.steerCount === 0
-        ? "success"
-        : "failure";
+    const outcome = taskOutcomeOf(trace);
     await ctx.learningPreferences
       .recordOutcome(botId, turnId, trace.preferences ?? [], outcome)
       .catch((error) => {
@@ -446,7 +573,37 @@ async function applyReflectItemInner(
           error: error instanceof Error ? error.message : String(error),
         });
       });
+    const stalePreferences = await ctx.learningPreferences.revalidate(botId).catch(() => []);
+    for (const id of stalePreferences) {
+      await auditLearning({
+        action: "preference.retire",
+        target: id,
+        reason: "stale 45 days without successful use",
+      });
+    }
+    const staleRules = await ctx.learningRules.revalidate(botId).catch(() => []);
+    for (const id of staleRules) {
+      await auditLearning({
+        action: "rule.retire",
+        target: id,
+        reason: "stale 45 days without successful use",
+      });
+    }
+    if (stalePreferences.length > 0 || staleRules.length > 0) {
+      ctx.retrievalCache.invalidate();
+    }
     await materializeRules();
+    const [rulesNow, preferencesNow] = await Promise.all([
+      ctx.learningRules.list(botId).catch(() => []),
+      ctx.learningPreferences.list(botId).catch(() => []),
+    ]);
+    await syncImprovementLedger({
+      botId,
+      ledger: ctx.improvements,
+      rules: rulesNow,
+      preferences: preferencesNow,
+    }).catch(() => undefined);
+    await reapNegativeFor(ctx, state).catch(() => undefined);
   }
 
   // ===== AI 在环诊断：规则快筛 → 预算 → 轻度诊断 → 双向路由 → 条件深度复盘 =====
@@ -490,8 +647,38 @@ async function applyReflectItemInner(
     routes.push(decision.route);
     let usage = { ...light.usage };
     let result: Awaited<ReturnType<typeof reflectTrace>> | null = null;
+    const fixtures = await ctx.learning.listCorrectionFixtures(botId, 20).catch(() => []);
 
     if (decision.depth === "deep") {
+      const [knownRules, knownPreferences, knownSkills] = await Promise.all([
+        ctx.learningRules.list(botId).catch(() => []),
+        ctx.learningPreferences.list(botId).catch(() => []),
+        ctx.learningSkills.list(botId).catch(() => []),
+      ]);
+      const knownLearnings = [
+        ...knownRules
+          .filter((rule) => rule.status !== "retired")
+          .slice(0, 12)
+          .map(
+            (rule) =>
+              "- 规则（" +
+              (rule.status === "materialized" ? "已生效" : "试用") +
+              "）：" +
+              rule.trigger.slice(0, 80) +
+              " → " +
+              rule.action.slice(0, 160),
+          ),
+        ...knownPreferences
+          .filter((item) => item.status !== "retired")
+          .slice(0, 12)
+          .map(
+            (item) =>
+              "- 偏好（" + (item.kind === "avoid" ? "禁忌" : "偏好") + "）：" + item.text.slice(0, 160),
+          ),
+        ...knownSkills.slice(0, 10).map((promotion) => "- 自建技能：" + promotion.skill),
+      ]
+        .join("\n")
+        .slice(0, 4_000);
       result = await reflectTrace(
         {
           botId,
@@ -501,6 +688,8 @@ async function applyReflectItemInner(
           signal,
           toolOutput: (callId) => ctx.toolOutput(botId, callId),
           ...(skillUsage ? { skillUsage } : {}),
+          fixtures,
+          knownLearnings,
           logger: ctx.logger,
         },
         trace,
@@ -549,6 +738,15 @@ async function applyReflectItemInner(
           reason: written.mode,
         })
         .catch(() => undefined);
+      await ctx.improvements
+        .record(botId, {
+          kind: "knowledge",
+          targetId: written.id,
+          title: written.title,
+          sourceTurnIds: [turnId],
+          status: "trial",
+        })
+        .catch(() => undefined);
     }
     for (const skipped of result?.skipped ?? []) {
       ctx.logger?.({
@@ -559,37 +757,227 @@ async function applyReflectItemInner(
         reason: skipped.reason,
       });
     }
+    const sourceText = traceGroundingText(trace);
+    const [activeRules, activePreferences] = await Promise.all([
+      ctx.learningRules.list(botId).catch(() => []),
+      ctx.learningPreferences.list(botId).catch(() => []),
+    ]);
+    const activeBehaviorTexts = [
+      ...activeRules
+        .filter((rule) => rule.status !== "retired")
+        .map((rule) => rule.trigger + " " + rule.action),
+      ...activePreferences
+        .filter((item) => item.status !== "retired")
+        .map((item) => item.text),
+    ];
+    const turnFixture = fixtures.find((fixture) => fixture.turnId === turnId);
+    const gateOptionsFor = (evidence: string | undefined) => ({
+      ...(turnFixture ? { requireFixtureId: turnFixture.id } : {}),
+      ...(evidence ? { groundedEvidence: evidence, evidenceSourceText: sourceText } : {}),
+    });
     if (config.rules && (result?.rules.length ?? 0) > 0) {
-      const upsert = await ctx.learningRules.upsert(botId, result!.rules, turnId).catch(() => null);
-      if (upsert) {
-        for (const rule of [...upsert.created, ...upsert.reinforced]) {
-          writes.push({ kind: "rule", id: rule.id });
-          await auditLearning({
-            action: "rule.proposed",
-            target: rule.id,
-            title: rule.trigger,
-            reason: "objective evidence " + rule.evidence,
-          });
+      const draft = result!.rules[0]!;
+      const candidateText = draft.trigger + " " + draft.action;
+      const evidence = firstValidEvidence(draft.evidence, sourceText);
+      const evaluation = evaluateCaseReplay(
+        fixtures,
+        activeBehaviorTexts,
+        candidateText,
+        gateOptionsFor(evidence),
+      );
+      if (!evaluation.passed) {
+        const reason = "replay: " + (evaluation.reason ?? "rejected");
+        ctx.logger?.({
+          event: "web.learning.preflight_rejected",
+          botId,
+          turnId,
+          kind: "rule",
+          reason,
+        });
+        await ctx.improvements
+          .record(botId, {
+            kind: "rule",
+            targetId: rejectedTargetId("rule", turnId, candidateText),
+            title: draft.trigger,
+            sourceTurnIds: [turnId],
+            status: "rejected",
+            evaluation: {
+              ...evaluation,
+              source: evaluation.groundedByEvidence ? "model" : "replay",
+            },
+            retiredReason: reason,
+          })
+          .catch(() => undefined);
+      } else {
+        const upsert = await ctx.learningRules
+          .upsert(botId, [draft], turnId, { sourceText, fixtures })
+          .catch(() => null);
+        if (upsert) {
+          for (const rejected of upsert.rejected) {
+            ctx.logger?.({
+              event: "web.learning.preflight_rejected",
+              botId,
+              turnId,
+              kind: "rule",
+              reason: rejected.reason,
+            });
+            await ctx.improvements
+              .record(botId, {
+                kind: "rule",
+                targetId: rejectedTargetId(
+                  "rule",
+                  turnId,
+                  rejected.trigger ?? candidateText,
+                ),
+                title: rejected.trigger || draft.trigger,
+                sourceTurnIds: [turnId],
+                status: "rejected",
+                evaluation: {
+                  before: evaluation.before,
+                  after: evaluation.after,
+                  delta: evaluation.delta,
+                  cases: evaluation.cases,
+                  passed: false,
+                  source: "preflight",
+                  reason: rejected.reason,
+                },
+                retiredReason: rejected.reason,
+              })
+              .catch(() => undefined);
+          }
+          for (const rule of [...upsert.created, ...upsert.reinforced]) {
+            writes.push({ kind: "rule", id: rule.id });
+            await auditLearning({
+              action: "rule.proposed",
+              target: rule.id,
+              title: rule.trigger,
+              reason: "objective evidence " + rule.evidence,
+            });
+            await ctx.improvements
+              .record(botId, {
+                kind: "rule",
+                targetId: rule.id,
+                title: rule.trigger,
+                sourceTurnIds: [turnId],
+                status: rule.status === "materialized" ? "active" : "trial",
+                evaluation: {
+                  ...evaluation,
+                  source: evaluation.groundedByEvidence ? "model" : "replay",
+                },
+              })
+              .catch(() => undefined);
+          }
+          // 已处于试用期的规则可能在这次复盘中累计到第二次证据，立即尝试物化。
+          await materializeRules();
         }
-        // 已处于试用期的规则可能在这次复盘中累计到第二次证据，立即尝试物化。
-        await materializeRules();
       }
     }
     if (config.rules && (result?.preferences.length ?? 0) > 0) {
-      const upsert = await ctx.learningPreferences
-        .upsert(botId, result!.preferences, turnId)
-        .catch(() => null);
-      if (upsert) {
-        for (const preference of [...upsert.created, ...upsert.reinforced]) {
-          writes.push({ kind: "preference", id: preference.id });
-          await auditLearning({
-            action: "preference.proposed",
-            target: preference.id,
-            title: preference.text,
-            reason: "user correction " + preference.evidence,
-          });
+      const draft = result!.preferences[0]!;
+      const candidateText = draft.text;
+      const evidence = firstValidEvidence(draft.evidence, sourceText);
+      const evaluation = evaluateCaseReplay(
+        fixtures,
+        activeBehaviorTexts,
+        candidateText,
+        gateOptionsFor(evidence),
+      );
+      if (!evaluation.passed) {
+        const reason = "replay: " + (evaluation.reason ?? "rejected");
+        ctx.logger?.({
+          event: "web.learning.preflight_rejected",
+          botId,
+          turnId,
+          kind: "preference",
+          reason,
+        });
+        await ctx.improvements
+          .record(botId, {
+            kind: "preference",
+            targetId: rejectedTargetId("preference", turnId, candidateText),
+            title: draft.text,
+            sourceTurnIds: [turnId],
+            status: "rejected",
+            evaluation: {
+              ...evaluation,
+              source: evaluation.groundedByEvidence ? "model" : "replay",
+            },
+            retiredReason: reason,
+          })
+          .catch(() => undefined);
+      } else {
+        const upsert = await ctx.learningPreferences
+          .upsert(botId, [draft], turnId, { sourceText, fixtures })
+          .catch(() => null);
+        if (upsert) {
+          for (const rejected of upsert.rejected) {
+            ctx.logger?.({
+              event: "web.learning.preflight_rejected",
+              botId,
+              turnId,
+              kind: "preference",
+              reason: rejected.reason,
+            });
+            await ctx.improvements
+              .record(botId, {
+                kind: "preference",
+                targetId: rejectedTargetId(
+                  "preference",
+                  turnId,
+                  rejected.text ?? candidateText,
+                ),
+                title: rejected.text || draft.text,
+                sourceTurnIds: [turnId],
+                status: "rejected",
+                evaluation: {
+                  before: evaluation.before,
+                  after: evaluation.after,
+                  delta: evaluation.delta,
+                  cases: evaluation.cases,
+                  passed: false,
+                  source: "preflight",
+                  reason: rejected.reason,
+                },
+                retiredReason: rejected.reason,
+              })
+              .catch(() => undefined);
+          }
+          for (const preference of [...upsert.created, ...upsert.reinforced]) {
+            writes.push({ kind: "preference", id: preference.id });
+            await auditLearning({
+              action: "preference.proposed",
+              target: preference.id,
+              title: preference.text,
+              reason: "user correction " + preference.evidence,
+            });
+            await ctx.improvements
+              .record(botId, {
+                kind: "preference",
+                targetId: preference.id,
+                title: preference.text,
+                sourceTurnIds: [turnId],
+                status: preference.successes >= 3 ? "active" : "trial",
+                evaluation: {
+                  ...evaluation,
+                  source: evaluation.groundedByEvidence ? "model" : "replay",
+                },
+              })
+              .catch(() => undefined);
+          }
         }
       }
+    }
+    if (config.rules) {
+      const [rulesNow, preferencesNow] = await Promise.all([
+        ctx.learningRules.list(botId).catch(() => []),
+        ctx.learningPreferences.list(botId).catch(() => []),
+      ]);
+      await syncImprovementLedger({
+        botId,
+        ledger: ctx.improvements,
+        rules: rulesNow,
+        preferences: preferencesNow,
+      }).catch(() => undefined);
     }
     if ((result?.written.length ?? 0) > 0) {
       await ctx.refreshKnowledgeSummary(botId);
@@ -733,6 +1121,18 @@ export const consolidationRunner = {
       return;
     }
     try {
+      // 同一 trace 可能因用户重跑/纠正被再次入队；已有待处理条目时不再重复排。
+      const existing = await this.consolidation.list(state.record.botId).catch(() => []);
+      if (
+        existing.some(
+          (item) =>
+            item.type === "reflect" &&
+            item.status !== "dead" &&
+            (item.payload as { turnId?: unknown }).turnId === trace.turnId,
+        )
+      ) {
+        return;
+      }
       await this.consolidation.enqueue(state.record.botId, {
         type: "reflect",
         payload: { turnId: trace.turnId },
@@ -784,6 +1184,99 @@ export const consolidationRunner = {
     // 任意 Bot 开始新回合都撤销主 Bot 的待执行主动建议；旧上下文不该再触发通知。
     const botIds = new Set([state.record.botId, DEFAULT_BOT_ID]);
     for (const id of botIds) void dropPendingSuggestions(this, id).catch(() => undefined);
+  },
+
+  /**
+   * 后台自进化 Worker：定期扫描真实使用轨迹，不依赖用户新提问：
+   * - 同步规则/偏好/技能的真实效果到改进账本；
+   * - 找出还没复盘过的失败/纠正/复杂/慢任务，入队补复盘（受每日预算约束）；
+   * - 按账本净收益自动撤下负收益的规则/偏好/技能。
+   */
+  async runSelfImprovementSweep(this: Ctx): Promise<{
+    scannedBots: number;
+    enqueued: number;
+    reaped: number;
+  }> {
+    const summary = { scannedBots: 0, enqueued: 0, reaped: 0 };
+    for (const state of this.states.values()) {
+      if (this.isClosing()) break;
+      const botId = state.record.botId;
+      if (this.hasOwnRunningTurn(state)) continue;
+      const config: LearningConfig = await this.learningConfig
+        .read(botId)
+        .catch(() => ({ ...DEFAULT_LEARNING_CONFIG }));
+      if (!config.knowledge) continue;
+      summary.scannedBots += 1;
+      try {
+        const [rules, preferences, outcomes, traces, diagnoses, queue] = await Promise.all([
+          this.learningRules.list(botId).catch(() => []),
+          this.learningPreferences.list(botId).catch(() => []),
+          this.learningSkillOutcomes.list(botId).catch(() => []),
+          listTraces(this.learning, botId, 100).catch(() => []),
+          this.diagnosis.list(botId, 200).catch(() => []),
+          this.consolidation.list(botId).catch(() => []),
+        ]);
+        await syncImprovementLedger({
+          botId,
+          ledger: this.improvements,
+          rules,
+          preferences,
+          skillOutcomes: Object.fromEntries(outcomes.map((outcome) => [outcome.skill, outcome])),
+        }).catch(() => undefined);
+        const ledger = await this.improvements.list(botId, 200).catch(() => []);
+        const analyzedTurnIds = new Set(diagnoses.map((diagnosis) => diagnosis.turnId));
+        const scan = scanSelfImprovement({ traces, analyzedTurnIds, ledger });
+        const reapedHere = await reapNegativeFor(this, state).catch(() => 0);
+        summary.reaped += reapedHere;
+        const existingReflect = new Set(
+          queue
+            .filter((item) => item.type === "reflect")
+            .map((item) => (item.payload as { turnId?: unknown }).turnId)
+            .filter((turnId): turnId is string => typeof turnId === "string"),
+        );
+        let enqueuedHere = 0;
+        for (const turnId of scan.unprocessedTurnIds) {
+          if (existingReflect.has(turnId)) continue;
+          try {
+            await this.consolidation.enqueue(botId, {
+              type: "reflect",
+              payload: { turnId },
+            });
+            existingReflect.add(turnId);
+            enqueuedHere += 1;
+          } catch (error) {
+            this.logger?.({
+              event: "web.learning.worker_enqueue_error",
+              botId,
+              turnId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        summary.enqueued += enqueuedHere;
+        this.logger?.({
+          event: "web.learning.worker_scan",
+          botId,
+          ...scan.metrics,
+          enqueued: enqueuedHere,
+          reaped: reapedHere,
+        });
+        const hasDueReflect =
+          enqueuedHere > 0 ||
+          queue.some(
+            (item) =>
+              item.type === "reflect" && dueConsolidationItems([item]).length > 0,
+          );
+        if (hasDueReflect) this.scheduleConsolidation(state);
+      } catch (error) {
+        this.logger?.({
+          event: "web.learning.worker_error",
+          botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return summary;
   },
 
   /** 把生效事实投影到 MEMORY.md 的宿主块；块外的手写笔记原样保留 */

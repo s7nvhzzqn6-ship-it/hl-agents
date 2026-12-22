@@ -6,6 +6,12 @@ import type { KnowledgeDocView } from "@hl/contracts";
 import type { LearningDocStat, LearningStore, TurnTrace } from "./learning.ts";
 import { hasInstructionOverride } from "./learning-guard.ts";
 import { canAutoUpgrade, type SkillOutcome } from "./learning-skill-outcomes.ts";
+import {
+  compareSkillReplay,
+  findPreferenceConflict,
+  skillReplayCasesForSkill,
+} from "./learning-eval.ts";
+import type { ImprovementLedgerStore } from "./improvement-ledger.ts";
 import type { KnowledgeStore } from "@hl/domain-memory";
 import { atomicWriteJson } from "@hl/harness";
 
@@ -23,6 +29,10 @@ export interface SkillPromotion {
   successesAt: number;
   bodyHash: string;
   revisions: number;
+  /** 自动回滚最近一次自升级的时间；避免同一失败结果反复回滚 */
+  rolledBackAt?: string;
+  /** 上一次写入技能的正文快照，用于改动前后在历史失败场景上的回归回放 */
+  lastBody?: string;
 }
 
 export interface SkillPromotionsFile {
@@ -145,9 +155,17 @@ export interface PromoteDeps {
   promotions: SkillPromotionStore;
   /** 技能使用结果；有记录时失败技能不自动升级 */
   skillOutcomes?: Readonly<Record<string, SkillOutcome>>;
+  /** 当前活跃偏好/禁忌；技能正文直接违反 avoid 偏好时跳过自动写入 */
+  preferences?: ReadonlyArray<{ kind: "prefer" | "avoid"; text: string; status?: string }>;
+  /** 最近轨迹；技能正文更新前用于历史失败/纠正场景的回归回放 */
+  traceHistory?: readonly TurnTrace[];
+  /** 改进账本：记录技能候选的来源、回放评测与最终状态 */
+  improvements?: Pick<ImprovementLedgerStore, "record" | "patch">;
   author: SkillAuthor;
+  /** 回滚自建技能到上一快照（宿主技能库提供）；缺省时不自动回滚 */
+  rollbackSkill?: (name: string) => Promise<unknown>;
   audit: (record: {
-    action: "skill.promote" | "skill.upgrade" | "skill.skip";
+    action: "skill.promote" | "skill.upgrade" | "skill.rollback" | "skill.skip";
     target?: string;
     title?: string;
     reason?: string;
@@ -206,6 +224,17 @@ export async function promoteRunbookSkills(
       result.skipped.push({ docId: hit.id, reason: "instruction-override text" });
       continue;
     }
+    const conflict = findPreferenceConflict(body, deps.preferences ?? []);
+    if (conflict) {
+      result.skipped.push({ docId: hit.id, reason: "conflicts with active preference" });
+      await deps.audit({
+        action: "skill.skip",
+        target: hit.id,
+        title: doc.title,
+        reason: "conflicts with active preference: " + conflict,
+      }).catch(() => undefined);
+      continue;
+    }
     const name = skillNameForDoc(doc);
     const response = await deps.author({
       action: "create",
@@ -235,8 +264,28 @@ export async function promoteRunbookSkills(
       successesAt: stat.successes,
       bodyHash: hashBody(body),
       revisions: 1,
+      lastBody: body.slice(0, MAX_SKILL_BODY),
     });
     result.created.push(response.name ?? name);
+    const cases = skillReplayCasesForSkill(deps.traceHistory ?? [], response.name ?? name);
+    const replay = compareSkillReplay("", body, cases);
+    await deps.improvements
+      ?.record(deps.botId, {
+        kind: "skill",
+        targetId: response.name ?? name,
+        title: doc.title,
+        sourceTurnIds: [trace.turnId],
+        status: "trial",
+        evaluation: {
+          before: 0,
+          after: replay.after,
+          delta: replay.after,
+          cases: cases.length,
+          passed: true,
+          source: "replay",
+        },
+      })
+      .catch(() => undefined);
     await deps.audit({
       action: "skill.promote",
       target: doc.id,
@@ -248,6 +297,73 @@ export async function promoteRunbookSkills(
       botId: deps.botId,
       docId: doc.id,
       skill: response.name ?? name,
+    });
+  }
+  return result;
+}
+
+/**
+ * 自升级技能效果变差时自动回滚到上一快照：
+ * 技能被自动改写后若出现连续失败（退役或失败多于成功且至少 3 次失败），
+ * 宿主回滚技能库并记录审计；同一失败结果只回滚一次，避免反复抖动。
+ */
+export async function rollbackDegradedSkills(deps: PromoteDeps): Promise<{
+  rolledBack: string[];
+  skipped: Array<{ skill: string; reason: string }>;
+}> {
+  const result: { rolledBack: string[]; skipped: Array<{ skill: string; reason: string }> } = {
+    rolledBack: [],
+    skipped: [],
+  };
+  if (!deps.skillOutcomes || !deps.rollbackSkill) return result;
+  const file = await deps.promotions.read(deps.botId).catch(() => emptyFile(new Date()));
+  for (const promotion of Object.values(file.docs)) {
+    const outcome = deps.skillOutcomes[promotion.skill];
+    if (!outcome) continue;
+    const degraded =
+      outcome.status === "retired" ||
+      (outcome.failures >= 3 && outcome.failures > outcome.successes);
+    if (!degraded) continue;
+    if (promotion.rolledBackAt) continue;
+    if (promotion.revisions <= 1) {
+      result.skipped.push({ skill: promotion.skill, reason: "no earlier skill version to roll back" });
+      continue;
+    }
+    const at = (deps.now ?? (() => new Date()))().toISOString();
+    try {
+      await deps.rollbackSkill(promotion.skill);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      result.skipped.push({ skill: promotion.skill, reason });
+      await deps.audit({
+        action: "skill.skip",
+        target: promotion.skill,
+        title: promotion.docId,
+        reason: "auto rollback failed: " + reason,
+      }).catch(() => undefined);
+      continue;
+    }
+    await deps.promotions.record(deps.botId, { ...promotion, rolledBackAt: at });
+    result.rolledBack.push(promotion.skill);
+    await deps.improvements
+      ?.patch(deps.botId, "skill", promotion.skill, {
+        status: "rolled_back",
+        retiredReason: `skill outcomes degraded (success ${outcome.successes} / failure ${outcome.failures})`,
+      })
+      .catch(() => undefined);
+    await deps.audit({
+      action: "skill.rollback",
+      target: promotion.skill,
+      title: promotion.docId,
+      reason: `skill outcomes degraded (success ${outcome.successes} / failure ${outcome.failures}); rolled back last self-upgrade`,
+    }).catch(() => undefined);
+    deps.logger?.({
+      event: "web.learning.skill.rolled_back",
+      botId: deps.botId,
+      docId: promotion.docId,
+      skill: promotion.skill,
+      successes: outcome.successes,
+      failures: outcome.failures,
     });
   }
   return result;
@@ -270,6 +386,17 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
     if (!doc || doc.status === "archived" || doc.lockedByUser) continue;
     const body = skillBodyOf(doc.body);
     if (hasInstructionOverride(body) || !hasSections(body)) continue;
+    const conflict = findPreferenceConflict(body, deps.preferences ?? []);
+    if (conflict) {
+      result.skipped.push({ docId: doc.id, reason: "conflicts with active preference" });
+      await deps.audit({
+        action: "skill.skip",
+        target: promotion.skill,
+        title: doc.title,
+        reason: "conflicts with active preference: " + conflict,
+      }).catch(() => undefined);
+      continue;
+    }
     const stat = outcomeStat(stats, doc.id);
     if (!stat) continue;
     const hash = hashBody(body);
@@ -288,6 +415,46 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
     if (promotion.revisions >= MAX_REVISIONS) {
       result.skipped.push({ docId: doc.id, reason: "revision limit reached" });
       continue;
+    }
+    let replayEvaluation:
+      | { before: number; after: number; delta: number; cases: number; passed: boolean }
+      | undefined;
+    if (promotion.lastBody && deps.traceHistory?.length) {
+      const cases = skillReplayCasesForSkill(deps.traceHistory, promotion.skill);
+      const replay = compareSkillReplay(promotion.lastBody, body, cases);
+      if (!replay.ok) {
+        result.skipped.push({ docId: doc.id, reason: "skill replay regression" });
+        await deps.improvements
+          ?.record(deps.botId, {
+            kind: "skill",
+            targetId: promotion.skill,
+            title: doc.title,
+            evaluation: {
+              before: replay.before,
+              after: replay.after,
+              delta: replay.after - replay.before,
+              cases: cases.length,
+              passed: false,
+              source: "replay",
+              ...(replay.reason ? { reason: replay.reason } : {}),
+            },
+          })
+          .catch(() => undefined);
+        await deps.audit({
+          action: "skill.skip",
+          target: promotion.skill,
+          title: doc.title,
+          reason: replay.reason ?? "skill replay regression",
+        }).catch(() => undefined);
+        continue;
+      }
+      replayEvaluation = {
+        before: replay.before,
+        after: replay.after,
+        delta: replay.after - replay.before,
+        cases: cases.length,
+        passed: true,
+      };
     }
     const response = await deps.author({
       action: "update",
@@ -310,12 +477,24 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
       }).catch(() => undefined);
       continue;
     }
+    if (replayEvaluation) {
+      await deps.improvements
+        ?.record(deps.botId, {
+          kind: "skill",
+          targetId: promotion.skill,
+          title: doc.title,
+          evaluation: { ...replayEvaluation, source: "replay" },
+        })
+        .catch(() => undefined);
+    }
+    const { rolledBackAt: _rolledBackAt, ...upgradedPromotion } = promotion;
     await deps.promotions.record(deps.botId, {
-      ...promotion,
+      ...upgradedPromotion,
       at: (deps.now ?? (() => new Date()))().toISOString(),
       successesAt: stat.successes,
       bodyHash: hash,
       revisions: promotion.revisions + 1,
+      lastBody: body.slice(0, MAX_SKILL_BODY),
     });
     result.updated.push(promotion.skill);
     await deps.audit({

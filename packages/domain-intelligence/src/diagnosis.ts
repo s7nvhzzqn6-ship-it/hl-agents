@@ -10,6 +10,7 @@ import type {
   DiagnosisVerdict,
 } from "@hl/contracts";
 import type { TurnTrace } from "./learning.ts";
+import { verificationDigest } from "./learning-outcome.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /** 可配置的轻度诊断上限：超过这个字符数只发结构化摘要，不发原文 */
@@ -91,12 +92,15 @@ export function screenTrace(trace: TurnTrace, now = Date.now()): ScreenResult {
     metrics.push({ name: "tool_success", verdict: "good", reason: "工具调用无失败", evidence: { failures: 0 } });
   }
 
-  if ((trace.corrections?.length ?? 0) > 0 || trace.signals.includes("user_correction")) {
+  if ((trace.corrections?.length ?? 0) > 0 || (trace.correctionInstructions?.length ?? 0) > 0) {
     metrics.push({
       name: "user_alignment",
       verdict: "bad",
-      reason: "用户明确纠正或要求重做",
-      evidence: { corrections: (trace.corrections ?? []).length },
+      reason: "用户明确纠正、改写重跑或要求重做",
+      evidence: {
+        corrections: (trace.corrections ?? []).length,
+        correctionInstructions: (trace.correctionInstructions ?? []).length,
+      },
     });
     escalationReasons.push("用户纠正");
   }
@@ -121,6 +125,26 @@ export function screenTrace(trace: TurnTrace, now = Date.now()): ScreenResult {
     escalationReasons.push("复杂任务");
   }
 
+  if (trace.durationMs >= 60_000) {
+    metrics.push({
+      name: "latency",
+      verdict: "bad",
+      reason: `回合耗时 ${Math.round(trace.durationMs / 1000)} 秒，明显偏慢`,
+      evidence: { durationMs: trace.durationMs, steps: trace.steps, toolCalls: trace.toolCalls },
+    });
+    escalationReasons.push("耗时过长");
+  }
+
+  if (trace.steps >= 12 || trace.toolCalls >= 10) {
+    metrics.push({
+      name: "efficiency",
+      verdict: "bad",
+      reason: `步骤/工具调用过多（${trace.steps} 步 / ${trace.toolCalls} 次工具）`,
+      evidence: { steps: trace.steps, toolCalls: trace.toolCalls },
+    });
+    escalationReasons.push("步骤过多");
+  }
+
   const verdict = deriveVerdict(metrics);
   const escalate = verdict !== "good" || escalationReasons.length > 0;
   return { verdict, metrics, escalate, reason: escalate ? escalationReasons.join("；") : "规则快筛未发现异常" };
@@ -137,6 +161,7 @@ export function buildLightDigest(trace: TurnTrace, screen: ScreenResult): string
     "",
     `客观事实：status=${trace.status} steps=${trace.steps} toolCalls=${trace.toolCalls} toolErrors=${trace.toolErrors} durationMs=${trace.durationMs}`,
     `信号：${trace.signals.join(",") || "无"}`,
+    `客观验证：${verificationDigest(trace.verification)}`,
     "",
     "工具调用事实：",
     ...trace.tools.map((tool) =>
@@ -160,6 +185,10 @@ export function buildLightDigest(trace: TurnTrace, screen: ScreenResult): string
     "",
     "用户纠正原文：",
     (trace.corrections ?? []).length > 0 ? (trace.corrections ?? []).join(" / ") : "无",
+    "用户纠正/改写后的完整要求：",
+    (trace.correctionInstructions ?? []).length > 0
+      ? (trace.correctionInstructions ?? []).map((item) => redactSecrets(item).slice(0, 600)).join("\n---\n")
+      : "无",
   ];
   return lines.join("\n").slice(0, MAX_LIGHT_DIGEST * 2);
 }

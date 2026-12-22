@@ -120,6 +120,7 @@ export function routeDepth(args: {
     trace.status !== "done" ||
     trace.toolErrors > 0 ||
     (trace.corrections?.length ?? 0) > 0 ||
+    (trace.correctionInstructions?.length ?? 0) > 0 ||
     trace.signals.includes("budget_steps") ||
     trace.signals.includes("budget_tools") ||
     trace.signals.includes("subagent_failure");
