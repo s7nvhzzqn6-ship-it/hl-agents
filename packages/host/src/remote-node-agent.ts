@@ -42,12 +42,20 @@ async function ensureChild(id: string, input: Record<string, unknown>): Promise<
   children.set(id, state); await startChild(id, state); return state;
 }
 function stopChild(id: string, state: ChildState): void { state.status = "stopped"; const child = state.process; if (child && child.pid) { try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch { /* ignore */ } } } state.process = null; }
-async function proxyInvoke(id: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+/** 把执行器子端点（tools/exec、exec、fs）转发到目标 Bot 子进程。 */
+async function proxyExecutor(id: string, sub: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const state = children.get(id);
   if (!state || state.status !== "running") { json(res, 503, { ok: false, error: "BOT_NOT_RUNNING" }); return; }
   const body = await readBody(req);
-  const r = await fetch("http://127.0.0.1:" + state.port + "/invoke", { method: "POST", headers: { "content-type": "application/json", authorization: req.headers.authorization ?? "" }, body: JSON.stringify(body), signal: AbortSignal.timeout(Number(process.env.HL_NODE_INVOKE_TIMEOUT_MS) || 120000) });
-  const text = await r.text(); res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" }); res.end(text);
+  const r = await fetch("http://127.0.0.1:" + state.port + "/" + sub, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: req.headers.authorization ?? "" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(Number(process.env.HL_NODE_INVOKE_TIMEOUT_MS) || 120000),
+  });
+  const text = await r.text();
+  res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
+  res.end(text);
 }
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url || "/", "http://localhost").pathname;
@@ -55,14 +63,14 @@ const server = http.createServer(async (req, res) => {
   if (!authorized(req)) { json(res, 401, { ok: false, error: "unauthorized" }); return; }
   try {
     if (pathname === "/v1/config" && req.method === "PATCH") { const b = await readBody(req); if (typeof b.maintenance === "boolean") config.maintenance = b.maintenance; await writeFile(path.join(base, "config.json"), JSON.stringify(config), { mode: 0o600 }); json(res, 200, { ok: true, maintenance: Boolean(config.maintenance) }); return; }
-    const m = pathname.match(/^\/v1\/bots\/([A-Za-z0-9._:-]+)(?:\/(ensure|start|stop|restart|remove|health|logs|invoke))?$/);
+    const m = pathname.match(/^\/v1\/bots\/([A-Za-z0-9._:-]+)(?:\/(ensure|start|stop|restart|remove|health|logs|tools\/exec|exec|fs))?$/);
     if (m) {
       const id = m[1]; const action = m[2] ?? "health"; const state = children.get(id);
       if (action === "ensure") { const next = await ensureChild(id, await readBody(req)); json(res, 200, { ok: true, botId: id, status: next.status, port: next.port }); return; }
       if (action === "start") { if (!state) { json(res, 404, { ok: false, error: "BOT_NOT_FOUND" }); return; } await startChild(id, state); json(res, 200, { ok: true, status: state.status }); return; }
       if (action === "stop" || action === "remove") { if (state) stopChild(id, state); if (action === "remove") children.delete(id); json(res, 200, { ok: true }); return; }
       if (action === "restart") { if (!state) { json(res, 404, { ok: false, error: "BOT_NOT_FOUND" }); return; } stopChild(id, state); await startChild(id, state); json(res, 200, { ok: true, status: state.status }); return; }
-      if (action === "invoke") { await proxyInvoke(id, req, res); return; }
+      if (action === "tools/exec" || action === "exec" || action === "fs") { await proxyExecutor(id, action, req, res); return; }
       if (action === "logs") { const text = await readFile(path.join(botDir(id), "worker.log"), "utf8").catch(() => ""); json(res, 200, { ok: true, tail: text.slice(-65536) }); return; }
       json(res, 200, { ok: true, botId: id, status: state?.status ?? "unknown", port: state?.port, restarts: state?.restarts, lastError: state?.lastError }); return;
     }

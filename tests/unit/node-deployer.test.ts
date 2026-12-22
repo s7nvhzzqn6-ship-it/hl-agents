@@ -43,7 +43,7 @@ test("SSH 部署：下发凭证/实例身份/HTTP worker 并启动", async () =>
   assert.ok(nodeAgent?.data.includes("server.listen"));
   assert.equal(nodeAgent?.mode, 0o600);
   const worker = writes.find((w) => w.path.endsWith("agent-worker.mjs"));
-  assert.ok(worker?.data.includes("/invoke"));
+  assert.ok(worker?.data.includes("/tools/exec"));
   const cfg = writes.find((w) => w.path.endsWith("config.json"));
   assert.ok(cfg?.data.includes("\"basePort\":18789"));
   assert.ok(cfg?.data.includes("\"bind\":\"127.0.0.1\""));
@@ -56,11 +56,16 @@ test("SSH 部署：下发凭证/实例身份/HTTP worker 并启动", async () =>
   assert.ok(execs.some((e) => e.includes("launch.sh")));
 });
 
-test("远端 Agent worker：内联产物包含模型对话与工具", () => {
-  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("AgentRuntime"));
-  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("createProvider"));
-  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("/invoke"));
-  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("bash"));
+test("远端执行器：内联产物只含工具/FS RPC，不含模型运行时", () => {
+  assert.ok(!REMOTE_AGENT_WORKER_CODE.includes("AgentRuntime"), "执行器不应内置 AgentRuntime");
+  assert.ok(!REMOTE_AGENT_WORKER_CODE.includes("createProvider"), "执行器不应内置模型 Provider");
+  assert.ok(!REMOTE_AGENT_WORKER_CODE.includes("/invoke"), "旧的 /invoke 模型调用端点应移除");
+  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("/tools/exec"));
+  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("/exec"));
+  assert.ok(REMOTE_AGENT_WORKER_CODE.includes("/fs"));
+  for (const tool of ["bash", "read", "write", "edit", "list"]) {
+    assert.ok(REMOTE_AGENT_WORKER_CODE.includes(tool), "执行器应支持工具: " + tool);
+  }
   assert.ok(REMOTE_AGENT_WORKER_CODE.length > 10_000);
 });
 
@@ -73,7 +78,7 @@ test("SSH 部署：Agent 模式写入 agent-worker.mjs 与 config.json", async (
   });
   assert.equal(result.ok, true);
   const agent = writes.find((w) => w.path.endsWith("agent-worker.mjs"));
-  assert.ok(agent?.data.includes("AgentRuntime"));
+  assert.ok(agent?.data.includes("/tools/exec"));
   const cfg = writes.find((w) => w.path.endsWith("config.json"));
   assert.ok(cfg?.data.includes("instanceId"));
   assert.ok(!cfg?.data.includes("apiKey"), "模型配置不应写盘");

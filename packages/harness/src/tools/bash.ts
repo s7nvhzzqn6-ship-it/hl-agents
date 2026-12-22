@@ -59,6 +59,14 @@ export function createBashTool(options: {
   wslDistro?: string;
   /** remote 环境按需解析连接配置 */
   resolveRemote?: () => Promise<import("../remote/index.ts").ResolvedRemoteConnection | undefined>;
+  /**
+   * 节点执行器模式：提供时，remote 环境经该回调把命令路由到节点 Bot 子进程执行器。
+   * 签名与 RemoteConnectionManager.exec 一致，优先于 SSH 分支。
+   */
+  execRemote?: (
+    command: string,
+    options: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
+  ) => Promise<import("../remote/index.ts").ExecResult>;
 }): Tool {
   const environment = options.workspaceEnv ?? "windows";
   return {
@@ -137,6 +145,7 @@ export function createBashTool(options: {
           environment,
           options.wslDistro ?? wslDistro(),
           options.resolveRemote,
+          options.execRemote,
         );
       } catch (error) {
         if (error instanceof InputError) return fail("INVALID_ARGS", error.message);
@@ -187,9 +196,34 @@ async function runCommand(
   environment: WorkspaceEnvironment = "windows",
   distro = wslDistro(),
   resolveRemote?: () => Promise<import("../remote/index.ts").ResolvedRemoteConnection | undefined>,
+  execRemote?: (
+    command: string,
+    options: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
+  ) => Promise<import("../remote/index.ts").ExecResult>,
 ): Promise<ToolResult> {
-  // remote 环境：经 SSH 在远端执行命令，cwd 用远端绝对路径
+  // remote 环境：经节点执行器或 SSH 在远端执行命令，cwd 用远端绝对路径
   if (environment === "remote") {
+    // 节点执行器模式（阶段 2b）：命令路由到节点 Bot 子进程，凭证不落节点。
+    if (execRemote) {
+      try {
+        const result = await execRemote(command, { cwd: workspace, env: extraEnv, timeoutMs, signal });
+        const content = (result.stderr ? result.stderr + "\n" : "") + result.stdout;
+        const clipped = truncateUtf8(content || "(no output)", 64 * 1024);
+        if (result.timedOut) {
+          return { ok: false, content: clipped.text, error: { code: "TIMEOUT", message: "remote command timed out", retryable: true } };
+        }
+        if (result.code !== 0) {
+          return {
+            ok: false, content: clipped.text,
+            error: { code: `EXIT_${result.code ?? "UNKNOWN"}`, message: `remote command exited with ${result.code ?? result.signal ?? "unknown"}`, retryable: false },
+            meta: { exitCode: result.code, truncated: clipped.truncated },
+          };
+        }
+        return { ok: true, content: clipped.text, truncated: clipped.truncated, meta: { exitCode: 0 } };
+      } catch (error) {
+        return fail("REMOTE_EXEC_FAILED", error instanceof Error ? error.message : String(error));
+      }
+    }
     if (!resolveRemote) {
       return fail("REMOTE_UNAVAILABLE", "remote execution is not configured in this runtime");
     }

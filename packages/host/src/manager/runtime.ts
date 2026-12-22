@@ -1,5 +1,6 @@
 import type { Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
+import { NodeExecutorClient, NodeExecutorWorkspaceFs } from "../node-executor.ts";
 import {
   buildSystemPrompt,
   COMPUTER_SUBAGENT_MAX_STEPS,
@@ -165,6 +166,10 @@ export interface RuntimeCtx {
   skillAuthorFor(botId: string): SkillAuthor;
   codeAgentCapabilitiesFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): RuntimeOptions["codeAgentCapabilities"];
   remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
+  /** 节点 Bot 子进程执行器配置；null 表示本机执行（阶段 2b） */
+  nodeExecutorFor?(botId: string): Promise<import("../node-executor.ts").NodeExecutorOptions | null>;
+  /** 同步查询节点 Bot 的远端工作区；null 表示本机执行 */
+  nodeWorkspace?(botId: string): string | null;
   skillDirsFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): string[];
   enabledMcpServersFor(profile: ConversationState["profile"]): string[];
   enabledMcpToolsFor(profile: ConversationState["profile"]): string[];
@@ -242,6 +247,8 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
     return JSON.stringify({
       ...options,
       skillRegistry: undefined,
+      // 节点工作区变化（部署/撤回/改工作区）必须重建 runtime，切换执行器后端
+      nodeWorkspace: ctx.nodeWorkspace?.(options.botId) ?? null,
       modelEntry: {
         name: entry.name,
         provider: entry.provider,
@@ -467,16 +474,43 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         : entry;
     // WSL 工作目录在宿主侧以 UNC 形式访问，保证文件工具与 bash 指向同一处。
     // remote 环境保留远端绝对路径（文件工具改走 SFTP）。
-    const effectiveWorkspace = runtimeWorkspace(workspace, workspaceEnv);
+    // 阶段 2b：部署到节点的 Bot，AgentRuntime 留在控制面，工具/FS 路由到节点子进程执行器。
+    // 同步判定避免把 createRuntime 改异步；节点地址经 nodeExecutorFor 在工具运行时按需解析。
+    const nodeWorkspace = ctx.nodeWorkspace?.(botId) ?? null;
+    const isNodeBot = Boolean(nodeWorkspace && ctx.nodeExecutorFor);
+    const actualEnv: WorkspaceEnvironment = isNodeBot ? "remote" : workspaceEnv;
+    const actualWorkspace = isNodeBot ? nodeWorkspace! : workspace;
+    const nodeClient = isNodeBot
+      ? async () => {
+          const options = await ctx.nodeExecutorFor!(botId);
+          if (!options) throw new Error("node executor unavailable for " + botId);
+          return new NodeExecutorClient(options);
+        }
+      : null;
+    const effectiveWorkspace = runtimeWorkspace(actualWorkspace, actualEnv);
     // 远端连接的按需解析器：凭证只在首次使用时从 vault 解析，明文不进 runtime 快照。
     const resolveRemote =
-      workspaceEnv === "remote" && workspaceConnectionId
+      actualEnv === "remote" && workspaceConnectionId
         ? () => ctx.remoteRegistry().resolve(workspaceConnectionId)
         : undefined;
+    // 节点执行器：bash 命令经节点 /exec 执行；文件工具经 NodeExecutorWorkspaceFs。
+    const execRemote = nodeClient && isNodeBot
+      ? async (command: string, execOpts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal }) => {
+          const client = await nodeClient();
+          const result = await client.exec(command, execOpts.cwd ?? actualWorkspace, execOpts.timeoutMs ?? 30_000, execOpts.env);
+          return {
+            code: result.code, stdout: result.stdout, stderr: result.stderr,
+            timedOut: Boolean(result.timedOut), signal: result.timedOut ? "TIMEOUT" : undefined,
+          };
+        }
+      : undefined;
+    const nodeFs = nodeClient && isNodeBot
+      ? new NodeExecutorWorkspaceFs(nodeClient, actualWorkspace)
+      : undefined;
     // 远端工作区的 Bot 操作远端 Linux 桌面（经同一 SSH 连接执行 helper）；
     // 本地工作区的 Bot 继续使用本机 Windows 后端。配置异常时返回明确错误，不要误操作宿主桌面。
     const computerBackend =
-      workspaceEnv === "remote"
+      actualEnv === "remote"
         ? createRemoteLinuxBackend({
             resolve: resolveRemote ?? (async () => undefined),
             connectionId: workspaceConnectionId ?? "remote",
@@ -739,14 +773,20 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       fallbackModel: fallback?.model,
       authFallbackProvider,
       allowBash: ctx.allowBash,
-      workspaceEnv,
+      workspaceEnv: actualEnv,
       wslDistro: wslDistro(),
-      ...(resolveRemote
+      ...(nodeFs && execRemote
         ? {
-            workspaceFs: remoteFsFromResolver(resolveRemote),
+            workspaceFs: nodeFs,
             resolveRemote,
+            execRemote,
           }
-        : {}),
+        : resolveRemote
+          ? {
+              workspaceFs: remoteFsFromResolver(resolveRemote),
+              resolveRemote,
+            }
+          : {}),
       webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
       webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
       imageGenerate: ctx.imageConfigFor(entry),

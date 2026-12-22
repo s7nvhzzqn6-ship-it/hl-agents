@@ -41,6 +41,11 @@ export interface HarnessOptions {
   workspaceFs?: import("../remote/index.ts").WorkspaceFs;
   /** remote 环境的连接解析；bash 工具据此经 SSH 执行命令 */
   resolveRemote?: () => Promise<import("../remote/index.ts").ResolvedRemoteConnection | undefined>;
+  /** 节点执行器模式：bash 命令经此回调路由到节点 Bot 子进程（优先于 SSH） */
+  execRemote?: (
+    command: string,
+    options: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
+  ) => Promise<import("../remote/index.ts").ExecResult>;
   /** destructive 工具执行前的宿主审批 */
   approveTool?: (request: {
     tool: import("@hl/agent-core").Tool;
@@ -150,6 +155,7 @@ export function createHarness(options: HarnessOptions): Harness {
       workspaceEnv: options.workspaceEnv,
       wslDistro: options.wslDistro,
       resolveRemote: options.resolveRemote,
+      execRemote: options.execRemote,
     }),
   );
   register(

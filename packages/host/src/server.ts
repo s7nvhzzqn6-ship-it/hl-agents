@@ -335,6 +335,48 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     throw error;
   }
 
+  // 阶段 2b：装配节点执行器。AgentRuntime 留在控制面，工具/FS 路由到节点 Bot 子进程。
+  const resolveNodeBaseUrl = async (nodeId: string): Promise<string | undefined> => {
+    const deployment = nodeRegistry.getDeployment(nodeId);
+    if (!deployment.endpoint) return undefined;
+    if (!deployment.connectionId) return deployment.endpoint;
+    const config = await manager.remoteRegistry().resolve(deployment.connectionId).catch(() => undefined);
+    if (!config) return deployment.endpoint;
+    try {
+      const url = new URL(deployment.endpoint);
+      const tunnel = await getRemoteConnections().forward(config, Number(url.port) || 18789);
+      return "http://127.0.0.1:" + tunnel.port;
+    } catch {
+      return deployment.endpoint;
+    }
+  };
+  const refreshNodeBots = async () => {
+    const entries: Array<{ botId: string; workspace: string }> = [];
+    for (const def of await registry.list()) {
+      const nodeId = def.deployment?.ownerNodeId;
+      if (!nodeId) continue;
+      const child = nodeRegistry.listBots(nodeId).find((b) => b.botId === def.id);
+      entries.push({ botId: def.id, workspace: child?.workspace || def.deployment?.workspace || "/workspace" });
+    }
+    manager.syncNodeBots(entries);
+  };
+  manager.setNodeExecutorFactory(async (botId) => {
+    const nodeId = await manager.getBotDeployment(botId);
+    if (!nodeId) return null;
+    const dep = nodeRegistry.getDeployment(nodeId);
+    if (!dep.endpoint && !dep.invokeCredential) return null;
+    const view = await manager.getBotDeploymentView(botId);
+    const workspace = nodeRegistry.listBots(nodeId).find((b) => b.botId === botId)?.workspace || view.workspace || "/workspace";
+    return {
+      resolveBaseUrl: () => resolveNodeBaseUrl(nodeId),
+      credential: dep.invokeCredential ?? "",
+      botId,
+      workspace,
+      logger: options.logger,
+    };
+  });
+  void refreshNodeBots();
+
   // 微信 iLink 网关：只读配置，启用且已绑定时自动恢复长轮询。失败不影响 host 主流程。
   const wechat = new WechatGateway({
     dataDir,
@@ -385,6 +427,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       lan: options.lan,
       home: options.home,
       logger: options.logger,
+      refreshNodeBots,
     });
   });
   // 浏览器会复用 keep-alive 连接；把服务端超时设得比客户端更长，避免
@@ -555,6 +598,8 @@ interface HandlerContext {
   lan?: WebServerOptions["lan"];
   home?: WebServerOptions["home"];
   logger?: WebServerOptions["logger"];
+  /** 部署/撤回后同步节点 Bot 工作区映射（阶段 2b） */
+  refreshNodeBots?: () => Promise<void>;
 }
 
 async function handleRequest(
@@ -881,6 +926,7 @@ async function handleRequest(
         if (!response.ok) throw new Error(await response.text());
         await ctx.nodeRegistry.upsertBot(nodeId, { botId: bot.id, workspace: child?.workspace ?? view.workspace ?? "", templateId: id, templateVersion: template.version, status: "running", updatedAt: Date.now() });
         await ctx.manager.updateBotDeployment(bot.id, { ownerNodeId: nodeId, deployTemplateId: id, deployTemplateName: template.name, deployTemplateCapabilities: template.capabilities, deployTemplateVersion: template.version });
+        await ctx.refreshNodeBots?.();
         results.push({ botId: bot.id, ok: true });
       } catch (error) {
         results.push({ botId: bot.id, ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -2676,6 +2722,7 @@ if (segments[1] === "bots" && segments[2]) {
       deployTemplateCapabilities: template.capabilities,
       deployTemplateVersion: template.version,
     });
+    await ctx.refreshNodeBots?.();
     sendJson(res, 200, { ok: true, nodeId, botId, workspace: effectiveWorkspace });
     return true;
   }
@@ -3211,71 +3258,8 @@ if (segments[1] === "bots" && segments[2]) {
       sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId, failed: true });
       return true;
     }
-    const deployment = ownerNodeId ? ctx.nodeRegistry.getDeployment(ownerNodeId) : null;
-    // 新版 HTTP worker：直接调用 服务器IP:端口/invoke，把输出作为事件回投到会话
-    if (ownerNodeId && deployment?.endpoint) {
-      const taskId = "turn-" + botId + "-" + randomUUID();
-      const input = typeof body.input === "string" ? body.input : "";
-      try {
-        const baseUrl = await nodeBaseUrl(ctx, ownerNodeId);
-        if (!baseUrl) throw new Error("node endpoint unavailable");
-        const invokeBody = JSON.stringify({
-          turnId: taskId,
-          input,
-          provider: ctx.manager.modelConfigForDeploy(deployment.modelName),
-        });
-        const invokeHeaders = { "content-type": "application/json", authorization: "Bearer " + (deployment.invokeCredential ?? "") };
-        let response = await fetch(baseUrl + "/v1/bots/" + encodeURIComponent(botId) + "/invoke", {
-          method: "POST", headers: invokeHeaders, body: invokeBody,
-          signal: AbortSignal.timeout(Number(process.env.HL_REMOTE_INVOKE_TIMEOUT_MS) || 30_000),
-        });
-        if (response.status === 404) {
-          // 旧版单 Bot worker 没有节点 agent 路由，直接调用其 /invoke。
-          response = await fetch(baseUrl + "/invoke", {
-            method: "POST", headers: invokeHeaders, body: invokeBody,
-            signal: AbortSignal.timeout(Number(process.env.HL_REMOTE_INVOKE_TIMEOUT_MS) || 30_000),
-          });
-        }
-        const invoked = await response.json() as {
-          ok?: boolean; text?: string; error?: string;
-          events?: Array<Record<string, unknown>>; stdout?: string; stderr?: string;
-        };
-        // 兼容旧版命令式 worker（stdout/stderr）与新式 Agent worker（text/events）
-        const output = invoked.text ?? [invoked.stdout, invoked.stderr].filter(Boolean).join("\n");
-        const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
-        await ctx.manager.recordRemoteTurn({
-          botId, turnId: taskId, clientTurnId, nodeId: ownerNodeId,
-          userInput: input, output, ok: invoked.ok === true,
-          errorCode: invoked.ok ? undefined : "REMOTE_INVOKE_FAILED",
-        });
-        const events = invoked.events && invoked.events.length
-          ? [...invoked.events, { type: "done", stopReason: "stop" }]
-          : invoked.ok
-            ? [
-                ...(output ? [{ type: "text", delta: output }] : []),
-                { type: "done", stopReason: "stop" },
-              ]
-            : [{ type: "error", message: invoked.error || "remote invoke failed", code: "REMOTE_INVOKE_FAILED" }];
-        await ctx.manager.applyRemoteResult(botId, ownerNodeId, taskId, events);
-        sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId, endpoint: deployment.endpoint });
-      } catch (caught) {
-        // 远端超时/不可达：作为一条失败 turn 落盘，对话里保留用户消息并显示错误，不弹窗吞消息
-        const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
-        const isTimeout = caught instanceof Error && (caught.name === "TimeoutError" || caught.name === "AbortError");
-        const detail = caught instanceof Error ? caught.message : String(caught);
-        const timeoutSec = Math.round((Number(process.env.HL_REMOTE_INVOKE_TIMEOUT_MS) || 30_000) / 1000);
-        const message = isTimeout
-          ? `远端调用超时（${timeoutSec} 秒未响应），请稍后重试。`
-          : "远端调用失败：" + detail;
-        await ctx.manager.recordRemoteTurn({
-          botId, turnId: taskId, clientTurnId, nodeId: ownerNodeId,
-          userInput: input, output: message, ok: false,
-          errorCode: isTimeout ? "REMOTE_INVOKE_TIMEOUT" : "REMOTE_INVOKE_FAILED",
-        });
-        sendJson(res, 202, { turnId: taskId, remote: true, nodeId: ownerNodeId, endpoint: deployment.endpoint, failed: true });
-      }
-      return true;
-    }
+    // 阶段 2b：远端部署的 Bot 也在控制面运行 AgentRuntime；工具/FS 经节点执行器路由。
+    // 节点在线时走本地 startTurn（runtime 已注入节点执行器）；离线时上方已落盘失败 turn。
     const input = typeof body.input === "string" ? body.input : "";
     const clientTurnId = typeof body.clientTurnId === "string" ? body.clientTurnId : "";
     const attachments = body.attachments;
@@ -3653,6 +3637,7 @@ async function releaseBotDeployment(ctx: HandlerContext, botId: string): Promise
   const nodeId = await ctx.manager.getBotDeployment(botId);
   if (!nodeId) return;
   await ctx.manager.clearBotDeployment(botId);
+  await ctx.refreshNodeBots?.();
   for (const bot of ctx.manager.botSummaries()) {
     if (bot.id !== botId && (await ctx.manager.getBotDeployment(bot.id)) === nodeId) return;
   }

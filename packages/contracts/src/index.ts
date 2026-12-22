@@ -16,6 +16,7 @@ export * from "./_connector.ts";
 export * from "./_conversation.ts";
 export * from "./_event.ts";
 export * from "./_memory.ts";
+export * from "./_node-executor.ts";
 export * from "./_provider.ts";
 export * from "./_runtime.ts";
 export * from "./_settings.ts";

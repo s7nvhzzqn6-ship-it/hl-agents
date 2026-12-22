@@ -298,6 +298,19 @@ export const ERROR_LABELS: Record<string, string> = {
   COMPUTER_FAILED: "电脑操作失败",
   COMPUTER_INTERRUPTED: "电脑操作被用户接管",
   COMPUTER_TASK_ABORTED: "电脑操作子代理已中止",
+  // 远端节点 / 执行器（阶段 2b）
+  NODE_OFFLINE: "远端节点离线，消息未送达",
+  NODE_PROCESS_DOWN: "远端 Bot 进程未运行",
+  NODE_UNREACHABLE: "无法连接远端节点",
+  NODE_HTTP_401: "远端节点凭证无效",
+  NODE_HTTP_404: "远端节点未部署该 Bot",
+  NODE_HTTP_500: "远端节点执行失败",
+  REMOTE_INVOKE_TIMEOUT: "远端调用超时",
+  REMOTE_INVOKE_FAILED: "远端调用失败",
+  REMOTE_EXEC_FAILED: "远端命令执行失败",
+  REMOTE_CONNECT_FAILED: "远端连接失败",
+  REMOTE_UNAVAILABLE: "远端执行不可用",
+  PATH_OUTSIDE_WORKSPACE: "路径超出工作区",
 };
 
 /** 把错误码换成中文文案；未知码返回空串，让调用方保留原码便于排查。 */

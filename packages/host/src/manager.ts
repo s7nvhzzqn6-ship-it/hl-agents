@@ -43,6 +43,7 @@ import {
 import { appendFile, chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import { RemoteRegistry } from "./remote-registry.ts";
+import type { NodeExecutorOptions } from "./node-executor.ts";
 import type {
   AttachmentView,
   BotDeployment,
@@ -461,8 +462,6 @@ export class BotManager {
   private readonly turnStartChains = new Map<string, Promise<void>>();
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
-  /** M4：远端节点事件去重（nodeId:taskId:index） */
-  private readonly remoteEventSeen = new Set<string>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
   private readonly inboxUnread = new Map<string, number>();
   /** SOUL/MEMORY 内容缓存（runtime 创建时注入 system prompt） */
@@ -473,6 +472,41 @@ export class BotManager {
   private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
   /** 外部通道（如个人微信）注册的回填结果投递回调，由 server 装配 */
   private backfillDeliveryHook: ((botId: string, text: string, status: string) => void) | null = null;
+  /**
+   * 节点 Bot 子进程执行器配置工厂（阶段 2b），由 server 装配。
+   * 返回 null 表示该 Bot 部署在本机；返回配置时 runtime 把工具/FS 路由到节点。
+   */
+  private nodeExecutorFactory: ((botId: string) => Promise<NodeExecutorOptions | null>) | null = null;
+  /** 节点 Bot 的工作区映射（同步查询，供 createRuntime 判断是否走节点执行器） */
+  private readonly nodeBotWorkspaces = new Map<string, string>();
+
+  /** 注入节点执行器工厂（server 持有 nodeRegistry 与 SSH 隧道能力）。 */
+  setNodeExecutorFactory(factory: ((botId: string) => Promise<NodeExecutorOptions | null>) | null): void {
+    this.nodeExecutorFactory = factory;
+  }
+
+  /** 同步刷新节点 Bot 映射；server 在启动/部署变更后调用。 */
+  syncNodeBots(entries: Array<{ botId: string; workspace: string }>): void {
+    const before = new Map(this.nodeBotWorkspaces);
+    this.nodeBotWorkspaces.clear();
+    for (const entry of entries) this.nodeBotWorkspaces.set(entry.botId, entry.workspace);
+    // 部署/撤回改变了执行器后端，重建受影响的 runtime（指纹已纳入 nodeWorkspace）。
+    const changed = new Set<string>([
+      ...[...before.keys()].filter((id) => before.get(id) !== this.nodeBotWorkspaces.get(id)),
+      ...[...this.nodeBotWorkspaces.keys()].filter((id) => before.get(id) !== this.nodeBotWorkspaces.get(id)),
+    ]);
+    if (changed.size) void this.rebuildRuntimesFor(changed);
+  }
+
+  /** 同步查询：该 Bot 是否部署在节点上，返回其远端工作区。 */
+  nodeWorkspace(botId: string): string | null {
+    return this.nodeBotWorkspaces.get(botId) ?? null;
+  }
+
+  /** 供 RuntimeCtx 使用：获取该 Bot 的节点执行器配置。 */
+  async nodeExecutorFor(botId: string): Promise<NodeExecutorOptions | null> {
+    return await this.nodeExecutorFactory?.(botId) ?? null;
+  }
 
   /** 注册回填结果到外部通道的投递回调；同一时刻只有一个消费者。 */
   setBackfillDeliveryHook(hook: ((botId: string, text: string, status: string) => void) | null): void {
@@ -980,17 +1014,6 @@ export class BotManager {
         error instanceof Error ? error.message : String(error),
       ]));
     }
-  }
-
-  /** 按模型名解析完整配置，供远端实例按界面选择调用（不做任何地址回退） */
-  modelConfigForDeploy(name?: string): { provider: string; model: string; baseUrl: string; apiKey: string } {
-    const entry = this.modelEntry(name ?? this.model);
-    return {
-      provider: entry.provider,
-      model: entry.model,
-      baseUrl: entry.baseUrl,
-      apiKey: entry.apiKey ?? (entry.provider === "deepseek" ? this.config.apiKey : ""),
-    };
   }
 
   private modelEntry(name: string): ModelEntry {
@@ -3588,22 +3611,6 @@ export class BotManager {
     broadcastCtx(this as unknown as ConversationCtx, state, make);
   }
 
-  /** M4：把远端节点回投的 RunEvent 折叠进控制面会话并按 (node,seq) 去重 */
-  async applyRemoteResult(botId: string, nodeId: string, taskId: string, events: unknown[]): Promise<number> {
-    const state = await this.ensureState(botId);
-    let applied = 0;
-    for (let i = 0; i < events.length; i++) {
-      const key = nodeId + ":" + taskId + ":" + i;
-      if (this.remoteEventSeen.has(key)) continue;
-      this.remoteEventSeen.add(key);
-      const event = events[i];
-      this.broadcast(state, (seq) => ({ type: "run", turnId: taskId, event: event as import("@hl/agent-core").RunEvent, seq, origin: { nodeId } }));
-      applied++;
-    }
-    if (applied > 0) this.scheduleSave(state);
-    return applied;
-  }
-
   /** 远端 HTTP worker 的 turn 落盘：建 turn、写用户/助手消息、广播并保存 */
   async recordRemoteTurn(input: {
     botId: string;
@@ -3770,8 +3777,6 @@ export interface BotManager
   }): Promise<void>;
   clearBotDeployment(botId: string): Promise<void>;
   getBotDeploymentView(botId: string): Promise<BotDeployment>;
-  modelConfigForDeploy(name?: string): { provider: string; model: string; baseUrl: string; apiKey: string };
-  applyRemoteResult(botId: string, nodeId: string, taskId: string, events: unknown[]): Promise<number>;
   recordRemoteTurn(input: {
     botId: string; turnId: string; clientTurnId: string; nodeId: string;
     userInput: string; output: string; ok: boolean; errorCode?: string;
