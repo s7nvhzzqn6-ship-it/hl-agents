@@ -12,6 +12,7 @@ import {
   LearningStore,
   SkillOutcomeStore,
   evaluateCaseReplay,
+  evidenceMatchesSource,
   negativeImprovements,
   reapNegativeImprovements,
   reflectTrace,
@@ -23,7 +24,7 @@ import {
   type ImprovementEntry,
   type TurnTrace,
 } from "@hl/host";
-import type { ProviderEvent } from "@hl/ai";
+import type { Provider, ProviderEvent } from "@hl/ai";
 import { ConsolidationStore, consolidationRunner } from "@hl/domain-memory";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
@@ -150,6 +151,139 @@ test("评测门禁：纠正回放样本对比改前/改后覆盖，来源纠正�
   const noFixtures = evaluateCaseReplay([], ["a"], "b");
   assert.equal(noFixtures.passed, true);
   assert.equal(noFixtures.cases, 0);
+
+  const grounded = evaluateCaseReplay([fixture], [], "发送周报时先检查附件大小", {
+    requireFixtureId: fixture.id,
+    groundedEvidence: "以后按日期倒序整理，只保留未读邮件",
+    evidenceSourceText: fixture.query + "\n" + fixture.correction,
+  });
+  assert.equal(grounded.passed, true);
+  assert.equal(grounded.groundedByEvidence, true);
+  const fakeEvidence = evaluateCaseReplay([fixture], [], "发送周报时先检查附件大小", {
+    requireFixtureId: fixture.id,
+    groundedEvidence: "编造出来的一句依据",
+    evidenceSourceText: fixture.query + "\n" + fixture.correction,
+  });
+  assert.equal(fakeEvidence.passed, false);
+  assert.equal(evidenceMatchesSource("以后按日期倒序整理", fixture.correction), true);
+  assert.equal(evidenceMatchesSource("不存在", fixture.correction), false);
+});
+
+test("模型原文证据：同义改写可过门槛，伪造引用仍被拒绝", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-model-evidence-"));
+  try {
+    const rules = new LearningRuleStore(root);
+    const preferences = new LearningPreferenceStore(root);
+    const sourceText = "用户表示不对。\n以后整理邮件按日期倒序，只保留未读邮件";
+    const ruleDraft = {
+      trigger: "处理收件箱时",
+      action: "运行 `node inbox.js --sort desc --unread` 按时间倒排并筛掉已读",
+      evidence: "以后整理邮件按日期倒序，只保留未读邮件",
+    };
+    const withoutEvidence = await rules.upsert(
+      "main",
+      [{ trigger: ruleDraft.trigger, action: ruleDraft.action }],
+      "t1",
+      { sourceText },
+    );
+    assert.equal(withoutEvidence.created.length, 0, "无证据且无词面重叠时维持原门槛");
+    const withEvidence = await rules.upsert("main", [ruleDraft], "t1", { sourceText });
+    assert.equal(withEvidence.created.length, 1);
+    const fake = await rules.upsert(
+      "main",
+      [{ ...ruleDraft, evidence: "用户说过完全无关的话" }],
+      "t2",
+      { sourceText },
+    );
+    assert.equal(fake.created.length, 0, "伪造引用不能绕过门槛");
+
+    const prefSource = "用户说：以后回复用中文";
+    const prefText = "答复请用汉语";
+    const prefWithout = await preferences.upsert(
+      "main",
+      [{ kind: "avoid", text: prefText }],
+      "t3",
+      { sourceText: prefSource },
+    );
+    assert.equal(prefWithout.created.length, 0);
+    const prefWith = await preferences.upsert(
+      "main",
+      [{ kind: "avoid", text: prefText, evidence: "以后回复用中文" }],
+      "t3",
+      { sourceText: prefSource },
+    );
+    assert.equal(prefWith.created.length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("复盘 digest 带入已有自我学习，模型原文证据可放行同义知识候选", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-reflect-known-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const requests: string[] = [];
+    const provider = {
+      id: "capture",
+      async *complete(request: { messages: Array<{ content: string }> }) {
+        requests.push(request.messages.map((message) => message.content).join("\n"));
+        yield {
+          type: "text" as const,
+          delta: JSON.stringify({
+            selfAssessment: { outcome: "partial", issues: ["排序方式不对"] },
+            lessons: [
+              {
+                kind: "pitfall",
+                title: "发送周报前检查附件大小",
+                confidence: "high",
+                evidence: "以后整理邮件按日期倒序，只保留未读邮件",
+                body: [
+                  "## 现象",
+                  "周报附件过大导致发送失败，客户端提示超出大小限制，需要先检查附件大小并压缩图片。",
+                  "## 正确做法",
+                  "先在项目目录运行 `node check_attach.js` 检查附件大小，再压缩图片后重新发送周报。",
+                ].join("\n"),
+              },
+            ],
+          }),
+        };
+        yield { type: "done" as const, stopReason: "end" as const };
+      },
+    } as unknown as Provider;
+    const turn = trace({
+      turnId: "turn-corr-known",
+      corrections: ["不对"],
+      correctionInstructions: ["以后整理邮件按日期倒序，只保留未读邮件"],
+      signals: ["user_correction"],
+    });
+    const outcome = await reflectTrace(
+      {
+        botId: "main",
+        provider,
+        model: "fake",
+        knowledge,
+        signal: new AbortController().signal,
+        toolOutput: async () => null,
+        knownLearnings: "- 偏好（禁忌）：不要发送超长邮件",
+        fixtures: [
+          {
+            id: "turn-corr-known",
+            turnId: "turn-corr-known",
+            query: "整理邮件",
+            correction: "以后整理邮件按日期倒序，只保留未读邮件",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      },
+      turn,
+    );
+    assert.equal(outcome.written.length, 1, JSON.stringify(outcome.skipped));
+    assert.match(requests[0] ?? "", /不要发送超长邮件/);
+    assert.match(requests[0] ?? "", /逐字摘录/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 });
 
 test("改进账本：记录候选来源/评测/试用净收益，支持知识文档 id 与持久化", async () => {

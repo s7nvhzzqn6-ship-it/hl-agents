@@ -385,7 +385,12 @@ export function LearningTab({
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-zinc-500">
                         {entry.evaluation ? (
                           <span>
-                            回放 {entry.evaluation.before} → {entry.evaluation.after}（
+                            {entry.evaluation.source === "model"
+                              ? "模型证据"
+                              : entry.evaluation.source === "preflight"
+                                ? "预检"
+                                : "回放"}{" "}
+                            {entry.evaluation.before} → {entry.evaluation.after}（
                             {entry.evaluation.cases} 例，{entry.evaluation.passed ? "通过" : "未通过"}）
                           </span>
                         ) : (

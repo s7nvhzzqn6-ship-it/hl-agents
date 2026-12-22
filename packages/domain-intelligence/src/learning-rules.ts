@@ -7,7 +7,7 @@ import {
 } from "./learning.ts";
 import { CONCRETE_ACTION, clipText, hasInstructionOverride, normalizeRuleText } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
-import { matchCorrectionFixtures, replayRuleCandidate } from "./learning-eval.ts";
+import { firstValidEvidence, matchCorrectionFixtures, replayRuleCandidate } from "./learning-eval.ts";
 import type { CorrectionFixture } from "./learning.ts";
 import { atomicWriteJson } from "@hl/harness";
 
@@ -47,6 +47,8 @@ export interface LearningRulesFile {
 export interface RuleDraft {
   trigger: string;
   action: string;
+  /** 模型从来源轨迹原样摘录的原文依据；命中后可跳过固定词面门槛 */
+  evidence?: string;
 }
 
 export interface RuleUpsertResult {
@@ -264,15 +266,22 @@ export class LearningRuleStore {
           rejected.push({ trigger, reason: "rule store limit reached" });
           continue;
         }
+        const evidenceSource =
+          context?.sourceText ??
+          (context?.fixtures ?? [])
+            .map((fixture) => fixture.query + "\n" + fixture.correction)
+            .join("\n");
+        const evidence = firstValidEvidence(draft.evidence, evidenceSource);
         if (context?.sourceText) {
-          const replay = replayRuleCandidate(trigger, action, context.sourceText);
-          if (!replay.ok) {
-            rejected.push({ trigger, reason: "replay: " + (replay.reason ?? "rejected") });
-            continue;
+          if (!evidence) {
+            const replay = replayRuleCandidate(trigger, action, context.sourceText);
+            if (!replay.ok) {
+              rejected.push({ trigger, reason: "replay: " + (replay.reason ?? "rejected") });
+              continue;
+            }
           }
         } else if (context?.fixtures?.length) {
-          const matches = matchCorrectionFixtures(trigger + " " + action, context.fixtures);
-          if (matches.length === 0) {
+          if (!evidence && matchCorrectionFixtures(trigger + " " + action, context.fixtures).length === 0) {
             rejected.push({ trigger, reason: "replay: no matching correction fixture" });
             continue;
           }

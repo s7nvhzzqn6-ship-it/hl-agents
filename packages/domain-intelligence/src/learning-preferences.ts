@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { hasInstructionOverride, normalizeRuleText, preferenceCoreText } from "./learning-guard.ts";
 import { learningRelevance, learningTokens } from "./learning-relevance.ts";
-import { matchCorrectionFixtures, replayCandidateText } from "./learning-eval.ts";
+import { firstValidEvidence, matchCorrectionFixtures, replayCandidateText } from "./learning-eval.ts";
 import type { CorrectionFixture } from "./learning.ts";
 import { atomicWriteJson } from "@hl/harness";
 
@@ -18,6 +18,8 @@ export type PreferenceKind = "prefer" | "avoid";
 export interface PreferenceDraft {
   kind: PreferenceKind;
   text: string;
+  /** 模型从来源轨迹原样摘录的原文依据；命中后可跳过固定词面门槛 */
+  evidence?: string;
 }
 
 export interface LearningPreference {
@@ -210,14 +212,22 @@ export class LearningPreferenceStore {
           rejected.push({ text, reason: "preference store limit reached" });
           continue;
         }
+        const evidenceSource =
+          context?.sourceText ??
+          (context?.fixtures ?? [])
+            .map((fixture) => fixture.query + "\n" + fixture.correction)
+            .join("\n");
+        const evidence = firstValidEvidence(draft.evidence, evidenceSource);
         if (context?.sourceText) {
-          const replay = replayCandidateText(text, context.sourceText);
-          if (!replay.ok) {
-            rejected.push({ text, reason: "replay: " + (replay.reason ?? "rejected") });
-            continue;
+          if (!evidence) {
+            const replay = replayCandidateText(text, context.sourceText);
+            if (!replay.ok) {
+              rejected.push({ text, reason: "replay: " + (replay.reason ?? "rejected") });
+              continue;
+            }
           }
         } else if (context?.fixtures?.length) {
-          if (matchCorrectionFixtures(text, context.fixtures).length === 0) {
+          if (!evidence && matchCorrectionFixtures(text, context.fixtures).length === 0) {
             rejected.push({ text, reason: "replay: no matching correction fixture" });
             continue;
           }

@@ -15,6 +15,32 @@ export interface ReplayCheckResult {
 
 const MIN_REPLAY_SCORE = 2;
 const MAX_GROUNDING_CHARS = 20_000;
+const MAX_EVIDENCE_CHARS = 300;
+const MIN_EVIDENCE_CHARS = 4;
+
+function normalizeEvidenceText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/**
+ * 模型给出的原文证据引用是否真实存在于来源文本中。
+ * 比固定词面打分更能跟随模型能力：措辞可以不同，但依据必须可追溯到真实轨迹。
+ */
+export function evidenceMatchesSource(evidence: unknown, sourceText: string): evidence is string {
+  if (typeof evidence !== "string" || !sourceText.trim()) return false;
+  const raw = evidence.replace(/\s+/g, " ").trim();
+  if (raw.length < MIN_EVIDENCE_CHARS || raw.length > MAX_EVIDENCE_CHARS) return false;
+  return normalizeEvidenceText(sourceText).includes(normalizeEvidenceText(raw));
+}
+
+/** 从模型给出的 evidence（单字符串或数组）中取第一条能在来源文本中命中的原文引用。 */
+export function firstValidEvidence(evidence: unknown, sourceText: string): string | undefined {
+  const list = Array.isArray(evidence) ? evidence : [evidence];
+  for (const item of list) {
+    if (evidenceMatchesSource(item, sourceText)) return item.replace(/\s+/g, " ").trim();
+  }
+  return undefined;
+}
 
 export function traceGroundingText(trace: TurnTrace): string {
   const parts: string[] = [trace.user];
@@ -132,11 +158,30 @@ export function evaluateCaseReplay(
   fixtures: readonly CorrectionFixture[],
   beforeTexts: readonly string[],
   candidateText: string,
-  options?: { requireFixtureId?: string },
-): { before: number; after: number; delta: number; cases: number; passed: boolean; reason?: string } {
+  options?: { requireFixtureId?: string; groundedEvidence?: string; evidenceSourceText?: string },
+): {
+  before: number;
+  after: number;
+  delta: number;
+  cases: number;
+  passed: boolean;
+  reason?: string;
+  groundedByEvidence?: boolean;
+} {
   const candidate = candidateText.trim();
   if (fixtures.length === 0) {
-    return { before: 0, after: 0, delta: 0, cases: 0, passed: true };
+    const groundedByEvidence = Boolean(
+      options?.groundedEvidence &&
+        evidenceMatchesSource(options.groundedEvidence, options.evidenceSourceText ?? ""),
+    );
+    return {
+      before: 0,
+      after: 0,
+      delta: 0,
+      cases: 0,
+      passed: true,
+      ...(groundedByEvidence ? { groundedByEvidence: true, reason: "grounded by quoted evidence" } : {}),
+    };
   }
   const covers = (texts: readonly string[]) =>
     fixtures.reduce(
@@ -149,7 +194,26 @@ export function evaluateCaseReplay(
   const required = options?.requireFixtureId
     ? fixtures.find((fixture) => fixture.id === options.requireFixtureId)
     : undefined;
+  const evidence = options?.groundedEvidence?.trim();
+  const evidenceSource =
+    options?.evidenceSourceText ??
+    fixtures.map((fixture) => fixture.query + "\n" + fixture.correction).join("\n");
+  const groundedByEvidence = Boolean(evidence && evidenceMatchesSource(evidence, evidenceSource));
   if (required && matchCorrectionFixtures(candidate, [required]).length === 0) {
+    // 词面未命中时，若模型给出了来源轨迹中可验证的原文引用，允许进入试用；
+    // 语义判断交给模型，效果由后续真实结果和账本自动回滚兜底。
+    if (groundedByEvidence) {
+      const passed = after >= before;
+      return {
+        before,
+        after,
+        delta: after - before,
+        cases: fixtures.length,
+        passed,
+        groundedByEvidence: true,
+        ...(passed ? { reason: "grounded by quoted evidence" } : { reason: "case replay coverage decreased" }),
+      };
+    }
     return {
       before,
       after,
@@ -166,6 +230,7 @@ export function evaluateCaseReplay(
     delta: after - before,
     cases: fixtures.length,
     passed,
+    ...(groundedByEvidence ? { groundedByEvidence: true, reason: "grounded by quoted evidence" } : {}),
     ...(passed ? {} : { reason: "case replay coverage decreased" }),
   };
 }

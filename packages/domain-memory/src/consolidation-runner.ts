@@ -21,6 +21,7 @@ import {
 import {
   applyRecallOutcome,
   evaluateCaseReplay,
+  firstValidEvidence,
   listTraces,
   negativeImprovements,
   reapNegativeImprovements,
@@ -649,6 +650,35 @@ async function applyReflectItemInner(
     const fixtures = await ctx.learning.listCorrectionFixtures(botId, 20).catch(() => []);
 
     if (decision.depth === "deep") {
+      const [knownRules, knownPreferences, knownSkills] = await Promise.all([
+        ctx.learningRules.list(botId).catch(() => []),
+        ctx.learningPreferences.list(botId).catch(() => []),
+        ctx.learningSkills.list(botId).catch(() => []),
+      ]);
+      const knownLearnings = [
+        ...knownRules
+          .filter((rule) => rule.status !== "retired")
+          .slice(0, 12)
+          .map(
+            (rule) =>
+              "- 规则（" +
+              (rule.status === "materialized" ? "已生效" : "试用") +
+              "）：" +
+              rule.trigger.slice(0, 80) +
+              " → " +
+              rule.action.slice(0, 160),
+          ),
+        ...knownPreferences
+          .filter((item) => item.status !== "retired")
+          .slice(0, 12)
+          .map(
+            (item) =>
+              "- 偏好（" + (item.kind === "avoid" ? "禁忌" : "偏好") + "）：" + item.text.slice(0, 160),
+          ),
+        ...knownSkills.slice(0, 10).map((promotion) => "- 自建技能：" + promotion.skill),
+      ]
+        .join("\n")
+        .slice(0, 4_000);
       result = await reflectTrace(
         {
           botId,
@@ -659,6 +689,7 @@ async function applyReflectItemInner(
           toolOutput: (callId) => ctx.toolOutput(botId, callId),
           ...(skillUsage ? { skillUsage } : {}),
           fixtures,
+          knownLearnings,
           logger: ctx.logger,
         },
         trace,
@@ -740,15 +771,19 @@ async function applyReflectItemInner(
         .map((item) => item.text),
     ];
     const turnFixture = fixtures.find((fixture) => fixture.turnId === turnId);
-    const gateOptions = turnFixture ? { requireFixtureId: turnFixture.id } : undefined;
+    const gateOptionsFor = (evidence: string | undefined) => ({
+      ...(turnFixture ? { requireFixtureId: turnFixture.id } : {}),
+      ...(evidence ? { groundedEvidence: evidence, evidenceSourceText: sourceText } : {}),
+    });
     if (config.rules && (result?.rules.length ?? 0) > 0) {
       const draft = result!.rules[0]!;
       const candidateText = draft.trigger + " " + draft.action;
+      const evidence = firstValidEvidence(draft.evidence, sourceText);
       const evaluation = evaluateCaseReplay(
         fixtures,
         activeBehaviorTexts,
         candidateText,
-        gateOptions,
+        gateOptionsFor(evidence),
       );
       if (!evaluation.passed) {
         const reason = "replay: " + (evaluation.reason ?? "rejected");
@@ -766,7 +801,10 @@ async function applyReflectItemInner(
             title: draft.trigger,
             sourceTurnIds: [turnId],
             status: "rejected",
-            evaluation: { ...evaluation, source: "replay" },
+            evaluation: {
+              ...evaluation,
+              source: evaluation.groundedByEvidence ? "model" : "replay",
+            },
             retiredReason: reason,
           })
           .catch(() => undefined);
@@ -822,7 +860,10 @@ async function applyReflectItemInner(
                 title: rule.trigger,
                 sourceTurnIds: [turnId],
                 status: rule.status === "materialized" ? "active" : "trial",
-                evaluation: { ...evaluation, source: "replay" },
+                evaluation: {
+                  ...evaluation,
+                  source: evaluation.groundedByEvidence ? "model" : "replay",
+                },
               })
               .catch(() => undefined);
           }
@@ -834,11 +875,12 @@ async function applyReflectItemInner(
     if (config.rules && (result?.preferences.length ?? 0) > 0) {
       const draft = result!.preferences[0]!;
       const candidateText = draft.text;
+      const evidence = firstValidEvidence(draft.evidence, sourceText);
       const evaluation = evaluateCaseReplay(
         fixtures,
         activeBehaviorTexts,
         candidateText,
-        gateOptions,
+        gateOptionsFor(evidence),
       );
       if (!evaluation.passed) {
         const reason = "replay: " + (evaluation.reason ?? "rejected");
@@ -856,7 +898,10 @@ async function applyReflectItemInner(
             title: draft.text,
             sourceTurnIds: [turnId],
             status: "rejected",
-            evaluation: { ...evaluation, source: "replay" },
+            evaluation: {
+              ...evaluation,
+              source: evaluation.groundedByEvidence ? "model" : "replay",
+            },
             retiredReason: reason,
           })
           .catch(() => undefined);
@@ -912,7 +957,10 @@ async function applyReflectItemInner(
                 title: preference.text,
                 sourceTurnIds: [turnId],
                 status: preference.successes >= 3 ? "active" : "trial",
-                evaluation: { ...evaluation, source: "replay" },
+                evaluation: {
+                  ...evaluation,
+                  source: evaluation.groundedByEvidence ? "model" : "replay",
+                },
               })
               .catch(() => undefined);
           }

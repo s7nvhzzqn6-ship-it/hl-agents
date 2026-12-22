@@ -18,7 +18,7 @@ export interface ImprovementEvaluation {
   delta: number;
   cases: number;
   passed: boolean;
-  source: "preflight" | "replay" | "live";
+  source: "preflight" | "replay" | "live" | "model";
   reason?: string;
   at: string;
 }
@@ -94,7 +94,9 @@ function normalizeEvaluation(raw: unknown): ImprovementEvaluation | undefined {
     cases: Math.max(0, Math.floor(item.cases)),
     passed: item.passed !== false,
     source:
-      item.source === "preflight" || item.source === "live" ? item.source : "replay",
+      item.source === "preflight" || item.source === "live" || item.source === "model"
+        ? item.source
+        : "replay",
     ...(typeof item.reason === "string" ? { reason: item.reason } : {}),
     at: typeof item.at === "string" ? item.at : new Date().toISOString(),
   };
