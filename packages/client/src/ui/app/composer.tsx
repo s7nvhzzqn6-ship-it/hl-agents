@@ -21,6 +21,8 @@ export function Composer({
   contextUsage,
   panels,
   openSettings,
+  onVoiceCall,
+  voiceCallReady,
   workspaceMode = false,
 }: {
   composer: ComposerController;
@@ -35,6 +37,8 @@ export function Composer({
   contextUsage: ContextUsageView | undefined;
   panels: ModelContextController;
   openSettings: () => void;
+  onVoiceCall?: () => void;
+  voiceCallReady?: boolean;
   workspaceMode?: boolean;
 }) {
   const {
@@ -415,6 +419,22 @@ export function Composer({
                   >
                     <ScreenshotIcon size={18} />
                   </button>
+                  {onVoiceCall ? (
+                    <button
+                      type="button"
+                      onClick={onVoiceCall}
+                      data-testid="open-voice-call-composer"
+                      aria-label="语音通话"
+                      title={
+                        voiceCallReady === false
+                          ? "语音通话（未配置，点击前往设置）"
+                          : "语音通话"
+                      }
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900"
+                    >
+                      <MicIcon size={17} />
+                    </button>
+                  ) : null}
                   {voice.input && canListen ? (
                     <button
                       type="button"

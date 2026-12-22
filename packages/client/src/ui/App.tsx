@@ -1351,6 +1351,14 @@ export function App() {
     };
   }, [meta, authRequired]);
 
+  function isVoiceReady(view: VoiceSettingsView): boolean {
+    return view.engine === "realtime"
+      ? view.realtime.ready
+      : view.stt.ready && view.tts.ready;
+  }
+
+  const voiceCallReady = voiceSettings ? isVoiceReady(voiceSettings) : undefined;
+
   async function openVoiceCall(): Promise<void> {
     let view = voiceSettings;
     if (!view) {
@@ -1361,15 +1369,10 @@ export function App() {
         // 读取失败时仍尝试呼叫，由 Host 返回明确错误
       }
     }
-    if (view) {
-      const ready =
-        view.engine === "realtime"
-          ? view.realtime.ready
-          : view.stt.ready && view.tts.ready;
-      if (!ready) {
-        void openSettings("voice");
-        return;
-      }
+    if (view && !isVoiceReady(view)) {
+      setNotice("语音通话尚未配置：请在 设置 → 语音通话 中填写语音服务配置并保存。");
+      void openSettings("voice");
+      return;
     }
     setVoiceCallOpen(true);
   }
@@ -1492,6 +1495,8 @@ export function App() {
       contextUsage={snapshot?.contextUsage}
       panels={modelContext}
       openSettings={() => void openSettings()}
+      onVoiceCall={() => void openVoiceCall()}
+      voiceCallReady={voiceCallReady}
       workspaceMode={workspaceMode}
     />
   );
@@ -1656,7 +1661,11 @@ export function App() {
               onClick={() => void openVoiceCall()}
               data-testid="open-voice-call"
               aria-label="语音通话"
-              title="语音通话"
+              title={
+                voiceCallReady === false
+                  ? "语音通话（未配置，点击前往设置）"
+                  : "语音通话"
+              }
               className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-9 max-sm:w-9"
             >
               <MicIcon size={15} />
