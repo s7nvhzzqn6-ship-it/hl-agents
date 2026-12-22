@@ -6,6 +6,7 @@ export * from "./local-git.ts";
 export * from "./facts.ts";
 export * from "./episodes.ts";
 export * from "./knowledge.ts";
+export * from "./knowledge-share.ts";
 export * from "./context-cache.ts";
 export * from "./context-plan.ts";
 export * from "./workspace-changes.ts";

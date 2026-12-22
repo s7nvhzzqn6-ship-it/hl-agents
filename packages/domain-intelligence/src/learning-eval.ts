@@ -78,6 +78,80 @@ export function findPreferenceConflict(
   return undefined;
 }
 
+export interface SkillReplayCase {
+  turnId: string;
+  text: string;
+}
+
+/** 从历史轨迹中提取某技能失败/被纠正的案例，作为技能正文改动的回归回放集。 */
+export function skillReplayCasesForSkill(
+  traces: readonly TurnTrace[],
+  skill: string,
+  limit = 12,
+): SkillReplayCase[] {
+  const out: SkillReplayCase[] = [];
+  for (const trace of traces) {
+    const used = trace.tools.some(
+      (tool) => tool.name === "skill_load" && tool.state === "done" && tool.skill === skill,
+    );
+    if (!used) continue;
+    const failed =
+      trace.status !== "done" ||
+      trace.toolErrors > 0 ||
+      (trace.corrections?.length ?? 0) > 0 ||
+      (trace.correctionInstructions?.length ?? 0) > 0 ||
+      trace.signals.includes("budget_steps") ||
+      trace.signals.includes("budget_tools") ||
+      trace.signals.includes("subagent_failure");
+    if (!failed) continue;
+    const parts: string[] = [trace.user];
+    if (trace.corrections?.length) parts.push(...trace.corrections);
+    if (trace.correctionInstructions?.length) parts.push(...trace.correctionInstructions);
+    for (const tool of trace.tools) {
+      if (tool.state === "error" || tool.preview) {
+        if (tool.summary) parts.push(tool.summary);
+        if (tool.preview) parts.push(tool.preview);
+      }
+    }
+    const text = parts.join("\n").trim().slice(0, 6_000);
+    if (!text) continue;
+    out.push({ turnId: trace.turnId, text });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export function replaySkillBody(body: string, cases: readonly SkillReplayCase[]): number {
+  let score = 0;
+  for (const item of cases) {
+    const tokens = learningTokens(item.text);
+    if (tokens.size === 0) continue;
+    score += learningRelevance(body, "", tokens);
+  }
+  return score;
+}
+
+/** 候选技能正文相对上一版在历史失败/纠正案例上的覆盖不能明显回退。 */
+export function compareSkillReplay(
+  previousBody: string,
+  candidateBody: string,
+  cases: readonly SkillReplayCase[],
+): { ok: boolean; before: number; after: number; reason?: string } {
+  if (cases.length === 0) return { ok: true, before: 0, after: 0 };
+  const before = replaySkillBody(previousBody, cases);
+  const after = replaySkillBody(candidateBody, cases);
+  const floor = before > 0 ? before - Math.max(1, Math.floor(before * 0.15)) : 0;
+  if (after < floor) {
+    return {
+      ok: false,
+      before,
+      after,
+      reason: `replay regression on ${cases.length} historical failure case(s): ${before} -> ${after}`,
+    };
+  }
+  return { ok: true, before, after };
+}
+
 /** 规则候选：trigger 命中权重更高，action 做正文补分。 */
 export function replayRuleCandidate(
   trigger: string,

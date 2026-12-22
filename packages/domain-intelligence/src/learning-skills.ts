@@ -6,7 +6,7 @@ import type { KnowledgeDocView } from "@hl/contracts";
 import type { LearningDocStat, LearningStore, TurnTrace } from "./learning.ts";
 import { hasInstructionOverride } from "./learning-guard.ts";
 import { canAutoUpgrade, type SkillOutcome } from "./learning-skill-outcomes.ts";
-import { findPreferenceConflict } from "./learning-eval.ts";
+import { findPreferenceConflict, compareSkillReplay, skillReplayCasesForSkill } from "./learning-eval.ts";
 import type { KnowledgeStore } from "@hl/domain-memory";
 import { atomicWriteJson } from "@hl/harness";
 
@@ -26,6 +26,8 @@ export interface SkillPromotion {
   revisions: number;
   /** 自动回滚最近一次自升级的时间；避免同一失败结果反复回滚 */
   rolledBackAt?: string;
+  /** 上一次写入技能的正文快照，用于改动前后在历史失败场景上的回归回放 */
+  lastBody?: string;
 }
 
 export interface SkillPromotionsFile {
@@ -150,6 +152,8 @@ export interface PromoteDeps {
   skillOutcomes?: Readonly<Record<string, SkillOutcome>>;
   /** 当前活跃偏好/禁忌；技能正文直接违反 avoid 偏好时跳过自动写入 */
   preferences?: ReadonlyArray<{ kind: "prefer" | "avoid"; text: string; status?: string }>;
+  /** 最近轨迹；技能正文更新前用于历史失败/纠正场景的回归回放 */
+  traceHistory?: readonly TurnTrace[];
   author: SkillAuthor;
   /** 回滚自建技能到上一快照（宿主技能库提供）；缺省时不自动回滚 */
   rollbackSkill?: (name: string) => Promise<unknown>;
@@ -253,6 +257,7 @@ export async function promoteRunbookSkills(
       successesAt: stat.successes,
       bodyHash: hashBody(body),
       revisions: 1,
+      lastBody: body.slice(0, MAX_SKILL_BODY),
     });
     result.created.push(response.name ?? name);
     await deps.audit({
@@ -379,6 +384,20 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
       result.skipped.push({ docId: doc.id, reason: "revision limit reached" });
       continue;
     }
+    if (promotion.lastBody && deps.traceHistory?.length) {
+      const cases = skillReplayCasesForSkill(deps.traceHistory, promotion.skill);
+      const replay = compareSkillReplay(promotion.lastBody, body, cases);
+      if (!replay.ok) {
+        result.skipped.push({ docId: doc.id, reason: "skill replay regression" });
+        await deps.audit({
+          action: "skill.skip",
+          target: promotion.skill,
+          title: doc.title,
+          reason: replay.reason ?? "skill replay regression",
+        }).catch(() => undefined);
+        continue;
+      }
+    }
     const response = await deps.author({
       action: "update",
       name: promotion.skill,
@@ -407,6 +426,7 @@ export async function syncPromotedSkills(deps: PromoteDeps): Promise<PromoteResu
       successesAt: stat.successes,
       bodyHash: hash,
       revisions: promotion.revisions + 1,
+      lastBody: body.slice(0, MAX_SKILL_BODY),
     });
     result.updated.push(promotion.skill);
     await deps.audit({

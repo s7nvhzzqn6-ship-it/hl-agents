@@ -9,7 +9,9 @@ import {
   LearningStore,
   SkillLibrary,
   SkillPromotionStore,
+  compareSkillReplay,
   findPreferenceConflict,
+  skillReplayCasesForSkill,
   promoteRunbookSkills,
   rollbackDegradedSkills,
   syncPromotedSkills,
@@ -155,6 +157,33 @@ test("自升级技能连续失败后自动回滚到上一快照且只回滚一�
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("技能正文回归回放：候选不能丢失历史失败案例覆盖的关键要点", () => {
+  const failed = {
+    ...trace([]),
+    turnId: "turn-fail",
+    status: "failed",
+    toolErrors: 1,
+    tools: [
+      { callId: "c1", name: "skill_load", state: "done" as const, skill: "mail-sorter" },
+      {
+        callId: "c2",
+        name: "bash",
+        state: "error" as const,
+        summary: "node sort_mail.py --date",
+        preview: "Error: unknown option --date; use --sort date instead",
+      },
+    ],
+  } as unknown as TurnTrace;
+  const cases = skillReplayCasesForSkill([failed], "mail-sorter");
+  assert.equal(cases.length, 1);
+  const previous = RUNBOOK + "\n运行 `node sort_mail.py --sort date` 排序，遇到 unknown option 改 --sort。";
+  const regressed = RUNBOOK + "\n直接运行脚本即可。";
+  const kept = RUNBOOK + "\n运行 `node sort_mail.py --sort date` 排序，注意 unknown option --date 已废弃。";
+  assert.equal(compareSkillReplay(previous, regressed, cases).ok, false);
+  assert.equal(compareSkillReplay(previous, kept, cases).ok, true);
+  assert.equal(compareSkillReplay(previous, regressed, []).ok, true);
 });
 
 test("技能候选正文违反活跃 avoid 偏好时跳过自动创建并记审计", async () => {

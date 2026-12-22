@@ -17,7 +17,14 @@ import {
   type SkillOutcome,
   type SkillOutcomeStore,
 } from "@hl/domain-intelligence";
-import { applyRecallOutcome, reflectTrace, shouldReflect, taskOutcomeOf, traceGroundingText } from "@hl/domain-intelligence";
+import {
+  applyRecallOutcome,
+  listTraces,
+  reflectTrace,
+  shouldReflect,
+  taskOutcomeOf,
+  traceGroundingText,
+} from "@hl/domain-intelligence";
 import type { DiagnosisRouteView } from "@hl/contracts";
 import { makeDiagnosis, screenTrace, type DiagnosisWrite } from "@hl/domain-intelligence";
 import { finalizeDepth, lightDiagnosis, routeDepth } from "@hl/domain-intelligence";
@@ -36,6 +43,7 @@ import {
   type SkillPromotionStore,
 } from "@hl/domain-intelligence";
 import type { ConversationState } from "@hl/domain-bots";
+import { shareVerifiedKnowledge } from "./knowledge-share.ts";
 import type { MemoryStore } from "./memory.ts";
 import type { ModelEntry } from "@hl/domain-bots";
 import { applyProactiveItem, enqueueProactiveIfDue } from "@hl/domain-intelligence";
@@ -217,6 +225,47 @@ function runConsolidation(ctx: Ctx, botId: string): Promise<void> {
       await ctx.syncMemoryProjection(state);
     }
     ctx.logger?.({ event: "web.consolidation.done", botId, processed: done.length });
+    if (done.length > 0) {
+      // 跨 Bot 通用经验自动共享：只扩散已在本 Bot 验证过的通用 pitfall/runbook，
+      // 目标 Bot 只收 draft（仍需自己召回验证），且不覆盖同名用户文档。
+      try {
+        const sourceDef = await ctx.registry.get(botId);
+        const ownerKey = sourceDef?.ownerUserId ?? "__owner__";
+        const targetBotIds = (await ctx.registry.list())
+          .filter(
+            (bot) =>
+              bot.id !== botId &&
+              bot.status === "active" &&
+              (bot.ownerUserId ?? "__owner__") === ownerKey,
+          )
+          .map((bot) => bot.id);
+        const shared = await shareVerifiedKnowledge({
+          sourceBotId: botId,
+          targetBotIds,
+          knowledge: ctx.knowledge,
+          learning: ctx.learning,
+          sourceWorkspace: state.profile.workspace,
+          logger: ctx.logger,
+        });
+        if (shared.shared.length > 0) {
+          ctx.retrievalCache.invalidate();
+          for (const targetId of new Set(shared.shared.map((entry) => entry.toBotId))) {
+            await ctx.refreshKnowledgeSummary(targetId).catch(() => undefined);
+          }
+          ctx.logger?.({
+            event: "web.learning.cross_bot_shared_batch",
+            botId,
+            count: shared.shared.length,
+          });
+        }
+      } catch (error) {
+        ctx.logger?.({
+          event: "web.learning.cross_bot_share_error",
+          botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   })()
     .catch((error) => {
       ctx.logger?.({
@@ -415,6 +464,7 @@ async function applyReflectItemInner(
       promotions: ctx.learningSkills,
       skillOutcomes,
       preferences: await ctx.learningPreferences.list(botId).catch(() => []),
+      traceHistory: await listTraces(ctx.learning, botId, 100).catch(() => []),
       author: ctx.skillAuthorFor(botId),
       ...(ctx.skillRollback
         ? { rollbackSkill: (name: string) => ctx.skillRollback!(name) }
