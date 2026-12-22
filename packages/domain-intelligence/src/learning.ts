@@ -3,6 +3,7 @@ import path from "node:path";
 import { redactSecrets } from "@hl/harness";
 import type { TurnView } from "@hl/contracts";
 import { negativeFeedbackOf } from "./learning-guard.ts";
+import { extractVerificationFromTools, type LearningVerification } from "./learning-outcome.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /** 每个 Bot 每天允许外环复盘的默认次数与 token 上限；-1 表示不限。 */
@@ -79,6 +80,8 @@ export interface TurnTrace {
   corrections: string[];
   /** 用户给出/修改后的完整纠正指令（重跑时的新输入或插话全文，脱敏截断） */
   correctionInstructions?: string[];
+  /** 客观验证结果（mdrun 报告 / 测试命令退出码），有则用于任务结果判定与界面排查 */
+  verification?: LearningVerification;
   signals: LearningSignal[];
   user: string;
   assistant: string;
@@ -374,6 +377,14 @@ export class LearningStore {
     const toolErrors = turn.tools.filter((tool) => tool.state === "error").length;
     const corrections = correctionsOf(turn);
     const correctionInstructions = correctionInstructionsOf(turn);
+    const verification = extractVerificationFromTools(
+      turn.tools.map((tool) => ({
+        name: tool.name,
+        state: tool.state,
+        summary: tool.summary,
+        preview: tool.preview,
+      })),
+    );
     // 从 computer_task 的子代理步骤里提炼客观失败特征（含动作分布/序列/失败模式），
     // 让复盘能看到主对话背后子代理真正的卡点，而不是只看到"一个工具失败"。
     const subagentOf = (tool: TurnView["tools"][number]): LearningToolTrace["subagent"] =>
@@ -405,6 +416,7 @@ export class LearningStore {
       steerCount: turn.userMessages?.length ?? 0,
       corrections,
       ...(correctionInstructions.length > 0 ? { correctionInstructions } : {}),
+      ...(verification ? { verification } : {}),
       signals: signalsOf(turn, toolErrors, corrections, subagentFailed),
       user: safeClip(turn.user.content, MAX_USER_CHARS),
       assistant: safeClip(turn.assistant?.content, MAX_ASSISTANT_CHARS),

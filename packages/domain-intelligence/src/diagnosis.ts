@@ -10,6 +10,7 @@ import type {
   DiagnosisVerdict,
 } from "@hl/contracts";
 import type { TurnTrace } from "./learning.ts";
+import { verificationDigest } from "./learning-outcome.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /** 可配置的轻度诊断上限：超过这个字符数只发结构化摘要，不发原文 */
@@ -140,6 +141,7 @@ export function buildLightDigest(trace: TurnTrace, screen: ScreenResult): string
     "",
     `客观事实：status=${trace.status} steps=${trace.steps} toolCalls=${trace.toolCalls} toolErrors=${trace.toolErrors} durationMs=${trace.durationMs}`,
     `信号：${trace.signals.join(",") || "无"}`,
+    `客观验证：${verificationDigest(trace.verification)}`,
     "",
     "工具调用事实：",
     ...trace.tools.map((tool) =>

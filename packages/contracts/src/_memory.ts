@@ -306,12 +306,24 @@ export interface LearningTraceView {
   correctionInstructions: number;
 }
 
+export interface LearningVerificationView {
+  source: "mdrun" | "test-command";
+  executed: boolean;
+  ok?: boolean;
+  passedSteps?: number;
+  failedSteps?: number;
+  abortedSteps?: number;
+  reportDone?: boolean;
+  reportPath?: string;
+}
+
 export interface LearningTraceDetailView extends LearningTraceView {
   user: string;
   assistant: string;
   durationMs: number;
   correctionsText: string[];
   correctionInstructionsText: string[];
+  verification?: LearningVerificationView;
   tools: Array<{ name: string; state: string; summary?: string; errorCode?: string }>;
 }
 

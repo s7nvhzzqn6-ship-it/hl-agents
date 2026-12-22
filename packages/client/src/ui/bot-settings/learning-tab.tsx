@@ -609,6 +609,15 @@ export function LearningTab({
                     用户否定：{trace.correctionsText.join(" / ")}
                   </div>
                 ) : null}
+                {trace.verification ? (
+                  <div className="mt-1 text-[12px] leading-5 text-zinc-600">
+                    客观验证：
+                    {trace.verification.source === "mdrun"
+                      ? `mdrun · PASS ${trace.verification.passedSteps ?? 0} / FAIL ${trace.verification.failedSteps ?? 0} / ABORT ${trace.verification.abortedSteps ?? 0}${trace.verification.reportDone ? " · 已生成报告" : ""}`
+                      : `测试命令 · ${trace.verification.ok ? "exit 0" : "非 0 失败"}`}
+                    {trace.verification.reportPath ? ` · ${trace.verification.reportPath}` : ""}
+                  </div>
+                ) : null}
                 {trace.tools.length > 0 ? (
                   <div className="mt-2 space-y-1">
                     {trace.tools.map((tool, index) => (

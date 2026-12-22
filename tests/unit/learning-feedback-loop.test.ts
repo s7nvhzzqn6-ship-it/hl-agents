@@ -9,6 +9,7 @@ import {
   LearningStore,
   SkillOutcomeStore,
   canAutoUpgrade,
+  extractVerificationFromTools,
   followUpCorrectionOf,
   negativeFeedbackOf,
   reflectTrace,
@@ -212,6 +213,52 @@ test("任务结果口径：完成且未被纠正算成功，不因中途工具�
     "failure",
   );
   assert.equal(taskOutcomeOf({ ...base, signals: ["budget_steps"] }), "failure");
+});
+
+test("客观验证：mdrun 报告/步骤与测试命令退出码参与任务结果判定", () => {
+  const mdrun = extractVerificationFromTools([
+    {
+      name: "bash",
+      state: "done",
+      summary: "cd ws && python3 /tmp/run.py",
+      preview: "[mdrun] PASS\n[mdrun] FAIL\n[report] done: liuliangshaixuan/results/005-report.md",
+    },
+  ]);
+  assert.deepEqual(mdrun, {
+    source: "mdrun",
+    executed: true,
+    passedSteps: 1,
+    failedSteps: 1,
+    abortedSteps: 0,
+    reportDone: true,
+    reportPath: "liuliangshaixuan/results/005-report.md",
+  });
+  const mdrunBase: TurnTrace = {
+    ...traceWithCorrection([]),
+    status: "done",
+    toolErrors: 1,
+    steerCount: 0,
+    signals: [],
+  };
+  // 测试用例出现 FAIL 是发现缺陷的合法产出，不因此判任务失败
+  assert.equal(taskOutcomeOf({ ...mdrunBase, ...(mdrun ? { verification: mdrun } : {}) }), "success");
+
+  const failedTest = extractVerificationFromTools([
+    { name: "bash", state: "error", summary: "pnpm test", preview: "1 failed" },
+  ]);
+  assert.deepEqual(failedTest, { source: "test-command", executed: true, ok: false });
+  assert.equal(
+    taskOutcomeOf({ ...mdrunBase, ...(failedTest ? { verification: failedTest } : {}) }),
+    "failure",
+  );
+  const passingTest = extractVerificationFromTools([
+    { name: "bash", state: "done", summary: "pnpm --dir apps/web test", preview: "all passed" },
+  ]);
+  assert.deepEqual(passingTest, { source: "test-command", executed: true, ok: true });
+  assert.equal(
+    taskOutcomeOf({ ...mdrunBase, ...(passingTest ? { verification: passingTest } : {}) }),
+    "success",
+  );
 });
 
 test("技能加载后失败必须复盘，即使工具调用数很少", () => {

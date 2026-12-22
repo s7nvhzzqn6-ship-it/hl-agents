@@ -2175,6 +2175,7 @@ export class BotManager {
       durationMs: trace.durationMs,
       correctionsText: [...(trace.corrections ?? [])],
       correctionInstructionsText: [...(trace.correctionInstructions ?? [])],
+      ...(trace.verification ? { verification: trace.verification } : {}),
       tools: trace.tools.slice(0, 20).map((tool) => ({
         name: tool.name,
         state: tool.state,

@@ -3,7 +3,7 @@ import type { KnowledgeSearchResultView } from "@hl/contracts";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "@hl/domain-memory";
 import { CONCRETE_ACTION, hasInstructionOverride } from "./learning-guard.ts";
-import { taskOutcomeOf, hasUserCorrection } from "./learning-outcome.ts";
+import { taskOutcomeOf, hasUserCorrection, verificationDigest } from "./learning-outcome.ts";
 import { tryParseJsonObject } from "./json.ts";
 import type { PreferenceDraft } from "./learning-preferences.ts";
 import type { RuleDraft } from "./learning-rules.ts";
@@ -246,6 +246,7 @@ async function buildDigest(
       "；插话 " +
       trace.steerCount,
     "客观信号：" + (trace.signals.join(", ") || "无"),
+    "客观验证：" + verificationDigest(trace.verification),
     "",
     "用户纠正原文：" + ((trace.corrections ?? []).join(" / ") || "（无）"),
     "用户纠正/改写后的完整要求：" +
