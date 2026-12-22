@@ -22,10 +22,12 @@ import {
   applyRecallOutcome,
   evaluateCaseReplay,
   firstValidEvidence,
+  improvementFeedbackDigest,
   listTraces,
   negativeImprovements,
   reapNegativeImprovements,
   reflectTrace,
+  relatedTracesDigest,
   removeLearnedRule,
   scanSelfImprovement,
   shouldReflect,
@@ -650,11 +652,16 @@ async function applyReflectItemInner(
     const fixtures = await ctx.learning.listCorrectionFixtures(botId, 20).catch(() => []);
 
     if (decision.depth === "deep") {
-      const [knownRules, knownPreferences, knownSkills] = await Promise.all([
-        ctx.learningRules.list(botId).catch(() => []),
-        ctx.learningPreferences.list(botId).catch(() => []),
-        ctx.learningSkills.list(botId).catch(() => []),
-      ]);
+      const [knownRules, knownPreferences, knownSkills, recentTraces, ledgerEntries] =
+        await Promise.all([
+          ctx.learningRules.list(botId).catch(() => []),
+          ctx.learningPreferences.list(botId).catch(() => []),
+          ctx.learningSkills.list(botId).catch(() => []),
+          listTraces(ctx.learning, botId, 100).catch(() => []),
+          ctx.improvements.list(botId, 80).catch(() => []),
+        ]);
+      const relatedHistory = relatedTracesDigest(recentTraces, trace);
+      const improvementFeedback = improvementFeedbackDigest(ledgerEntries);
       const knownLearnings = [
         ...knownRules
           .filter((rule) => rule.status !== "retired")
@@ -690,6 +697,8 @@ async function applyReflectItemInner(
           ...(skillUsage ? { skillUsage } : {}),
           fixtures,
           knownLearnings,
+          ...(relatedHistory ? { relatedHistory } : {}),
+          ...(improvementFeedback ? { improvementFeedback } : {}),
           logger: ctx.logger,
         },
         trace,

@@ -10,6 +10,7 @@ import type {
 } from "./improvement-ledger.ts";
 import { shouldReflect } from "./learning-reflect.ts";
 import { taskOutcomeOf } from "./learning-outcome.ts";
+import { learningTokens } from "./learning-relevance.ts";
 
 /**
  * 后台自进化 Worker 的纯扫描逻辑：
@@ -121,6 +122,137 @@ export function scanSelfImprovement(input: SelfImprovementScanInput): SelfImprov
       negative: negative.length,
     },
   };
+}
+
+/**
+ * 近期相关轨迹摘要：把同类失败/纠正/工具错误交给模型一起看，
+ * 让它判断是重复模式还是偶发问题，而不是只根据单轮轨迹发挥。
+ */
+export function relatedTracesDigest(
+  traces: readonly TurnTrace[],
+  current: TurnTrace,
+  options: { now?: Date; limit?: number; lookbackDays?: number } = {},
+): string {
+  const nowMs = (options.now ?? new Date()).getTime();
+  const cutoff = nowMs - (options.lookbackDays ?? 7) * 24 * 60 * 60 * 1000;
+  const limit = Math.max(1, options.limit ?? 3);
+  const currentTools = new Set(current.tools.map((tool) => tool.name));
+  const currentTokens = learningTokens(
+    [
+      current.user,
+      ...(current.corrections ?? []),
+      ...(current.correctionInstructions ?? []),
+      ...current.tools.map((tool) => tool.summary ?? ""),
+    ].join(" "),
+  );
+  const scored: Array<{ item: TurnTrace; score: number }> = [];
+  for (const item of traces) {
+    if (item.turnId === current.turnId) continue;
+    const endedAt = item.endedAt ?? item.startedAt;
+    if (endedAt < cutoff) continue;
+    let score = 0;
+    for (const tool of item.tools) {
+      if (currentTools.has(tool.name)) score += 2;
+    }
+    for (const signal of item.signals) {
+      if (current.signals.includes(signal)) score += 1;
+    }
+    const tokens = learningTokens(
+      [
+        item.user,
+        ...(item.corrections ?? []),
+        ...(item.correctionInstructions ?? []),
+        ...item.tools.map((tool) => tool.summary ?? ""),
+      ].join(" "),
+    );
+    let overlap = 0;
+    for (const token of tokens) {
+      if (currentTokens.has(token)) {
+        overlap += 1;
+        if (overlap >= 5) break;
+      }
+    }
+    score += overlap;
+    if (
+      taskOutcomeOf(item) === "failure" ||
+      (item.corrections?.length ?? 0) > 0 ||
+      (item.correctionInstructions?.length ?? 0) > 0
+    ) {
+      score += 1;
+    }
+    if (score < 1) continue;
+    scored.push({ item, score });
+  }
+  scored.sort(
+    (left, right) =>
+      right.score - left.score ||
+      (right.item.endedAt ?? right.item.startedAt) - (left.item.endedAt ?? left.item.startedAt),
+  );
+  return scored
+    .slice(0, limit)
+    .map(({ item }) => {
+      const failedTools = item.tools
+        .filter((tool) => tool.state === "error")
+        .slice(0, 2)
+        .map(
+          (tool) =>
+            tool.name +
+            (tool.errorCode ? "(" + tool.errorCode + ")" : "") +
+            (tool.summary ? ":" + tool.summary.replace(/\s+/g, " ").slice(0, 100) : ""),
+        )
+        .join("、");
+      const parts = [
+        "- [" + item.turnId + "]",
+        "状态=" + item.status,
+        "耗时=" + Math.round((item.durationMs || 0) / 1000) + "s",
+        "步数=" + item.steps,
+        "工具=" + item.toolCalls,
+        "用户：" + item.user.replace(/\s+/g, " ").slice(0, 160),
+      ];
+      if (item.corrections?.length) {
+        parts.push("纠正：" + item.corrections.join(" / ").slice(0, 160));
+      }
+      if (item.correctionInstructions?.length) {
+        parts.push("纠正要求：" + item.correctionInstructions.join(" / ").slice(0, 200));
+      }
+      if (failedTools) parts.push("失败工具：" + failedTools.slice(0, 240));
+      return parts.join(" ");
+    })
+    .join("\n");
+}
+
+const IMPROVEMENT_KIND_LABEL: Record<string, string> = {
+  rule: "规则",
+  preference: "偏好",
+  skill: "技能",
+  knowledge: "知识",
+};
+
+/** 近期被拒绝/回滚的改进摘要，供复盘模型避免重复之前的失败尝试。 */
+export function improvementFeedbackDigest(
+  entries: readonly ImprovementEntry[],
+  limit = 8,
+): string {
+  return entries
+    .filter((entry) => entry.status === "rejected" || entry.status === "rolled_back")
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+    .slice(0, Math.max(1, limit))
+    .map((entry) => {
+      const reason = (entry.retiredReason ?? entry.evaluation?.reason ?? "")
+        .replace(/\s+/g, " ")
+        .slice(0, 200);
+      const tag = entry.status === "rejected" ? "已拒绝" : "已回滚";
+      return (
+        "- " +
+        (IMPROVEMENT_KIND_LABEL[entry.kind] ?? entry.kind) +
+        "「" +
+        entry.title.slice(0, 120) +
+        "」" +
+        tag +
+        (reason ? "：" + reason : "")
+      );
+    })
+    .join("\n");
 }
 
 export type ImprovementSyncKind = ImprovementKind;
