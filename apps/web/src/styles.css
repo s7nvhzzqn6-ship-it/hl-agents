@@ -166,11 +166,9 @@ body {
   70%,
   100% {
     opacity: 0.3;
-    transform: translateY(0);
   }
   35% {
     opacity: 1;
-    transform: translateY(-2px);
   }
 }
 
@@ -188,19 +186,18 @@ body {
   }
 }
 
-/* 执行轨迹：新步骤轻量淡入，运行中状态用旋转点提示，避免整块闪烁 */
+/* 执行轨迹：新步骤只做轻微淡入，不做位移动画，避免步骤追加时整块上下晃动 */
 .exec-step {
-  animation: exec-step-in 180ms ease-out both;
+  animation: exec-step-in 140ms ease-out both;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 @keyframes exec-step-in {
   from {
-    opacity: 0;
-    transform: translateY(3px);
+    opacity: 0.45;
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 

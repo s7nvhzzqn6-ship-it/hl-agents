@@ -12,6 +12,8 @@ import {
   CHAT_RECENT_TURNS,
   collectHistoryTurns,
   displayPhaseOf,
+  followBottom,
+  cancelFollowBottom,
   isMobileClient,
   markCompletionSeen,
   newClientTurnId,
@@ -352,6 +354,8 @@ export function App() {
   const panelBotIdRef = useRef<string | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** 首次定位到对话底部用瞬时滚动，之后流式追加内容用短时平滑跟随 */
+  const followSmoothRef = useRef(false);
   /** 主对话历史：首屏只显示最近 CHAT_RECENT_TURNS 轮，向上滚动再展开 */
   const [visibleTurnCount, setVisibleTurnCount] = useState(CHAT_RECENT_TURNS);
   const [olderTurns, setOlderTurns] = useState<TurnView[]>([]);
@@ -489,6 +493,7 @@ export function App() {
     suppressHistoryLoadRef.current = false;
     scrollAnchorRef.current = null;
     lastHistoryLoadAtRef.current = 0;
+    followSmoothRef.current = false;
   }, [botId, snapshot?.epoch]);
 
   // 从快照最早一轮的时间戳往前翻；+1 是为了让同毫秒的旧轮也能进入历史页
@@ -643,11 +648,13 @@ export function App() {
     [activeTurns],
   );
   useEffect(() => {
-    if (!pinned) return;
+    if (!pinned || !snapshot) return;
     const node = scrollRef.current;
     if (!node) return;
-    node.scrollTop = node.scrollHeight;
-  }, [pinned, streamSignature, snapshot?.turns.length]);
+    followBottom(node, followSmoothRef.current ? 220 : 0);
+    followSmoothRef.current = true;
+    return () => cancelFollowBottom(node);
+  }, [pinned, streamSignature, snapshot?.turns.length, botId, snapshot?.epoch]);
 
   /** 面板数据：拉快照 + 订阅目标 Bot 的事件（Turn 起止时刷新） */
   async function refreshPanel(target: string): Promise<void> {

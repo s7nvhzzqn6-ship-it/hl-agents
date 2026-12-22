@@ -406,6 +406,46 @@ export function formatClock(value: number): string {
 }
 
 
+const followFrames = new WeakMap<HTMLElement, number>();
+
+/** 取消进行中的底部跟随动画（用户上滚 / 组件切换时调用） */
+export function cancelFollowBottom(node: HTMLElement | null): void {
+  if (!node) return;
+  const frame = followFrames.get(node);
+  if (frame !== undefined) {
+    cancelAnimationFrame(frame);
+    followFrames.delete(node);
+  }
+}
+
+/**
+ * 平滑跟随底部：内容高度逐步增长（流式文字 / 执行步骤追加）时不再硬跳 scrollTop，
+ * 用短时 ease-out 动画追到底部；重复调用会从当前位置继续，避免积压或闪动。
+ */
+export function followBottom(node: HTMLElement | null, durationMs = 200): void {
+  if (!node) return;
+  cancelFollowBottom(node);
+  const start = node.scrollTop;
+  const startedAt = performance.now();
+  const tick = (now: number): void => {
+    if (!node.isConnected) {
+      followFrames.delete(node);
+      return;
+    }
+    const target = Math.max(0, node.scrollHeight - node.clientHeight);
+    const progress = durationMs <= 0 ? 1 : Math.min(1, (now - startedAt) / durationMs);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    node.scrollTop = start + (target - start) * eased;
+    if (progress < 1) {
+      followFrames.set(node, requestAnimationFrame(tick));
+    } else {
+      node.scrollTop = target;
+      followFrames.delete(node);
+    }
+  };
+  followFrames.set(node, requestAnimationFrame(tick));
+}
+
 export function statusLabel(phase: string): string {
   if (phase === "working") return "正在处理";
   if (phase === "thinking") return "思考中";

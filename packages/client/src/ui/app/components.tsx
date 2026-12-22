@@ -42,9 +42,11 @@ import {
   type ArtifactRef,
 } from "./artifacts.ts";
 import {
+  cancelFollowBottom,
   formatBytes,
   formatClock,
   displayPhaseOf,
+  followBottom,
   presenceDotClass,
   presenceLabel,
   preview,
@@ -1536,7 +1538,9 @@ function ExecutionTrace({
   useEffect(() => {
     if (!open || !following) return;
     const node = bodyRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
+    if (!node) return;
+    followBottom(node, 180);
+    return () => cancelFollowBottom(node);
   }, [open, following, turn.tools.length, latestState]);
 
   return (
