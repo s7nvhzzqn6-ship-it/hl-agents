@@ -443,6 +443,25 @@ async function applyReflectItemInner(
           error: error instanceof Error ? error.message : String(error),
         });
       });
+    const stalePreferences = await ctx.learningPreferences.revalidate(botId).catch(() => []);
+    for (const id of stalePreferences) {
+      await auditLearning({
+        action: "preference.retire",
+        target: id,
+        reason: "stale 45 days without successful use",
+      });
+    }
+    const staleRules = await ctx.learningRules.revalidate(botId).catch(() => []);
+    for (const id of staleRules) {
+      await auditLearning({
+        action: "rule.retire",
+        target: id,
+        reason: "stale 45 days without successful use",
+      });
+    }
+    if (stalePreferences.length > 0 || staleRules.length > 0) {
+      ctx.retrievalCache.invalidate();
+    }
     await materializeRules();
   }
 

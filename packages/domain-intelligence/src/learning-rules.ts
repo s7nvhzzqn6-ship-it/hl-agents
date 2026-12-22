@@ -108,6 +108,9 @@ const MIN_RELEVANCE_SCORE = 2;
 const PROMOTE_EVIDENCE = 2;
 const PROMOTE_SUCCESSES = 3;
 const RETIRE_FAILURES = 3;
+/** 超过该天数仍从未成功注入过的试用规则自动退役，防止过期规则长期占用预算。 */
+export const RULE_STALE_RETIRE_DAYS = 45;
+const MAX_RETIRED_TOMBSTONES = MAX_RULES;
 /** 写 SOUL 的冷却回合数；首条规则不受限 */
 export const SOUL_WRITE_COOLDOWN_TURNS = 10;
 
@@ -119,6 +122,17 @@ function emptyFile(now: Date): LearningRulesFile {
     soulWrites: 0,
     updatedAt: now.toISOString(),
   };
+}
+
+/** 退役条目保留为墓碑，超过上限裁掉最旧墓碑，避免无限增长。 */
+function compactRetiredRules(file: LearningRulesFile, at: string): void {
+  const retired = file.rules
+    .filter((rule) => rule.status === "retired")
+    .sort((left, right) => (Date.parse(right.lastAt) || 0) - (Date.parse(left.lastAt) || 0));
+  if (retired.length <= MAX_RETIRED_TOMBSTONES) return;
+  const drop = new Set(retired.slice(MAX_RETIRED_TOMBSTONES).map((rule) => rule.id));
+  file.rules = file.rules.filter((rule) => !drop.has(rule.id));
+  file.updatedAt = at;
 }
 
 function oneLine(value: unknown): string {
@@ -244,7 +258,8 @@ export class LearningRuleStore {
           reinforced.push(existing);
           continue;
         }
-        if (file.rules.length >= MAX_RULES) {
+        const liveCount = file.rules.filter((rule) => rule.status !== "retired").length;
+        if (liveCount >= MAX_RULES) {
           rejected.push({ trigger, reason: "rule store limit reached" });
           continue;
         }
@@ -271,9 +286,36 @@ export class LearningRuleStore {
         file.rules.push(rule);
         created.push(rule);
       }
+      compactRetiredRules(file, at);
       file.updatedAt = at;
       await atomicWriteJson(this.file(botId), file);
       return { created, reinforced, rejected };
+    });
+  }
+
+  /** 自动清理：长期（45 天）从未成功使用过的试用规则退役，并裁剪过旧墓碑。 */
+  async revalidate(botId: string): Promise<string[]> {
+    return await this.serial(botId, async () => {
+      const file = await this.read(botId);
+      const nowMs = this.now().getTime();
+      const cutoff = RULE_STALE_RETIRE_DAYS * 24 * 60 * 60 * 1000;
+      const at = this.now().toISOString();
+      const retired: string[] = [];
+      for (const rule of file.rules) {
+        if (rule.status !== "probation" || rule.successes > 0) continue;
+        const last = Date.parse(rule.lastAt) || Date.parse(rule.createdAt) || 0;
+        if (last > 0 && nowMs - last >= cutoff) {
+          rule.status = "retired";
+          rule.lastAt = at;
+          retired.push(rule.id);
+        }
+      }
+      compactRetiredRules(file, at);
+      if (retired.length > 0) {
+        file.updatedAt = at;
+        await atomicWriteJson(this.file(botId), file);
+      }
+      return retired;
     });
   }
 

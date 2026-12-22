@@ -265,6 +265,30 @@ test("客观验证：mdrun 报告/步骤与测试命令退出码参与任务结�
   );
 });
 
+test("自动清理：45 天未成功使用的规则与偏好自动退役，不阻塞新候选", async () => {
+  let now = new Date("2026-12-01T00:00:00.000Z");
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-stale-learning-"));
+  try {
+    const rules = new LearningRuleStore(root, { now: () => now });
+    const preferences = new LearningPreferenceStore(root, { now: () => now });
+    const rule = await rules.upsert("main", [
+      { trigger: "整理邮件时", action: "运行 `sort_mail.py` 按日期排序" },
+    ], "turn-old");
+    const pref = await preferences.upsert("main", [
+      { kind: "avoid", text: "不要展示搜索结果表格" },
+    ], "turn-old");
+    assert.equal(rule.created.length, 1);
+    assert.equal(pref.created.length, 1);
+    now = new Date("2027-01-20T00:00:00.000Z");
+    assert.deepEqual(await rules.revalidate("main"), [rule.created[0]!.id]);
+    assert.deepEqual(await preferences.revalidate("main"), [pref.created[0]!.id]);
+    assert.equal((await rules.list("main"))[0]?.status, "retired");
+    assert.equal((await preferences.list("main"))[0]?.status, "retired");
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("候选预检：与来源轨迹不相关的规则/偏好会被拒绝，相关的才允许落库", async () => {
   const source = "用户要求：整理邮件\n用户纠正：不要展示搜索结果表格，你自己知道就行";
   assert.equal(replayCandidateText("不要展示搜索结果表格", source).ok, true);

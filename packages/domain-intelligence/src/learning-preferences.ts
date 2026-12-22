@@ -52,9 +52,23 @@ const MAX_SOURCE_TURNS = 5;
 const MAX_INJECT = 3;
 const MIN_RELEVANCE_SCORE = 2;
 const RETIRE_FAILURES = 3;
+/** 超过该天数仍从未成功使用过的偏好自动退役，避免过期偏好长期占用注入预算。 */
+export const PREFERENCE_STALE_RETIRE_DAYS = 45;
+const MAX_RETIRED_TOMBSTONES = MAX_PREFERENCES;
 
 function emptyFile(now: Date): LearningPreferencesFile {
   return { version: 1, items: [], updatedAt: now.toISOString() };
+}
+
+/** 退役条目保留为墓碑（防止自动学习重新写回），但超过上限时丢掉最旧墓碑。 */
+function compactRetiredPreferences(file: LearningPreferencesFile, at: string): void {
+  const retired = file.items
+    .filter((item) => item.status === "retired")
+    .sort((left, right) => (Date.parse(right.lastAt) || 0) - (Date.parse(left.lastAt) || 0));
+  if (retired.length <= MAX_RETIRED_TOMBSTONES) return;
+  const drop = new Set(retired.slice(MAX_RETIRED_TOMBSTONES).map((item) => item.id));
+  file.items = file.items.filter((item) => !drop.has(item.id));
+  file.updatedAt = at;
 }
 
 function oneLine(value: unknown): string {
@@ -164,7 +178,8 @@ export class LearningPreferenceStore {
           reinforced.push(existing);
           continue;
         }
-        if (file.items.length >= MAX_PREFERENCES) {
+        const liveCount = file.items.filter((item) => item.status !== "retired").length;
+        if (liveCount >= MAX_PREFERENCES) {
           rejected.push({ text, reason: "preference store limit reached" });
           continue;
         }
@@ -191,9 +206,36 @@ export class LearningPreferenceStore {
         file.items.push(preference);
         created.push(preference);
       }
+      compactRetiredPreferences(file, at);
       file.updatedAt = at;
       await atomicWriteJson(this.file(botId), file);
       return { created, reinforced, rejected };
+    });
+  }
+
+  /** 自动清理：长期（45 天）从未成功使用的活跃偏好退役，并裁剪过旧墓碑。 */
+  async revalidate(botId: string): Promise<string[]> {
+    return await this.serial(botId, async () => {
+      const file = await this.read(botId);
+      const nowMs = this.now().getTime();
+      const cutoff = PREFERENCE_STALE_RETIRE_DAYS * 24 * 60 * 60 * 1000;
+      const at = this.now().toISOString();
+      const retired: string[] = [];
+      for (const item of file.items) {
+        if (item.status !== "active" || item.successes > 0) continue;
+        const last = Date.parse(item.lastAt) || Date.parse(item.createdAt) || 0;
+        if (last > 0 && nowMs - last >= cutoff) {
+          item.status = "retired";
+          item.lastAt = at;
+          retired.push(item.id);
+        }
+      }
+      compactRetiredPreferences(file, at);
+      if (retired.length > 0) {
+        file.updatedAt = at;
+        await atomicWriteJson(this.file(botId), file);
+      }
+      return retired;
     });
   }
 
