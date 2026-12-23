@@ -1489,6 +1489,21 @@ export function App() {
   ].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const visibleSnapshotTurns = snapshotTurns.slice(-visibleTurnCount);
   const emptyChat = snapshotTurns.length === 0 && olderTurns.length === 0 && activeTurns.length === 0;
+  // 压缩提示只属于“刚发生压缩的那一轮”：lastCompaction 会一直留在会话记录里，
+  // 若不按轮次边界过滤，它会始终沉在最新回复下方，看起来像每答一次就压一次。
+  const pendingActiveTurns = activeTurns.filter(
+    (turn) => !snapshotTurns.some((entry) => entry.id === turn.id),
+  );
+  const previousTurn =
+    pendingActiveTurns.length > 0
+      ? visibleSnapshotTurns.at(-1)
+      : visibleSnapshotTurns.at(-2);
+  const compactionBoundary = previousTurn?.endedAt ?? previousTurn?.startedAt ?? 0;
+  const compactionAt =
+    snapshot?.contextUsage?.lastCompaction?.at ??
+    snapshot?.contextUsage?.lastCompactionError?.at;
+  const showCompactionNotice =
+    compactionAt !== undefined && compactionAt >= compactionBoundary;
   const composerBlock = (
     <Composer
       composer={composer}
@@ -1908,7 +1923,9 @@ export function App() {
               ) : null}
               {olderTurns.map((turn) => renderTurn(turn, true))}
               {visibleSnapshotTurns.map((turn) => renderTurn(turn))}
-              <CompactionNotice usage={snapshot?.contextUsage} />
+              {showCompactionNotice ? (
+                <CompactionNotice usage={snapshot?.contextUsage} />
+              ) : null}
               {activeTurns
                 .filter((turn) => !snapshotTurns.some((entry) => entry.id === turn.id))
                 .map((turn) => (
