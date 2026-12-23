@@ -44,9 +44,6 @@ importers:
       '@hl/domain-security':
         specifier: workspace:*
         version: link:packages/domain-security
-      '@hl/fabric':
-        specifier: workspace:*
-        version: link:packages/fabric
       '@hl/harness':
         specifier: workspace:*
         version: link:packages/harness
@@ -398,8 +395,6 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
-  packages/fabric: {}
-
   packages/harness:
     dependencies:
       '@hl/agent-core':
@@ -460,9 +455,6 @@ importers:
       '@hl/domain-security':
         specifier: workspace:*
         version: link:../domain-security
-      '@hl/fabric':
-        specifier: workspace:*
-        version: link:../fabric
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness
