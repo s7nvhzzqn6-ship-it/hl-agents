@@ -25,6 +25,7 @@ import {
   type ConnectorExecutor,
   type ConnectorPackageDefinition,
   type HarnessOptions,
+  type DeferredToolGroup,
   type SkillRegistry,
   type SkillAuthor,
 } from "@hl/harness";
@@ -177,6 +178,16 @@ export interface RuntimeCtx {
   buildMetaHarness(): ReturnType<typeof createHarness>;
   prepareBotSkillRegistry(profile: ConversationState["profile"], env: WorkspaceEnvironment): Promise<SkillRegistry>;
   refreshRuntimeContext(state: ConversationState, query?: string, extraSections?: string[]): void;
+  /** 当前工作区 AGENTS.md/CLAUDE.md（若已加载） */
+  workspaceInstructionsFor(
+    workspace: string,
+    env: WorkspaceEnvironment,
+  ): { path: string; content: string } | undefined;
+  /** 溢出时对当前 runtime 消息做持久化压缩（写入 record.summary 并返回 tail） */
+  compactInTurnMessages?(
+    botId: string,
+    messages: readonly import("@hl/ai").Message[],
+  ): Promise<{ summary: string; tail: import("@hl/ai").Message[] } | null>;
   replaceRuntime(state: ConversationState, options?: RuntimeOptions): void;
   fallbackFor(
     primaryName?: string,
@@ -629,9 +640,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     // 插件工具与提示词（v1 工具级插件）：与 MCP/连接器一样按 Bot 开关过滤。
     const pluginTools = codeOnly ? [] : ctx.pluginToolsFor(botId);
     const pluginPrompt = codeOnly ? "" : ctx.pluginPromptFor(botId);
-    // enabledTools 只约束内置/协作工具；MCP 与执行手工具由各自开关单独决定，
-    // 这样历史 Bot 保存的显式工具白名单不会把新加的工具挡掉。
-    // 挂执行手不移除 read/write/edit/bash：是否派活由提示词引导，不靠代码强制。
+    // enabledTools 只约束内置/协作工具；MCP/执行手/browser 的显式关闭通过各自清单验证，
+    // 但不再无条件绕过白名单追加（否则用户在设置里关掉 browser/code 系工具无效）；
+    // MCP 沿用独立开关语义（历史 Bot 的 enabledTools 白名单不含 mcp.* 时不挡住 MCP）。
     const collaborationTools = ctx.collaborationToolsFor(botId);
     const toolWhitelist =
       enabledTools === undefined
@@ -647,16 +658,14 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               ...(computerTaskAllowed ? [COMPUTER_TASK_TOOL_NAME] : []),
               ...(computerTaskAllowed ? computerTools.map((tool) => tool.name) : []),
               ...mcpTools.map((tool) => tool.name),
-              ...codeTools.map((tool) => tool.name),
-              ...browserTools.map((tool) => tool.name),
-              ...pluginTools.map((tool) => tool.name),
             ]),
           ];
     const persona = ctx.soulCache.get(botId);
     const memory = ctx.memoryPrompt(botId);
     const knowledgeSummary = ctx.knowledgeSummaryCache.get(botId);
     const rolePrompt = ctx.rolePromptFor(botId, codeAgent);
-    const uiPrompt = codeOnly ? undefined : OPENUI_PROMPT;
+    // OpenUI 规范不再无条件占用 system prompt：作为延迟提示词组按需加载。
+    const uiPrompt = undefined;
     const registry =
       skillRegistry ??
       ctx.skills.registryFor(
@@ -765,6 +774,68 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             ],
           })
         : undefined;
+    const imageGenerate = ctx.imageConfigFor(entry);
+    const workspaceInstructions = ctx.workspaceInstructionsFor(effectiveWorkspace, actualEnv);
+    const modelLabel = `${entry.provider} ${entry.model}`.toLowerCase();
+    const modelProfile = modelLabel.includes("claude")
+      ? "claude"
+      : modelLabel.includes("deepseek")
+        ? "deepseek"
+        : modelLabel.includes("gpt") || /\bo[13]\b/.test(modelLabel)
+          ? "openai"
+          : modelLabel.includes("gemini")
+            ? "gemini"
+            : modelLabel.includes("qwen") || modelLabel.includes("kimi")
+              ? "qwen-kimi"
+              : "default";
+    const deferredToolGroups: DeferredToolGroup[] = [];
+    if (!codeOnly) {
+      if (browserTools.length > 0) {
+        deferredToolGroups.push({
+          id: "browser",
+          description: "浏览器标签页、打开网页、截图、点击/输入、浏览器脚本（需要网页操作时加载）",
+          tools: browserTools.map((tool) => tool.name),
+          keywords: ["浏览器", "网页", "打开页面", "标签页", "browser", "screenshot", "url", "网站"],
+        });
+      }
+      if (pluginTools.length > 0) {
+        deferredToolGroups.push({
+          id: "plugins",
+          description: "插件提供的工具（需要时加载）",
+          tools: pluginTools.map((tool) => tool.name),
+        });
+      }
+      if (imageGenerate) {
+        deferredToolGroups.push({
+          id: "image",
+          description: "生成图片（image_generate）",
+          tools: ["image_generate"],
+          keywords: ["生成图片", "画图", "配图", "插图", "画一张", "image_generate"],
+        });
+      }
+      deferredToolGroups.push({
+        id: "openui",
+        description: "图表/看板/卡片/可交互组件化回复的 OpenUI 规范（普通回答不需要）",
+        keywords: ["可视化", "看板", "图表", "卡片", "组件", "可交互", "openui", "dashboard", "chart"],
+        prompt: OPENUI_PROMPT,
+      });
+    }
+    if (computerTaskTool) {
+      deferredToolGroups.push({
+        id: "computer",
+        description: "桌面电脑操作（computer_task 委派给子代理）",
+        tools: [computerTaskTool.name],
+        keywords: ["桌面", "屏幕", "鼠标", "键盘", "窗口", "点击", "截图", "打开应用", "电脑操作", "computer", "desktop", "excel", "word"],
+      });
+    }
+    if (codeTools.length > 0) {
+      deferredToolGroups.push({
+        id: "code",
+        description: "编码执行手（code_task / code_status）",
+        tools: codeTools.map((tool) => tool.name),
+        keywords: ["代码", "编码", "重构", "实现", "修复", "bug", "测试", "构建", "编译", "code_task"],
+      });
+    }
     const harnessOptions: HarnessOptions = {
       config: {
         ...ctx.config,
@@ -795,7 +866,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           : {}),
       webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
       webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
-      imageGenerate: ctx.imageConfigFor(entry),
+      imageGenerate,
       ...(ctx.requireToolApproval
         ? {
             approveTool: (request: {
@@ -814,6 +885,15 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       vaultTools: true,
       rolePrompt,
       uiPrompt,
+      workspaceInstructions,
+      modelProfile,
+      deferredToolGroups,
+      ...(ctx.compactInTurnMessages
+        ? {
+            compactInTurn: (messages: readonly import("@hl/ai").Message[]) =>
+              ctx.compactInTurnMessages!(botId, messages),
+          }
+        : {}),
       vaultResolver: async (binding, context) =>
         await ctx.resolveVaultForBot(botId, binding, context),
       ...(computerTaskTool
@@ -842,6 +922,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       ],
       enabledTools: toolWhitelist,
       skillMenu,
+      skillRegistry: registry,
+      enabledSkills: effectiveSkills,
       skillAuthoring: !codeOnly,
       skillTools: aggregated.skill,
       connectorTools: aggregated.connector,
@@ -861,6 +943,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         knowledgeSummary,
         rolePrompt,
         uiPrompt,
+        modelProfile,
+        workspaceInstructions: workspaceInstructions?.path ?? null,
+        workspaceInstructionsChars: workspaceInstructions?.content.length ?? 0,
+        deferredTools: deferredToolGroups
+          .map((group) => `${group.id}:${(group.tools ?? []).join(",")}:${group.prompt?.length ?? 0}`)
+          .join("|"),
         skillMenu,
         skillAuthoring: !codeOnly,
         connectorHint: [connectorHint, pluginPromptFromCaps].filter(Boolean).join("\n"),

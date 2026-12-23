@@ -73,6 +73,10 @@ function dumpBlockedRequest(body: unknown, responseText: string): void {
 /** 上游内容安全网关的特征：命中后整包 400，模型不会被调用 */
 const CONTENT_BLOCK_PATTERN = /content[\s_-]*(?:blocked|filter|policy)|guardrail/i;
 
+/** 上游认为请求超过上下文窗口的常见错误文案（OpenAI/DeepSeek/Claude/网关代理） */
+const CONTEXT_OVERFLOW_PATTERN =
+  /context[_ ]?length[_ ]?exceeded|maximum context length|context window|too many tokens|reduce the length of (?:the )?messages|input (?:is )?too long|prompt is too long|request too large|请求过长|超出(?:最大)?上下文|上下文过长/i;
+
 /**
  * 从拦截响应里取出命中信息，供调用方清洗历史 / 宿主写排查日志。
  * 网关字段放在 error.provider_specific_fields，但经过 litellm 等代理后
@@ -485,6 +489,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
 
         if (response.ok) break;
         const text = await response.text().catch(() => "");
+        // 2xx 也可能在上游流里报错；非 2xx 已经抛过 ProviderError。
         // 内容安全网关（如 DeepSeek content-block-guard）在调用模型前按关键词拦截。
         // 原文含命中的关键词，回显进会话会让下一轮再次触发，形成 400 自循环，
         // 因此这里只给一句安全文案，且不携带 keyword。
@@ -514,6 +519,18 @@ export abstract class OpenAICompatibleProvider implements Provider {
             "CONTENT_BLOCKED",
             detail.keyword,
             detail,
+          );
+        }
+        const overflow =
+          response.status === 413 ||
+          ((response.status === 400 || response.status === 422) &&
+            CONTEXT_OVERFLOW_PATTERN.test(text));
+        if (overflow) {
+          throw new ProviderError(
+            `${label} 请求超过上下文窗口（${response.status}）。`,
+            response.status,
+            false,
+            "CONTEXT_OVERFLOW",
           );
         }
         throw new ProviderError(

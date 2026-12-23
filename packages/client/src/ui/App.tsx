@@ -33,6 +33,7 @@ import {
   AuthRequired,
   BootScreen,
   BotPanelDialog,
+  CompactionNotice,
   CreateBotDialog,
   EmptyState,
   PageLoading,
@@ -1907,6 +1908,7 @@ export function App() {
               ) : null}
               {olderTurns.map((turn) => renderTurn(turn, true))}
               {visibleSnapshotTurns.map((turn) => renderTurn(turn))}
+              <CompactionNotice usage={snapshot?.contextUsage} />
               {activeTurns
                 .filter((turn) => !snapshotTurns.some((entry) => entry.id === turn.id))
                 .map((turn) => (

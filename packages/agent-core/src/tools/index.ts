@@ -6,12 +6,24 @@ export class ToolRegistry {
   private readonly tools = new Map<string, Tool>();
   private cachedSchemas: ToolSchema[] | undefined;
   private schemasHash = "";
+  /** 仅影响发给模型的 schema；工具仍可按名字执行（供本地命令/内部调用） */
+  private schemaFilter: ((tool: Tool) => boolean) | undefined;
 
   register(tool: Tool): void {
     if (this.tools.has(tool.name)) {
       throw new Error(`duplicate tool: ${tool.name}`);
     }
     this.tools.set(tool.name, tool);
+    this.invalidateSchemas();
+  }
+
+  /** 设置 schema 可见性过滤器（如延迟加载的工具组）；传 undefined 恢复全部可见 */
+  setSchemaFilter(filter: ((tool: Tool) => boolean) | undefined): void {
+    this.schemaFilter = filter;
+    this.invalidateSchemas();
+  }
+
+  private invalidateSchemas(): void {
     this.cachedSchemas = undefined;
     this.schemasHash = "";
   }
@@ -26,10 +38,7 @@ export class ToolRegistry {
    */
   unregister(name: string): boolean {
     const removed = this.tools.delete(name);
-    if (removed) {
-      this.cachedSchemas = undefined;
-      this.schemasHash = "";
-    }
+    if (removed) this.invalidateSchemas();
     return removed;
   }
 
@@ -37,8 +46,7 @@ export class ToolRegistry {
   clear(): void {
     if (this.tools.size === 0) return;
     this.tools.clear();
-    this.cachedSchemas = undefined;
-    this.schemasHash = "";
+    this.invalidateSchemas();
   }
 
   /**
@@ -55,8 +63,7 @@ export class ToolRegistry {
     }
     this.tools.clear();
     for (const [name, tool] of next) this.tools.set(name, tool);
-    this.cachedSchemas = undefined;
-    this.schemasHash = "";
+    this.invalidateSchemas();
   }
 
   list(): Tool[] {
@@ -67,7 +74,10 @@ export class ToolRegistry {
   schemas(): ToolSchema[] {
     if (!this.cachedSchemas) {
       this.cachedSchemas = [...this.tools.entries()]
-        .filter(([, tool]) => tool.hidden !== true)
+        .filter(
+          ([, tool]) =>
+            tool.hidden !== true && (!this.schemaFilter || this.schemaFilter(tool)),
+        )
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([, tool]) => ({
           name: tool.name,

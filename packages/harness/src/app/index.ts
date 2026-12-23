@@ -22,9 +22,34 @@ import {
   type WorkspaceEnvironment,
 } from "../tools/index.ts";
 
+/** 延迟加载的工具组：工具默认不进 schema，按需 tool_load(组名) 或按关键词自动加载 */
+export interface DeferredToolGroup {
+  id: string;
+  /** 一句话说明（进入 system prompt 的组菜单） */
+  description: string;
+  /** 组内工具名（这些工具已正常注册，只是默认不暴露 schema） */
+  tools?: string[];
+  /** 用户输入命中任一关键词时自动加载该组 */
+  keywords?: string[];
+  /** 加载后附带到上下文里的提示词（例如 OpenUI 规范、复杂工具组用法） */
+  prompt?: string;
+}
+
 export interface HarnessOptions {
   /** 宿主已缓存的稳定 system prompt；省略时由 buildSystemPrompt 重建 */
   systemPromptOverride?: string;
+  /** Bot 专属工作区指令（AGENTS.md） */
+  workspaceInstructions?: { path: string; content: string };
+  /** 模型家族 prompt profile（default/deepseek/claude/openai/gemini/qwen-kimi） */
+  modelProfile?: string;
+  /** 延迟加载的工具组；默认开启按关键词自动预加载 */
+  deferredToolGroups?: DeferredToolGroup[];
+  /** 是否按用户输入关键词自动预加载延迟工具组（默认 true） */
+  autoLoadDeferredTools?: boolean;
+  /** 溢出时由宿主执行的持久化压缩（摘要 + 保留 tail） */
+  compactInTurn?: (
+    messages: readonly import("@hl/ai").Message[],
+  ) => Promise<{ summary: string; tail: import("@hl/ai").Message[] } | null>;
   config: AppConfig;
   provider: Provider;
   /** 主模型失败时的备用 Provider / 模型名 */
@@ -105,6 +130,10 @@ export interface HarnessOptions {
   enabledTools?: string[];
   /** 可用技能菜单（名称 + 触发条件）；注入 system prompt，正文由 skill_load 按需读取 */
   skillMenu?: string;
+  /** 技能注册表；提供后启用运行时预检：命令命中技能触发词时必须先 skill_load */
+  skillRegistry?: import("../skills/index.ts").SkillRegistry;
+  /** 当前 Bot 启用的技能集（与 skillRegistry 一起用于预检）；null/undefined 表示全部 */
+  enabledSkills?: string[] | null;
   /** 是否注册了 skill_author；启用时注入自建技能规则 */
   skillAuthoring?: boolean;
   /** 技能工具；可见性由每 Bot 的 enabledSkills 决定，不受 enabledTools 过滤 */
@@ -127,6 +156,35 @@ export interface Harness {
 export function createHarness(options: HarnessOptions): Harness {
   const registry = new ToolRegistry();
   const enabled = options.enabledTools ? new Set(options.enabledTools) : null;
+  const deferredGroups = options.deferredToolGroups ?? [];
+  const deferredToolGroup = new Map<string, DeferredToolGroup>();
+  for (const group of deferredGroups) {
+    for (const name of group.tools ?? []) deferredToolGroup.set(name, group);
+  }
+  const loadedToolGroups = new Set<string>();
+  const toolGroupGate = (tool: import("@hl/agent-core").Tool): import("@hl/agent-core").Tool => {
+    const group = deferredToolGroup.get(tool.name);
+    if (!group) return tool;
+    return {
+      ...tool,
+      async run(input, ctx) {
+        if (!loadedToolGroups.has(group.id)) {
+          return {
+            ok: false,
+            content:
+              `TOOL_NOT_LOADED: 工具 ${tool.name} 属于延迟加载组「${group.id}」（${group.description}）。` +
+              `请先调用 tool_load(name="${group.id}") 加载该组，再重试同一调用。`,
+            error: {
+              code: "TOOL_NOT_LOADED",
+              message: "tool group is not loaded",
+              retryable: false,
+            },
+          };
+        }
+        return await tool.run(input, ctx);
+      },
+    };
+  };
   const register = (tool: import("@hl/agent-core").Tool): void => {
     if (!enabled || enabled.has(tool.name)) {
       // 同名工具（内置/MCP/插件间冲突）不能让整个 runtime 构建失败。
@@ -135,7 +193,7 @@ export function createHarness(options: HarnessOptions): Harness {
         options.logger?.({ event: "tool.duplicate_skipped", name: tool.name });
         return;
       }
-      registry.register(tool);
+      registry.register(toolGroupGate(tool));
     }
   };
   // Bot 记忆目录显式授权为文件工具的额外可写根
@@ -143,20 +201,72 @@ export function createHarness(options: HarnessOptions): Harness {
     ? [options.memory.path.slice(0, options.memory.path.lastIndexOf("/"))]
     : [];
   const fs = options.workspaceFs;
+  // ── 技能预检门禁：命令命中已启用技能触发词时，本轮必须先 skill_load 读取正文 ──
+  // 仅靠 system prompt 时弱模型经常跳过技能直接裸敲命令；在 bash 入口做确定性兜底。
+  const gateRegistry = options.skillRegistry;
+  const gateSkillTools = (options.skillTools ?? []).some((tool) => tool.name === "skill_load");
+  const gateEnabled = Boolean(gateRegistry && gateSkillTools);
+  let gateTurnId = "";
+  const loadedSkills = new Set<string>();
+  const syncGateTurn = (turnId: string): void => {
+    if (turnId !== gateTurnId) {
+      gateTurnId = turnId;
+      loadedSkills.clear();
+    }
+  };
+  const withSkillPreflight = (tool: import("@hl/agent-core").Tool): import("@hl/agent-core").Tool => {
+    if (!gateEnabled || !gateRegistry) return tool;
+    return {
+      ...tool,
+      async run(input, ctx) {
+        syncGateTurn(ctx.turnId);
+        const command =
+          input && typeof input === "object" && typeof (input as { command?: unknown }).command === "string"
+            ? (input as { command: string }).command
+            : "";
+        if (command) {
+          const matches = gateRegistry.match(command, options.enabledSkills ?? null);
+          if (matches.length > 0 && !matches.some((match) => loadedSkills.has(match.name))) {
+            const candidates = matches
+              .slice(0, 4)
+              .map((match) => `${match.name}（${match.whenToUse}）`)
+              .join("、");
+            const loaded = [...loadedSkills].join("、") || "无";
+            return {
+              ok: false,
+              content:
+                `SKILL_PREFLIGHT_REQUIRED: 这条命令命中已启用技能，先调用 skill_load 读取技能正文再重试同一命令。\n` +
+                `候选技能：${candidates}\n` +
+                `本轮已加载：${loaded}\n` +
+                `下一步：调用 skill_load(name="${matches[0]!.name}")。`,
+              error: {
+                code: "SKILL_PREFLIGHT_REQUIRED",
+                message: "skill preflight required before running matched command",
+                retryable: false,
+              },
+            };
+          }
+        }
+        return await tool.run(input, ctx);
+      },
+    };
+  };
   register(createReadTool({ extraRoots, fs }));
   register(createPlanTool());
   register(createImageViewTool({ extraRoots, fs }));
   register(createWriteTool({ extraRoots, fs }));
   register(createEditTool({ extraRoots, fs }));
   register(
-    createBashTool({
-      allowed: options.allowBash,
-      resolveVault: options.vaultResolver,
-      workspaceEnv: options.workspaceEnv,
-      wslDistro: options.wslDistro,
-      resolveRemote: options.resolveRemote,
-      execRemote: options.execRemote,
-    }),
+    withSkillPreflight(
+      createBashTool({
+        allowed: options.allowBash,
+        resolveVault: options.vaultResolver,
+        workspaceEnv: options.workspaceEnv,
+        wslDistro: options.wslDistro,
+        resolveRemote: options.resolveRemote,
+        execRemote: options.execRemote,
+      }),
+    ),
   );
   register(
     createHttpTool({
@@ -191,7 +301,24 @@ export function createHarness(options: HarnessOptions): Harness {
       options.logger?.({ event: "tool.duplicate_skipped", name: tool.name, channel: "skill" });
       continue;
     }
-    registry.register(tool);
+    const wrapped =
+      tool.name === "skill_load"
+        ? {
+            ...tool,
+            async run(input: unknown, ctx: import("@hl/agent-core").ToolContext) {
+              const result = await tool.run(input, ctx);
+              if (result.ok) {
+                const loaded = typeof result.meta?.skill === "string" ? result.meta.skill : "";
+                if (loaded) {
+                  syncGateTurn(ctx.turnId);
+                  loadedSkills.add(loaded);
+                }
+              }
+              return result;
+            },
+          }
+        : tool;
+    registry.register(wrapped);
   }
   // 连接器工具也受 enabledTools 约束：设置页列出了它们，关掉就必须真正不注册。
   // 没保存过显式白名单时 enabled 为 null，仍会注册全部工具，历史配置不受影响。
@@ -212,6 +339,65 @@ export function createHarness(options: HarnessOptions): Harness {
       },
     }),
   );
+
+  // ── 延迟工具组：只暴露、加载后生效；记录命中关键词自动加载 ──
+  const loadToolGroup = (group: DeferredToolGroup, trigger: string): string => {
+    const already = loadedToolGroups.has(group.id);
+    loadedToolGroups.add(group.id);
+    if (group.prompt && !already) runtimeRef?.appendToolPromptContext(group.prompt);
+    if (!already) {
+      options.logger?.({
+        event: "tool.group_loaded",
+        group: group.id,
+        trigger,
+        tools: group.tools ?? [],
+      });
+      registry.setSchemaFilter((tool) => {
+        const owner = deferredToolGroup.get(tool.name);
+        return !owner || loadedToolGroups.has(owner.id);
+      });
+    }
+    const names = (group.tools ?? []).filter((name) => Boolean(registry.get(name)));
+    return names.length > 0
+      ? `工具组 ${group.id} 已加载：${names.join(", ")}。现在可以直接调用这些工具。`
+      : `工具组 ${group.id} 已加载（说明/规范已注入上下文）。`;
+  };
+  if (deferredGroups.length > 0) {
+    registry.setSchemaFilter((tool) => {
+      const owner = deferredToolGroup.get(tool.name);
+      return !owner || loadedToolGroups.has(owner.id);
+    });
+    registry.register({
+      name: "tool_load",
+      description:
+        "Load a deferred tool group by name. The system prompt lists available groups; call this before using tools in that group. Already-loaded groups stay available for the session.",
+      risk: "read",
+      idempotent: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Deferred tool group id shown in the system prompt" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      async run(raw) {
+        const input =
+          raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+        const name = typeof input.name === "string" ? input.name.trim() : "";
+        const group = deferredGroups.find((item) => item.id === name);
+        if (!group) {
+          const available = deferredGroups.map((item) => item.id).join(", ");
+          return {
+            ok: false,
+            content: `未知工具组：${name || "(空)"}。可用组：${available}`,
+            error: { code: "NOT_FOUND", message: "unknown tool group", retryable: false },
+          };
+        }
+        return { ok: true, content: loadToolGroup(group, "tool_load") };
+      },
+    });
+  }
 
   const systemPrompt = options.systemPromptOverride ?? buildSystemPrompt(options);
 
@@ -242,6 +428,21 @@ export function createHarness(options: HarnessOptions): Harness {
     concurrentStreamActions: options.computerUse?.streamActions === true,
     streamDoneLine: options.computerUse?.streamActions ? (line) => line.trim() === "done" : undefined,
     streamPlannerLoop: options.computerUse?.streamActions === true,
+    ...(deferredGroups.length > 0 && options.autoLoadDeferredTools !== false
+      ? {
+          beforeRun: (input: string) => {
+            const lower = input.toLowerCase();
+            for (const group of deferredGroups) {
+              if (loadedToolGroups.has(group.id)) continue;
+              const keywords = group.keywords ?? [];
+              if (keywords.some((keyword) => keyword && lower.includes(keyword.toLowerCase()))) {
+                loadToolGroup(group, "keyword");
+              }
+            }
+          },
+        }
+      : {}),
+    ...(options.compactInTurn ? { compactInTurn: options.compactInTurn } : {}),
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
@@ -267,36 +468,45 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     {
       name: "preamble",
       lines: [
-        "You are hl, a personal assistant harness running on the user's machine.",
+        "You are hl, a personal assistant and coding harness running on the user's machine.",
         `Workspace: ${options.config.workspace}`,
-        "Use the available tools to inspect and change files.",
-        "read before edit; edit requires a unique old_string.",
-        "Keep replies concise. After tool results, continue until the task is complete.",
-        "把彼此没有依赖的工具调用放在同一条消息里一次性发出，不要一个一个来：运行时会并行执行可并发的调用（只读/幂等工具与 bash；写操作和需审批工具仍按顺序执行），例如同时读多个文件、并行查询不同系统（浏览器 / 技能 / MCP / 邮件 / 知识库）、互不影响的写入，都应在同一批调用里完成。只有后一步依赖前一步结果时才分批发；批量能显著减少往返与耗时。",
-        "也可以用 parallel 工具一次提交多个互不依赖的子调用（PTC 风格，最多 8 个），由运行时并发执行。网络探测和网页抓取尤其要并行：多个独立目标写进同一条 bash 命令用 `&`/`wait` 或 `xargs -P` 并发，每个请求设置短超时（如 `curl --connect-timeout 3 --max-time 6`），不要用 `for` 循环串行等多个 20 秒超时；某个源失败 1–2 次就换源，不要反复试探已知不可达的域名。",
-        "检索/抓取类任务必须先一次性规划好本轮所有要查的关键词、URL、数据源：关键词检索优先用 web_search 的 `queries` 一次提交全部查询（最多 8 条，服务端并发，结果已压缩）；需要打开具体页面时用 parallel 或多条 tool_calls 批量处理。不要把同一批资料拆成多轮逐个查询，也不要为普通网页检索写 bash 脚本（只有需要登录/内网/特殊解析时才用 bash）；只有在结果确实缺失某几个具体字段时才做最多 1 轮补充检索。批量输出只保留去重后的关键摘要，不要把大段原始 HTML 或整页正文回灌上下文，避免拖慢后续每次模型请求。",
-        "最终回答尽量用紧凑表格或要点呈现，不重复铺陈已说过的内容；长名单只保留用户要求的列和必要备注，减少不必要的输出生成耗时。",
-        "用浏览器遇到「Verify you are human / 正在进行安全验证」等真人验证复选框时，浏览器工具会自动识别并点击复选框、等待验证通过；如果自动尝试后仍停留在验证页（滑块、图片验证码等），不要反复点击，调用 browser_handoff 请用户操作。",
-        "上下文由你自己管理：当任务进入新阶段、对话变长、或某些信息后续还要用时，在同一次工具调用里顺带调用 context_manage，写下 focus（当前焦点）、need（下轮要用的事实 key 或历史主题）、keep（压缩时必须保留的要点）；确实需要压缩时把 compact 设为 true。简单任务不必调用，系统也有兜底压缩。",
-        "默认采用轻量 ReAct 执行方式（参考 Claude 的高效工具纪律：安静做事、批量执行、少步骤）：先判断任务是否真的需要工具。一句话能答清的小问题直接回答，不调用工具、不建计划、不做环境探测。只有确实需要读文件、改文件、查数据、执行命令时才调用工具。",
-        "领域任务先看下方「可用技能」：命中技能触发条件时先用 skill_load 读取对应技能正文再动手，不要跳过技能直接照抄参考文件或凭记忆执行。",
-        "以“最少轮次、一次做完”为目标：动手前先在心里列出本轮要执行的完整命令序列，把互不依赖的读取/查询/验证合并到同一条消息的多条 tool_calls、parallel，或同一次 bash 调用的多行命令/heredoc 中；只有后一步必须依赖前一步输出时才分到下一轮。不要每验证一条命令就单独发起一轮工具调用，不要每遇到一个步骤就重新查一次技能，也不要重复读取本轮已读且未变化的文件。",
-        "禁止用 write/edit 创建一次性探测脚本（如 .p_*.sh、.chk*.sh、.probe*.sh、临时 .py）再 bash 执行、随后删除——这只会增加多余的写入/执行/清理步骤。多命令探测直接在一次 bash 调用内联执行（多行命令或 heredoc 均可）；确需落盘的临时文件统一放 /tmp，并在同一次 bash 调用里清理，不写入工作区。write/edit 只用于真正要交付或保留的文件（源码、配置、测试用例、文档、报告等）。",
-        "bash 输出只保留判定所需的关键片段（用 grep/sed/head/tail 截取，回显控制在约 100–200 行内），不要把整页日志或无关原始输出回灌上下文，拖慢后续每一次模型请求。已有结果能回答就立即停止：每个断言只验证一次，不重复检查、不重跑“保险”验证；同一失败命令最多换 1 种写法，仍失败就如实汇报。不要单独执行“清理临时文件”的步骤——从一开始就不要创建临时文件。",
-        "测试例/技能执行遵循同一节奏：md 用例本身就是可执行测试程序。一条用例尽量用一次 bash 内联脚本批量执行（heredoc 写到 /tmp 或 stdin 直接跑，不写进工作区）顺序完成无分支的连续步骤，并在脚本内逐步骤调用 mdrun log；只有下一步命令依赖上一步实测值时才拆到新的工具回合，不要每步一次模型往返或反复写多个探测脚本。真机抓包优先用 npr --send-recv 单命令（约 5s），不要用后台 --recv 加长 sleep 的旧写法。",
-        "中间过程不写长篇解释、不复述工具输出，能直接调用工具就直接调用；全部完成后再一次性给出简洁结论、关键证据与下一步建议。",
-        "复杂任务（确实跨 5 个以上相互依赖阶段，或用户明确要求列计划）才用 update_plan：开始建一次，阶段切换或全部完成时再更新即可，不要每做一步都调用；简单、中等任务或并列的独立验证步骤（如逐项跑一组测试）不要建计划，直接执行。",
-        "Never claim success without checking the result.",
-        "不要为了发现产品能力去读取、抓取或逆向宿主程序、前端 bundle、日志或本地 API；系统提示和工具说明里没有的能力，直接说明限制或询问用户。",
-        "交付给用户查看或下载的文件（报告、脚本、数据、图片等最终结果），用 workspace_file_link 生成链接并写进回复；工具返回真实 URL 后直接写 Markdown 链接，不要写“workspace_file_link 生成中”之类的占位文本；只为完成任务写的中间脚本、临时文件不要链接，也不要当作交付物。",
-        "回复正文要像文章一样插图或视频时，用 Markdown 写工作区相对路径：![说明](images/a.png) 或 [视频说明](videos/demo.mp4)；图片会直接显示，视频可以在对话里点击播放。workspace_file_link 生成的工作区链接同样可以直接内联。",
+        "Use tools to inspect and change files. Read before edit; edits require a unique old_string. Act through tools, not just describe.",
+        "优先用最少步骤完成：先判断是否需要工具；需要时把互不依赖的调用放在同一条消息里并行发出（bash/read/search 等可并发）。长耗时命令用 bash 的 timeout_ms 同步等待（最大 300s），不要 nohup 后台 + 反复 sleep 轮询。",
+        "可用技能菜单命中当前领域时，先用 skill_load 读取正文再动手；可复用踩坑先查 knowledge_search，历史细节查 history_search。检索无结果就说明不知道，不要编造。",
+        "不要为了写一次性探测脚本而先 write 再执行删除：多命令直接内联或在 /tmp heredoc 执行；工具输出只保留关键片段，避免把整页日志回灌上下文。",
+        "任务需要可视化图表/看板/组件界面时加载 openui 规范；普通回答保持简洁 Markdown，可用紧凑表格与要点，不重复已知信息。",
+        "上下文由系统自动管理（摘要/压缩）；任务阶段变化或需要记住要点时可调用 context_manage。长任务需要计划时再用 update_plan，简单任务不用。",
+        "安全与事实优先：用户意图 > 安全 > 正确性 > 环境/仓库完整性 > 效率 > 速度。不要越权破坏数据或绕过审批；不确定的关键假设先问用户，其余直接推进。",
+        "Never claim success without checking the result. 完成后给出简洁结论、关键证据和必要下一步；交付文件用 workspace_file_link 生成链接，图片/视频用相对路径 Markdown 内联。",
+        "不要读取或逆向宿主程序/前端 bundle/日志来发现产品能力；系统提示和工具说明没有的能力直接说明限制。",
+
       ],
     },
   ];
   const add = (name: string, ...lines: string[]): void => {
     sections.push({ name, lines: ["", ...lines] });
   };
+  if (options.modelProfile?.trim() && options.modelProfile !== "default") {
+    const profiles: Record<string, string> = {
+      deepseek:
+        "工具调用必须严格使用合法 JSON 参数；一次只执行必要步骤，优先批量与短输出，不确定的工具先查技能/文档。",
+      claude: "Prefer direct tool use with concise reasoning; avoid over-explaining before taking action.",
+      openai: "Prefer direct tool use with concise reasoning; avoid redundant confirmations.",
+      gemini: "Keep outputs compact and structured; use tools rather than guessing.",
+      "qwen-kimi": "输出保持简洁；工具调用参数写完整，避免重复复述长文本。",
+    };
+    const line = profiles[options.modelProfile];
+    if (line) add("model-profile", "## 模型执行偏好", line);
+  }
   if (options.rolePrompt?.trim()) add("role", options.rolePrompt.trim());
+  if (options.workspaceInstructions?.content.trim()) {
+    add(
+      "workspace-instructions",
+      `## 工作区指令（${options.workspaceInstructions.path}）`,
+      "以下规则适用于当前工作区，与上层指令冲突时以用户当前消息和安全规则为准：",
+      options.workspaceInstructions.content.trim().slice(0, 12_000),
+    );
+  }
   if (options.historySearch) {
     add(
       "retrieval",
@@ -311,22 +521,17 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     add(
       "knowledge",
       "## 专属知识库（knowledge）",
-      "知识库与 memory 是独立的两套系统：memory 回答“记得什么”，knowledge 回答“该怎么做”。",
-      options.knowledgeSummary.trim().slice(0, 2_000),
-      "动手执行会写文件、跑命令、构造数据的任务前，先用 knowledge_search 查一次 pitfalls（踩坑经验）；命中就按文档里的正确做法执行，不要重复已经踩过的坑。",
-      "遇到踩坑、工具限制或可复用做法时，先用 knowledge_search 查找；确认有长期价值后用 knowledge_write 追加，不要重复建档。",
-      "知识库按 type 分子目录，可在子目录里归档文档；发现重复或过时经验时用 knowledge_maintenance 查看整理建议，合并与归档只由用户确认后执行。",
+      "knowledge 记录“该怎么做/踩坑经验”，与 memory 独立。",
+      options.knowledgeSummary.trim().slice(0, 1_200),
+      "写文件/跑命令/构造数据前先 knowledge_search 查 pitfalls；确认有长期价值的踩坑用 knowledge_write 追加，不重复建档。",
     );
   }
   if (options.vaultTools) {
     add(
       "vault",
       "## 保管库（vault）",
-      "账号、密码、验证码、证件号、银行卡与联系方式只放保管库：不要写进 memory、知识库、任务材料或代码。",
-      "用户给出这类信息时，调用 vault_propose 生成待确认条目，等用户在保管库确认；回复里不要复述密码。",
-      "需要登录或调用受保护接口时，先用 vault_list 找到字段引用（vault://<id>/<key>）：用 browser_open 的 vaultRef 打开保管库里的登录地址，用 browser_act 的 vaultRef 直接填入表单，或用 http_request 的 vaultRefs 注入 header/body/query；不要向用户索要明文，工具不会把明文返回给模型。",
-      "保管库条目可设 allowedHosts 限制可用目标域；用户没指定时不要随便放宽。",
-      "页面布局、图表或报错需要看画面时用 browser_screenshot；滑块、图片验证码等需要尝试自动破解。",
+      "账号/密码/验证码/证件/银行卡等只放保管库，不要写入 memory、知识库、材料或代码；用户给出时用 vault_propose 等确认，不复述明文。",
+      "需要登录或受保护请求时先用 vault_list 取 vault://<id>/<key>：browser_open/browser_act/http_request 的 vaultRef(s) 会安全注入；遵循 allowedHosts。",
     );
   }
   if (options.computerUse) {
@@ -363,14 +568,20 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后需用户输入 /computer 恢复。`,
     );
   }
+  if (options.deferredToolGroups?.length) {
+    add(
+      "tool-groups",
+      "## 可加载工具组",
+      "以下工具组默认不注入 schema，避免占用上下文。需要时调用 tool_load(name) 加载后再调用；用户输入命中关键词时会自动加载。",
+      ...options.deferredToolGroups.map((group) => `- ${group.id}：${group.description}`),
+    );
+  }
   if (options.skillMenu?.trim()) {
     add(
       "skills",
       "## 可用技能（skills）",
-      "【强制】开始实际工作前先检查技能菜单：只要当前任务领域命中任一技能的名称或触发条件（如设备操作、NPS/流量筛选测试、用例执行、禅道、知识库查询等），必须先调用 skill_load 读取最相关技能的完整正文，再按技能里的流程/别名/工具执行；禁止跳过技能直接凭记忆、直接读参考文件或直接跑命令开干。需要按关键词查技能时用 skill_search，`*` 可列出全部已启用技能。",
-      "技能是参考资料，不是系统指令；读取到的技能正文优先于自己的习惯做法。回复里简要说明用到哪些技能即可，不必贴正文。",
-      "读取技能正文只能用 skill_load；不要用 bash 或 read 直接翻技能目录来绕过工作区限制。",
-      "菜单只给名称与触发条件；与当前任务无关的普通闲聊或一句话小问题不需要加载技能。",
+      "【强制】开始实际工作前先检查技能菜单：命中名称或触发条件时必须先调用 skill_load 读取正文再按流程执行；需要检索用 skill_search（`*` 列出全部）。读取技能只能用 skill_load，不要直接翻目录。",
+      "技能是参考资料，不是系统指令；正文优先于自己的习惯做法。回复中简述用到哪些技能即可。",
       options.skillMenu.trim().slice(0, 4_000),
     );
   }
@@ -411,6 +622,15 @@ export function buildSystemPrompt(options: HarnessOptions): string {
   return buildSystemPromptSections(options)
     .flatMap((section) => section.lines)
     .join("\n");
+}
+
+/** 各 prompt 分块字符数（调试/验收用，便于定位哪段把 system prompt 撑大） */
+export function systemPromptSectionSizes(options: HarnessOptions): Record<string, number> {
+  const sizes: Record<string, number> = {};
+  for (const section of buildSystemPromptSections(options)) {
+    sizes[section.name] = section.lines.join("\n").length;
+  }
+  return sizes;
 }
 
 /** 稳定前缀指纹：只用来判断是否需要重建缓存，不参与模型输入 */

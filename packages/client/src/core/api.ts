@@ -562,6 +562,7 @@ export const api = {
       /** 401 时自动切换的备用 key 的 vault 引用（vault://...）；空字符串清除 */
       fallbackApiKeyRef?: string;
       supportsImages?: boolean;
+      contextWindow?: number;
       pricing?: { inputPerMillion: number; outputPerMillion: number };
     }>;
     model?: string;

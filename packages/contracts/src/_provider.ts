@@ -47,6 +47,8 @@ export interface ModelEntryView {
   headers?: Record<string, string>;
   /** 生效中的图片输入能力（条目显式设置优先，否则取供应商默认） */
   supportsImages: boolean;
+  /** 模型上下文窗口（tokens）；缺省时按 Bot 的 contextChars 预算保守估算 */
+  contextWindow?: number;
   /** 每百万 token 单价（含缓存命中价与可选高峰档）；用于用量页估算费用 */
   pricing?: UsagePricing;
 }

@@ -40,6 +40,8 @@ export interface ModelEntry {
   apiKey?: string;
   fallbackApiKeyRef?: string;
   supportsImages?: boolean;
+  /** 模型上下文窗口（tokens）；用于压缩阈值/上下文预算估算 */
+  contextWindow?: number;
   pricing?: UsagePricing;
   /** 附加请求头（如 OpenCode Go 必须的 x-opencode-session） */
   headers?: Record<string, string>;
@@ -100,6 +102,16 @@ export interface ConversationRecord {
   checkpoint?: { covered: number; fired: number[] };
   contextTurnSeq?: number;
   lastCompactTurn?: number;
+  /** 最近一次自动/手动压缩结果，供 UI 展示 */
+  lastCompaction?: {
+    at: number;
+    before: number;
+    after: number;
+    summaryChars: number;
+    reason: string;
+  };
+  /** 最近一次自动压缩失败（UI 提示，不阻塞对话） */
+  lastCompactionError?: { at: number; message: string };
   messages: Message[];
   turns: TurnView[];
   clientTurns: Record<
@@ -202,6 +214,9 @@ export interface ConversationState {
   consolidation: Promise<void> | null;
   consolidationController: AbortController | null;
   consolidationPending: boolean;
+  /** 后台预压缩：已生成但尚未应用的摘要（按 head 签名校验） */
+  pendingSummary?: { summary: string; headHash: string; at: number };
+  precomputing?: boolean;
   learningPhases: Map<string, LearningPhase>;
   pendingSteer: MessageView[];
   steerTurns: Map<string, string>;

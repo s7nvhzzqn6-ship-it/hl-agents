@@ -1,0 +1,189 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import { createHarness, createSkillTools, SkillRegistry } from "@hl/harness";
+
+function skillMarkdown(name: string, triggers: string[]): string {
+  return [
+    "---",
+    `name: ${name}`,
+    `description: ${name} 的描述`,
+    "triggers:",
+    ...triggers.map((trigger) => `  - ${trigger}`),
+    "---",
+    "",
+    `# ${name}`,
+    "正文",
+  ].join("\n");
+}
+
+type StepEvent =
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "text"; delta: string };
+
+class ScriptedProvider implements Provider {
+  readonly id = "scripted";
+  readonly requests: CompletionRequest[] = [];
+  private readonly script: StepEvent[][];
+
+  constructor(script: StepEvent[][]) {
+    this.script = script;
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    this.requests.push(request);
+    const events = this.script.shift() ?? [{ type: "text" as const, delta: "done" }];
+    for (const event of events) {
+      if (event.type === "tool_call") {
+        yield {
+          type: "tool_call",
+          call: { id: event.id, name: event.name, arguments: JSON.stringify(event.input) },
+        };
+      } else {
+        yield { type: "text", delta: event.delta };
+      }
+    }
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("skills: match() 按名称/触发词匹配命令，并归一化连字符", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-match-"));
+  try {
+    for (const [name, triggers] of [
+      ["device", ["clish", "opencli", "opcli"]],
+      ["md-run", ["用例执行"]],
+    ] as const) {
+      await mkdir(path.join(root, name), { recursive: true });
+      await writeFile(path.join(root, name, "SKILL.md"), skillMarkdown(name, [...triggers]));
+    }
+    const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
+    await registry.refresh();
+
+    assert.deepEqual(
+      registry.match("opcli 'show version'").map((skill) => skill.name),
+      ["device"],
+    );
+    assert.deepEqual(
+      registry.match("source aliases.sh && mdrun start --case x.md").map((skill) => skill.name),
+      ["md-run"],
+    );
+    assert.deepEqual(registry.match("echo hello"), []);
+    assert.deepEqual(registry.match("clish show version", []), []);
+    // 长触发词列表不能被截断：真实技能（device）有 30+ 触发词
+    const longTriggers = Array.from({ length: 20 }, (_, index) => `trigger-${index}`);
+    await writeFile(
+      path.join(root, "long", "SKILL.md"),
+      skillMarkdown("long", longTriggers),
+    ).catch(async () => {
+      await mkdir(path.join(root, "long"), { recursive: true });
+      await writeFile(path.join(root, "long", "SKILL.md"), skillMarkdown("long", longTriggers));
+    });
+    await registry.refresh();
+    assert.equal(registry.list().find((skill) => skill.name === "long")?.triggers.length, 20);
+    assert.deepEqual(
+      registry.match("run trigger-19 now").map((skill) => skill.name),
+      ["long"],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("skills: 命中技能触发词的 bash 命令必须先 skill_load，加载后放行", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-gate-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-gate-ws-"));
+  try {
+    await mkdir(path.join(root, "device"), { recursive: true });
+    await writeFile(
+      path.join(root, "device", "SKILL.md"),
+      skillMarkdown("device", ["clish", "opencli"]),
+    );
+    const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
+    await registry.refresh();
+
+    const provider = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          id: "c1",
+          name: "bash",
+          input: { command: "clish -x /etc/clish-enable -c 'show version'" },
+        },
+      ],
+      [
+        {
+          type: "tool_call",
+          id: "c2",
+          name: "bash",
+          input: { command: "echo hello" },
+        },
+      ],
+      [
+        {
+          type: "tool_call",
+          id: "c3",
+          name: "skill_load",
+          input: { name: "device" },
+        },
+      ],
+      [
+        {
+          type: "tool_call",
+          id: "c4",
+          name: "bash",
+          input: { command: "clish -x /etc/clish-enable -c 'show version'" },
+        },
+      ],
+      [{ type: "text", delta: "done" }],
+    ]);
+
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 8,
+        maxToolCalls: 16,
+        configPath: null,
+      },
+      provider,
+      allowBash: false,
+      skillMenu: registry.menuText(["device"]),
+      skillRegistry: registry,
+      enabledSkills: ["device"],
+      skillTools: createSkillTools(registry, { enabledIds: ["device"] }),
+    });
+
+    const results: Array<{ name: string; ok: boolean; code?: string; content: string }> = [];
+    for await (const event of runtime.run("show version", new AbortController().signal)) {
+      if (event.type === "tool_result") {
+        results.push({
+          name: event.call.name,
+          ok: event.result.ok,
+          code: event.result.error?.code,
+          content: event.result.content,
+        });
+      }
+    }
+
+    // 1) 命中 clish 触发词，但本轮未加载技能：被门禁挡回
+    assert.equal(results[0]?.code, "SKILL_PREFLIGHT_REQUIRED");
+    assert.match(results[0]?.content ?? "", /skill_load\(name="device"\)/);
+    // 2) 不命中任何触发词的普通命令：不拦截
+    assert.notEqual(results[1]?.code, "SKILL_PREFLIGHT_REQUIRED");
+    // 3) skill_load 成功
+    assert.equal(results[2]?.name, "skill_load");
+    assert.equal(results[2]?.ok, true);
+    // 4) 同一轮已加载 device：放行到 bash 本体（此处 allowBash=false 返回 PERMISSION）
+    assert.notEqual(results[3]?.code, "SKILL_PREFLIGHT_REQUIRED");
+    assert.equal(results[3]?.code, "PERMISSION");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

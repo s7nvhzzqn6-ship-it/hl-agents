@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { ProviderError } from "@hl/ai";
 import type { Message, Provider, ProviderEvent } from "@hl/ai";
 import {
+  compactCeilingChars,
   compactKeepChars,
+  compactionTriggerReason,
   formatForSummary,
   messageChars,
   messagesChars,
@@ -51,6 +53,41 @@ test("compact: 只在 user 边界切分，不拆开工具调用与结果", () =>
   assert.ok(plan.head.some((message) => message.role === "tool"), "工具结果不能被拆到 tail");
 
   for (const message of plan.head) assert.notEqual(message.role, "system");
+});
+
+test("compact: 单轮超长历史可在 assistant 组边界切分并保留当前 user 请求", () => {
+  const messages: Message[] = [
+    { role: "system", content: "system" },
+    user("当前唯一请求"),
+    assistant("", [{ id: "c1", name: "bash", arguments: '{"command":"old1"}' }]),
+    { role: "tool", toolCallId: "c1", content: "旧结果1" },
+    assistant("", [{ id: "c2", name: "bash", arguments: '{"command":"old2"}' }]),
+    { role: "tool", toolCallId: "c2", content: "旧结果2" },
+    assistant("最近回复"),
+    assistant("", [{ id: "c3", name: "bash", arguments: '{"command":"new"}' }]),
+    { role: "tool", toolCallId: "c3", content: "最近结果" },
+  ];
+  const plan = planCompaction(messages, 20);
+  assert.ok(plan, "单轮超长也应能切分");
+  assert.equal(plan.tail[0]?.role, "user");
+  assert.equal(plan.tail[0]?.content, "当前唯一请求");
+  assert.equal(plan.head[0]?.content, "当前唯一请求");
+  // 每个 assistant.toolCalls 与对应 tool 结果必须在同一侧
+  for (const [id, side] of [
+    ["c1", "head"],
+    ["c2", "head"],
+    ["c3", "tail"],
+  ] as const) {
+    const bucket: Message[] = side === "head" ? plan.head : plan.tail;
+    assert.ok(
+      bucket.some((message) => message.role === "assistant" && message.toolCalls?.some((call) => call.id === id)),
+      id + " assistant 应在 " + side,
+    );
+    assert.ok(
+      bucket.some((message) => message.role === "tool" && message.toolCallId === id),
+      id + " tool 结果应在 " + side,
+    );
+  }
 });
 
 test("compact: 无法切分时返回 null", () => {
@@ -158,10 +195,61 @@ test("compact: 手动压缩按实际对话长度收窄保留目标", () => {
     userIndexes.has(index) ? user("u" + index) : assistant("a".repeat(600)),
   );
   const total = messagesChars(messages);
-  assert.equal(compactKeepChars(1_000_000, total), 100_000, "自动压缩仍按预算比例");
+  assert.equal(compactKeepChars(1_000_000, total), 25_600, "自动压缩保留固定上限约 20k tokens");
   assert.equal(planCompaction(messages, 100_000), null, "预算 10% 超过可切分范围");
 
   const keep = compactKeepChars(1_000_000, total, true);
-  assert.ok(keep < 40_000);
+  assert.equal(keep, 25_600);
   assert.ok(planCompaction(messages, keep), "手动压缩应能找到切分点");
+});
+
+test("compact: 压缩阈值按模型窗口和预留计算，并受 contextChars 约束", () => {
+  assert.equal(compactCeilingChars(1_000_000), 850_000);
+  assert.equal(compactCeilingChars(200_000), 170_000);
+  assert.equal(compactCeilingChars(200_000, 128_000), 139_264);
+  assert.equal(compactCeilingChars(32_000, 128_000), 24_000);
+  assert.equal(compactCeilingChars(1_000), 750);
+});
+
+test("compact: 多条件触发策略（1M 窗口也不只等到 70% 才压）", () => {
+  const base = {
+    usedChars: 0,
+    ceilingChars: 1_088_000,
+    turnsSinceLastCompact: 5,
+    messageCount: 10,
+    toolMessageCount: 0,
+    lastTurnToolCalls: 0,
+  };
+  // 硬线
+  assert.equal(compactionTriggerReason({ ...base, usedChars: 1_088_000 }), "hard_ceiling");
+  // 1M 窗口下 soft 绝对线 320k 字符（≈250k tokens）
+  assert.equal(compactionTriggerReason({ ...base, usedChars: 320_000 }), "soft_ceiling");
+  assert.equal(compactionTriggerReason({ ...base, usedChars: 319_999 }), null);
+  // 冷却轮次内不重复软触发
+  assert.equal(
+    compactionTriggerReason({ ...base, usedChars: 500_000, turnsSinceLastCompact: 2 }),
+    null,
+  );
+  // 多轮未压缩 + 对话至少占 25%
+  const medium = { ...base, ceilingChars: 400_000, usedChars: 105_000, messagesChars: 105_000 };
+  assert.equal(compactionTriggerReason(medium), null);
+  assert.equal(
+    compactionTriggerReason({ ...medium, turnsSinceLastCompact: 20 }),
+    "many_turns",
+  );
+  // 工具爆发
+  assert.equal(
+    compactionTriggerReason({ ...medium, usedChars: 130_000, messagesChars: 130_000, lastTurnToolCalls: 10 }),
+    "tool_burst",
+  );
+  // 消息条数过多
+  assert.equal(
+    compactionTriggerReason({
+      ...medium,
+      messageCount: 70,
+      usedChars: 85_000,
+      messagesChars: 85_000,
+    }),
+    "many_messages",
+  );
 });

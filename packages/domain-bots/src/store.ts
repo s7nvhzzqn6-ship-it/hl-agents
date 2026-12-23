@@ -549,6 +549,21 @@ export class ConversationStore {
     await atomicWrite(path.join(this.toolDir(botId), callId + ".txt"), content);
   }
 
+  /** 原始工具调用参数存档（历史折叠 arguments 后仍可按 callId 审计） */
+  async writeToolArgs(botId: string, callId: string, args: string): Promise<void> {
+    assertSafe(callId, "call id");
+    await atomicWrite(path.join(this.toolDir(botId), callId + ".args.json"), args);
+  }
+
+  async readToolArgs(botId: string, callId: string): Promise<string | null> {
+    assertSafe(callId, "call id");
+    try {
+      return await readFile(path.join(this.toolDir(botId), callId + ".args.json"), "utf8");
+    } catch {
+      return null;
+    }
+  }
+
   async readToolOutput(botId: string, callId: string): Promise<string | null> {
     assertSafe(callId, "call id");
     try {

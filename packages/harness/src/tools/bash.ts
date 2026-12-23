@@ -76,6 +76,7 @@ export function createBashTool(options: {
         ? "Run a shell command inside the workspace in WSL Linux. Use only when necessary."
         : "Run a shell command inside the workspace. Use only when necessary.") +
       " 可直接在 command 里写多行命令或 heredoc，一次完成一组有依赖的命令；不要先把临时探测脚本 write 到工作区再执行并删除（确需临时文件放 /tmp，并在同一次调用里清理）。" +
+      " 等待设备重启/初始化等长耗时命令（最长 5 分钟）直接用 timeout_ms 同步阻塞执行，不要 nohup 后台 + sleep 轮询。" +
       " 多个独立命令可并行调用本工具；同一条命令内做网络探测/抓取时也要并发（`&` + `wait`、`xargs -P`），单个请求加短超时（curl --connect-timeout 3 --max-time 6），不要用循环串行等 20 秒超时。" +
       " 输出只打印判定所需的关键摘要（用 grep/sed/head/tail 截取，约 100–200 行内），不要把整页正文或原始日志回灌上下文。",
     risk: "destructive",
@@ -87,7 +88,7 @@ export function createBashTool(options: {
         command: { type: "string" },
         timeout_ms: {
           type: "number",
-          description: "命令超时毫秒（默认 30000，最大 120000）；单条命令需要更久时应在命令内拆分或只打印阶段结果",
+          description: "命令超时毫秒（默认 30000，最大 300000）；长耗时命令直接给足并同步等待，不要拆成后台 + sleep 轮询",
         },
         vaultRefs: {
           type: "array",
@@ -116,7 +117,7 @@ export function createBashTool(options: {
         const input = asObject(raw);
         const command = requiredString(input, "command");
         const requested = optionalNumber(input, "timeout_ms") ?? options.defaultTimeoutMs ?? 30_000;
-        const timeoutMs = Math.min(Math.max(Math.floor(requested), 1_000), 120_000);
+        const timeoutMs = Math.min(Math.max(Math.floor(requested), 1_000), 300_000);
         const bindings = parseVaultBindings(input.vaultRefs);
         const extraEnv: Record<string, string> = {};
         const secrets: string[] = [];

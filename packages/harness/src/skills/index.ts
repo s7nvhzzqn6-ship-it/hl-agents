@@ -62,7 +62,7 @@ export interface SkillRegistryOptions {
 const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const MAX_NAME = 64;
 const MAX_DESCRIPTION = 200;
-const MAX_TRIGGERS = 12;
+const MAX_TRIGGERS = 64;
 const MAX_MENU_ITEMS = 50;
 const MAX_SKILLS = 500;
 const MAX_SKILL_BYTES = 256 * 1024;
@@ -233,6 +233,27 @@ export class SkillRegistry {
       body: clipped.text,
       truncated: clipped.truncated,
     };
+  }
+
+  /**
+   * 按技能名 / 触发词匹配文本（用于运行时预检：命令命中技能时先要求 skill_load）。
+   * 忽略连字符/下划线/空格差异，例如 md-run 可匹配 `mdrun`。
+   */
+  match(text: string, enabledIds?: string[] | null): SkillMeta[] {
+    const raw = text.toLowerCase();
+    if (!raw.trim()) return [];
+    const compact = raw.replace(/[\s_-]+/g, "");
+    return this.menu(enabledIds).filter((skill) => {
+      const name = skill.name.toLowerCase();
+      if (raw.includes(name) || compact.includes(name.replace(/[\s_-]+/g, ""))) return true;
+      return skill.triggers.some((trigger) => {
+        const term = trigger.trim().toLowerCase();
+        if (!term) return false;
+        if (raw.includes(term)) return true;
+        const compactTerm = term.replace(/[\s_-]+/g, "");
+        return compactTerm.length >= 4 && compact.includes(compactTerm);
+      });
+    });
   }
 
   search(query: string, limit = 8, enabledIds?: string[] | null): SkillMeta[] {

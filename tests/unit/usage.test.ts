@@ -108,6 +108,14 @@ test("turn meter reports context, tokens, cache, cost and last-turn duration", (
   // 12345×2 + 678×5 = 28080 / 1e6 = 0.02808
   assert.match(meter, /费用约 0\.0281/);
   assert.match(meter, /上轮耗时 1min32s/);
+  // 传了 ceiling 时显示压缩线，并附 token 估算
+  const withCeiling = formatTurnMeter({
+    turn: 3,
+    usage: { inputTokens: 100, outputTokens: 10 },
+    context: { used: 45678, limit: 100000, ceiling: 85000, ratio: 0.537 },
+  });
+  assert.match(withCeiling, /上下文 45,678\/85,000 字符 \(54%/);
+  assert.match(withCeiling, /≈35,686 tokens/);
 });
 
 test("turn meter reports last-turn delta and cache hit/miss", () => {

@@ -1,6 +1,6 @@
 export { loadConfig, ConfigError } from "./config/index.ts";
 export type { AppConfig } from "./config/index.ts";
-export { buildSystemPrompt, createHarness, ensureWorkspace, promptFingerprint } from "./app/index.ts";
+export { buildSystemPrompt, createHarness, ensureWorkspace, promptFingerprint, systemPromptSectionSizes } from "./app/index.ts";
 export { assertMcpUrl, McpManager } from "./mcp/index.ts";
 export type {
   McpReconnectOptions,
@@ -10,7 +10,7 @@ export type {
   McpToolInfo,
   McpVaultRef,
 } from "./mcp/index.ts";
-export type { Harness, HarnessOptions } from "./app/index.ts";
+export type { DeferredToolGroup, Harness, HarnessOptions } from "./app/index.ts";
 export { connectorHintText, createConnectorTools } from "./connectors/index.ts";
 export type {
   ConnectorExecutor,

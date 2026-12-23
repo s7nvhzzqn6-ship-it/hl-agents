@@ -139,7 +139,7 @@ function compactDuration(ms: number): string {
 export function formatTurnMeter(input: {
   turn: number;
   usage: Usage;
-  context: Pick<ContextUsageView, "used" | "limit" | "ratio">;
+  context: Pick<ContextUsageView, "used" | "limit" | "ceiling" | "ratio">;
   pricing?: UsagePricing;
   lastTurnMs?: number;
   /** 上一轮自身的用量：用于展示按轮增量与缓存命中/未命中 */
@@ -151,9 +151,12 @@ export function formatTurnMeter(input: {
   at?: number;
 }): string {
   const { usage, context } = input;
+  const contextLimit = context.ceiling ?? context.limit;
+  const estimatedTokens = Math.round(context.used / 1.28);
   const parts = [
     `第 ${Math.max(1, input.turn)} 轮`,
-    `上下文 ${groupDigits(context.used)}/${groupDigits(context.limit)} 字符 (${Math.round(context.ratio * 100)}%)`,
+    `上下文 ${groupDigits(context.used)}/${groupDigits(contextLimit)} 字符 (${Math.round(context.ratio * 100)}%)`,
+    `≈${groupDigits(estimatedTokens)} tokens`,
     `累计 ${groupDigits(usage.inputTokens)} 输入 / ${groupDigits(usage.outputTokens)} 输出`,
   ];
   if (usage.cacheReadTokens !== undefined) {

@@ -3,7 +3,7 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { createProvider, ProviderError } from "@hl/ai";
-import type { Provider, ReasoningEffort } from "@hl/ai";
+import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
 import {
   buildSystemPrompt,
@@ -75,7 +75,9 @@ import type {
 } from "@hl/contracts";
 import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type BotStatus, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
 import {
+  compactCeilingChars,
   compactKeepChars,
+  compactionTriggerReason,
   messageChars,
   messagesChars,
   planCompaction,
@@ -485,6 +487,7 @@ export class BotManager {
   private readonly soulCache = new Map<string, string>();
   private readonly memoryCache = new Map<string, string>();
   private readonly knowledgeSummaryCache = new Map<string, string>();
+  private readonly workspaceInstructionsCache = new Map<string, { path: string; content: string }>();
   /** 进行中的跨 Bot 回填。登记仍在 forward/start，完成在 Turn 结束时。 */
   private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
   /** 持久化委派账本（阶段 3）：先登记后启动、重启恢复、deadline 扫描 */
@@ -1477,6 +1480,7 @@ export class BotManager {
     profile: BotSettings,
     env: WorkspaceEnvironment,
   ): Promise<SkillRegistry> {
+    await this.loadWorkspaceInstructions(profile, env);
     if (env === "wsl" && !this.skills.wslSupported()) return this.skills.wslRegistry;
     const connectionId = env === "remote" ? profile.workspaceConnectionId : undefined;
     if (env === "remote") await this.ensureRemoteSkills(connectionId);
@@ -1485,6 +1489,88 @@ export class BotManager {
     const registry = this.skills.registryForProfile(dirs, env, connectionId);
     await registry.refresh();
     return registry;
+  }
+
+  /** 读取工作区根目录 AGENTS.md / CLAUDE.md；读取失败视为没有指令文件 */
+  private async loadWorkspaceInstructions(
+    profile: BotSettings,
+    env: WorkspaceEnvironment,
+  ): Promise<void> {
+    let workspace: string;
+    try {
+      workspace = runtimeWorkspace(profile.workspace, env);
+    } catch {
+      return;
+    }
+    const key = `${env}|${workspace}`;
+    if (env === "remote") {
+      try {
+        const remote = profile.workspaceConnectionId
+          ? await this.remote.resolve(profile.workspaceConnectionId)
+          : undefined;
+        if (!remote) return;
+        const fs = workspaceFsFor("remote", remote);
+        for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+          const file = fs.path.join(workspace, name);
+          try {
+            const content = await fs.readFile(file, "utf8");
+            if (content.trim()) {
+              this.workspaceInstructionsCache.set(key, { path: file, content });
+              return;
+            }
+          } catch {
+            // 文件不存在或不可读：继续找下一个候选
+          }
+        }
+      } catch {
+        // 远端连接失败不阻断 runtime 创建
+      }
+      this.workspaceInstructionsCache.delete(key);
+      return;
+    }
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const file = path.join(workspace, name);
+      try {
+        const content = await readFile(file, "utf8");
+        if (content.trim()) {
+          this.workspaceInstructionsCache.set(key, { path: file.replace(/\\/g, "/"), content });
+          return;
+        }
+      } catch {
+        // 文件不存在或不可读：继续找下一个候选
+      }
+    }
+    this.workspaceInstructionsCache.delete(key);
+  }
+
+  private workspaceInstructionsFor(
+    workspace: string,
+    env: WorkspaceEnvironment,
+  ): { path: string; content: string } | undefined {
+    return this.workspaceInstructionsCache.get(`${env}|${workspace}`);
+  }
+
+  /** 每轮开始前重新检查工作区 AGENTS.md/CLAUDE.md，有变化时重建 runtime */
+  private async reloadWorkspaceInstructions(state: ConversationState): Promise<void> {
+    const env = state.profile.workspaceEnv ?? "windows";
+    let workspace: string;
+    try {
+      workspace = runtimeWorkspace(state.profile.workspace, env);
+    } catch {
+      return;
+    }
+    const key = `${env}|${workspace}`;
+    const prev = this.workspaceInstructionsCache.get(key);
+    await this.loadWorkspaceInstructions(state.profile, env);
+    const next = this.workspaceInstructionsCache.get(key);
+    if ((prev?.path ?? "") === (next?.path ?? "") && (prev?.content ?? "") === (next?.content ?? "")) {
+      return;
+    }
+    try {
+      this.replaceRuntime(state);
+    } catch {
+      // runtime 重建失败时保留旧实例，下一轮再试
+    }
   }
 
   /** 页面就绪后调用：先把请求返回，再在后台启动 WSL 并刷新 WSL 技能 */
@@ -2362,9 +2448,8 @@ export class BotManager {
   ): void {
     const sections: string[] = [];
     const summary = state.record.summary?.trim();
-    if (summary) {
-      sections.push("Conversation summary so far (compacted from earlier turns):\n" + summary);
-    }
+    // 摘要放进 system prompt 的固定位置（稳定前缀，摘要只在压缩时变化）
+    state.runtime.setContextSummary(summary ?? "");
     const facts = this.factsPromptFor(state, query);
     if (facts) sections.push(facts);
     const session = state.sessionState ? formatSessionState(state.sessionState) : "";
@@ -3178,19 +3263,31 @@ export class BotManager {
       (systemMessage ? messageChars(systemMessage) : 0) + state.runtime.contextOverheadChars();
     const rest = systemMessage ? messages.slice(1) : [...messages];
     const conversation = messagesChars(rest);
-    const tools = this.runtimeToolChars.get(state.runtime) ?? 0;
+    const tools =
+      typeof state.runtime.toolSchemaChars === "function"
+        ? state.runtime.toolSchemaChars()
+        : this.runtimeToolChars.get(state.runtime) ?? 0;
     const limit = Math.max(1, state.profile.contextChars);
+    const ceiling = Math.max(
+      1,
+      compactCeilingChars(limit, this.modelEntry(state.profile.model).contextWindow),
+    );
     const used = system + tools + conversation;
     const cacheRead = state.record.usage.cacheReadTokens;
     const input = state.record.usage.inputTokens;
     return {
       used,
       limit,
-      ratio: Math.min(1, used / limit),
+      ceiling,
+      ratio: Math.min(1, used / ceiling),
       breakdown: { system, tools, messages: conversation },
       ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
       ...(state.record.usage.promptCacheMissTokens !== undefined
         ? { promptCacheMissTokens: state.record.usage.promptCacheMissTokens }
+        : {}),
+      ...(state.record.lastCompaction ? { lastCompaction: state.record.lastCompaction } : {}),
+      ...(state.record.lastCompactionError
+        ? { lastCompactionError: state.record.lastCompactionError }
         : {}),
       ...(cacheRead !== undefined && input > 0 ? { cacheHitRatio: cacheRead / input } : {}),
     };
@@ -3742,8 +3839,16 @@ export class BotManager {
    * 只写当前事务，不与主对话抢同一次调用；失败不推进游标，下轮重试。
    */
   private async maybeCheckpoint(state: ConversationState): Promise<void> {
-    const total = messagesChars(state.record.messages);
-    const ratio = total / Math.max(1, state.profile.contextChars);
+    const ceiling = Math.max(
+      1,
+      compactCeilingChars(
+        state.profile.contextChars,
+        this.modelEntry(state.profile.model).contextWindow,
+      ),
+    );
+    // 统一按完整用量（system+tools+messages）对压缩触发线计算比例
+    const usage = this.contextUsageOf(state);
+    const ratio = usage.used / ceiling;
     const cursor = state.record.checkpoint ?? { covered: 0, fired: [] };
     const crossed = CHECKPOINT_RATIOS.filter(
       (threshold) => ratio >= threshold && !cursor.fired.includes(threshold),
@@ -3753,12 +3858,8 @@ export class BotManager {
     const body = state.record.messages.filter((message) => message.role !== "system");
     const covered = Math.min(cursor.covered, body.length);
     const fresh = body.slice(covered);
+    if (fresh.length === 0) return;
     const fired = [...cursor.fired, ...crossed].sort((a, b) => a - b);
-    if (fresh.length === 0) {
-      state.record.checkpoint = { covered, fired };
-      this.scheduleSave(state);
-      return;
-    }
 
     const fast = this.fastFor(state.profile.model, state.record.botId);
     try {
@@ -3791,14 +3892,171 @@ export class BotManager {
     }
   }
 
-  /** 超出预算时把最早的整轮压成摘要，保留最近 10% 的原文；force 供 /compact 手动触发 */
+  /** 回合结束后在后台预热摘要（上下文接近压缩线时），下一轮若 head 未变可直接使用 */
+  private maybePrecomputeSummary(state: ConversationState): void {
+    if (state.precomputing || state.pendingSummary) return;
+    if (state.record.messages.length < 4) return;
+    const entry = this.modelEntry(state.profile.model);
+    const ceiling = compactCeilingChars(state.profile.contextChars, entry.contextWindow);
+    // 极小预算（测试/特殊配置）不预热，避免无意义的后台模型调用
+    if (ceiling < 50_000) return;
+    const usage = this.contextUsageOf(state);
+    const precomputeAt = Math.min(ceiling * 0.45, 240_000);
+    if (usage.used < precomputeAt) return;
+    state.precomputing = true;
+    this.track(
+      (async () => {
+        try {
+          const before = messagesChars(state.record.messages);
+          const plan = planCompaction(
+            state.record.messages,
+            compactKeepChars(state.profile.contextChars, before, false),
+          );
+          if (!plan) return;
+          const headHash = createHash("sha256")
+            .update(JSON.stringify(plan.head))
+            .digest("hex")
+            .slice(0, 16);
+          const summaryBefore = state.record.summary ?? "";
+          const lastCompactBefore = state.record.lastCompactTurn;
+          const fast = this.fastFor(state.profile.model, state.record.botId);
+          const summary = await summarizeHistory(
+            fast.provider,
+            fast.model,
+            summaryBefore,
+            plan.head,
+            AbortSignal.timeout(60_000),
+          );
+          if (
+            state.record.summary === summaryBefore &&
+            state.record.lastCompactTurn === lastCompactBefore &&
+            !state.pendingSummary
+          ) {
+            state.pendingSummary = { summary, headHash, at: Date.now() };
+            this.logger?.({
+              event: "web.conversation.precomputed",
+              botId: state.record.botId,
+              before,
+              summaryChars: summary.length,
+            });
+          }
+        } catch (error) {
+          this.logger?.({
+            event: "web.conversation.precompute_error",
+            botId: state.record.botId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } finally {
+          state.precomputing = false;
+        }
+      })(),
+    );
+  }
+
+  /**
+   * 溢出时由 runtime 调用：直接基于当前 runtime 内存消息做一次持久化压缩，
+   * 成功后写入 record.summary，runtime 用返回的 tail 替换自己的消息。
+   */
+  private async compactInTurnMessages(
+    botId: string,
+    messages: readonly Message[],
+  ): Promise<{ summary: string; tail: Message[] } | null> {
+    const state = this.states.get(botId);
+    if (!state) return null;
+    const before = messagesChars(messages);
+    const plan = planCompaction(
+      messages,
+      compactKeepChars(state.profile.contextChars, before, true),
+    );
+    if (!plan) return null;
+    const entry = this.modelEntry(state.profile.model);
+    try {
+      const summary = await summarizeHistory(
+        this.providerFor(entry, state.record.botId),
+        entry.model,
+        state.record.summary ?? "",
+        plan.head,
+        AbortSignal.timeout(60_000),
+      );
+      const after = messagesChars(plan.tail);
+      state.record.summary = summary;
+      state.record.lastCompactTurn = state.record.contextTurnSeq ?? state.record.turns.length;
+      state.record.lastCompaction = {
+        at: Date.now(),
+        before,
+        after,
+        summaryChars: summary.length,
+        reason: "context_overflow",
+      };
+      delete state.record.lastCompactionError;
+      state.record.checkpoint = { covered: 0, fired: [] };
+      state.pendingSummary = undefined;
+      this.retrievalCache.invalidate();
+      state.runtime.setContextSummary(summary);
+      this.logger?.({
+        event: "web.conversation.compacted",
+        botId: state.record.botId,
+        source: "context_overflow",
+        before,
+        after,
+        summaryChars: summary.length,
+        reason: "context_overflow",
+      });
+      return { summary, tail: plan.tail };
+    } catch (error) {
+      this.logger?.({
+        event: "web.conversation.compact_error",
+        botId: state.record.botId,
+        reason: "context_overflow",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  /** 超出预算时把最早的整轮压成摘要，保留最近固定上限的原文；force 供 /compact 手动触发 */
   private async maybeCompact(
     state: ConversationState,
     force = false,
     mustKeep: readonly string[] = [],
   ): Promise<{ before: number; after: number; summaryChars: number } | null> {
     const before = messagesChars(state.record.messages);
-    if (!force && before < Math.floor(state.profile.contextChars * 0.7)) return null;
+    const entry = this.modelEntry(state.profile.model);
+    const ceiling = compactCeilingChars(state.profile.contextChars, entry.contextWindow);
+    const usage = this.contextUsageOf(state);
+    const currentSeq = state.record.contextTurnSeq ?? state.record.turns.length;
+    const turnsSinceLastCompact =
+      state.record.lastCompactTurn === undefined
+        ? Math.max(1, currentSeq)
+        : Math.max(0, currentSeq - state.record.lastCompactTurn);
+    const bodyMessages = state.record.messages.filter((message) => message.role !== "system");
+    const toolMessageCount = bodyMessages.filter((message) => message.role === "tool").length;
+    const lastTurn = state.record.turns.at(-1);
+    const lastTurnToolCalls = lastTurn?.tools?.length ?? 0;
+    const reason = force
+      ? "manual"
+      : compactionTriggerReason({
+          usedChars: usage.used,
+          ceilingChars: ceiling,
+          contextChars: state.profile.contextChars,
+          messagesChars: before,
+          turnsSinceLastCompact,
+          messageCount: bodyMessages.length,
+          toolMessageCount,
+          lastTurnToolCalls,
+        });
+    if (!reason) return null;
+    this.logger?.({
+      event: "web.conversation.compact_trigger",
+      botId: state.record.botId,
+      reason,
+      used: usage.used,
+      ceiling,
+      turnsSinceLastCompact,
+      messageCount: bodyMessages.length,
+      toolMessageCount,
+      lastTurnToolCalls,
+    });
     const plan = planCompaction(
       state.record.messages,
       compactKeepChars(state.profile.contextChars, before, force),
@@ -3807,20 +4065,43 @@ export class BotManager {
     const system =
       state.record.messages[0]?.role === "system" ? state.record.messages[0] : undefined;
     try {
-      const entry = this.modelEntry(state.profile.model);
-      const summary = await summarizeHistory(
-        this.providerFor(entry, state.record.botId),
-        entry.model,
-        state.record.summary ?? "",
-        plan.head,
-        AbortSignal.timeout(60_000),
-        mustKeep,
-      );
+      const headHash = createHash("sha256").update(JSON.stringify(plan.head)).digest("hex").slice(0, 16);
+      let summary: string | undefined;
+      if (state.pendingSummary) {
+        if (state.pendingSummary.headHash === headHash) {
+          summary = state.pendingSummary.summary;
+          this.logger?.({
+            event: "web.conversation.compacted_precomputed",
+            botId: state.record.botId,
+            before,
+            summaryChars: summary.length,
+          });
+        }
+        state.pendingSummary = undefined;
+      }
+      if (!summary) {
+        summary = await summarizeHistory(
+          this.providerFor(entry, state.record.botId),
+          entry.model,
+          state.record.summary ?? "",
+          plan.head,
+          AbortSignal.timeout(60_000),
+          mustKeep,
+        );
+      }
       state.record.summary = summary;
       state.record.messages = system ? [system, ...plan.tail] : [...plan.tail];
       // 记录压缩时的单调轮次，供模型建议压缩的冷却护栏使用（turns.length 会裁剪封顶）。
-      state.record.lastCompactTurn =
-        state.record.contextTurnSeq ?? state.record.turns.length;
+      state.record.lastCompactTurn = currentSeq;
+      state.record.lastCompaction = {
+        at: Date.now(),
+        before,
+        after: messagesChars(state.record.messages),
+        summaryChars: summary.length,
+        reason,
+      };
+      delete state.record.lastCompactionError;
+      state.pendingSummary = undefined;
       this.retrievalCache.invalidate();
       // 窗口换了，检查点游标从新窗口重新计数；会话状态本身保留
       state.record.checkpoint = { covered: 0, fired: [] };
@@ -3834,15 +4115,24 @@ export class BotManager {
         before,
         after,
         summaryChars: summary.length,
+        usedBefore: usage.used,
+        ceiling,
+        reason,
       });
       return { before, after, summaryChars: summary.length };
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       this.logger?.({
         event: "web.conversation.compact_error",
         botId: state.record.botId,
-        error: error instanceof Error ? error.message : String(error),
+        reason,
+        error: message,
       });
-      // 手动触发要能把失败原因回给用户；自动压缩保持静默
+      if (!force) {
+        state.record.lastCompactionError = { at: Date.now(), message: message.slice(0, 300) };
+        this.scheduleSave(state);
+      }
+      // 手动触发要能把失败原因回给用户；自动压缩保持静默成功/失败只记录可见提示
       if (force) throw error;
       return null;
     }

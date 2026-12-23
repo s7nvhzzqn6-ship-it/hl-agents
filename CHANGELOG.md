@@ -2,6 +2,20 @@
 
 ## 未发布
 
+### 上下文与压缩
+
+- 压缩阈值改为按模型窗口计算：`contextWindow`（tokens）支持设置/持久化/编辑，触发线考虑 `max(15%, 16k tokens)` 预留并受 Bot `contextChars` 约束；用量统计与 turn-meter 展示实际压缩线 `ceiling` 与 token 估算。
+- 新增多条件自动压缩策略：除硬 ceiling 外，支持 55%/320k 字符软线、积累多轮、工具调用爆发、消息条数过多等条件；触发原因写入日志并在上下文面板显示最近压缩/失败提示。
+- 保留量改为约 20k tokens（25,600 字符）固定上限；摘要移入 system 固定位置，摘要请求关闭 reasoning、支持后台预压缩（回合结束预热，下一轮 head 匹配时直接复用）。
+- 溢出识别 `CONTEXT_OVERFLOW` 并分级恢复：优先执行宿主持久化压缩 → 丢历史图片 → 按比例收缩旧轮次 → 最小请求 → 明确报错。
+- 旧工具回显与旧 `toolCalls.arguments` 折叠；`context_manage`、模型建议压缩与检查点比例统一按 ceiling 计算。
+
+### 工具与提示词
+
+- 新增延迟加载工具组 `tool_load`：`browser`、`computer`、`code`、`image`、`plugins`、`openui` 默认不注入 schema，支持关键词自动预加载；修正 `enabledTools` 对 browser/code/plugin 工具的过滤。
+- System prompt 精简：移除默认常驻的 OpenUI 17.5k 字符规范（改为延迟提示词组），preamble 大幅压缩，新增模型 profile、工作区 `AGENTS.md`/`CLAUDE.md` 加载与变更重载、prompt 分块大小统计。
+- 技能触发词上限 64；bash 命中技能触发词前强制 `skill_load`；bash 超时上限提升到 300s。
+
 ## 0.0.10 - 2026-12-19
 
 ### 修复与优化

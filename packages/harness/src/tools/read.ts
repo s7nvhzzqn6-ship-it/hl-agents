@@ -7,9 +7,17 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
 
 export function createReadTool(
-  options: { extraRoots?: string[]; fs?: WorkspaceFs } = {},
+  options: {
+    extraRoots?: string[];
+    fs?: WorkspaceFs;
+    /** 读取子目录文件时按目录层级发现嵌套 AGENTS.md / CLAUDE.md（默认开启） */
+    nestedInstructions?: boolean;
+    maxInstructionChars?: number;
+  } = {},
 ): Tool {
   const fs = options.fs ?? localWorkspaceFs;
+  // 同一 runtime 内按目录去重，避免每次 read 都重复注入同一份指令
+  const loadedInstructionFiles = new Set<string>();
   return {
     name: "read",
     description: "Read a UTF-8 file inside the workspace. Use offset/limit to page through large files.",
@@ -51,9 +59,19 @@ export function createReadTool(
         const limit = Math.max(1, Math.floor(optionalNumber(input, "limit") ?? 2000));
         const selected = lines.slice(offset - 1, offset - 1 + limit).join("\n");
         const clipped = truncateUtf8(selected, MAX_CONTENT_BYTES);
+        let nested = "";
+        if (options.nestedInstructions !== false) {
+          nested = await loadNestedInstructions(
+            ctx.workspace,
+            target.relative,
+            fs,
+            loadedInstructionFiles,
+            options.maxInstructionChars ?? 6_000,
+          );
+        }
         return {
           ok: true,
-          content: clipped.text,
+          content: clipped.text + nested,
           truncated: clipped.truncated,
           meta: {
             path: target.relative,
@@ -77,6 +95,51 @@ function isNotFound(error: unknown): boolean {
     error instanceof Error &&
     ((error as NodeJS.ErrnoException).code === "ENOENT" || /ENOENT|no such file/i.test(error.message))
   );
+}
+
+/**
+ * 从目标文件所在目录向上发现嵌套 AGENTS.md / CLAUDE.md（不含工作区根目录：
+ * 根目录指令由宿主注入 system prompt）。每个目录优先 AGENTS.md，其次 CLAUDE.md。
+ */
+async function loadNestedInstructions(
+  workspace: string,
+  relativeFile: string,
+  fs: WorkspaceFs,
+  loaded: Set<string>,
+  maxChars: number,
+): Promise<string> {
+  const segments = relativeFile.split("/").slice(0, -1).filter(Boolean);
+  if (segments.length === 0) return "";
+  const workspaceAbs = fs.path.resolve(workspace);
+  const chunks: string[] = [];
+  let used = 0;
+  // 从最近目录向上找，最多保留 maxChars 字符
+  for (let length = segments.length; length >= 1; length -= 1) {
+    if (used >= maxChars) break;
+    const dirRel = segments.slice(0, length).join("/");
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const relPath = dirRel + "/" + name;
+      if (loaded.has(relPath)) continue;
+      const absolute = fs.path.resolve(workspaceAbs, relPath);
+      const inside = fs.path.relative(workspaceAbs, absolute);
+      if (inside.startsWith("..") || fs.path.isAbsolute(inside)) continue;
+      try {
+        const info = await fs.stat(absolute);
+        if (!info.isFile()) continue;
+        const raw = await fs.readFile(absolute, "utf8");
+        if (!raw.trim()) continue;
+        loaded.add(relPath);
+        const clipped = truncateUtf8(raw.trim(), Math.max(500, maxChars - used));
+        chunks.push(`Instructions from: ${relPath}\n${clipped.text}`);
+        used += clipped.text.length;
+        break;
+      } catch {
+        // 该目录没有指令文件，继续向上
+      }
+    }
+  }
+  if (chunks.length === 0) return "";
+  return "\n\n<system-reminder>\n" + chunks.join("\n\n") + "\n</system-reminder>";
 }
 
 function failure(error: unknown): ToolResult {

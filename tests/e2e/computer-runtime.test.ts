@@ -291,7 +291,7 @@ test("computer runtime: 禁用时不注入工具，启用后只暴露 computer_t
     assert.equal(statusAfter.data.computer.mode, "auto");
     assert.equal(statusAfter.data.computer.toolMode, "all");
     const third = await api(server, cookie, `${botPath}/turns`, "POST", {
-      input: "随便做点",
+      input: "电脑操作随便做点",
       clientTurnId: "ct-computer-3",
     });
     assert.equal(third.status, 202);

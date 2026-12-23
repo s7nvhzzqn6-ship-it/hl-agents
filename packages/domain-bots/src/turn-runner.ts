@@ -129,6 +129,8 @@ interface Ctx {
     breakdown: { system: number; tools: number; messages: number };
   };
   afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
+  /** 回合结束后后台预热压缩摘要（可选，宿主实现） */
+  maybePrecomputeSummary?(state: ConversationState): void;
   enqueueReflect(state: ConversationState, trace: TurnTrace): Promise<void>;
   broadcastHost(event: HostEvent): void;
 }
@@ -812,6 +814,11 @@ export const turnRunner = {
           ? this.openuiDemoEvents(state, input)
           : state.runtime.run(input, controller.signal, images);
       for await (const event of events) {
+        if (event.type === "tool_call") {
+          await this.store
+            .writeToolArgs(turn.botId, event.call.id, event.call.arguments)
+            .catch(() => undefined);
+        }
         if (event.type === "tool_result" && event.result.content) {
           await this.store
             .writeToolOutput(turn.botId, event.call.id, event.result.content)
@@ -903,6 +910,11 @@ export const turnRunner = {
           );
           if (changes) turn.changes = changes;
           await this.saveNow(state);
+          try {
+            this.maybePrecomputeSummary?.(state);
+          } catch {
+            // 预热失败不影响回合完成
+          }
           if (!turn.forwardedBy) this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
           await writeTurnMetric(this, state, turn, {

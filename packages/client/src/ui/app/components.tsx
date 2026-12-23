@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type {
-  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, BotTemplate, PlanView, RemoteConnectionView, ToolDataView, ToolView, TurnView, } from "@hl/contracts";
+  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, BotTemplate, ContextUsageView, PlanView, RemoteConnectionView, ToolDataView, ToolView, TurnView, } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
@@ -1595,6 +1595,71 @@ function ExecutionTrace({
       ) : null}
     </section>
   );
+}
+
+/** 会话流里的上下文压缩提示：可折叠，展示最近一次压缩或失败原因 */
+export function CompactionNotice({ usage }: { usage: ContextUsageView | undefined }) {
+  const [open, setOpen] = useState(false);
+  const last = usage?.lastCompaction;
+  const error = usage?.lastCompactionError;
+  if (!last && !error) return null;
+  const reasonLabel: Record<string, string> = {
+    hard_ceiling: "达到压缩硬线",
+    soft_ceiling: "达到软压缩线",
+    many_turns: "多轮对话整理",
+    tool_burst: "工具调用爆发",
+    many_messages: "消息条数较多",
+    manual: "手动 /compact",
+    context_overflow: "模型上下文溢出",
+  };
+  return (
+    <div className="mx-auto flex w-full max-w-[1040px] justify-center px-2 xl:max-w-[1200px] 2xl:max-w-[1400px]">
+      <div
+        className={
+          "flex max-w-full flex-col rounded-xl border px-3 py-1.5 text-[11.5px] " +
+          (error
+            ? "border-amber-500/25 bg-amber-500/[0.06] text-amber-800"
+            : "border-emerald-500/20 bg-emerald-500/[0.04] text-emerald-800")
+        }
+      >
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          className="flex items-center gap-1.5 text-left"
+        >
+          <span className="font-medium">{error ? "自动压缩未完成" : "上下文已压缩"}</span>
+          {last ? (
+            <span className="tabular-nums opacity-80">
+              {Math.round(last.before / 1000)}k → {Math.round(last.after / 1000)}k 字符
+            </span>
+          ) : null}
+          <span className="opacity-60">{open ? "收起" : "详情"}</span>
+        </button>
+        {open ? (
+          <div className="mt-1 space-y-0.5 opacity-85">
+            {last ? (
+              <>
+                <div>时间：{new Date(last.at).toLocaleString()}</div>
+                <div>
+                  原因：{reasonLabel[last.reason] ?? last.reason} · 摘要 {formatCharsClient(last.summaryChars)}
+                </div>
+              </>
+            ) : null}
+            {error ? (
+              <div>
+                最近失败：{new Date(error.at).toLocaleString()} · {error.message}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function formatCharsClient(value: number): string {
+  if (value >= 1000) return (value / 1000).toFixed(1) + "k";
+  return String(value);
 }
 
 function TurnBlockView({

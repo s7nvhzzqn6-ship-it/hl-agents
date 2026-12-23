@@ -62,6 +62,8 @@ interface Ctx {
     readonly hasRecursiveWatch: boolean;
     reloadAll(botId: string): Promise<void>;
   };
+  /** 每轮检查工作区 AGENTS.md/CLAUDE.md 是否变化（可选，宿主实现） */
+  reloadWorkspaceInstructions?(state: ConversationState): Promise<void>;
   turnAdmission: { foregroundTurns: Set<string> };
   /** 每 Bot 启动互斥，由 BotManager 实现 */
   withTurnStartLock<T>(botId: string, fn: () => Promise<T>): Promise<T>;
@@ -667,6 +669,11 @@ export const turnStart = {
     // 保证外部修改的 SOUL/MEMORY/知识库至少在下一次对话生效。
     if (!this.botContextReloader.hasRecursiveWatch) {
       await this.botContextReloader.reloadAll(botId);
+    }
+    try {
+      await this.reloadWorkspaceInstructions?.(state);
+    } catch {
+      // 工作区指令文件读取失败不阻断当前回合
     }
 
     // 后台委派/内部任务不占前台名额：否则「主 Bot + 工作 Bot」就会把并发打满。

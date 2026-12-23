@@ -139,6 +139,7 @@ export function GlobalSettingsDialog({
   const [mModel, setMModel] = useState("");
   const [mBaseUrl, setMBaseUrl] = useState("https://api.deepseek.com");
   const [mSupportsImages, setMSupportsImages] = useState(false);
+  const [mContextWindow, setMContextWindow] = useState("");
   const [mInputPrice, setMInputPrice] = useState("");
   const [mCachePrice, setMCachePrice] = useState("");
   const [mOutputPrice, setMOutputPrice] = useState("");
@@ -378,6 +379,7 @@ export function GlobalSettingsDialog({
     setMModel("");
     setMBaseUrl("https://api.deepseek.com");
     setMSupportsImages(providerSupportsImages("deepseek"));
+    setMContextWindow("");
     setMInputPrice("");
     setMCachePrice("");
     setMOutputPrice("");
@@ -397,6 +399,7 @@ export function GlobalSettingsDialog({
     setMModel(entry.model);
     setMBaseUrl(entry.baseUrl);
     setMSupportsImages(entry.supportsImages);
+    setMContextWindow(entry.contextWindow ? String(entry.contextWindow) : "");
     setMInputPrice(entry.pricing ? String(entry.pricing.inputPerMillion) : "");
     setMCachePrice(entry.pricing?.cacheReadPerMillion !== undefined ? String(entry.pricing.cacheReadPerMillion) : "");
     setMOutputPrice(entry.pricing ? String(entry.pricing.outputPerMillion) : "");
@@ -506,12 +509,18 @@ export function GlobalSettingsDialog({
       setError(caught instanceof Error ? caught.message : String(caught));
       return;
     }
+    const parsedContextWindow = mContextWindow.trim() ? Number(mContextWindow) : NaN;
+    const contextWindow =
+      Number.isFinite(parsedContextWindow) && parsedContextWindow >= 4_000
+        ? Math.floor(parsedContextWindow)
+        : undefined;
     const entry = {
       name,
       provider: mProvider,
       model,
       baseUrl,
       supportsImages: mSupportsImages,
+      ...(contextWindow ? { contextWindow } : {}),
       ...(mApiKey.trim() ? { apiKey: mApiKey.trim() } : {}),
       // 备用 key：粘贴 vault 引用；空串明确清除（编辑已有条目时）
       fallbackApiKeyRef: mFallbackApiKeyRef.trim(),
@@ -1724,6 +1733,17 @@ export function GlobalSettingsDialog({
                   </div>
                 ) : null}
               </div>
+
+              <label className="flex flex-col gap-1 text-[12px] text-zinc-600 sm:col-span-2">
+                <span>上下文窗口（tokens，可选）</span>
+                <input
+                  value={mContextWindow}
+                  onChange={(event) => setMContextWindow(event.target.value)}
+                  inputMode="numeric"
+                  placeholder="例如 128000；留空则按 Bot 的上下文预算估算"
+                  className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                />
+              </label>
 
               <label className="flex items-start gap-2 rounded-lg border border-black/[0.08] px-3 py-2 sm:col-span-2">
                 <input

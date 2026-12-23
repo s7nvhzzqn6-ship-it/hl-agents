@@ -25,6 +25,8 @@ export interface ConversationMeta {
 export interface ContextUsageView {
   used: number;
   limit: number;
+  /** 实际压缩触发线（考虑模型窗口与预留）；旧客户端可忽略 */
+  ceiling?: number;
   ratio: number;
   breakdown: {
     system: number;
@@ -35,6 +37,15 @@ export interface ContextUsageView {
   cacheReadTokens?: number;
   promptCacheMissTokens?: number;
   cacheHitRatio?: number;
+  /** 最近一次压缩记录 / 失败提示（旧客户端忽略） */
+  lastCompaction?: {
+    at: number;
+    before: number;
+    after: number;
+    summaryChars: number;
+    reason: string;
+  };
+  lastCompactionError?: { at: number; message: string };
 }
 
 export interface ConversationSnapshot {

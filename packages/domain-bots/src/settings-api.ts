@@ -220,8 +220,11 @@ export const settingsApi = {
             : fallbackApiKeyRef;
         // headers：前端未提交该字段时保留原值；显式传 {} 可清除
         const headers = raw.headers === undefined ? existing?.headers : raw.headers;
+        const contextWindow =
+          raw.contextWindow === undefined ? existing?.contextWindow : raw.contextWindow;
         return {
           ...raw,
+          ...(contextWindow === undefined ? {} : { contextWindow }),
           apiKey,
           ...(resolvedRef ? { fallbackApiKeyRef: resolvedRef } : {}),
           ...(headers !== undefined ? { headers } : {}),

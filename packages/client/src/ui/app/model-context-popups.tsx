@@ -79,9 +79,12 @@ export function ModelContextPopups({
   // 旧设置 auto / off 不在三档里：auto 按 High 展示，off 按 Low 展示；动滑杆后才落成新值
   const effortIndex = savedEffortIndex >= 0 ? savedEffortIndex : effort === "off" ? 0 : 1;
   const effortLabel = EFFORT_LEVELS[effortIndex]?.label ?? "High";
-  const contextLimit = contextChars > 0 ? contextChars : contextUsage?.limit ?? 200_000;
+  const contextLimit = contextUsage?.ceiling ?? (contextChars > 0 ? contextChars : contextUsage?.limit ?? 200_000);
   const contextUsed = contextUsage?.used ?? 0;
-  const contextRatio = Math.max(0, Math.min(1, contextUsed / Math.max(1, contextLimit)));
+  const contextRatio = Math.max(
+    0,
+    Math.min(1, contextUsage?.ratio ?? contextUsed / Math.max(1, contextLimit)),
+  );
   const contextColor =
     contextRatio >= 0.8 ? "#f43f5e" : contextRatio >= 0.5 ? "#f59e0b" : "#10b981";
   const contextBarTotal = Math.max(contextLimit, contextUsed, 1);
@@ -574,6 +577,20 @@ export function ModelContextPopups({
                               </div>
                             ))}
                           </div>
+                          {contextUsage?.lastCompaction ? (
+                            <p className="mt-2 rounded-md bg-emerald-500/[0.06] px-2 py-1.5 text-[11px] leading-4 text-emerald-700">
+                              上次压缩：{formatChars(contextUsage.lastCompaction.before)} →{" "}
+                              {formatChars(contextUsage.lastCompaction.after)}
+                              {contextUsage.lastCompaction.reason
+                                ? `（${contextUsage.lastCompaction.reason}）`
+                                : ""}
+                            </p>
+                          ) : null}
+                          {contextUsage?.lastCompactionError ? (
+                            <p className="mt-2 rounded-md bg-amber-500/[0.08] px-2 py-1.5 text-[11px] leading-4 text-amber-700">
+                              上次自动压缩未完成：{contextUsage.lastCompactionError.message}
+                            </p>
+                          ) : null}
                           <div className="mt-3 border-t border-black/[0.06] pt-2.5">
                             <div className="flex items-center justify-between text-[11.5px]">
                               <span className="text-zinc-600">上下文预算</span>

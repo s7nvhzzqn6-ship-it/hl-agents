@@ -817,6 +817,13 @@ export function normalizeModelEntries(
         : undefined;
     const supportsImages =
       typeof raw.supportsImages === "boolean" ? raw.supportsImages : undefined;
+    const contextWindow =
+      typeof raw.contextWindow === "number" &&
+      Number.isFinite(raw.contextWindow) &&
+      raw.contextWindow >= 4_000 &&
+      raw.contextWindow <= 20_000_000
+        ? Math.floor(raw.contextWindow)
+        : undefined;
     const pricing = normalizeModelPricing(raw.pricing);
     const headers = normalizeModelHeaders(raw.headers);
     out.push({
@@ -827,6 +834,7 @@ export function normalizeModelEntries(
       apiKey,
       ...(fallbackApiKeyRef ? { fallbackApiKeyRef } : {}),
       ...(supportsImages === undefined ? {} : { supportsImages }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
       ...(pricing ? { pricing } : {}),
       ...(headers ? { headers } : {}),
     });
