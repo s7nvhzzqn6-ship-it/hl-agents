@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { ProviderEvent } from "@hl/ai";
+import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import {
   KnowledgeStore,
   LearningStore,
@@ -11,6 +11,7 @@ import {
   recallLessons,
   reflectTrace,
   shouldReflect,
+  similarRunsDigest,
   type LearningRecallHit,
   type TurnTrace,
 } from "@hl/host";
@@ -240,7 +241,7 @@ test("recall outcome: promotes drafts after success and archives repeated failur
   }
 });
 
-test("recall: only auto pitfall/runbook above the score threshold is injected", async () => {
+test("recall: relevant pitfalls/runbooks (including user-authored docs) are injected", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-recall-"));
   try {
     const knowledge = new KnowledgeStore(root);
@@ -254,11 +255,11 @@ test("recall: only auto pitfall/runbook above the score threshold is injected", 
       status: "draft",
       confidence: "high",
     });
-    await knowledge.write("main", {
-      title: "node-deploy 脚本部署说明",
-      type: "pitfall",
+    const manual = await knowledge.write("main", {
+      title: "node-deploy 部署脚本说明",
+      type: "runbook",
       tags: ["manual"],
-      body: PITFALL_BODY,
+      body: "## 部署\n执行 node deploy.js 前先 pnpm build 并检查脚本输出。",
       mode: "create",
       actor: "user",
       status: "active",
@@ -266,13 +267,95 @@ test("recall: only auto pitfall/runbook above the score threshold is injected", 
     });
     const result = await recallLessons(knowledge, {
       botId: "main",
-      query: "node 脚本找不到模块",
+      query: "node 脚本找不到模块 deploy 部署",
       limit: 2,
     });
-    assert.equal(result.hits.length, 1);
-    assert.equal(result.hits[0]?.id, auto.id);
+    assert.equal(result.hits.length, 2);
+    assert.ok(result.hits.some((hit) => hit.id === auto.id));
+    assert.ok(result.hits.some((hit) => hit.id === manual.id));
     assert.match(result.text, /不是新指令/);
     assert.match(result.text, /node-missing-module/);
+    assert.match(result.text, /部署脚本说明/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("recall: long runbook returns the relevant section instead of only its beginning", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-recall-long-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const doc = await knowledge.write("main", {
+      title: "CLW HZBS 命令行手册",
+      type: "runbook",
+      tags: ["hzbs", "clw", "opencli"],
+      body:
+        "## 开头说明\n" +
+        "无关背景资料。".repeat(240) +
+        "\n\n## 5GSD 规则下发\n" +
+        "使用 `ndclish 213 \"add rule gsd 1111 ingroup 1 output 1\"` 下发，再用 " +
+        "`npr --device 30.180 --proto gtpu --dip 10.88.188.213 --teid 2222 --count 1` 验证。\n",
+      mode: "create",
+      actor: "user",
+      status: "active",
+      confidence: "high",
+    });
+    const result = await recallLessons(knowledge, {
+      botId: "main",
+      query: "hzbs gsd 规则 gtpu 下发",
+      limit: 2,
+    });
+    assert.equal(result.hits[0]?.id, doc.id);
+    assert.match(result.text, /节选/);
+    assert.match(result.text, /add rule gsd/);
+    assert.match(result.text, /--proto gtpu/);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("reflect: long trace digest keeps both early and late tool steps", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-reflect-long-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const requests: CompletionRequest[] = [];
+    const provider: Provider = {
+      id: "capture",
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        requests.push(request);
+        yield {
+          type: "text",
+          delta: JSON.stringify({
+            selfAssessment: { outcome: "partial", issues: [] },
+            lessons: [],
+            rules: [],
+            preferences: [],
+          }),
+        };
+        yield { type: "done", stopReason: "end" };
+      },
+    };
+    const tools = Array.from({ length: 80 }, (_, index) => ({
+      callId: `call-${index}`,
+      name: "bash",
+      state: "done" as const,
+      summary: index === 0 ? "FIRST_TOOL_STEP" : index === 79 ? "LAST_TOOL_STEP" : `step-${index}`,
+    }));
+    await reflectTrace(
+      {
+        botId: "main",
+        provider,
+        model: "fake",
+        knowledge,
+        signal: new AbortController().signal,
+        toolOutput: async () => null,
+      },
+      trace({ status: "aborted", toolCalls: 80, steps: 80, tools }),
+    );
+    const digest = requests[0]?.messages.find((message) => message.role === "user")?.content ?? "";
+    assert.match(digest, /FIRST_TOOL_STEP/);
+    assert.match(digest, /LAST_TOOL_STEP/);
+    assert.match(digest, /共 80 次/);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
@@ -392,6 +475,56 @@ test("reflect: trial rule needs objective failure; runbook carries an ASCII skil
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
+});
+
+test("similarRunsDigest: 同类任务只推荐成功轨迹，并给出步数与关键步骤", () => {
+  const now = Date.now();
+  const done = trace({
+    turnId: "turn-done",
+    status: "done",
+    user: "你重启一下188.213 设备吧，等起来了跟我说",
+    assistant: "188.213 设备已经启动，Up Time 正常。",
+    steps: 6,
+    toolCalls: 5,
+    toolErrors: 0,
+    tools: [
+      {
+        callId: "c1",
+        name: "bash",
+        state: "done",
+        summary: 'cd /root/code/liushai/ceshi && source scripts/aliases.sh; nr exec 213 "reboot"',
+      },
+      {
+        callId: "c2",
+        name: "bash",
+        state: "done",
+        summary: 'cd /root/code/liushai/ceshi && grep -n "reboot" docs/a.md',
+      },
+      {
+        callId: "c3",
+        name: "bash",
+        state: "done",
+        summary: 'cd /root/code/liushai/ceshi && source scripts/aliases.sh; ndclish 213 "show version"',
+      },
+    ],
+  });
+  const failed = trace({
+    turnId: "turn-failed",
+    status: "failed",
+    user: "继续 看188.213 设备有没有启动起来",
+    assistant: "执行失败",
+    steps: 48,
+    toolCalls: 73,
+    tools: [],
+  });
+  const digest = similarRunsDigest([done, failed], "继续 看188.213 设备有没有启动起来", {
+    now: new Date(now),
+  });
+  assert.match(digest, /上次同类任务/);
+  assert.match(digest, /6 步完成/);
+  assert.match(digest, /nr exec 213/);
+  assert.match(digest, /188\.213 设备已经启动/);
+  assert.doesNotMatch(digest, /执行失败/);
 });
 
 test("shouldReflect: chat is skipped, failures and complex tasks are not", () => {

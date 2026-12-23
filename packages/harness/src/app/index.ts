@@ -654,6 +654,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "## 工作方式",
         "- 用工具行动而不是只描述；改文件前先读，编辑需提供唯一 old_string；验证通过前不声称成功。",
         "- 以最少步骤推进：互不依赖的调用放在同一条回复或同一次 bash 里并行执行，有依赖才拆步；已拿到的结果不要为写日志/报告重放。",
+        "- 同类任务先复用召回的知识和上次成功做法，目标是比上次同类任务步骤更少；完成后把可复用的步骤/踩坑写回 knowledge，让下次不必重新探索。",
         "- 长耗时命令用 bash timeout_ms（≤300s）同步等待，不要 nohup 后台 + sleep 轮询；文件读写优先用专用文件工具，bash 只做真正的命令/系统操作。",
         "- 工具输出只保留判定所需的关键片段；资料查 2~3 份仍无结果就停止翻找，直接执行或说明缺什么。",
         "- 上下文由系统自动压缩；需记住阶段要点用 context_manage，复杂任务才用 update_plan。交付文件用 workspace_file_link 生成链接，图片/视频用相对路径 Markdown 内联。",
@@ -699,8 +700,8 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     add(
       "knowledge",
       "## 专属知识库（knowledge）",
-      "knowledge 记录可复用做法与踩坑，与 memory 独立。写文件/跑命令前可先 knowledge_search 查 pitfalls；有长期价值的踩坑用 knowledge_write 追加，不重复建档。",
-      options.knowledgeSummary.trim().slice(0, 1_200),
+      "knowledge 记录可复用做法、手册与踩坑，与 memory 独立。动手前先看本轮动态块里自动召回的经验，不够再用 knowledge_search 查 runbook/pitfall 正文，按现成做法执行，不要每轮重读同一批文档；有长期价值的做法或踩坑用 knowledge_write 写回（立即生效传 status=\"active\"），不重复建档。",
+      options.knowledgeSummary.trim().slice(0, 1_600),
     );
   }
   if (options.vaultTools) {

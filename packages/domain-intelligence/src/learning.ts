@@ -224,6 +224,13 @@ function safeClip(value: string | undefined, max: number): string {
   return clip(redactSecrets(value ?? ""), max);
 }
 
+/** 长轨迹保留首尾：只留前 50 步会把真正卡住的后半段（以及最后在做什么）全部丢掉。 */
+function sampleTools<T>(tools: readonly T[], max: number): T[] {
+  if (tools.length <= max) return [...tools];
+  const head = Math.floor(max / 2);
+  return [...tools.slice(0, head), ...tools.slice(tools.length - (max - head))];
+}
+
 function sourceOf(turn: TurnView): LearningSource {
   if (turn.forwardedBy) return "delegated";
   if (turn.clientTurnId.startsWith("sched-")) return "scheduled";
@@ -511,7 +518,7 @@ export class LearningStore {
       signals: signalsOf(turn, toolErrors, corrections, subagentFailed),
       user: safeClip(turn.user.content, MAX_USER_CHARS),
       assistant: safeClip(turn.assistant?.content, MAX_ASSISTANT_CHARS),
-      tools: turn.tools.slice(0, MAX_TOOLS).map((tool) => ({
+      tools: sampleTools(turn.tools, MAX_TOOLS).map((tool) => ({
         callId: tool.callId,
         name: tool.name,
         state: tool.state,

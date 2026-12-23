@@ -217,8 +217,12 @@ async function buildDigest(
       );
     }
   }
-  const toolLines = trace.tools
-    .slice(0, 12)
+  // 长轨迹 90 步只展示前 12 步会完全看不到后半段重复/卡点，改为首尾抽样并在标题里标注总数。
+  const digestTools =
+    trace.tools.length <= 14
+      ? trace.tools
+      : [...trace.tools.slice(0, 6), ...trace.tools.slice(-8)];
+  const toolLines = digestTools
     .map(
       (tool) =>
         "- " +
@@ -271,7 +275,13 @@ async function buildDigest(
     "用户纠正/改写后的完整要求：" +
       ((trace.correctionInstructions ?? []).join("\n---\n") || "（无）"),
     "",
-    "工具调用：",
+    "工具调用（共 " +
+      trace.toolCalls +
+      " 次" +
+      (trace.tools.length < trace.toolCalls
+        ? "，轨迹保留首尾 " + trace.tools.length + " 条"
+        : "") +
+      "）：",
     toolLines || "（无）",
     "",
     "技能使用：" + (deps.skillUsage || "（无）"),

@@ -121,7 +121,245 @@ const EXPLORATION_TOOL_NAMES = new Set([
   "history_search",
 ]);
 const ACTION_COMMAND_RE =
-  /(?:^|[;&|\n]\s*)(?:bash\s+scripts\/|python3?\b|node\b|npm\b|pnpm\b|npr\b(?!\s+--help)|ndclish\b|ndopencli\b|ndshell\b|ndcheck\b|ndhealth\b|ndservice\b|nr\s|nzt\b|mdrun\b|curl\b|wget\b|ssh\b|scp\b|tee\b|rm\s|mv\s|cp\s|mkdir\b|touch\b|chmod\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|apply|checkout|reset|add))/;
+  /(?:^|[;&|\n]\s*)(?:bash\s+scripts\/|python3?\b|node\b|npm\b|pnpm\b|npr\b(?!\s+--help)|mdrun\b|curl\b|wget\b|ssh\b|scp\b|tee\b|rm\s|mv\s|cp\s|mkdir\b|touch\b|chmod\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|apply|checkout|reset|add))/;
+
+/** 设备侧 CLI 命令里会改变状态的关键字；show/dump/cat 这类只读命令不算实际操作。 */
+const DEVICE_MUTATION_RE =
+  /\b(?:set|add|delete|del|clear|clear-statistics|reboot|reload|restart|reset|start|stop|write|edit|create|remove|kill|pkill|rm|mv|cp|mkdir|chmod|touch|apply|push|import)\b/i;
+const REMOTE_MUTATION_RE =
+  /\b(?:reboot|poweroff|shutdown|halt|rm|mv|cp|mkdir|chmod|chown|kill|pkill|tee|python3?|node|systemctl\s+(?:restart|stop|start)|service\s+\S+\s+(?:restart|stop|start)|sed\s+-i)\b|(?:^|[^>])>{1,2}(?![>&])/i;
+const READ_ONLY_COMMANDS = new Set([
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "grep",
+  "rg",
+  "find",
+  "awk",
+  "wc",
+  "cut",
+  "sort",
+  "uniq",
+  "file",
+  "stat",
+  "echo",
+  "printf",
+  "pwd",
+  "date",
+  "type",
+  "which",
+  "whereis",
+  "tree",
+  "less",
+  "more",
+  "jq",
+  "tr",
+  "diff",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "test",
+  "true",
+  "false",
+  "sleep",
+  "tcpdump",
+  "ss",
+  "netstat",
+  "uptime",
+  "ps",
+  "free",
+  "df",
+  "du",
+  "uname",
+  "hostname",
+  "whoami",
+  "id",
+  "ping",
+  "dig",
+  "nslookup",
+]);
+
+/** 按 shell 分隔符拆段（保留引号内内容），用于判断一条 bash 是否真的只读。 */
+function splitShellSegments(script: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  const push = (): void => {
+    const trimmed = current.trim();
+    if (trimmed) out.push(trimmed);
+    current = "";
+  };
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === quote && script[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    const next = script[i + 1];
+    if (ch === "\n" || ch === ";") {
+      push();
+      continue;
+    }
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      push();
+      i += 1;
+      continue;
+    }
+    if (ch === "|") {
+      push();
+      continue;
+    }
+    current += ch;
+  }
+  push();
+  return out;
+}
+
+function shellTokens(segment: string): string[] {
+  return (segment.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []).map((token) =>
+    (token.startsWith('"') && token.endsWith('"')) ||
+    (token.startsWith("'") && token.endsWith("'"))
+      ? token.slice(1, -1)
+      : token,
+  );
+}
+
+function stripCommandWrappers(rawTokens: string[]): string[] {
+  const tokens = [...rawTokens];
+  while (tokens.length > 0) {
+    const cleaned = tokens[0]!.replace(/^[({]+/, "");
+    if (cleaned) {
+      tokens[0] = cleaned;
+      break;
+    }
+    tokens.shift();
+  }
+  while (tokens.length > 0) {
+    const last = tokens.length - 1;
+    const cleaned = tokens[last]!.replace(/[)}]+$/, "");
+    if (cleaned) {
+      tokens[last] = cleaned;
+      break;
+    }
+    tokens.pop();
+  }
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      index += 1;
+      continue;
+    }
+    if (token === "timeout") {
+      index += 1;
+      while (index < tokens.length) {
+        const arg = tokens[index]!;
+        if (arg.startsWith("-")) {
+          index += 1;
+          continue;
+        }
+        if (/^\d+(?:\.\d+)?[smhd]?$/.test(arg)) {
+          index += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (token === "env" || token === "command" || token === "nohup") {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(index);
+}
+
+function deviceCliReadOnly(tokens: string[]): boolean {
+  const args = tokens.slice(1).join(" ");
+  return !DEVICE_MUTATION_RE.test(args);
+}
+
+function segmentIsReadOnly(segment: string, depth: number): boolean {
+  if (depth > 3) return false;
+  const tokens = stripCommandWrappers(shellTokens(segment));
+  if (tokens.length === 0) return true;
+  if (tokens.some((token) => token === "--help" || token === "-h")) return true;
+  const exe = tokens[0]!.split("/").pop() ?? tokens[0]!;
+  if (exe === "bash" || exe === "sh" || exe === "zsh") {
+    const flag = tokens.indexOf("-c");
+    if (flag < 0) return false;
+    const script = tokens[flag + 1];
+    return script ? scriptIsReadOnly(script, depth + 1) : false;
+  }
+  if (exe === "cd" || exe === "source" || exe === "." || exe === "export" || exe === "unset") {
+    return true;
+  }
+  if (exe === "sed") return !tokens.some((token) => token === "-i" || token.startsWith("-i"));
+  if (exe === "ip") return !/\b(?:add|del|delete|set|flush|change|replace)\b/i.test(tokens.slice(1).join(" "));
+  if (exe === "git") {
+    const sub = tokens[1] ?? "";
+    const args = tokens.slice(2).join(" ");
+    if (["status", "diff", "log", "show", "grep", "ls-files", "rev-parse"].includes(sub)) {
+      return true;
+    }
+    if (sub === "branch") {
+      return !/(?:^|\s)-(?:d|D|m|M|c|C)(?:\s|$)|--(?:delete|move|copy)\b/.test(args);
+    }
+    if (sub === "remote") {
+      return !/\b(?:add|remove|rm|rename|set-url|prune|update)\b/.test(args);
+    }
+    return false;
+  }
+  if (exe === "find") {
+    return !/\s(?:-delete|-exec|-execdir|-ok)\b/.test(tokens.slice(1).join(" "));
+  }
+  if (["ndclish", "ndopencli", "ndshell", "adr", "adr-en", "opcli", "ndcheck", "ndhealth"].includes(exe)) {
+    return deviceCliReadOnly(tokens);
+  }
+  if (exe === "ndservice") {
+    return !/\b(?:restart|start|stop)\b/i.test(tokens.slice(1).join(" "));
+  }
+  if (exe === "nzt") {
+    const args = tokens.slice(1).join(" ");
+    if (/\bexec\b/i.test(args)) return !DEVICE_MUTATION_RE.test(args);
+    return true;
+  }
+  if (exe === "nr") {
+    return !REMOTE_MUTATION_RE.test(tokens.slice(1).join(" "));
+  }
+  if (exe === "npr") return false;
+  if (READ_ONLY_COMMANDS.has(exe)) {
+    // find -exec / awk 里的 system()/getline 写文件等极少见，按常规只读处理。
+    return true;
+  }
+  return false;
+}
+
+function scriptIsReadOnly(script: string, depth = 0): boolean {
+  const segments = splitShellSegments(script);
+  if (segments.length === 0) return false;
+  return segments.every((segment) => {
+    const tokens = shellTokens(segment);
+    // 函数定义、控制流等复杂 shell 一律按实际操作处理，避免把发送/修改误判成查看。
+    const first = tokens[0] ?? "";
+    if (
+      first.endsWith("()") ||
+      ["for", "while", "until", "if", "case", "function", "{", "}"].includes(first)
+    ) {
+      return false;
+    }
+    return segmentIsReadOnly(segment, depth);
+  });
+}
 
 function isExplorationToolCall(call: ToolCall): boolean {
   if (EXPLORATION_TOOL_NAMES.has(call.name)) return true;
@@ -133,17 +371,13 @@ function isExplorationToolCall(call: ToolCall): boolean {
   } catch {
     return false;
   }
-  const text = command.trim();
-  if (!text) return false;
-  // --help / 版本探测也属于查资料，不作为推进动作
-  const body = text.replace(/\bnpr\s+--help\b[^;&|\n]*/g, "").replace(/\b\w+\s+--help\b[^;&|\n]*/g, "");
+  const body = command.trim();
+  if (!body) return false;
   if (ACTION_COMMAND_RE.test(body)) return false;
   // 去掉重定向到 /dev/null 后再判断是否写文件
-  const withoutNull = body.replace(/2>\s*\/dev\/null|2>&1/g, "");
+  const withoutNull = body.replace(/2>\s*\/dev\/null|2>&1|1?>\s*\/dev\/null/g, "");
   if (/(?:^|[^>])>(?![>&])/.test(withoutNull) || />>/.test(withoutNull)) return false;
-  return /(?:^|[;&|\n]\s*|\b(?:timeout\s+\S+\s+)?)(?:cd\s|ls\b|cat\b|sed\s+-n|head\b|tail\b|grep\b|rg\b|find\b|wc\b|cut\b|sort\b|uniq\b|file\b|stat\b|echo\b|printf\b|pwd\b|date\b|awk\b|tr\b|git\s+(?:status|diff|log|show|grep|ls-files)\b)/.test(
-    body,
-  );
+  return scriptIsReadOnly(withoutNull);
 }
 
 const MAX_CONTEXT_BYTES = 32 * 1024;

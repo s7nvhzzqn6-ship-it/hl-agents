@@ -99,6 +99,7 @@ import {
   ImprovementLedgerStore,
   LearningStore,
   listTraces,
+  similarRunsDigest,
   type LearningPhase,
   type LearningRecallHit,
 } from "./learning.ts";
@@ -2082,7 +2083,7 @@ export class BotManager {
     state: ConversationState,
     query: string,
   ): Promise<{ text: string; hits: LearningRecallHit[]; rules: string[]; preferences: string[] }> {
-    const search = query.trim().slice(0, 500);
+    const search = query.trim().slice(0, 800);
     if (!search) return { text: "", hits: [], rules: [], preferences: [] };
     const config = await this.learningConfig.read(state.record.botId).catch(() => null);
     const trial = config?.rules
@@ -2102,10 +2103,29 @@ export class BotManager {
               recallLessons(this.knowledge, {
                 botId: state.record.botId,
                 query: search,
-                limit: 2,
+                limit: 3,
               }),
           );
-    const text = [lessons.text, trial.text, preference.text].filter(Boolean).join("\n\n");
+    const similar =
+      config?.knowledge === false
+        ? ""
+        : await this.retrievalCache.get(
+            `similar|${state.record.botId}|${search}`,
+            60_000,
+            async () => {
+              const traces = await listTraces(this.learning, state.record.botId, 60).catch(
+                () => [],
+              );
+              const digest = similarRunsDigest(traces, search, { limit: 2 });
+              return digest
+                ? "## 上次同类任务的成功做法（参考复用，避免重复探索；步数只可更少）\n" +
+                    digest
+                : "";
+            },
+          );
+    const text = [lessons.text, similar, trial.text, preference.text]
+      .filter(Boolean)
+      .join("\n\n");
     return { text, hits: lessons.hits, rules: trial.ids, preferences: preference.ids };
   }
 
@@ -2473,22 +2493,35 @@ export class BotManager {
     const parts = Object.entries(view.summary.byType)
       .filter(([, count]) => count > 0)
       .map(([type, count]) => type + "(" + count + ")");
-    // 踩坑标题直接进 system prompt，让 Bot 在动手前就知道有哪些已知的坑可查。
+    // 踩坑和 runbook 标题直接进 system prompt，让 Bot 在动手前就知道有哪些现成经验可查。
+    // 之前只列 pitfall 标题，runbook（例如设备命令速查）存在但模型完全不知道。
     // 按标题稳定排序：只改正文时摘要不变，避免列表顺序抖动导致大模型前缀缓存失效。
-    const pitfalls = view.docs
-      .filter((doc) => doc.type === "pitfall" && doc.status !== "archived")
+    const titled = view.docs
+      .filter(
+        (doc) =>
+          (doc.type === "pitfall" || doc.type === "runbook") && doc.status !== "archived",
+      )
       .sort(
         (a, b) =>
           a.title.localeCompare(b.title, "zh-CN") || a.id.localeCompare(b.id, "zh-CN"),
-      )
-      .slice(0, 8)
-      .map((doc) => "「" + doc.title + "」");
-    const text =
+      );
+    const pitfallTitles = titled
+      .filter((doc) => doc.type === "pitfall")
+      .slice(0, 6)
+      .map((doc) => "「" + doc.title.slice(0, 48) + "」");
+    const runbookTitles = titled
+      .filter((doc) => doc.type === "runbook")
+      .slice(0, 4)
+      .map((doc) => "「" + doc.title.slice(0, 48) + "」");
+    const sections = [
       "可用主题：" + (parts.join("、") || "暂无") +
-      "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "，草稿 " + view.summary.draft + "）。" +
-      "草稿也参与检索；需立即生效用 knowledge_write 传 status=\"active\"。" +
-      (pitfalls.length > 0 ? "\n已知踩坑：" + pitfalls.join("、") + "（动手前 knowledge_search 读正文）。" : "");
-    this.knowledgeSummaryCache.set(botId, text);
+        "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "，草稿 " + view.summary.draft + "）。" +
+        "草稿也参与检索；需立即生效用 knowledge_write 传 status=\"active\"。",
+      ...(runbookTitles.length > 0 ? ["现成手册：" + runbookTitles.join("、")] : []),
+      ...(pitfallTitles.length > 0 ? ["已知踩坑：" + pitfallTitles.join("、")] : []),
+      "先看本轮动态块是否已自动召回相关经验；不够再用 knowledge_search 读正文。",
+    ];
+    this.knowledgeSummaryCache.set(botId, sections.join("\n").slice(0, 1_500));
   }
 
   /** 登记后台任务，close 时统一等待；任务结束自动从集合移除 */

@@ -35,6 +35,33 @@ function formatBytes(size: number): string {
   return (size / (1024 * 1024)).toFixed(1) + " MB";
 }
 
+/**
+ * 经验召回用的查询文本：当前消息常常只是「继续」「按刚才那几步做」，
+ * 只拿当前消息检索会完全丢失任务关键词。带上最近一条有内容的用户原话
+ * （短指代时再补前一条），并保留尾部（当前消息优先），让 hzbs/gsd/gtpu
+ * 这类线索能召回对应 runbook。
+ */
+export function recallQueryOf(baseMessages: readonly Message[], text: string): string {
+  const meaningful = baseMessages
+    .filter((message) => message.role === "user")
+    .map((message) => message.content.replace(/\s+/g, " ").trim())
+    .filter(
+      (content) =>
+        content.length >= 2 &&
+        !/^(?:继续|好的?|嗯+|行|可以|ok|okay|接着|然后呢)[\s，。,.!！?？]*$/i.test(content),
+    );
+  const prior: string[] = [];
+  const latest = meaningful[meaningful.length - 1];
+  if (latest) {
+    prior.push(latest.slice(0, 400));
+    // 最近一句是「同步到吧」「看设备有没有起来」这类短指代时，再带上前一条找任务词；
+    // 最近一句本身信息足够（如完整步骤）就只带这一条，避免把更早的无关任务混进来。
+    const previous = meaningful[meaningful.length - 2];
+    if (latest.length < 40 && previous) prior.unshift(previous.slice(0, 400));
+  }
+  return [...prior, text.replace(/\s+/g, " ").trim()].join(" ").slice(-900);
+}
+
 /** 附件以 manifest 形式进入模型输入；文件本身留在 workspace，由工具按需读取 */
 function attachmentManifest(attachments: AttachmentView[]): string {
   if (attachments.length === 0) return "";
@@ -857,8 +884,14 @@ export const turnStart = {
       }
 
       // 模型点名的 need 强制触发历史检索，作为独立线索传入，避免被长 text 截断。
-      const prefetched = await this.prefetchHistoryFor(state, text, needQuery.length > 0, needQuery);
-      const lessons = await this.prefetchLessonsFor(state, text).catch(() => ({
+      const recallQuery = recallQueryOf(baseMessages, text);
+      const prefetched = await this.prefetchHistoryFor(
+        state,
+        text,
+        needQuery.length > 0,
+        needQuery,
+      );
+      const lessons = await this.prefetchLessonsFor(state, recallQuery).catch(() => ({
         text: "",
         hits: [] as LearningRecallHit[],
         rules: [] as string[],
@@ -872,7 +905,7 @@ export const turnStart = {
         ...(lessons.text ? [lessons.text] : []),
         ...planSections,
       ];
-      this.refreshRuntimeContext(state, text, extra);
+      this.refreshRuntimeContext(state, recallQuery || text, extra);
       state.activeRun = this.runTurn(
         state,
         turn,

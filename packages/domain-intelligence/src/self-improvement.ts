@@ -221,6 +221,84 @@ export function relatedTracesDigest(
     .join("\n");
 }
 
+const PAST_ACTION_RE =
+  /\b(?:ndclish|ndopencli|adr-en|adr|opcli|ndshell|npr|nzt|nr\s+exec|mdrun|python3?|node|bash\s+scripts\/|pre\.sh|run_\d+\.sh|curl)\b/;
+
+/**
+ * 从最近成功轨迹里找同类任务，输出上次的步数与关键步骤。
+ * 目的：越用越熟——再次做同类任务时直接复用上次成功路径，而不是从头探索。
+ * 只取 done 轨迹；失败/中止轮次容易带偏，不在此推荐。
+ */
+export function similarRunsDigest(
+  traces: readonly TurnTrace[],
+  query: string,
+  options: { limit?: number; lookbackDays?: number; now?: Date } = {},
+): string {
+  const nowMs = (options.now ?? new Date()).getTime();
+  const cutoff = nowMs - (options.lookbackDays ?? 30) * 24 * 60 * 60 * 1000;
+  const limit = Math.max(1, options.limit ?? 2);
+  const queryTokens = learningTokens(query);
+  if (queryTokens.size === 0) return "";
+  const scored: Array<{ item: TurnTrace; score: number }> = [];
+  for (const item of traces) {
+    if (item.status !== "done" || item.toolCalls < 3) continue;
+    const endedAt = item.endedAt ?? item.startedAt;
+    if (endedAt < cutoff) continue;
+    const tokens = learningTokens(item.user + " " + item.assistant.slice(0, 400));
+    let overlap = 0;
+    for (const token of queryTokens) {
+      if (tokens.has(token)) {
+        overlap += 1;
+        if (overlap >= 6) break;
+      }
+    }
+    if (overlap < 2) continue;
+    scored.push({ item, score: overlap + Math.min(3, item.toolCalls / 12) });
+  }
+  scored.sort(
+    (left, right) =>
+      right.score - left.score ||
+      (right.item.endedAt ?? right.item.startedAt) - (left.item.endedAt ?? left.item.startedAt),
+  );
+  return scored
+    .slice(0, limit)
+    .map(({ item }) => {
+      const compact = (text: string, max: number): string => {
+        const oneLine = text.replace(/\s+/g, " ").trim();
+        return oneLine.length <= max ? oneLine : oneLine.slice(0, max - 1) + "…";
+      };
+      const actionTools = item.tools.filter(
+        (tool) => tool.state === "done" && tool.summary && PAST_ACTION_RE.test(tool.summary),
+      );
+      const sourceTools =
+        actionTools.length > 0
+          ? actionTools
+          : item.tools.filter((tool) => tool.state === "done" && tool.summary);
+      const seen = new Set<string>();
+      const steps: string[] = [];
+      for (const tool of sourceTools.slice(-8)) {
+        const line = compact(tool.summary ?? "", 140);
+        if (!line || seen.has(line)) continue;
+        seen.add(line);
+        steps.push(line);
+        if (steps.length >= 4) break;
+      }
+      const stepCount = Math.max(item.steps, item.toolCalls);
+      const lines = [
+        "- 上次同类任务（约 " +
+          stepCount +
+          " 步完成，用时 " +
+          Math.round((item.durationMs || 0) / 1000) +
+          "s）：" +
+          compact(item.user, 160),
+      ];
+      if (steps.length > 0) lines.push("  关键步骤：" + steps.join("；"));
+      if (item.assistant.trim()) lines.push("  结论：" + compact(item.assistant, 220));
+      return lines.join("\n");
+    })
+    .join("\n");
+}
+
 const IMPROVEMENT_KIND_LABEL: Record<string, string> = {
   rule: "规则",
   preference: "偏好",
