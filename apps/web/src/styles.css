@@ -307,15 +307,21 @@ body {
   }
 }
 
-/* 折叠/展开用 grid-template-rows 过渡，高度变化不突然跳动 */
+/* 折叠/展开用 grid-template-rows 过渡，高度变化不突然跳动；
+   收起后同时 visibility:hidden，避免隐藏内容仍留在无障碍树/焦点顺序里 */
 .exec-trace-body {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  visibility: hidden;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 240ms;
 }
 
 .exec-trace-body.is-open {
   grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
 }
 
 .exec-trace {
@@ -333,6 +339,22 @@ body {
   max-height: 240px;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* 收起时单行省略，展开后显示全文（保留 max-height 过渡） */
+.exec-command-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.exec-command.is-open .exec-command-text {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
 }
 
 .exec-clamp-2 {

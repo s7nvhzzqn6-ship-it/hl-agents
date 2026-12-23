@@ -1455,7 +1455,7 @@ function ExecutionStep({
   const isCommand =
     tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_");
   const label = toolLabel(tool.name);
-  const showRawName = label === tool.name;
+  const knownTool = label !== tool.name;
   const hasDetail =
     summary.split("\n").length > 1 ||
     summary.length > 90 ||
@@ -1492,19 +1492,14 @@ function ExecutionStep({
             {String(index + 1).padStart(2, "0")}
           </span>
           <span
-            className="min-w-0 truncate text-[12.5px] font-medium text-zinc-800"
+            className={
+              "min-w-0 truncate font-medium text-zinc-800 " +
+              (knownTool ? "text-[12.5px]" : "font-mono text-[11.5px] text-zinc-700")
+            }
             title={tool.name}
           >
             {label}
           </span>
-          {showRawName ? (
-            <code
-              className="shrink-0 rounded bg-black/[0.04] px-1.5 py-px font-mono text-[10.5px] text-zinc-500"
-              title={tool.name}
-            >
-              {tool.name}
-            </code>
-          ) : null}
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {running ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-700">
@@ -1536,15 +1531,17 @@ function ExecutionStep({
           isCommand ? (
             <div
               className={
-                "exec-command mt-1.5 rounded-lg border border-black/[0.035] bg-black/[0.028] px-2.5 py-1.5 font-mono text-[11.5px] leading-5 text-zinc-700 " +
+                "exec-command thin-scroll mt-1.5 rounded-lg border border-black/[0.035] bg-black/[0.028] px-2.5 py-1.5 font-mono text-[11.5px] leading-5 text-zinc-700 " +
                 (expanded ? "is-open" : "")
               }
               title={hasDetail ? undefined : summary}
             >
-              {tool.name === "bash" ? (
-                <span className="select-none text-zinc-400">$ </span>
-              ) : null}
-              <span className="whitespace-pre-wrap break-words">{summary}</span>
+              <span className="exec-command-text whitespace-pre-wrap break-words">
+                {tool.name === "bash" ? (
+                  <span className="select-none text-zinc-400">$ </span>
+                ) : null}
+                {summary}
+              </span>
             </div>
           ) : (
             <p
@@ -1570,7 +1567,7 @@ function ExecutionStep({
             </span>
             <div
               className={
-                "exec-result-wrap min-w-0 flex-1 " + (expanded ? "is-open" : "")
+                "exec-result-wrap thin-scroll min-w-0 flex-1 " + (expanded ? "is-open" : "")
               }
             >
               <div
@@ -1614,6 +1611,8 @@ function ExecutionTrace({
   const [open, setOpen] = useState(running);
   const [following, setFollowing] = useState(true);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  // 平滑滚动进行期间忽略 onScroll，否则动画中途会被误判成“用户上滚”而中断跟随。
+  const autoFollowRef = useRef(false);
   const elapsed = useExecElapsed(turn.startedAt, running, turn.endedAt);
   const errorCount = turn.tools.filter((tool) => tool.state === "error").length;
   const traceSignature = turn.tools
@@ -1634,8 +1633,16 @@ function ExecutionTrace({
     if (!open || !following) return;
     const node = bodyRef.current;
     if (!node) return;
+    autoFollowRef.current = true;
     followBottom(node, 220);
-    return () => cancelFollowBottom(node);
+    const timer = window.setTimeout(() => {
+      autoFollowRef.current = false;
+    }, 280);
+    return () => {
+      window.clearTimeout(timer);
+      autoFollowRef.current = false;
+      cancelFollowBottom(node);
+    };
   }, [open, following, traceSignature]);
 
   return (
@@ -1701,7 +1708,17 @@ function ExecutionTrace({
         <div className="min-h-0 overflow-hidden">
           <div
             ref={bodyRef}
+            onWheel={() => {
+              autoFollowRef.current = false;
+            }}
+            onPointerDown={() => {
+              autoFollowRef.current = false;
+            }}
+            onTouchStart={() => {
+              autoFollowRef.current = false;
+            }}
             onScroll={(event) => {
+              if (autoFollowRef.current) return;
               const node = event.currentTarget;
               const next = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
               setFollowing((value) => (value === next ? value : next));
@@ -1723,8 +1740,8 @@ function ExecutionTrace({
         <button
           type="button"
           onClick={() => {
+            autoFollowRef.current = true;
             setFollowing(true);
-            followBottom(bodyRef.current, 220);
           }}
           className="exec-jump-latest absolute bottom-2.5 right-4 inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-600 shadow-[0_4px_14px_-6px_rgba(0,0,0,0.25)] backdrop-blur transition-colors hover:border-black/[0.16] hover:text-zinc-900"
         >
