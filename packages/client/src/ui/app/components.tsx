@@ -1531,11 +1531,14 @@ function ExecutionStep({
           isCommand ? (
             <div
               className={
-                "exec-command thin-scroll mt-1.5 rounded-lg border border-black/[0.035] bg-black/[0.028] px-2.5 py-1.5 font-mono text-[11.5px] leading-5 text-zinc-700 " +
-                (expanded ? "is-open" : "")
+                "exec-command thin-scroll rounded-lg border border-black/[0.035] bg-black/[0.028] font-mono text-[11.5px] leading-5 text-zinc-700 " +
+                (expanded ? "is-open mt-2 px-3 py-2" : "mt-1.5 px-2.5 py-1.5")
               }
               title={hasDetail ? undefined : summary}
             >
+              {expanded ? (
+                <div className="exec-detail-label">命令</div>
+              ) : null}
               <span className="exec-command-text whitespace-pre-wrap break-words">
                 {tool.name === "bash" ? (
                   <span className="select-none text-zinc-400">$ </span>
@@ -1544,37 +1547,70 @@ function ExecutionStep({
               </span>
             </div>
           ) : (
-            <p
+            <div
               className={
-                "mt-1 text-[11.5px] leading-5 text-zinc-600 " +
-                (expanded ? "whitespace-pre-wrap break-words" : "exec-clamp-2")
+                "exec-summary " +
+                (expanded
+                  ? "is-open thin-scroll mt-2 rounded-lg border border-black/[0.05] bg-black/[0.02] px-3 py-2"
+                  : "mt-1")
               }
               title={hasDetail ? undefined : summary}
             >
-              {summary}
-            </p>
+              {expanded ? <div className="exec-detail-label">参数</div> : null}
+              <p
+                className={
+                  "text-[11.5px] leading-5 text-zinc-600 " +
+                  (expanded ? "whitespace-pre-wrap break-words" : "exec-clamp-2")
+                }
+              >
+                {summary}
+              </p>
+            </div>
           )
         ) : running ? (
           <p className="pulse-soft mt-1 text-[11.5px] text-zinc-400">正在准备参数…</p>
         ) : null}
         {resultLine ? (
-          <div className="mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-5">
+          <div
+            className={
+              "exec-result-row mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-5 " +
+              (expanded ? "is-open" : "")
+            }
+          >
             <span
-              className={"mt-px shrink-0 " + (failed ? "text-rose-400" : "text-zinc-300")}
+              className={
+                "exec-result-arrow mt-px shrink-0 " +
+                (failed ? "text-rose-400" : "text-zinc-300")
+              }
               aria-hidden="true"
             >
               ↳
             </span>
             <div
               className={
-                "exec-result-wrap thin-scroll min-w-0 flex-1 " + (expanded ? "is-open" : "")
+                "exec-result-wrap thin-scroll min-w-0 flex-1 " +
+                (expanded ? "is-open " : "") +
+                (expanded && failed ? "is-error" : "")
               }
             >
+              {expanded ? (
+                <div
+                  className={
+                    "exec-detail-label " + (failed ? "exec-detail-label-error" : "")
+                  }
+                >
+                  {failed ? "错误输出" : "输出"}
+                </div>
+              ) : null}
               <div
                 className={
                   "exec-result-text " +
-                  (expanded ? "is-open " : "") +
-                  (failed ? "text-rose-600/90" : "text-zinc-500")
+                  (expanded
+                    ? "is-open font-mono text-[11.5px] leading-5 " +
+                      (failed ? "text-rose-700" : "text-zinc-700")
+                    : failed
+                      ? "text-rose-600/90"
+                      : "text-zinc-500")
                 }
                 title={hasDetail ? undefined : preview}
               >
