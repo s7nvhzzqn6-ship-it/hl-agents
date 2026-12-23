@@ -471,7 +471,7 @@ test("code agents e2e: 挂执行手不移除内置工具，只在提示词中引
     });
     assert.equal(turn.status, 202);
     await waitForPrompts(provider);
-    assert.match(provider.systems[0] ?? "", /尽量写成清楚的 brief 用 code_task 派给执行手/);
+    assert.match(provider.systems[0] ?? "", /尽量写成清楚的 brief 用 code_task 派发/);
 
     // codeOnly：内置工具仍保留，只是 skills/MCP/连接器不注入
     const codeOnly = await json<BotSettingsView>(url, {
@@ -553,7 +553,7 @@ test("code agents e2e: 冷启动已从配置恢复执行手派活提示词", asy
     });
     assert.equal(response.status, 202);
     await waitForPrompts(provider);
-    assert.match(provider.systems[0] ?? "", /尽量写成清楚的 brief 用 code_task 派给执行手/);
+    assert.match(provider.systems[0] ?? "", /尽量写成清楚的 brief 用 code_task 派发/);
   } finally {
     await server.close();
     await rm(workspace, { recursive: true, force: true });
