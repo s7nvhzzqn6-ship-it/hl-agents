@@ -3,7 +3,7 @@ import type { Usage } from "@hl/ai";
 
 /** 从 index.ts 拆出的runtime 契约（纯类型/运行时值按域分组）。 */
 
-import type { PlanStepView, PlanView, ToolDataView, ToolStepView } from "./_conversation.ts";
+import { showToolDataList, type PlanStepView, type PlanView, type ToolDataView, type ToolStepView } from "./_conversation.ts";
 import type { ModelProvider } from "./_provider.ts";
 import type { ComputerUseSettingsView } from "./_computer.ts";
 
@@ -359,7 +359,8 @@ function toolDataArray(value: unknown): unknown[] | undefined {
  * 把工具输出的 JSON 数组解析成可展示的表格数据。
  * 支持顶层数组，也支持 `{ data: [...] }` / `{ bugs: [...] }` 这类常见包装。
  */
-export function parseToolData(content: string): ToolDataView | undefined {
+export function parseToolData(content: string, toolName?: string): ToolDataView | undefined {
+  if (toolName && !showToolDataList(toolName)) return undefined;
   if (!content || content.length > TOOL_DATA_MAX_CONTENT_CHARS) return undefined;
   let parsed: unknown;
   try {

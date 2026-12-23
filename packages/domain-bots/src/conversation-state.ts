@@ -379,7 +379,7 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
         tool.state = event.result.ok ? "done" : "error";
         tool.preview = preview(event.result.content);
         tool.errorCode = event.result.error?.code;
-        tool.data = event.result.ok ? parseToolData(event.result.content) : undefined;
+        tool.data = event.result.ok ? parseToolData(event.result.content, event.call.name) : undefined;
         const loadedSkill = event.result.meta?.skill;
         if (typeof loadedSkill === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(loadedSkill)) {
           tool.skill = loadedSkill;

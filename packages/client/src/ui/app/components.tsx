@@ -13,8 +13,7 @@ import {
 import { createPortal } from "react-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type {
-  BotAvatarColor, BotAvatarShape, BotAvatarStyle, BotSummary, BotTemplate, ContextUsageView, PlanView, RemoteConnectionView, ToolDataView, ToolView, TurnView, } from "@hl/contracts";
+import { showToolDataList, type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle, type BotSummary, type BotTemplate, type ContextUsageView, type PlanView, type RemoteConnectionView, type ToolDataView, type ToolView, type TurnView } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
@@ -1683,7 +1682,7 @@ function ExecutionTrace({
 
   return (
     <section
-      className="exec-trace-shell fade-in relative mt-3 overflow-hidden rounded-2xl border border-black/[0.07] bg-white/70"
+      className="exec-trace-shell fade-in relative mb-3 mt-2.5 overflow-hidden rounded-2xl border border-black/[0.07] bg-white/70"
       aria-label="执行过程"
     >
       <div className="flex items-center gap-1.5 pr-2">
@@ -2190,7 +2189,8 @@ function TurnBlockView({
 
           {turn.tools
             .filter(
-              (tool): tool is TurnView["tools"][number] & { data: ToolDataView } => Boolean(tool.data),
+              (tool): tool is TurnView["tools"][number] & { data: ToolDataView } =>
+                Boolean(tool.data) && showToolDataList(tool.name),
             )
             .slice(-2)
             .map((tool) => (
@@ -2201,17 +2201,23 @@ function TurnBlockView({
               />
             ))}
 
+          {/* 执行过程放在正文之前：步骤自上而下推进，正文只在下方追加，
+              完成后不会再有内容突然插到轨迹上面把整块顶下去 */}
+          {turn.tools.length > 0 && !turn.queued ? (
+            <ExecutionTrace turn={turn} active={active} onStop={onStop} />
+          ) : null}
+
           {replyText ? (
             <MarkdownBody
               text={replyText}
               botId={turn.botId}
-              className="markdown text-[16px] leading-7 text-zinc-900"
+              className="markdown answer-in text-[16px] leading-7 text-zinc-900"
               highlight
               streaming={streaming}
             />
           ) : streaming ? (
             // 工具调用/结果切换时保持这一行常驻，避免「正在思考」反复出现/消失导致界面抖动；
-            // 执行细节由下方执行轨迹展示。
+            // 执行细节由上方执行轨迹展示。
             <div className="flex min-h-[28px] items-center gap-2 py-1 text-[13px] text-zinc-500">
               <span className="typing-dots">
                 <i />
@@ -2228,10 +2234,6 @@ function TurnBlockView({
             <div className="mt-2 text-[11.5px] leading-5 text-zinc-400" aria-label="本轮耗时与用量">
               {metaText}
             </div>
-          ) : null}
-
-          {turn.tools.length > 0 && !turn.queued ? (
-            <ExecutionTrace turn={turn} active={active} onStop={onStop} />
           ) : null}
 
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-zinc-500">

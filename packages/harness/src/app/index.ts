@@ -236,6 +236,46 @@ export function createHarness(options: HarnessOptions): Harness {
     /(^|[\n;&|]\s*)(?:cat|tee)\b[^\n]*>>?\s*[^\n]*\.(?:py|js|mjs|cjs|ts|rb|pl|php)\b/im;
   const usesInlineScript = (command: string): boolean =>
     INLINE_SCRIPT_RE.test(command) || WRITE_SCRIPT_RE.test(command);
+  /**
+   * 判断一条临时脚本是否真的在操作某个已加载技能的领域：
+   * 只有脚本内出现该技能声明的命令/避免写法/名称/单 token 触发词，或命中 matchCommand 时才拦。
+   * 这样「技能已加载后，用 python 解析结果文件/读 JSONL」不会被误判成绕过技能。
+   */
+  const skillTouchesCommand = (
+    command: string,
+    skill: { name: string; commands?: string[]; avoid?: string[]; triggers?: string[] },
+  ): boolean => {
+    if (
+      gateRegistry &&
+      gateRegistry
+        .matchCommand(command, options.enabledSkills ?? null)
+        .some((match) => match.name === skill.name)
+    ) {
+      return true;
+    }
+    const lower = command.toLowerCase();
+    for (const pattern of skill.avoid ?? []) {
+      const needle = pattern.trim().toLowerCase();
+      if (needle.length >= 2 && lower.includes(needle)) return true;
+    }
+    const tokens = new Set<string>();
+    const addToken = (value: string): void => {
+      const token = value.trim();
+      if (!/^[A-Za-z][A-Za-z0-9_.-]{1,63}$/.test(token)) return;
+      const normalized = token.toLowerCase();
+      if (normalized.length < 2) return;
+      tokens.add(normalized);
+    };
+    for (const name of skill.commands ?? []) addToken(name.trim().split(/\s+/)[0] ?? "");
+    for (const trigger of skill.triggers ?? []) {
+      if (!/[\u4e00-\u9fff]/.test(trigger)) addToken(trigger);
+    }
+    addToken(skill.name);
+    for (const token of tokens) {
+      if (usesCommand(command, token)) return true;
+    }
+    return false;
+  };
   const withSkillPreflight = (tool: import("@hl/agent-core").Tool): import("@hl/agent-core").Tool => {
     if (!gateEnabled || !gateRegistry) return tool;
     return {
@@ -246,52 +286,46 @@ export function createHarness(options: HarnessOptions): Harness {
           input && typeof input === "object" && typeof (input as { command?: unknown }).command === "string"
             ? (input as { command: string }).command
             : "";
-        if (command) {
-          const matches = gateRegistry.matchCommand(command, options.enabledSkills ?? null);
-          if (matches.length > 0 && !matches.some((match) => loadedSkills.has(match.name))) {
+        if (!command) return await tool.run(input, ctx);
+        const bypass = CUSTOM_BYPASS_RE.test(command);
+        const matches = gateRegistry.matchCommand(command, options.enabledSkills ?? null);
+        let autoLoaded: { name: string; attachment: string } | undefined;
+        const autoLoadedAttachment = (): string => autoLoaded?.attachment ?? "";
+        // 命中已启用技能但本轮未加载：自动加载正文并继续执行当前命令，
+        // 不再把第一次调用判成失败让模型重试；若命令本身用了 avoid 写法，下面仍会被拦回并给出改法。
+        // 正文随本条工具结果一起返回（进入消息历史），不写进长期 toolContext，避免每轮重复堆积。
+        if (!bypass && matches.length > 0 && !matches.some((match) => loadedSkills.has(match.name))) {
+          const target = matches[0]!;
+          try {
+            const skill = await gateRegistry.load(target.name, options.enabledSkills ?? null);
+            loadedSkills.add(target.name);
+            const commands = target.commands ?? [];
+            const origin =
+              skill.origin === "managed" ? "已安装" : skill.origin === "local" ? "本地只读" : "内置";
+            const hint = commands.length
+              ? `【技能执行约束】已自动加载技能「${target.name}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能确实没覆盖时才自己写脚本（命令开头加 # custom: 原因）。`
+              : `【技能执行约束】已自动加载技能「${target.name}」：按正文流程和其中提供的封装命令/脚本执行；技能确实没覆盖时才自己写脚本。`;
+            const attachment =
+              `\n\n${hint}\n\n已自动加载技能正文：${skill.name}（来源：${origin}）\n` +
+              (commands.length
+                ? `本技能提供的封装命令/别名：${commands.slice(0, 12).join(" / ")}。\n`
+                : "") +
+              "---\n" +
+              skill.body;
+            options.logger?.({ event: "skill.preflight_autoload", skill: target.name });
+            autoLoaded = { name: skill.name, attachment };
+          } catch {
+            // 技能正文读取失败时退回原来的“先 skill_load 再重试”提示。
             const candidates = matches
               .slice(0, 4)
               .map((match) => `${match.name}（${match.whenToUse}）`)
               .join("、");
-            const loaded = [...loadedSkills].join("、") || "无";
-            const target = matches[0]!;
-            let autoLoaded: { content: string; step: string } | undefined;
-            // 命中的技能正文直接随本次拦截结果一起返回，省掉“先报错→再 skill_load→再重试”的一次模型往返；
-            // 命令本身仍先不执行，等模型看过正文后再发同一调用。
-            try {
-              const skill = await gateRegistry.load(target.name, options.enabledSkills ?? null);
-              loadedSkills.add(target.name);
-              const commands = target.commands ?? [];
-              const hint = commands.length
-                ? `【技能执行约束】已自动加载技能「${target.name}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能确实没覆盖时才自己写脚本（命令开头加 # custom: 原因）。`
-                : `【技能执行约束】已自动加载技能「${target.name}」：按正文流程和其中提供的封装命令/脚本执行；技能确实没覆盖时才自己写脚本。`;
-              runtimeRef?.appendToolPromptContext(hint);
-              const origin =
-                skill.origin === "managed" ? "已安装" : skill.origin === "local" ? "本地只读" : "内置";
-              options.logger?.({ event: "skill.preflight_autoload", skill: target.name });
-              autoLoaded = {
-                step:
-                  `技能正文已随本条结果自动加载，请阅读后重试同一命令（无需再调用 skill_load(name="${target.name}")）。`,
-                content:
-                  `\n\n已自动加载技能正文：${skill.name}（来源：${origin}）\n` +
-                  (commands.length
-                    ? `本技能提供的封装命令/别名：${commands.slice(0, 12).join(" / ")}。\n`
-                    : "") +
-                  "---\n" +
-                  skill.body,
-              };
-            } catch {
-              // 技能正文读取失败时退回原来的“先 skill_load 再重试”提示。
-            }
             return {
               ok: false,
               content:
-                `SKILL_PREFLIGHT_REQUIRED: 这条命令命中已启用技能，先调用 skill_load 读取技能正文再重试同一命令。\n` +
+                `SKILL_PREFLIGHT_REQUIRED: 这条命令命中已启用技能，但读取技能正文失败，请调用 skill_load(name="${target.name}") 后重试同一命令。\n` +
                 `候选技能：${candidates}\n` +
-                `本轮已加载：${loaded}\n` +
-                `下一步：` +
-                (autoLoaded?.step ?? `调用 skill_load(name="${target.name}")。`) +
-                (autoLoaded?.content ?? ""),
+                `本轮已加载：${[...loadedSkills].join("、") || "无"}`,
               error: {
                 code: "SKILL_PREFLIGHT_REQUIRED",
                 message: "skill preflight required before running matched command",
@@ -299,73 +333,89 @@ export function createHarness(options: HarnessOptions): Harness {
               },
             };
           }
-          // 已加载技能声明了封装命令/应避免写法时，确定性引导“优先用技能封装命令，别自己造轮子”；
-          // 技能确实没覆盖的需求允许用 `# custom: 原因` 显式放行。
-          if (!CUSTOM_BYPASS_RE.test(command)) {
-            if (matches.length > 0) {
-              const loadedMatches = matches.filter((match) => loadedSkills.has(match.name));
-              const preferred = new Set<string>();
-              for (const match of loadedMatches) {
-                for (const name of match.commands ?? []) preferred.add(name.toLowerCase());
-              }
-              const usesPreferred = [...preferred].some((name) => usesCommand(command, name));
-              const offending = usesPreferred
-                ? undefined
-                : loadedMatches.find(
-                    (match) =>
-                      (match.commands?.length ?? 0) > 0 &&
-                      (match.avoid ?? []).some((pattern) => matchesAvoid(command, pattern)),
-                  );
-              if (offending) {
-                const list = [...preferred].slice(0, 14).join(" / ");
-                return {
-                  ok: false,
-                  content:
-                    `SKILL_WRAPPER_PREFERRED: 这条命令命中了已加载技能「${offending.name}」已覆盖的能力，但用了底层/替代写法。\n` +
-                    `请优先使用技能提供的封装命令：${list}\n` +
-                    `改法：按技能正文用封装命令重做这一步，不要绕过技能用底层调用或其它临时别名。\n` +
-                    `如果确认技能确实没有覆盖这个需求，在命令开头加一行 \`# custom: <原因>\` 后再执行。`,
-                  error: {
-                    code: "SKILL_WRAPPER_PREFERRED",
-                    message: "prefer skill-provided wrapper commands",
-                    retryable: false,
-                  },
-                };
-              }
+        }
+        // 已加载技能声明了封装命令/应避免写法时，确定性引导“优先用技能封装命令，别自己造轮子”；
+        // 技能确实没覆盖的需求允许用 `# custom: 原因` 显式放行。
+        if (!bypass) {
+          if (matches.length > 0) {
+            const loadedMatches = matches.filter((match) => loadedSkills.has(match.name));
+            const preferred = new Set<string>();
+            for (const match of loadedMatches) {
+              for (const name of match.commands ?? []) preferred.add(name.toLowerCase());
             }
-            // 临时 python/node heredoc、-c/-e 或先写 .py 再跑：已加载技能有现成封装命令时拦回，
-            // 引导用技能封装命令或项目工作区脚本，而不是每次重写驱动/解析脚本。
-            if (usesInlineScript(command)) {
-              const loadedWithCommands = gateRegistry
-                .menu(options.enabledSkills ?? null)
-                .filter(
-                  (item) => loadedSkills.has(item.name) && (item.commands?.length ?? 0) > 0,
+            const usesPreferred = [...preferred].some((name) => usesCommand(command, name));
+            const offending = usesPreferred
+              ? undefined
+              : loadedMatches.find(
+                  (match) =>
+                    (match.commands?.length ?? 0) > 0 &&
+                    (match.avoid ?? []).some((pattern) => matchesAvoid(command, pattern)),
                 );
-              if (loadedWithCommands.length > 0) {
-                const names = [
-                  ...new Set(loadedWithCommands.flatMap((item) => item.commands ?? [])),
-                ];
-                const list = names.slice(0, 16).join(" / ");
-                return {
-                  ok: false,
-                  content:
-                    `SKILL_SCRIPT_PREFERRED: 已加载技能提供了现成封装命令，不要用临时解释器脚本重造轮子或写一次性驱动脚本。\n` +
-                    `已加载技能提供的命令：${list}\n` +
-                    `优先做法：用已加载技能或项目工作区 scripts/ 里的现成脚本/命令；无分支步骤合并到同一次 bash；` +
-                    `单步执行+判定用技能提供的执行/记录命令。\n` +
-                    `技能只放通用能力，项目/用例特定逻辑属于工作区（不要写进技能目录）；确实没有现成能力时，` +
-                    `用 write 工具写到项目工作区 scripts/ 复用，或在命令开头加一行 \`# custom: <原因>\` 后再执行。`,
-                  error: {
-                    code: "SKILL_SCRIPT_PREFERRED",
-                    message: "prefer skill-provided commands over ad-hoc scripts",
-                    retryable: false,
-                  },
-                };
-              }
+            if (offending) {
+              const list = [...preferred].slice(0, 14).join(" / ");
+              return {
+                ok: false,
+                content:
+                  `SKILL_WRAPPER_PREFERRED: 这条命令命中了已加载技能「${offending.name}」已覆盖的能力，但用了底层/替代写法。\n` +
+                  `请优先使用技能提供的封装命令：${list}\n` +
+                  `改法：按技能正文用封装命令重做这一步，不要绕过技能用底层调用或其它临时别名。\n` +
+                  `如果确认技能确实没有覆盖这个需求，在命令开头加一行 \`# custom: <原因>\` 后再执行。` +
+                  autoLoadedAttachment(),
+                error: {
+                  code: "SKILL_WRAPPER_PREFERRED",
+                  message: "prefer skill-provided wrapper commands",
+                  retryable: false,
+                },
+              };
+            }
+          }
+          // 临时 python/node heredoc、-c/-e 或先写 .py 再跑：只有脚本确实操作已加载技能覆盖的领域时才拦，
+          // 避免「技能加载后连解析结果文件/读 JSONL 都被拦」。
+          if (usesInlineScript(command)) {
+            const loadedWithCommands = gateRegistry
+              .menu(options.enabledSkills ?? null)
+              .filter(
+                (item) =>
+                  loadedSkills.has(item.name) &&
+                  (item.commands?.length ?? 0) > 0 &&
+                  skillTouchesCommand(command, item),
+              );
+            if (loadedWithCommands.length > 0) {
+              const names = [
+                ...new Set(loadedWithCommands.flatMap((item) => item.commands ?? [])),
+              ];
+              const list = names.slice(0, 16).join(" / ");
+              return {
+                ok: false,
+                content:
+                  `SKILL_SCRIPT_PREFERRED: 已加载技能提供了现成封装命令，不要用临时解释器脚本重造轮子或写一次性驱动脚本。\n` +
+                  `已加载技能提供的命令：${list}\n` +
+                  `优先做法：用已加载技能或项目工作区 scripts/ 里的现成脚本/命令；无分支步骤合并到同一次 bash；` +
+                  `单步执行+判定用技能提供的执行/记录命令。\n` +
+                  `技能只放通用能力，项目/用例特定逻辑属于工作区（不要写进技能目录）；确实没有现成能力时，` +
+                  `用 write 工具写到项目工作区 scripts/ 复用，或在命令开头加一行 \`# custom: <原因>\` 后再执行。` +
+                  autoLoadedAttachment(),
+                error: {
+                  code: "SKILL_SCRIPT_PREFERRED",
+                  message: "prefer skill-provided commands over ad-hoc scripts",
+                  retryable: false,
+                },
+              };
             }
           }
         }
-        return await tool.run(input, ctx);
+        const result = await tool.run(input, ctx);
+        if (autoLoaded) {
+          return {
+            ...result,
+            content:
+              `[已自动加载技能：${autoLoaded.name}，按技能约束执行]\n` +
+              result.content +
+              autoLoaded.attachment,
+            meta: { ...(result.meta ?? {}), autoLoadedSkill: autoLoaded.name },
+          };
+        }
+        return result;
       },
     };
   };

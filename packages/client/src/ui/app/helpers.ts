@@ -329,7 +329,7 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
               state: event.result.ok ? "done" : "error",
               preview: preview(event.result.content),
               errorCode: event.result.error?.code,
-              data: event.result.ok ? parseToolData(event.result.content) : undefined,
+              data: event.result.ok ? parseToolData(event.result.content, event.call.name) : undefined,
               ...(steps ? { steps } : {}),
             }
           : tool,
@@ -408,6 +408,11 @@ export function formatClock(value: number): string {
 
 const followFrames = new WeakMap<HTMLElement, number>();
 
+/** 是否正在执行底部跟随动画（用于忽略程序化滚动触发的 onScroll 误判） */
+export function isFollowBottomActive(node: HTMLElement | null): boolean {
+  return Boolean(node && followFrames.has(node));
+}
+
 /** 取消进行中的底部跟随动画（用户上滚 / 组件切换时调用） */
 export function cancelFollowBottom(node: HTMLElement | null): void {
   if (!node) return;
@@ -419,29 +424,39 @@ export function cancelFollowBottom(node: HTMLElement | null): void {
 }
 
 /**
- * 平滑跟随底部：内容高度逐步增长（流式文字 / 执行步骤追加）时不再硬跳 scrollTop，
- * 用短时 ease-out 动画追到底部；重复调用会从当前位置继续，避免积压或闪动。
+ * 平滑跟随底部：用指数缓动持续追当前 scrollHeight，动画进行中再次调用只复用现有 rAF 循环，
+ * 不重置进度；因此流式文字 / 执行步骤高频追加时仍连续跟手、不抖不卡。
+ * durationMs <= 0 表示立即定位到底部（首屏加载用）。
  */
 export function followBottom(node: HTMLElement | null, durationMs = 200): void {
   if (!node) return;
-  cancelFollowBottom(node);
-  const start = node.scrollTop;
-  const startedAt = performance.now();
+  if (durationMs <= 0) {
+    cancelFollowBottom(node);
+    node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    return;
+  }
+  // 已有循环每帧都会读取最新 scrollHeight，重复调用不再重启动画
+  if (followFrames.has(node)) return;
+  const tau = Math.max(32, durationMs * 0.32);
+  let lastAt = performance.now();
   const tick = (now: number): void => {
     if (!node.isConnected) {
       followFrames.delete(node);
       return;
     }
     const target = Math.max(0, node.scrollHeight - node.clientHeight);
-    const progress = durationMs <= 0 ? 1 : Math.min(1, (now - startedAt) / durationMs);
-    const eased = 1 - Math.pow(1 - progress, 3);
-    node.scrollTop = start + (target - start) * eased;
-    if (progress < 1) {
-      followFrames.set(node, requestAnimationFrame(tick));
-    } else {
+    const current = node.scrollTop;
+    const diff = target - current;
+    if (Math.abs(diff) < 0.5) {
       node.scrollTop = target;
       followFrames.delete(node);
+      return;
     }
+    const delta = Math.min(64, Math.max(1, now - lastAt));
+    lastAt = now;
+    const alpha = 1 - Math.exp(-delta / tau);
+    node.scrollTop = current + diff * alpha;
+    followFrames.set(node, requestAnimationFrame(tick));
   };
   followFrames.set(node, requestAnimationFrame(tick));
 }

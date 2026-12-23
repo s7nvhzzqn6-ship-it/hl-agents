@@ -244,6 +244,89 @@ test("browser UI: wait timeouts are reported as tool failures", async () => {
   }
 });
 
+test("browser UI: ref 过期自动刷新快照并重试一次", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-stale-ref-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  let actAttempts = 0;
+  try {
+    const tools = createBrowserUiTools({
+      async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+        calls.push({ method, args });
+        if (method === "open") {
+          return { url: "https://oa.example.com/login", title: "OA", activeTabId: "t1" };
+        }
+        if (method === "snapshot") {
+          return { snapshot: `[e${callCount("snapshot")}] button "登录"`, url: "https://oa.example.com/login" };
+        }
+        if (method === "act") {
+          actAttempts += 1;
+          if (actAttempts === 1) {
+            throw new Error("找不到目标元素：请重新 snapshot，或提供 selector");
+          }
+          return { ok: true, detail: { clicked: true }, snapshot: "[e2] button \"登录\"" };
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    });
+    const callCount = (method: string): number =>
+      calls.filter((call) => call.method === method).length;
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    const ctx = context(workspace);
+    await byName.get("browser_open")!.run({ url: "https://oa.example.com/login" }, ctx);
+    const acted = await byName.get("browser_act")!.run(
+      { action: "click", ref: "e3", tabId: "t1" },
+      ctx,
+    );
+    assert.equal(acted.ok, true);
+    assert.equal(actAttempts, 2);
+    assert.equal(calls.filter((call) => call.method === "snapshot").length, 2);
+    assert.equal(acted.meta?.recovered, true);
+    assert.match(acted.content, /已自动恢复/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("browser UI: 标签页视图被销毁后自动重开原地址并重试", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-context-lost-"));
+  const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+  try {
+    const tools = createBrowserUiTools({
+      async invoke(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+        calls.push({ method, args });
+        if (method === "open") {
+          return {
+            url: "https://oa.example.com/login",
+            title: "OA",
+            activeTabId: calls.filter((call) => call.method === "open").length === 1 ? "t1" : "t2",
+          };
+        }
+        if (method === "snapshot") {
+          return { snapshot: "[e1] textbox \"用户名\"", url: "https://oa.example.com/login" };
+        }
+        if (method === "read") {
+          if (args.tabId === "t1") throw new Error("target closed while handling command");
+          return { url: "https://oa.example.com/login", title: "OA", text: "待办事项" };
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    });
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    const ctx = context(workspace);
+    await byName.get("browser_open")!.run({ url: "https://oa.example.com/login" }, ctx);
+    const read = await byName.get("browser_read")!.run({ tabId: "t1" }, ctx);
+    assert.equal(read.ok, true);
+    assert.match(read.content, /已自动恢复浏览器会话/);
+    assert.equal(read.meta?.recovered, true);
+    const reopen = calls.filter((call) => call.method === "open")[1];
+    assert.deepEqual(reopen?.args, { url: "https://oa.example.com/login", newTab: true });
+    const reads = calls.filter((call) => call.method === "read");
+    assert.equal(reads.at(-1)?.args.tabId, "t2");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("browser UI: vaultRef injects a form value without exposing the secret", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-browser-vault-"));
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];

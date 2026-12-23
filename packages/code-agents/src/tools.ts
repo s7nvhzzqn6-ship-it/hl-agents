@@ -5,7 +5,12 @@ import { adapterFor } from "./adapters.ts";
 import { AuthRequiredError, CodeAgentClient, type CodeAgentClientOptions } from "./acp/client.ts";
 import { allowAllPolicy, readOnlyPolicy, type ApprovalPolicy } from "./acp/permission.ts";
 import { collectChanges, ensureGitRepo, snapshotRepo, type RepoSnapshot } from "./git.ts";
-import { markAuthOk, markNeedsAuth } from "./install.ts";
+import {
+  markAuthOk,
+  markNeedsAuth,
+  preflightCodeAgent,
+  type CodeAgentPreflightResult,
+} from "./install.ts";
 import { CodeAgentSessionStore } from "./session.ts";
 
 const DEFAULT_TASK_TIMEOUT_MS = 10 * 60_000;
@@ -33,6 +38,8 @@ export interface CodeAgentToolsOptions {
   policy?: ApprovalPolicy;
   onEvent?: (event: Record<string, unknown>) => void;
   onCreateClient?: (options: CodeAgentClientOptions) => Promise<CodeAgentClientLike>;
+  /** 自定义前置体检（测试/宿主覆盖用）；未提供且未注入 onCreateClient 时走默认安装与登录检查 */
+  preflight?: () => Promise<CodeAgentPreflightResult>;
   /** 宿主注入的凭据与配置目录，透传给执行手进程 */
   extraEnv?: Record<string, string>;
   /** 会话级配置项（thinking / sandbox 等） */
@@ -235,8 +242,35 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
       const runtime =
         (options.resolveRuntime ? await options.resolveRuntime() : undefined) ?? options.runtime;
 
+      // 前置体检：缺安装/缺 CLI 本体/未登录直接给出可操作错误，不启动执行手也不写 git
+      const preflight =
+        options.preflight ??
+        (options.onCreateClient ? undefined : () => preflightCodeAgent(adapter, runtime));
+      if (preflight) {
+        const checked = await preflight();
+        if (!checked.ok) {
+          return failResult(
+            checked.code ?? "AGENT_FAILED",
+            checked.message ?? `执行手 ${adapter.label} 不可用`,
+            false,
+            { provider: settings.provider, ...(checked.meta ?? {}) },
+          );
+        }
+      }
+
       if (!(await ensureGitRepo(workspace, runtime))) {
-        return failResult("GIT_INIT_FAILED", `无法初始化 git 仓库：${workspace}`);
+        const envLabel =
+          runtime?.environment === "wsl"
+            ? "WSL"
+            : runtime?.environment === "remote"
+              ? "远端环境"
+              : "本机环境";
+        return failResult(
+          "GIT_INIT_FAILED",
+          `无法初始化 git 仓库：${workspace}（${envLabel}）。请确认目录存在且该环境已安装 git（可在该环境执行 git --version 验证）。`,
+          false,
+          { provider: settings.provider, environment: runtime?.environment ?? "windows" },
+        );
       }
 
       const taskId = `code-${randomUUID().slice(0, 8)}`;
@@ -514,18 +548,25 @@ export function createCodeAgentTools(options: CodeAgentToolsOptions): Tool[] {
           : "\n\n未检测到文件改动。";
         const residualMeta = { filesChanged: residualFiles, diffStat: residualStat };
 
-        if (error instanceof AuthRequiredError) {
-          markNeedsAuth(settings.provider, `需要在终端完成登录后才能使用 ${adapter.label}`);
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        // 401/鉴权失败往往发生在 session/prompt 阶段，不是 AuthRequiredError；同样映射为不可重试的 AUTH_REQUIRED
+        const authFailure =
+          error instanceof AuthRequiredError ||
+          /401|authentication\s+(?:required|fail)|api\s*key.{0,20}(?:invalid|invalidated|fails)|unauthorized|not logged in|尚未登录/i.test(
+            errorMessage,
+          );
+        if (authFailure) {
+          markNeedsAuth(settings.provider, `需要在终端完成登录/更新有效凭据后才能使用 ${adapter.label}`);
           return failResult(
             "AUTH_REQUIRED",
-            `${adapter.label} 尚未登录：${error.message}。请在终端完成登录后重试。${residualLine}`,
+            `${adapter.label} 尚未登录或凭据已失效：${errorMessage}。请在终端完成登录/更新 API key 后重试。${residualLine}`,
             false,
             { taskId, provider: settings.provider, ...residualMeta },
           );
         }
         return failResult(
           "AGENT_FAILED",
-          `执行手执行失败：${error instanceof Error ? error.message : String(error)}${residualLine}`,
+          `执行手执行失败：${errorMessage}${residualLine}`,
           true,
           { taskId, ...residualMeta },
         );

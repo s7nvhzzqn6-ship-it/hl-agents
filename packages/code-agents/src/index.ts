@@ -46,11 +46,19 @@ export {
   markAuthOk,
   markNeedsAuth,
   piMcpAdapterEntry,
+  preflightCodeAgent,
   probeAdapter,
   probeAdapterBinary,
   updateAdapter,
 } from "./install.ts";
-export type { InstallProgress, InstallResult, ProbeResult, UpdateProgress, UpdateResult } from "./install.ts";
+export type {
+  CodeAgentPreflightResult,
+  InstallProgress,
+  InstallResult,
+  ProbeResult,
+  UpdateProgress,
+  UpdateResult,
+} from "./install.ts";
 
 export { collectChanges, ensureGitRepo, gitDiff, gitStatus, isGitRepo, snapshotRepo } from "./git.ts";
 export type { GitStatusChange, GitStatusResult, RepoChanges, RepoSnapshot } from "./git.ts";

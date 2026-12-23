@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   expandRemoteHome,
   isWslUncPath,
+  resolveWorkspacePath,
   runtimeWorkspace,
   shellQuote,
   wslEnv,
@@ -166,6 +170,53 @@ test("remote home: expandRemoteHome 覆盖 $HOME 与 ${HOME} 且 home 为空时�
 test("remote shell: shellQuote 始终用 POSIX 单引号，不随宿主平台变化", () => {
   assert.equal(shellQuote("$HOME/a b"), "'$HOME/a b'");
   assert.equal(shellQuote("it's"), "'it'\\''s'");
+});
+
+test("paths: WSL 风格 /mnt/<盘符> 绝对路径可访问宿主 extraRoots（如 Bot 记忆/知识库目录）", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("仅 Windows 宿主验证盘符映射");
+    return;
+  }
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-path-ws-"));
+  const extraRoot = await mkdtemp(path.join(os.tmpdir(), "hl-path-extra-"));
+  try {
+    const driveLetter = path.parse(extraRoot).root.replace(/[\\/:]/g, "").toLowerCase();
+    const linuxInput =
+      `/mnt/${driveLetter}/` +
+      extraRoot.slice(path.parse(extraRoot).root.length).replace(/\\/g, "/") +
+      "/MEMORY.md";
+    const resolved = await resolveWorkspacePath(workspace, linuxInput, {
+      extraRoots: [extraRoot],
+      forWrite: true,
+    });
+    assert.equal(resolved.absolute, path.join(extraRoot, "MEMORY.md"));
+    assert.equal(resolved.relative, "MEMORY.md");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    await rm(extraRoot, { recursive: true, force: true });
+  }
+});
+
+test("paths: WSL 工作区 UNC 下的 Linux 绝对路径仍落在工作区内", async (t) => {
+  if (process.platform !== "win32") {
+    t.skip("仅 Windows 宿主验证 WSL UNC 映射");
+    return;
+  }
+  const uncWorkspace = "\\\\wsl$\\Ubuntu\\tmp\\hl-path-ws-test";
+  const missingFs = {
+    kind: "local" as const,
+    path: path.win32,
+    lstat: async () => {
+      const error = Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+      throw error;
+    },
+    realpath: async (value: string) => value,
+    isDirectory: async () => false,
+  };
+  const resolved = await resolveWorkspacePath(uncWorkspace, "/tmp/hl-path-ws-test/sub/a.txt", {
+    fs: missingFs as never,
+  });
+  assert.equal(resolved.relative, "sub/a.txt");
 });
 
 test("wsl keepalive: HL_WSL_KEEPALIVE=0 时不启动保活进程", () => {

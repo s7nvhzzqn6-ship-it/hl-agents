@@ -14,6 +14,7 @@ import {
   displayPhaseOf,
   followBottom,
   cancelFollowBottom,
+  isFollowBottomActive,
   isMobileClient,
   markCompletionSeen,
   newClientTurnId,
@@ -355,6 +356,7 @@ export function App() {
   const panelBotIdRef = useRef<string | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   /** 首次定位到对话底部用瞬时滚动，之后流式追加内容用短时平滑跟随 */
   const followSmoothRef = useRef(false);
   /** 主对话历史：首屏只显示最近 CHAT_RECENT_TURNS 轮，向上滚动再展开 */
@@ -495,6 +497,7 @@ export function App() {
     scrollAnchorRef.current = null;
     lastHistoryLoadAtRef.current = 0;
     followSmoothRef.current = false;
+    cancelFollowBottom(scrollRef.current);
   }, [botId, snapshot?.epoch]);
 
   // 从快照最早一轮的时间戳往前翻；+1 是为了让同毫秒的旧轮也能进入历史页
@@ -654,8 +657,27 @@ export function App() {
     if (!node) return;
     followBottom(node, followSmoothRef.current ? 220 : 0);
     followSmoothRef.current = true;
-    return () => cancelFollowBottom(node);
   }, [pinned, streamSignature, snapshot?.turns.length, botId, snapshot?.epoch]);
+  // 执行轨迹展开/折叠、Markdown 排版、图片加载等高度变化不一定会改变 streamSignature；
+  // 观察内容区高度，贴底状态下始终平滑追到最新底部。
+  useEffect(() => {
+    if (!pinned) return;
+    const content = contentRef.current;
+    const node = scrollRef.current;
+    if (!content || !node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      followBottom(node, followSmoothRef.current ? 220 : 0);
+      followSmoothRef.current = true;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [pinned, botId, snapshot?.epoch]);
+  useEffect(
+    () => () => {
+      cancelFollowBottom(scrollRef.current);
+    },
+    [],
+  );
 
   /** 面板数据：拉快照 + 订阅目标 Bot 的事件（Turn 起止时刷新） */
   async function refreshPanel(target: string): Promise<void> {
@@ -846,8 +868,23 @@ export function App() {
 
   function scrollToBottom(): void {
     const node = scrollRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
+    if (node) {
+      followSmoothRef.current = true;
+      followBottom(node, 260);
+    }
     setPinned(true);
+  }
+
+  /** 发送消息时即使之前翻在历史里，也立刻平滑追到最新消息（与 OpenCode 发送后自动贴底一致） */
+  function forceFollowLatest(): void {
+    followSmoothRef.current = true;
+    setPinned(true);
+    const run = (): void => {
+      const node = scrollRef.current;
+      if (node) followBottom(node, 260);
+    };
+    run();
+    if (typeof window !== "undefined") window.requestAnimationFrame(run);
   }
 
   useEffect(() => {
@@ -915,6 +952,8 @@ export function App() {
   async function postTurn(pending: PendingSend): Promise<void> {
     if (!botId || pending.botId !== botId) return;
     const targetBotId = pending.botId;
+    // 发送/插话/重试都先贴底，新消息与后续流式回复才会自动“跟飞上去”
+    forceFollowLatest();
     setSending(true);
     setError(null);
     try {
@@ -1875,12 +1914,22 @@ export function App() {
             ref={scrollRef}
             onScroll={(event) => {
               const el = event.currentTarget;
+              // 平滑贴底动画会经过非底部位置，不能把它误判成用户上滚而中断跟随
+              if (isFollowBottomActive(el)) return;
               setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
               if (el.scrollTop <= 120 && canLoadEarlier) void loadOlder();
             }}
+            onWheel={() => cancelFollowBottom(scrollRef.current)}
+            onTouchStart={() => cancelFollowBottom(scrollRef.current)}
+            onPointerDown={(event) => {
+              if (event.target === event.currentTarget) cancelFollowBottom(scrollRef.current);
+            }}
             className="chat-scroll h-full overflow-y-auto"
           >
-            <div className="mx-auto flex min-h-full w-full max-w-[1040px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1200px] 2xl:max-w-[1400px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8">
+            <div
+              ref={contentRef}
+              className="mx-auto flex min-h-full w-full max-w-[1040px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1200px] 2xl:max-w-[1400px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8"
+            >
               {emptyChat ? (
                 <EmptyState
                   bot={bot}

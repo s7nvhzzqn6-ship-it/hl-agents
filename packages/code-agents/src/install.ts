@@ -105,11 +105,12 @@ function run(
   return runAgentCommand(command, args, options);
 }
 
-/** 授权失败由运行时写入；探针无法在不建会话的情况下判断登录态 */
-const authState = new Map<CodeAgentProvider, string>();
+/** 授权失败由运行时写入；探针无法在不建会话的情况下判断登录态。短 TTL 避免用户修复凭据后仍被旧状态拦住。 */
+const AUTH_HINT_TTL_MS = 60_000;
+const authState = new Map<CodeAgentProvider, { hint: string; at: number }>();
 
 export function markNeedsAuth(provider: CodeAgentProvider, hint: string): void {
-  authState.set(provider, hint);
+  authState.set(provider, { hint, at: Date.now() });
 }
 
 export function markAuthOk(provider: CodeAgentProvider): void {
@@ -117,7 +118,87 @@ export function markAuthOk(provider: CodeAgentProvider): void {
 }
 
 export function authHintFor(provider: CodeAgentProvider): string | undefined {
-  return authState.get(provider);
+  const entry = authState.get(provider);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at > AUTH_HINT_TTL_MS) {
+    authState.delete(provider);
+    return undefined;
+  }
+  return entry.hint;
+}
+
+export interface CodeAgentPreflightResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  meta?: Record<string, unknown>;
+}
+
+/**
+ * code_task 前置体检：在创建任务/写入 git 快照之前快速判断执行手是否可用，
+ * 把「未安装」「缺少 CLI 本体」「未登录/凭据失效」变成明确可操作的错误，而不是启动后抛 AGENT_FAILED。
+ */
+export async function preflightCodeAgent(
+  adapter: CodeAgentAdapter,
+  runtime: AgentRuntimeEnv = agentRuntimeEnv("windows"),
+): Promise<CodeAgentPreflightResult> {
+  const authHint = authHintFor(adapter.provider);
+  if (authHint) {
+    return {
+      ok: false,
+      code: "AUTH_REQUIRED",
+      message:
+        `执行手 ${adapter.label} 尚未登录或凭据已失效：${authHint}。请在终端完成登录/更新凭据后重试；已修复可稍后重试。`,
+      meta: { provider: adapter.provider, status: "needs-auth" },
+    };
+  }
+  const probe = await probeAdapterBinary(adapter, runtime);
+  if (probe.status === "not-installed") {
+    return {
+      ok: false,
+      code: "NOT_INSTALLED",
+      message:
+        `执行手 ${adapter.label} 未安装（找不到 ${probe.binaryPath}）。` +
+        (probe.hint ? ` ${probe.hint}。` : "") +
+        "请在 Bot 设置 → 执行手页面安装后再派活。",
+      meta: { provider: adapter.provider, status: probe.status, binaryPath: probe.binaryPath },
+    };
+  }
+  if (probe.status === "needs-auth") {
+    return {
+      ok: false,
+      code: "AUTH_REQUIRED",
+      message: `执行手 ${adapter.label} 尚未登录：${probe.hint ?? "需要先完成登录"}。请在终端完成登录后重试。`,
+      meta: { provider: adapter.provider, status: probe.status },
+    };
+  }
+  if (probe.status === "error") {
+    return {
+      ok: false,
+      code: "AGENT_FAILED",
+      message: `执行手 ${adapter.label} 不可用：${probe.hint ?? "版本探测失败"}。`,
+      meta: { provider: adapter.provider, status: probe.status },
+    };
+  }
+  // pi-acp 只是一层桥接器：pi 本体缺失时桥接器存在但 session/new 会报 executable not found
+  if (adapter.cliVersionBin) {
+    const cli = await run(adapter.cliVersionBin, ["--version"], {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      runtime,
+    });
+    if (cli.code !== 0 || cli.timedOut) {
+      return {
+        ok: false,
+        code: "NOT_INSTALLED",
+        message:
+          `执行手 ${adapter.label} 缺少 CLI 本体「${adapter.cliVersionBin}」` +
+          (cli.timedOut ? "（版本探测超时）" : "（命令不存在或不可执行）") +
+          `。请先安装 ${adapter.cliVersionBin} 本体并确认它在 PATH 中，再重试。`,
+        meta: { provider: adapter.provider, missingCli: adapter.cliVersionBin },
+      };
+    }
+  }
+  return { ok: true };
 }
 
 async function readPackageVersion(

@@ -16,7 +16,7 @@ import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolve
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/client/src/ui/proactive-model.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
-import { parseToolData } from "@hl/contracts";
+import { parseToolData, showToolDataList } from "@hl/contracts";
 import { errorLabel } from "../../packages/client/src/ui/bot-settings/tool-labels.ts";
 import {
   blockedCategoryLabel,
@@ -362,6 +362,21 @@ test("ui tool data: 支持 bugs/data 包装对象并忽略普通文本", () => {
   assert.deepEqual(wrapped.columns, ["ID", "标题", "状态"]);
   assert.equal(wrapped.rows[0][0], "BUG-9");
   assert.equal(parseToolData("工具执行完成"), undefined);
+});
+
+test("ui tool data: 内部检索工具结果不渲染成数据列表", () => {
+  const content = JSON.stringify([
+    { id: "pitfalls/a", title: "踩坑 A", type: "pitfall", status: "active" },
+  ]);
+  // 业务数据列表照常渲染
+  assert.ok(parseToolData(content, "workspace_search"));
+  assert.ok(parseToolData(content, "bot_list"));
+  // 知识库/历史检索属于模型内部参考，不在聊天正文刷表格
+  for (const name of ["knowledge_search", "knowledge_read", "knowledge_list", "history_search"]) {
+    assert.equal(parseToolData(content, name), undefined, name + " 不应生成数据列表");
+    assert.equal(showToolDataList(name), false);
+  }
+  assert.equal(showToolDataList("knowledge_write"), true);
 });
 
 test("ui proactive model: 校验与后端归一化规则一致", () => {

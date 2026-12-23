@@ -486,6 +486,25 @@ class BrowserController {
     }
   }
 
+  private isTabAlive(tab: BrowserTab): boolean {
+    try {
+      return !tab.view.webContents.isDestroyed();
+    } catch {
+      return false;
+    }
+  }
+
+  private forgetTab(tab: BrowserTab): void {
+    for (const space of this.spaces.values()) {
+      if (!space.tabs.has(tab.id)) continue;
+      space.tabs.delete(tab.id);
+      space.tabOrder = space.tabOrder.filter((id) => id !== tab.id);
+      if (space.activeTabId === tab.id) space.activeTabId = "";
+      space.updatedAt = Date.now();
+    }
+    if (this.attachedTab === tab) this.attachedTab = null;
+  }
+
   private destroyTab(tab: BrowserTab): void {
     if (tab.attached && this.window && !this.window.isDestroyed()) {
       try {
@@ -495,21 +514,26 @@ class BrowserController {
       }
     }
     tab.attached = false;
-    const debuggerApi = tab.view.webContents.debugger;
-    if (tab.debuggerListener) {
-      try {
-        debuggerApi.removeListener("message", tab.debuggerListener);
-      } catch {
-        // renderer 已销毁时忽略
+    try {
+      const debuggerApi = tab.view.webContents.debugger;
+      if (tab.debuggerListener) {
+        try {
+          debuggerApi.removeListener("message", tab.debuggerListener);
+        } catch {
+          // renderer 已销毁时忽略
+        }
+        tab.debuggerListener = null;
       }
+      if (tab.debuggerAttached) {
+        try {
+          debuggerApi.detach();
+        } catch {
+          // renderer 已销毁时忽略
+        }
+        tab.debuggerAttached = false;
+      }
+    } catch {
       tab.debuggerListener = null;
-    }
-    if (tab.debuggerAttached) {
-      try {
-        debuggerApi.detach();
-      } catch {
-        // renderer 已销毁时忽略
-      }
       tab.debuggerAttached = false;
     }
     try {
@@ -566,7 +590,14 @@ class BrowserController {
 
   private ensureTab(): BrowserTab {
     const active = this.activeTab();
-    if (active) return active;
+    if (active) {
+      if (this.isTabAlive(active)) return active;
+      // 视图已被销毁（用户关窗/渲染进程崩溃）时清掉旧标签，重建一个同地址标签恢复现场
+      const recoverUrl = isHttpUrl(active.url) ? active.url : undefined;
+      this.destroyTab(active);
+      this.forgetTab(active);
+      return this.createTab(recoverUrl);
+    }
     return this.createTab();
   }
 
@@ -590,6 +621,14 @@ class BrowserController {
     if (tabId) {
       const found = this.findTab(tabId);
       if (!found) throw new Error(`找不到标签页 ${tabId}`);
+      if (!this.isTabAlive(found.tab)) {
+        const url = isHttpUrl(found.tab.url) ? found.tab.url : "";
+        this.destroyTab(found.tab);
+        this.forgetTab(found.tab);
+        throw new Error(
+          `目标标签页已关闭或销毁（target closed${url ? `: ${url}` : ""}），请重新打开页面`,
+        );
+      }
       return found.tab;
     }
     return this.ensureTab();
@@ -630,6 +669,9 @@ class BrowserController {
       attached.attached = false;
     }
     if (!this.window || this.window.isDestroyed()) return;
+    if (!this.isTabAlive(tab)) {
+      throw new Error("目标标签页已关闭或销毁（target closed），无法挂载视图");
+    }
     this.window.contentView.addChildView(tab.view);
     tab.attached = true;
     this.attachedTab = tab;
@@ -733,6 +775,9 @@ class BrowserController {
   }
 
   private async attachDebugger(tab: BrowserTab): Promise<void> {
+    if (!this.isTabAlive(tab)) {
+      throw new Error("目标标签页已关闭或销毁（target closed），请重新打开页面");
+    }
     if (tab.debuggerAttached) return;
     if (tab.debuggerAttaching) {
       await tab.debuggerAttaching;
@@ -1409,7 +1454,16 @@ class BrowserController {
         throw new Error("拒绝向 http 页面注入凭证，请使用 https 或本地开发地址");
       }
     }
-    const object = await this.resolveObject(tab, input.ref, input.selector);
+    let object = await this.resolveObject(tab, input.ref, input.selector);
+    // ref 过期（页面局部刷新/上一次快照被清空）时自动刷新一次快照再解析，避免低级失败
+    if (!object?.objectId && input.ref) {
+      try {
+        await this.snapshot(tab.id);
+        object = await this.resolveObject(tab, input.ref, input.selector);
+      } catch {
+        // 快照失败保持原错误语义
+      }
+    }
     let detail: Record<string, unknown> = {};
 
     if (input.action === "press") {

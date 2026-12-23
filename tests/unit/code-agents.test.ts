@@ -415,6 +415,79 @@ test("code agents: 未登录映射为 AUTH_REQUIRED", async () => {
   }
 });
 
+test("code agents: prompt 阶段 401/鉴权失败也映射为 AUTH_REQUIRED（不重试）", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-auth2-"));
+  resetCodeAgentLocks();
+  try {
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+      onCreateClient: async () => ({
+        session: { sessionId: "session-1" },
+        async prompt() {
+          throw new Error(
+            "session/prompt: Authentication required: 401: Authentication Fails, Your api key: ****2aDw is invalid",
+          );
+        },
+        async cancel() {},
+        close() {},
+      }),
+    });
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "g", acceptance: "a" },
+      context(workspace),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "AUTH_REQUIRED");
+    assert.equal(result.error?.retryable, false);
+    assert.match(result.content, /尚未登录或凭据已失效/);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
+test("code agents: 前置体检失败直接返回可操作错误，不启动执行手", async () => {
+  const workspace = await makeRepo();
+  const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-preflight-"));
+  resetCodeAgentLocks();
+  let clientCreated = 0;
+  try {
+    const tools = createCodeAgentTools({
+      botId: "dev",
+      workspace,
+      settings: { provider: "pi", permission: "workspace-write" },
+      store: new CodeAgentSessionStore(dataRoot),
+      preflight: async () => ({
+        ok: false,
+        code: "NOT_INSTALLED",
+        message: "执行手 pi 缺少 CLI 本体「pi」。请先安装 pi 本体并确认在 PATH 中。",
+        meta: { missingCli: "pi" },
+      }),
+      onCreateClient: async () => {
+        clientCreated += 1;
+        return stubClient(async () => "should not run");
+      },
+    });
+    const result = await toolNamed(tools, "code_task").run(
+      { goal: "g", acceptance: "a" },
+      context(workspace),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "NOT_INSTALLED");
+    assert.match(result.content, /缺少 CLI 本体/);
+    assert.equal(clientCreated, 0);
+  } finally {
+    resetCodeAgentLocks();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
+  }
+});
+
 test("code agents: 非 git workspace 自动初始化后可用", async () => {
   const plain = await mkdtemp(path.join(os.tmpdir(), "hl-code-plain-"));
   const dataRoot = await mkdtemp(path.join(os.tmpdir(), "hl-code-plain-store-"));

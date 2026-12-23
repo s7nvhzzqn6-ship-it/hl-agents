@@ -110,6 +110,60 @@ export function createBrowserUiTools(
   control: BrowserControl,
   options: { resolveVault?: VaultResolver } = {},
 ): Tool[] {
+  /** 最近一次成功导航的地址，用于浏览器标签页/视图失效时自动重新打开恢复现场 */
+  let lastPageUrl = "";
+  const rememberUrl = (value: unknown): void => {
+    if (typeof value === "string" && /^https?:\/\//i.test(value)) lastPageUrl = value;
+  };
+  const errorMessageOf = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+  const isStaleRefError = (message: string): boolean =>
+    /找不到目标元素|请重新 snapshot|DOM Error while querying/i.test(message);
+  const isContextLostError = (message: string): boolean =>
+    /target closed|已销毁|destroyed|Cannot read properties of undefined \(reading '(debugger|isLoading|webContents|isDestroyed)'\)|Can't add a destroyed child view|启用浏览器调试域失败|open 已取消|找不到标签页/i.test(
+      message,
+    );
+  const reopenLastPage = async (
+    ctx: ToolContext,
+  ): Promise<{ tabId?: string; url: string } | null> => {
+    if (!lastPageUrl) return null;
+    try {
+      const state = await call<BrowserStateView>(
+        "open",
+        { url: lastPageUrl, newTab: true },
+        ctx,
+      );
+      rememberUrl(state.url ?? lastPageUrl);
+      return { tabId: state.activeTabId, url: state.url ?? lastPageUrl };
+    } catch {
+      return null;
+    }
+  };
+  const callPage = async <T>(
+    method: string,
+    args: Record<string, unknown>,
+    ctx: ToolContext,
+    tabKey: "tabId" | "pageId" = "tabId",
+  ): Promise<{ result: T; recovered: boolean }> => {
+    try {
+      const result = await call<T>(method, args, ctx);
+      const record = result as Record<string, unknown> | null;
+      if (record) rememberUrl(record.url);
+      return { result, recovered: false };
+    } catch (error) {
+      const message = errorMessageOf(error);
+      if (!isContextLostError(message)) throw error;
+      const reopened = await reopenLastPage(ctx);
+      if (!reopened) throw error;
+      const retryArgs = { ...args, [tabKey]: reopened.tabId };
+      const result = await call<T>(method, retryArgs, ctx);
+      const record = result as Record<string, unknown> | null;
+      if (record) rememberUrl(record.url);
+      return { result, recovered: true };
+    }
+  };
+  const withRecoveryNote = (text: string, recovered: boolean): string =>
+    recovered ? "[已自动恢复浏览器会话]\n" + text : text;
   const resolveVaultValue = async (
     ref: string,
     target: string,
@@ -204,12 +258,25 @@ export function createBrowserUiTools(
           ? await resolveVaultUrl(vaultRef)
           : normalizeBrowserUrl(rawUrl ?? "");
         if (!url) throw new InputError("url 必须是有效的 http/https 地址或域名");
-        const state = await call<BrowserStateView>(
-          "open",
-          { url, newTab, tabId },
+        let recovered = false;
+        let state: BrowserStateView;
+        try {
+          state = await call<BrowserStateView>("open", { url, newTab, tabId }, ctx);
+        } catch (error) {
+          const message = errorMessageOf(error);
+          if (!isContextLostError(message)) throw error;
+          // 旧标签页/视图已销毁时，用新标签重开目标地址一次
+          state = await call<BrowserStateView>("open", { url, newTab: true }, ctx);
+          recovered = true;
+        }
+        rememberUrl(state.url ?? url);
+        const snapResult = await callPage<SnapshotView>(
+          "snapshot",
+          { tabId: state.activeTabId },
           ctx,
         );
-        const snap = await call<SnapshotView>("snapshot", { tabId: state.activeTabId }, ctx);
+        const snap = snapResult.result;
+        rememberUrl(snap.url);
         let displayUrl = state.url ?? url;
         if (vaultRef) {
           try {
@@ -222,13 +289,17 @@ export function createBrowserUiTools(
         const verification = snap.verification ?? state.verification;
         const note = verificationSummary(verification);
         return okResult(
-          `已打开 ${displayUrl}\n标题：${state.title ?? ""}\n标签页：${state.activeTabId ?? ""}` +
-            (note ? `\n\n[人机验证] ${note}` : "") +
-            `\n\n${snap.snapshot ?? ""}`,
+          withRecoveryNote(
+            `已打开 ${displayUrl}\n标题：${state.title ?? ""}\n标签页：${state.activeTabId ?? ""}` +
+              (note ? `\n\n[人机验证] ${note}` : "") +
+              `\n\n${snap.snapshot ?? ""}`,
+            recovered || snapResult.recovered,
+          ),
           {
             url: displayUrl,
             activeTabId: state.activeTabId,
             ...(verification ? { verification } : {}),
+            ...(recovered || snapResult.recovered ? { recovered: true } : {}),
           },
         );
       } catch (error) {
@@ -252,13 +323,21 @@ export function createBrowserUiTools(
       try {
         const input = asObject(raw);
         const tabId = optionalString(input, "tabId");
-        const result = await call<SnapshotView>("snapshot", { tabId }, ctx);
+        const { result, recovered } = await callPage<SnapshotView>("snapshot", { tabId }, ctx);
+        rememberUrl(result.url);
         const note = verificationSummary(result.verification);
-        return okResult((note ? `[人机验证] ${note}\n\n` : "") + (result.snapshot ?? ""), {
-          url: result.url ?? "",
-          title: result.title ?? "",
-          ...(result.verification ? { verification: result.verification } : {}),
-        });
+        return okResult(
+          withRecoveryNote(
+            (note ? `[人机验证] ${note}\n\n` : "") + (result.snapshot ?? ""),
+            recovered,
+          ),
+          {
+            url: result.url ?? "",
+            title: result.title ?? "",
+            ...(result.verification ? { verification: result.verification } : {}),
+            ...(recovered ? { recovered: true } : {}),
+          },
+        );
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
       }
@@ -284,7 +363,12 @@ export function createBrowserUiTools(
         const input = asObject(raw);
         const tabId = optionalString(input, "tabId");
         const fullPage = optionalBoolean(input, "fullPage") ?? false;
-        const result = await call<ScreenshotView>("screenshot", { tabId, fullPage }, ctx);
+        const { result, recovered } = await callPage<ScreenshotView>(
+          "screenshot",
+          { tabId, fullPage },
+          ctx,
+        );
+        rememberUrl(result.url);
         const decoded = decodeScreenshot(result.data ?? "");
         if (!decoded) return fail("BROWSER_ERROR", "截图数据不是有效的 base64 PNG");
         const bytes = decoded.length;
@@ -306,6 +390,7 @@ export function createBrowserUiTools(
             height: result.height ?? 0,
             bytes,
             fullPage,
+            ...(recovered ? { recovered: true } : {}),
           },
         };
       } catch (error) {
@@ -354,7 +439,7 @@ export function createBrowserUiTools(
         const value = input.value === undefined ? undefined : requiredString(input, "value");
         const vaultRef = optionalString(input, "vaultRef");
         const key = optionalString(input, "key");
-        const tabId = optionalString(input, "tabId");
+        let tabId = optionalString(input, "tabId");
         const direction = optionalString(input, "direction");
         const deltaY = optionalNumber(input, "deltaY");
         if (!ref && !selector && !["press", "scroll"].includes(action)) {
@@ -377,9 +462,22 @@ export function createBrowserUiTools(
         }
         let fillValue = value;
         let expectedOrigin: string | undefined;
+        let recovered = false;
         if (vaultRef) {
-          const state = await call<{ url?: string }>("state", { tabId }, ctx);
+          let state: { url?: string };
+          try {
+            state = await call<{ url?: string }>("state", { tabId }, ctx);
+          } catch (error) {
+            const message = errorMessageOf(error);
+            if (!isContextLostError(message)) throw error;
+            const reopened = await reopenLastPage(ctx);
+            if (!reopened) throw error;
+            tabId = reopened.tabId;
+            recovered = true;
+            state = await call<{ url?: string }>("state", { tabId }, ctx);
+          }
           const target = state.url ?? "";
+          rememberUrl(target);
           if (!target) throw new InputError("目标标签页还没有可用地址，无法校验保管库来源");
           let parsedTarget: URL;
           try {
@@ -393,26 +491,68 @@ export function createBrowserUiTools(
           expectedOrigin = parsedTarget.origin;
           fillValue = await resolveVaultValue(vaultRef, target);
         }
-        const result = await call<{
+        const actArgs = {
+          action,
+          ref,
+          selector,
+          value: fillValue,
+          secret: Boolean(vaultRef),
+          expectedOrigin,
+          key,
+          direction,
+          deltaY,
+          tabId,
+        };
+        const freshSnapshot = async (): Promise<string> => {
+          const snap = await call<SnapshotView>("snapshot", { tabId }, ctx).catch(() => null);
+          if (!snap) return "";
+          rememberUrl(snap.url);
+          return snap.snapshot ?? "";
+        };
+        let result: {
           ok?: boolean;
           detail?: Record<string, unknown>;
           snapshot?: string;
-        }>(
-          "act",
-          {
-            action,
-            ref,
-            selector,
-            value: fillValue,
-            secret: Boolean(vaultRef),
-            expectedOrigin,
-            key,
-            direction,
-            deltaY,
-            tabId,
-          },
-          ctx,
-        );
+        };
+        try {
+          result = await call("act", actArgs, ctx);
+        } catch (error) {
+          const message = errorMessageOf(error);
+          if (isStaleRefError(message)) {
+            // ref 过期：自动刷新快照后再试一次；仍失败则把最新快照带回去让模型按新编号操作
+            const snapshot = await freshSnapshot();
+            if (!snapshot) throw error;
+            try {
+              result = await call("act", actArgs, ctx);
+              recovered = true;
+            } catch (retryError) {
+              return fail(
+                "BROWSER_ERROR",
+                `${errorMessageOf(retryError)}\n\n已自动刷新页面快照，请用最新编号重试：\n${snapshot}`,
+              );
+            }
+          } else if (isContextLostError(message)) {
+            const reopened = await reopenLastPage(ctx);
+            if (!reopened) throw error;
+            tabId = reopened.tabId;
+            recovered = true;
+            if (vaultRef) {
+              const state = await call<{ url?: string }>("state", { tabId }, ctx);
+              const target = state.url ?? "";
+              if (!target) throw new InputError("目标标签页还没有可用地址，无法校验保管库来源");
+              const parsedTarget = new URL(target);
+              if (!["http:", "https:"].includes(parsedTarget.protocol)) {
+                throw new InputError("保管库凭证只能注入 http/https 页面");
+              }
+              if (parsedTarget.origin !== expectedOrigin) {
+                throw new InputError("自动恢复后页面来源已变化，拒绝注入保管库凭证");
+              }
+            }
+            result = await call("act", { ...actArgs, tabId }, ctx);
+          } else {
+            throw error;
+          }
+        }
         if (result.ok === false || result.detail?.blocked === true) {
           return fail(
             "BROWSER_BLOCKED",
@@ -421,9 +561,13 @@ export function createBrowserUiTools(
         }
         let text = `操作完成：${action}\n结果：${JSON.stringify(result.detail ?? {})}\n\n${result.snapshot ?? ""}`;
         if (vaultRef && fillValue) text = text.split(fillValue).join("[redacted]");
-        return okResult(text, { action, detail: result.detail ?? {} });
+        return okResult(withRecoveryNote(text, recovered), {
+          action,
+          detail: result.detail ?? {},
+          ...(recovered ? { recovered: true } : {}),
+        });
       } catch (error) {
-        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+        return fail("BROWSER_ERROR", errorMessageOf(error));
       }
     },
   };
@@ -453,14 +597,22 @@ export function createBrowserUiTools(
           requested === undefined
             ? 8000
             : Math.min(Math.max(Math.floor(requested), 200), 50_000);
-        const result = await call<{ text?: string; url?: string; title?: string }>(
-          "read",
-          { selector, maxChars, tabId },
-          ctx,
-        );
+        const { result, recovered } = await callPage<{
+          text?: string;
+          url?: string;
+          title?: string;
+        }>("read", { selector, maxChars, tabId }, ctx);
+        rememberUrl(result.url);
         return okResult(
-          `url: ${result.url ?? ""}\ntitle: ${result.title ?? ""}\n\n${result.text ?? ""}`,
-          { url: result.url ?? "", title: result.title ?? "" },
+          withRecoveryNote(
+            `url: ${result.url ?? ""}\ntitle: ${result.title ?? ""}\n\n${result.text ?? ""}`,
+            recovered,
+          ),
+          {
+            url: result.url ?? "",
+            title: result.title ?? "",
+            ...(recovered ? { recovered: true } : {}),
+          },
         );
       } catch (error) {
         return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
@@ -483,16 +635,19 @@ export function createBrowserUiTools(
       try {
         const input = asObject(raw);
         const tabId = optionalString(input, "tabId");
-        const result = await call<{ console?: string[]; network?: string[] }>(
-          "observe",
-          { tabId },
-          ctx,
-        );
+        const { result, recovered } = await callPage<{
+          console?: string[];
+          network?: string[];
+        }>("observe", { tabId }, ctx);
         return okResult(
-          `console:\n${(result.console ?? []).join("\n") || "(none)"}\n\nnetwork:\n${(result.network ?? []).join("\n") || "(none)"}`,
+          withRecoveryNote(
+            `console:\n${(result.console ?? []).join("\n") || "(none)"}\n\nnetwork:\n${(result.network ?? []).join("\n") || "(none)"}`,
+            recovered,
+          ),
           {
             consoleCount: result.console?.length ?? 0,
             networkCount: result.network?.length ?? 0,
+            ...(recovered ? { recovered: true } : {}),
           },
         );
       } catch (error) {
@@ -528,12 +683,15 @@ export function createBrowserUiTools(
             ? undefined
             : Math.min(Math.max(Math.floor(requested), 100), 30_000);
         const tabId = optionalString(input, "tabId");
-        const result = await call<{ ok?: boolean; snapshot?: string }>(
+        const { result, recovered } = await callPage<{ ok?: boolean; snapshot?: string }>(
           "wait",
           { selector, text, timeoutMs, tabId },
           ctx,
         );
-        return okResult(result.snapshot ?? "等待完成", { ok: result.ok ?? true });
+        return okResult(withRecoveryNote(result.snapshot ?? "等待完成", recovered), {
+          ok: result.ok ?? true,
+          ...(recovered ? { recovered: true } : {}),
+        });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return fail(/超时|timeout/i.test(message) ? "BROWSER_WAIT_TIMEOUT" : "BROWSER_ERROR", message);
@@ -573,10 +731,29 @@ export function createBrowserUiTools(
           url = normalizeBrowserUrl(requiredString(input, "url")) ?? undefined;
           if (!url) throw new InputError("url must be an http/https address");
         }
-        const result = await call<BrowserTabView[]>("tabs", { action, tabId, url }, ctx);
-        return okResult(`标签页：\n${formatTabs(result ?? [])}`, { tabs: result ?? [], action });
+        let result: BrowserTabView[];
+        let recovered = false;
+        try {
+          result = await call<BrowserTabView[]>("tabs", { action, tabId, url }, ctx);
+        } catch (error) {
+          const message = errorMessageOf(error);
+          if (!isContextLostError(message)) throw error;
+          // 视图销毁后新建标签页 / 重列列表通常可恢复；选择或关闭已失效标签交给调用方重试
+          if (action === "select" || action === "close") throw error;
+          result = await call<BrowserTabView[]>(
+            "tabs",
+            { action: action === "new" ? "new" : "list", tabId, url },
+            ctx,
+          );
+          recovered = true;
+        }
+        return okResult(withRecoveryNote(`标签页：\n${formatTabs(result ?? [])}`, recovered), {
+          tabs: result ?? [],
+          action,
+          ...(recovered ? { recovered: true } : {}),
+        });
       } catch (error) {
-        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+        return fail("BROWSER_ERROR", errorMessageOf(error));
       }
     },
   };

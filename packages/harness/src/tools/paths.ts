@@ -14,6 +14,26 @@ export class PathFailure extends Error {
 
 const DENIED_PATHS = new Set([".hl/config.yaml", ".hl/config.yml"]);
 
+/**
+ * 把 WSL 里常用的 Linux 路径写法映射成 Windows 宿主可直接访问的路径：
+ * - /mnt/c/Users/... → C:\Users\...（与宿主侧 extraRoots 如 Bot 记忆/知识库目录对齐）
+ * - 工作区是 \\wsl$\<distro>\... 时，/root/... 映射回同一 UNC 路径
+ * 非 Windows 宿主或普通相对路径保持原样。
+ */
+function normalizeLocalInputPath(fs: WorkspaceFs, workspaceAbs: string, input: string): string {
+  if (fs.kind !== "local" || fs.path.sep !== "\\") return input;
+  const drive = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/.exec(input);
+  if (drive) {
+    const tail = (drive[2] ?? "").replace(/\//g, "\\");
+    return `${drive[1]!.toUpperCase()}:\\${tail}`;
+  }
+  const unc = /^(\\\\wsl(?:\$|\.localhost)\\[^\\]+)/i.exec(workspaceAbs);
+  if (unc && input.startsWith("/")) {
+    return unc[1] + input.replace(/\//g, "\\");
+  }
+  return input;
+}
+
 export async function resolveWorkspacePath(
   workspace: string,
   input: string,
@@ -30,7 +50,7 @@ export async function resolveWorkspacePath(
   const workspaceReal = await fs.realpath(workspaceAbs).catch(() => workspaceAbs);
   // 用逻辑绝对路径做包含判断：macOS 的 /var 会 realpath 成 /private/var，
   // 若拿 workspaceReal 去 resolve 一个 /var 开头的绝对路径，会被误判成越界。
-  const absolute = p.resolve(workspaceAbs, input);
+  const absolute = p.resolve(workspaceAbs, normalizeLocalInputPath(fs, workspaceAbs, input));
   const relative = p.relative(workspaceAbs, absolute);
 
   if (relative.startsWith("..") || p.isAbsolute(relative)) {
