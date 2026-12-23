@@ -6,13 +6,14 @@ import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { createHarness, createSkillTools, SkillRegistry } from "@hl/harness";
 
-function skillMarkdown(name: string, triggers: string[]): string {
+function skillMarkdown(name: string, triggers: string[], extra: string[] = []): string {
   return [
     "---",
     `name: ${name}`,
     `description: ${name} 的描述`,
     "triggers:",
     ...triggers.map((trigger) => `  - ${trigger}`),
+    ...extra,
     "---",
     "",
     `# ${name}`,
@@ -182,6 +183,112 @@ test("skills: 命中技能触发词的 bash 命令必须先 skill_load，加载�
     // 4) 同一轮已加载 device：放行到 bash 本体（此处 allowBash=false 返回 PERMISSION）
     assert.notEqual(results[3]?.code, "SKILL_PREFLIGHT_REQUIRED");
     assert.equal(results[3]?.code, "PERMISSION");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("skills: 加载后优先用技能声明的封装命令，底层写法被拦并给出改法，自定义脚本需显式放行", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-wrapper-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-wrapper-ws-"));
+  try {
+    await mkdir(path.join(root, "device"), { recursive: true });
+    await writeFile(
+      path.join(root, "device", "SKILL.md"),
+      skillMarkdown("device", ["clish", "opencli", "adr"], [
+        "commands:",
+        "  - ndclish",
+        "  - ndopencli",
+        "  - ndshell",
+        "  - nr",
+        "avoid:",
+        "  - adr",
+        '  - "clish -x"',
+        "  - device_exec.py",
+      ]),
+    );
+    const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
+    await registry.refresh();
+
+    const provider = new ScriptedProvider([
+      [
+        { type: "tool_call", id: "c1", name: "bash", input: { command: "adr 'show version'" } },
+      ],
+      [{ type: "tool_call", id: "c2", name: "skill_load", input: { name: "device" } }],
+      [
+        {
+          type: "tool_call",
+          id: "c3",
+          name: "bash",
+          input: { command: "clish -x /etc/clish-enable -c 'show version'" },
+        },
+      ],
+      [
+        { type: "tool_call", id: "c4", name: "bash", input: { command: "adr 'show version'" } },
+      ],
+      [
+        { type: "tool_call", id: "c5", name: "bash", input: { command: "ndclish 213 'show version'" } },
+      ],
+      [
+        {
+          type: "tool_call",
+          id: "c6",
+          name: "bash",
+          input: { command: "# custom: 需要抓原始报文\nclish -x /etc/clish-enable -c 'show version'" },
+        },
+      ],
+      [{ type: "text", delta: "done" }],
+    ]);
+
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 10,
+        maxToolCalls: 20,
+        configPath: null,
+      },
+      provider,
+      allowBash: false,
+      skillMenu: registry.menuText(["device"]),
+      skillRegistry: registry,
+      enabledSkills: ["device"],
+      skillTools: createSkillTools(registry, { enabledIds: ["device"] }),
+    });
+
+    const results: Array<{ id: string; name: string; code?: string; content: string }> = [];
+    for await (const event of runtime.run("show version", new AbortController().signal)) {
+      if (event.type === "tool_result") {
+        results.push({
+          id: event.call.id,
+          name: event.call.name,
+          code: event.result.error?.code,
+          content: event.result.content,
+        });
+      }
+    }
+    const byId = (id: string) => results.find((item) => item.id === id);
+    // 未加载前被预检拦住
+    assert.equal(byId("c1")?.code, "SKILL_PREFLIGHT_REQUIRED");
+    // 加载后：底层 clish -x 被引导改用封装命令
+    assert.equal(byId("c3")?.code, "SKILL_WRAPPER_PREFERRED");
+    assert.match(byId("c3")?.content ?? "", /ndclish/);
+    // 加载后：项目临时别名 adr 也被引导
+    assert.equal(byId("c4")?.code, "SKILL_WRAPPER_PREFERRED");
+    // 用技能封装命令 ndclish：放行到 bash 本体（allowBash=false → PERMISSION）
+    assert.equal(byId("c5")?.code, "PERMISSION");
+    // 技能没覆盖的需求：显式 # custom: 注释放行
+    assert.equal(byId("c6")?.code, "PERMISSION");
+    // skill_load 后注入执行约束提示，且技能正文返回封装命令列表
+    const loaded = results.find((item) => item.id === "c2");
+    assert.match(loaded?.content ?? "", /封装命令\/别名：ndclish \/ ndopencli/);
+    assert.ok(
+      provider.requests.some((request) => JSON.stringify(request.messages).includes("技能执行约束")),
+      "skill_load 后应在后续请求注入技能执行约束",
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });

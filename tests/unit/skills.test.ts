@@ -36,6 +36,25 @@ test("skills: parse frontmatter and reject invalid SKILL.md", () => {
   assert.equal(parseSkillMarkdown("---\nname: Bad Name\n---\nbody"), null);
   assert.equal(parseSkillMarkdown("---\nname: [unclosed\n---\nbody"), null);
   assert.equal(parseSkillMarkdown("---\ndescription: x\n---\nbody"), null);
+
+  const withCommands = parseSkillMarkdown(
+    [
+      "---",
+      "name: device",
+      "description: 设备操作",
+      "triggers: [clish]",
+      "commands: [ndclish, ndopencli]",
+      "avoid:",
+      "  - adr",
+      '  - "clish -x"',
+      "---",
+      "",
+      "正文",
+    ].join("\n"),
+  );
+  assert.ok(withCommands);
+  assert.deepEqual(withCommands.meta.commands, ["ndclish", "ndopencli"]);
+  assert.deepEqual(withCommands.meta.avoid, ["adr", "clish -x"]);
 });
 
 test("skills: registry scans roots, resolves duplicates and filters enabled set", async () => {
@@ -50,7 +69,10 @@ test("skills: registry scans roots, resolves duplicates and filters enabled set"
     await writeFile(path.join(second, "alpha", "SKILL.md"), skillMarkdown("alpha", "第二份"));
     await writeFile(
       path.join(second, "beta", "SKILL.md"),
-      skillMarkdown("beta", "beta 正文", "beta,测试"),
+      skillMarkdown("beta", "beta 正文", "beta,测试").replace(
+        "---\n\n",
+        "commands: [ndclish, ndopencli]\n---\n\n",
+      ),
     );
 
     const registry = new SkillRegistry({
@@ -66,6 +88,8 @@ test("skills: registry scans roots, resolves duplicates and filters enabled set"
     assert.ok(registry.warningList().some((warning) => warning.includes("duplicate")));
     assert.equal(registry.menuText()?.includes("- beta："), true);
     assert.equal(registry.menuText([]), "");
+    // 技能声明 commands 时，菜单直接展示封装命令，提醒模型别造轮子
+    assert.match(registry.menuText() ?? "", /- beta：.*（命令：ndclish \/ ndopencli）/);
 
     const body = await registry.load("alpha");
     assert.equal(body.body.includes("第一份"), true);

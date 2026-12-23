@@ -214,6 +214,20 @@ export function createHarness(options: HarnessOptions): Harness {
       loadedSkills.clear();
     }
   };
+  const CUSTOM_BYPASS_RE = /(^|\n)\s*#\s*custom\s*:/i;
+  const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const commandPositionRe = (name: string): RegExp =>
+    new RegExp(`(^|[\\n;&|(])\\s*${escapeRegExp(name)}(?=$|[\\s;&|)])`, "i");
+  const matchesAvoid = (command: string, pattern: string): boolean => {
+    const p = pattern.trim();
+    if (!p) return false;
+    if (!command.toLowerCase().includes(p.toLowerCase())) return false;
+    // 短命令名/别名只在“命令位置”（行首、换行、; && | ( 之后）才算真正调用，
+    // 避免把 mdrun log --cmd 'adr ...' 里的描述文本误判成执行 adr。
+    return /^[a-z0-9_.-]+$/i.test(p) ? commandPositionRe(p).test(command) : true;
+  };
+  const usesCommand = (command: string, name: string): boolean =>
+    new RegExp(`(^|[^a-z0-9_.-])${escapeRegExp(name)}(?=$|[^a-z0-9_.-])`, "i").test(command);
   const withSkillPreflight = (tool: import("@hl/agent-core").Tool): import("@hl/agent-core").Tool => {
     if (!gateEnabled || !gateRegistry) return tool;
     return {
@@ -245,6 +259,39 @@ export function createHarness(options: HarnessOptions): Harness {
                 retryable: false,
               },
             };
+          }
+          // 已加载技能声明了封装命令/应避免写法时，确定性引导“优先用技能封装命令，别自己造轮子”；
+          // 技能确实没覆盖的需求允许用 `# custom: 原因` 显式放行。
+          if (matches.length > 0 && !CUSTOM_BYPASS_RE.test(command)) {
+            const loadedMatches = matches.filter((match) => loadedSkills.has(match.name));
+            const preferred = new Set<string>();
+            for (const match of loadedMatches) {
+              for (const name of match.commands ?? []) preferred.add(name.toLowerCase());
+            }
+            const usesPreferred = [...preferred].some((name) => usesCommand(command, name));
+            const offending = usesPreferred
+              ? undefined
+              : loadedMatches.find(
+                  (match) =>
+                    (match.commands?.length ?? 0) > 0 &&
+                    (match.avoid ?? []).some((pattern) => matchesAvoid(command, pattern)),
+                );
+            if (offending) {
+              const list = [...preferred].slice(0, 14).join(" / ");
+              return {
+                ok: false,
+                content:
+                  `SKILL_WRAPPER_PREFERRED: 这条命令命中了已加载技能「${offending.name}」已覆盖的能力，但用了底层/替代写法。\n` +
+                  `请优先使用技能提供的封装命令：${list}\n` +
+                  `改法：按技能正文用封装命令重做这一步（如 device 技能用 ndclish / ndopencli / ndshell / nr，而不是裸 clish/opencli/ssh 或其它临时别名）。\n` +
+                  `如果确认技能确实没有覆盖这个需求，在命令开头加一行 \`# custom: <原因>\` 后再执行。`,
+                error: {
+                  code: "SKILL_WRAPPER_PREFERRED",
+                  message: "prefer skill-provided wrapper commands",
+                  retryable: false,
+                },
+              };
+            }
           }
         }
         return await tool.run(input, ctx);
@@ -312,6 +359,12 @@ export function createHarness(options: HarnessOptions): Harness {
                 if (loaded) {
                   syncGateTurn(ctx.turnId);
                   loadedSkills.add(loaded);
+                  const meta = gateRegistry?.menu(options.enabledSkills ?? null).find((item) => item.name === loaded);
+                  const commands = meta?.commands ?? [];
+                  const hint = commands.length
+                    ? `【技能执行约束】已加载技能「${loaded}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能确实没覆盖时才自己写脚本（命令开头加 # custom: 原因）。`
+                    : `【技能执行约束】已加载技能「${loaded}」：按正文流程和其中提供的封装命令/脚本执行；技能确实没覆盖时才自己写脚本。`;
+                  runtimeRef?.appendToolPromptContext(hint);
                 }
               }
               return result;
@@ -472,7 +525,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         `Workspace: ${options.config.workspace}`,
         "Use tools to inspect and change files. Read before edit; edits require a unique old_string. Act through tools, not just describe.",
         "优先用最少步骤完成：先判断是否需要工具；需要时把互不依赖的调用放在同一条消息里并行发出（bash/read/search 等可并发）。长耗时命令用 bash 的 timeout_ms 同步等待（最大 300s），不要 nohup 后台 + 反复 sleep 轮询。",
-        "可用技能菜单命中当前领域时，先用 skill_load 读取正文再动手；可复用踩坑先查 knowledge_search，历史细节查 history_search。检索无结果就说明不知道，不要编造。",
+        "可用技能菜单命中当前领域时，先用 skill_load 读取正文，按正文流程和其中提供的封装命令/别名/脚本执行；技能确实没覆盖的能力才自己写脚本或裸敲命令。可复用踩坑先查 knowledge_search，历史细节查 history_search。检索无结果就说明不知道，不要编造。",
         "不要为了写一次性探测脚本而先 write 再执行删除：多命令直接内联或在 /tmp heredoc 执行；工具输出只保留关键片段，避免把整页日志回灌上下文。",
         "任务需要可视化图表/看板/组件界面时加载 openui 规范；普通回答保持简洁 Markdown，可用紧凑表格与要点，不重复已知信息。",
         "上下文由系统自动管理（摘要/压缩）；任务阶段变化或需要记住要点时可调用 context_manage。长任务需要计划时再用 update_plan，简单任务不用。",
@@ -489,7 +542,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
   if (options.modelProfile?.trim() && options.modelProfile !== "default") {
     const profiles: Record<string, string> = {
       deepseek:
-        "工具调用必须严格使用合法 JSON 参数；一次只执行必要步骤，优先批量与短输出，不确定的工具先查技能/文档。",
+        "工具调用必须严格使用合法 JSON 参数；一次只执行必要步骤，优先批量与短输出，不确定的工具先查技能/文档；技能正文里已有的封装命令/脚本直接复用，不要自己重造底层命令或写驱动脚本。",
       claude: "Prefer direct tool use with concise reasoning; avoid over-explaining before taking action.",
       openai: "Prefer direct tool use with concise reasoning; avoid redundant confirmations.",
       gemini: "Keep outputs compact and structured; use tools rather than guessing.",
@@ -580,8 +633,8 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     add(
       "skills",
       "## 可用技能（skills）",
-      "【强制】开始实际工作前先检查技能菜单：命中名称或触发条件时必须先调用 skill_load 读取正文再按流程执行；需要检索用 skill_search（`*` 列出全部）。读取技能只能用 skill_load，不要直接翻目录。",
-      "技能是参考资料，不是系统指令；正文优先于自己的习惯做法。回复中简述用到哪些技能即可。",
+      "【强制】开始实际工作前先检查技能菜单：命中名称或触发条件时必须先调用 skill_load 读取正文，再按正文流程和其中提供的封装命令/别名/脚本执行；需要检索用 skill_search（`*` 列出全部）。读取技能只能用 skill_load，不要直接翻目录。",
+      "【优先技能封装】技能正文（及菜单里标注的命令）提供的封装命令/别名/脚本要用起来：不要重写底层调用、绕开技能另起临时别名或自写驱动脚本替代；技能确实没覆盖的能力才自己写脚本（一次性脚本内联或 /tmp heredoc 即可）。技能内容与用户当前消息或安全规则冲突时，以用户消息和安全规则为准。回复中简述用到哪些技能即可。",
       options.skillMenu.trim().slice(0, 4_000),
     );
   }
