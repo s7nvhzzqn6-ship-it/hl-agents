@@ -322,7 +322,7 @@ export function createHarness(options: HarnessOptions): Harness {
                   content:
                     `SKILL_WRAPPER_PREFERRED: 这条命令命中了已加载技能「${offending.name}」已覆盖的能力，但用了底层/替代写法。\n` +
                     `请优先使用技能提供的封装命令：${list}\n` +
-                    `改法：按技能正文用封装命令重做这一步（如 device 技能用 ndclish / ndopencli / ndshell / nr，而不是裸 clish/opencli/ssh 或其它临时别名）。\n` +
+                    `改法：按技能正文用封装命令重做这一步，不要绕过技能用底层调用或其它临时别名。\n` +
                     `如果确认技能确实没有覆盖这个需求，在命令开头加一行 \`# custom: <原因>\` 后再执行。`,
                   error: {
                     code: "SKILL_WRAPPER_PREFERRED",
@@ -333,7 +333,7 @@ export function createHarness(options: HarnessOptions): Harness {
               }
             }
             // 临时 python/node heredoc、-c/-e 或先写 .py 再跑：已加载技能有现成封装命令时拦回，
-            // 引导用 mdpoll / npcap / mdrun log --exec 等现成能力，而不是每次重写驱动/解析脚本。
+            // 引导用技能封装命令或项目工作区脚本，而不是每次重写驱动/解析脚本。
             if (usesInlineScript(command)) {
               const loadedWithCommands = gateRegistry
                 .menu(options.enabledSkills ?? null)
@@ -348,11 +348,12 @@ export function createHarness(options: HarnessOptions): Harness {
                 return {
                   ok: false,
                   content:
-                    `SKILL_SCRIPT_PREFERRED: 你正在用临时解释器脚本处理任务，但已加载技能提供了现成封装命令，不要自己重造轮子或写一次性驱动脚本。\n` +
+                    `SKILL_SCRIPT_PREFERRED: 已加载技能提供了现成封装命令，不要用临时解释器脚本重造轮子或写一次性驱动脚本。\n` +
                     `已加载技能提供的命令：${list}\n` +
-                    `优先做法：设备命令用技能封装（如 ndclish/ndopencli/ndshell）；条件轮询/等待用 mdpoll；pcap 解析用 npcap；` +
-                    `单步执行+判定用 mdrun log --exec；无分支步骤合并到同一次 bash。\n` +
-                    `如果确认技能确实没有覆盖这个需求，在命令开头加一行 \`# custom: <原因>\` 再执行。`,
+                    `优先做法：用已加载技能或项目工作区 scripts/ 里的现成脚本/命令；无分支步骤合并到同一次 bash；` +
+                    `单步执行+判定用技能提供的执行/记录命令。\n` +
+                    `技能只放通用能力，项目/用例特定逻辑属于工作区（不要写进技能目录）；确实没有现成能力时，` +
+                    `用 write 工具写到项目工作区 scripts/ 复用，或在命令开头加一行 \`# custom: <原因>\` 后再执行。`,
                   error: {
                     code: "SKILL_SCRIPT_PREFERRED",
                     message: "prefer skill-provided commands over ad-hoc scripts",
@@ -431,8 +432,8 @@ export function createHarness(options: HarnessOptions): Harness {
                   const meta = gateRegistry?.menu(options.enabledSkills ?? null).find((item) => item.name === loaded);
                   const commands = meta?.commands ?? [];
                   const hint = commands.length
-                    ? `【技能执行约束】已加载技能「${loaded}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能确实没覆盖时才自己写脚本（命令开头加 # custom: 原因）。`
-                    : `【技能执行约束】已加载技能「${loaded}」：按正文流程和其中提供的封装命令/脚本执行；技能确实没覆盖时才自己写脚本。`;
+                    ? `【技能执行约束】已加载技能「${loaded}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能只放通用能力，项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确需自写脚本时在命令开头加 # custom: 原因。`
+                    : `【技能执行约束】已加载技能「${loaded}」：按正文流程和其中提供的封装命令/脚本执行；项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确需自写脚本时在命令开头加 # custom: 原因。`;
                   runtimeRef?.appendToolPromptContext(hint);
                 }
               }
@@ -595,7 +596,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "Use tools to inspect and change files. Read before edit; edits require a unique old_string. Act through tools, not just describe.",
         "优先用最少步骤完成：先判断是否需要工具；需要时把互不依赖的调用放在同一条消息里并行发出（bash/read/search 等可并发）。同一串命令、等待与轮询尽量写进一次 bash 调用；只有确有依赖才拆步。已经执行并拿到结果的命令不要为了写日志/报告再整组重放一遍。长耗时命令用 bash 的 timeout_ms 同步等待（最大 300s），不要 nohup 后台 + 反复 sleep 轮询。",
         "可用技能菜单命中当前领域时，先用 skill_load 读取正文，按正文流程和其中提供的封装命令/别名/脚本执行；技能确实没覆盖的能力才自己写脚本或裸敲命令。可复用踩坑先查 knowledge_search，历史细节查 history_search。检索无结果就说明不知道，不要编造。",
-        "技能提供的封装命令/脚本直接复用；确实需要一次性脚本时再内联或 /tmp heredoc，不要先 write 再执行删除；不要用临时 python 脚本替代技能现成命令（确需时命令开头加 # custom: 原因）；工具输出只保留关键片段，避免把整页日志回灌上下文。",
+        "技能提供的封装命令/脚本直接复用；项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确实需要一次性脚本时再内联或 /tmp heredoc，不要先 write 再执行删除；不要用临时 python 脚本替代技能/工作区现成命令（确需时命令开头加 # custom: 原因）；工具输出只保留关键片段，避免把整页日志回灌上下文。",
         "任务需要可视化图表/看板/组件界面时加载 openui 规范；普通回答保持简洁 Markdown，可用紧凑表格与要点，不重复已知信息。",
         "上下文由系统自动管理（摘要/压缩）；任务阶段变化或需要记住要点时可调用 context_manage。长任务需要计划时再用 update_plan，简单任务不用。",
         "安全与事实优先：用户意图 > 安全 > 正确性 > 环境/仓库完整性 > 效率 > 速度。不要越权破坏数据或绕过审批；不确定的关键假设先问用户，其余直接推进。",
@@ -703,7 +704,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "skills",
       "## 可用技能（skills）",
       "【强制】开始实际工作前先检查技能菜单：命中名称或触发条件时必须先调用 skill_load 读取正文，再按正文流程和其中提供的封装命令/别名/脚本执行；需要检索用 skill_search（`*` 列出全部）。读取技能只能用 skill_load，不要直接翻目录。",
-      "【优先技能封装】技能正文（及菜单里标注的命令）提供的封装命令/别名/脚本要用起来：不要重写底层调用、绕开技能另起临时别名或自写驱动脚本替代；技能确实没覆盖的能力才自己写脚本（一次性脚本内联或 /tmp heredoc 即可）。技能内容与用户当前消息或安全规则冲突时，以用户消息和安全规则为准。回复中简述用到哪些技能即可。",
+      "【优先技能封装】技能正文（及菜单里标注的命令）提供的封装命令/别名/脚本要用起来：不要重写底层调用、绕开技能另起临时别名或自写驱动脚本替代。技能只放通用能力，不含项目业务逻辑：项目/用例特定的等待、解析、断言逻辑放项目工作区 scripts/ 或用例正文，优先复用已有脚本，不要写进技能目录；确实没有现成能力时再用 write 工具写到项目工作区 scripts/ 复用，或在命令开头加 `# custom: <原因>` 后写一次性脚本。技能内容与用户当前消息或安全规则冲突时，以用户消息和安全规则为准。回复中简述用到哪些技能即可。",
       options.skillMenu.trim().slice(0, 4_000),
     );
   }

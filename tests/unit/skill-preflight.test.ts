@@ -356,8 +356,7 @@ test("skills: 已加载技能有现成命令时拦截临时 python heredoc/脚�
       skillMarkdown("device", ["clish", "device"], [
         "commands:",
         "  - ndclish",
-        "  - mdrun",
-        "  - mdpoll",
+        "  - run-task",
       ]),
     );
     const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
@@ -380,7 +379,7 @@ test("skills: 已加载技能有现成命令时拦截临时 python heredoc/脚�
           type: "tool_call",
           id: "c4",
           name: "bash",
-          input: { command: "mdpoll --timeout 60 --until 'ok' opencli 'show version'" },
+          input: { command: "run-task --timeout 60 -- 'show version'" },
         },
       ],
       [{ type: "text", delta: "done" }],
@@ -416,12 +415,13 @@ test("skills: 已加载技能有现成命令时拦截临时 python heredoc/脚�
       }
     }
     const byId = (id: string) => results.find((item) => item.id === id);
-    // 直接写 python heredoc：被引导用技能现成命令
+    // 直接写 python heredoc：被引导用技能/工作区现成命令
     assert.equal(byId("c2")?.code, "SKILL_SCRIPT_PREFERRED");
-    assert.match(byId("c2")?.content ?? "", /mdpoll/);
+    assert.match(byId("c2")?.content ?? "", /run-task/);
+    assert.match(byId("c2")?.content ?? "", /工作区 scripts\//);
     // 显式 # custom: 说明技能没覆盖：放行到 bash 本体（allowBash=false → PERMISSION）
     assert.equal(byId("c3")?.code, "PERMISSION");
-    // 直接用技能命令 mdpoll：放行
+    // 直接用技能命令 run-task：放行
     assert.equal(byId("c4")?.code, "PERMISSION");
   } finally {
     await rm(root, { recursive: true, force: true });
