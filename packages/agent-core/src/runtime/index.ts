@@ -167,6 +167,8 @@ export class AgentRuntime {
   private dynamicContext = "";
   /** 按需加载工具组带来的提示词；只注入请求，不改历史消息 */
   private toolContext = "";
+  /** 多步单发 bash 时的临时效率提示；只注入当前请求，不写入历史 */
+  private efficiencyHint = "";
   /** 溢出恢复：本轮临时丢弃全部历史图片 / 按比例收缩历史 */
   private dropAllImages = false;
   private shrinkFraction: number | undefined;
@@ -238,6 +240,7 @@ export class AgentRuntime {
     this.contextFacts = "";
     this.dynamicContext = "";
     this.toolContext = "";
+    this.efficiencyHint = "";
     this.dropAllImages = false;
     this.shrinkFraction = undefined;
     this.turnUserIndex = -1;
@@ -402,6 +405,7 @@ export class AgentRuntime {
     this.turnUserIndex = this.messages.length;
     this.dropAllImages = false;
     this.shrinkFraction = undefined;
+    this.efficiencyHint = "";
     this.beforeRun?.(input);
     this.messages.push({
       role: "user",
@@ -436,6 +440,7 @@ export class AgentRuntime {
     let overflowMinimalUsed = false;
     let overflowShrinkIndex = -1;
     let overflowCompacted = false;
+    let lastStepCalls: ToolCall[] = [];
     const recordUsage = (usage: Usage): void => {
       const cacheRead =
         usage.cacheReadTokens !== undefined
@@ -464,6 +469,13 @@ export class AgentRuntime {
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
       this.pruneStaleToolResults();
+      // 弱模型经常把可批处理的步骤拆成多轮单发 bash，模型往返才是任务慢的主因。
+      // 连续单发 bash ≥4 步时在本次请求里临时提示合批/走技能批量流程（不写入历史）。
+      const singleBash = lastStepCalls.length === 1 && lastStepCalls[0]?.name === "bash";
+      this.efficiencyHint =
+        step >= 4 && toolCalls >= 3 && singleBash
+          ? "【执行效率提示】本轮已连续多步单独调用 bash。剩余无分支的连续步骤请合并进同一次 bash 内联命令（或按已加载 skill 的批量/脚本协议一次跑完），等待/轮询写在同一条命令里；不要每步单独来一次工具调用。"
+          : "";
 
       let text = "";
       const calls: ToolCall[] = [];
@@ -773,6 +785,7 @@ export class AgentRuntime {
       }
 
       this.messages.push({ role: "assistant", content: text, toolCalls: calls });
+      lastStepCalls = calls;
 
       // 图片必须等这一批 tool_calls 的所有 tool 结果都写完后才能插入：
       // OpenAI 兼容协议（DeepSeek 等）要求 assistant.tool_calls 后面紧跟每个 call_id 的 tool 消息，
@@ -977,7 +990,7 @@ export class AgentRuntime {
 
   /** 注入到当前用户消息里的动态上下文（上下文管理、工具组提示词等） */
   private injectedUserText(): string {
-    return [this.dynamicContext, this.toolContext].filter(Boolean).join("\n\n");
+    return [this.dynamicContext, this.toolContext, this.efficiencyHint].filter(Boolean).join("\n\n");
   }
 
   /**

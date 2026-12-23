@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import type { Tool } from "@hl/agent-core";
+import { AgentRuntime, ToolRegistry, type Tool } from "@hl/agent-core";
 import { buildSystemPrompt, createHarness } from "@hl/harness";
 import type { DeferredToolGroup } from "@hl/harness";
 
@@ -147,6 +147,46 @@ test("deferred tools: 默认不注入 schema，命中关键词自动加载，too
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
+});
+
+test("runtime: 连续单发 bash 多步后在请求里临时注入效率提示，不写入历史", async () => {
+  const bash: Tool = {
+    name: "bash",
+    description: "fake bash",
+    inputSchema: { type: "object", properties: { command: { type: "string" } } },
+    risk: "destructive",
+    idempotent: false,
+    parallelSafe: true,
+    async run() {
+      return { ok: true, content: "ok" };
+    },
+  };
+  const tools = new ToolRegistry();
+  tools.register(bash);
+  const provider = new ScriptedProvider([
+    [{ type: "tool_call", id: "c1", name: "bash", input: { command: "a" } }],
+    [{ type: "tool_call", id: "c2", name: "bash", input: { command: "b" } }],
+    [{ type: "tool_call", id: "c3", name: "bash", input: { command: "c" } }],
+    [{ type: "text", delta: "done" }],
+  ]);
+  const runtime = new AgentRuntime({
+    provider,
+    model: "m",
+    tools,
+    systemPrompt: "sys",
+    workspace: os.tmpdir(),
+    maxSteps: 8,
+    maxToolCalls: 20,
+  });
+  for await (const _event of runtime.run("go", new AbortController().signal)) {
+    // consume
+  }
+  // 第 4 次请求（step=4）才注入提示；前 3 次没有
+  assert.doesNotMatch(JSON.stringify(provider.requests[0]!.messages), /执行效率提示/);
+  const userMessage = provider.requests[3]!.messages.find((message) => message.role === "user");
+  assert.match(userMessage?.content ?? "", /执行效率提示/);
+  // 提示只存在于请求副本，不污染持久消息
+  assert.doesNotMatch(JSON.stringify(runtime.snapshotMessages()), /执行效率提示/);
 });
 
 test("deferred tools: 未加载直接调用会提示先 tool_load", async () => {
