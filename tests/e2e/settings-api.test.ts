@@ -80,7 +80,7 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
       { model: "not-configured" },
       { models: "fake" },
       { defaultMaxSteps: 0 },
-      { defaultMaxToolCalls: 201 },
+      { defaultMaxToolCalls: 1000 },
       { hostName: "" },
       { defaultWorkspace: path.join(h.dir, "missing-workspace") },
     ];
@@ -113,8 +113,8 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
       hostName: "测试宿主",
       uiFontSize: "lg",
       uiTheme: "dark",
-      defaultMaxSteps: 8,
-      defaultMaxToolCalls: 12,
+      defaultMaxSteps: 999,
+      defaultMaxToolCalls: 999,
       defaultWorkspace: workspace2,
     });
     assert.equal(updated.status, 200);
@@ -124,8 +124,8 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
     assert.equal(view.uiTheme, "dark");
     assert.equal(view.fallbackModel, "");
     assert.equal(view.fastModel, "");
-    assert.equal(view.maxSteps, 8);
-    assert.equal(view.maxToolCalls, 12);
+    assert.equal(view.maxSteps, 999);
+    assert.equal(view.maxToolCalls, 999);
     assert.equal(view.defaultWorkspace, workspace2);
     assert.equal(view.model, "fake");
 
@@ -171,6 +171,7 @@ test("settings api: Bot 设置校验、过滤无效工具并持久化", async ()
       { maxSteps: 0 },
       { maxSteps: 1.5 },
       { maxToolCalls: -1 },
+      { maxToolCalls: 1_000 },
       { reasoningEffort: "max" },
       { autoOpenRemoteDesktop: "yes" },
       { enabledTools: "read" },

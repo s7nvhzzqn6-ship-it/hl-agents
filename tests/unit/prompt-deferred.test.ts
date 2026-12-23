@@ -78,6 +78,10 @@ test("prompt: 核心 prompt 精简、支持模型 profile 与工作区 AGENTS.md
   assert.match(prompt, /项目规则：先读 README/);
   assert.match(prompt, /可加载工具组/);
   assert.match(prompt, /openui：图表\/看板规范/);
+  // 全局强制精简回复风格，放在提示词末尾覆盖人格里的冗长表达习惯
+  assert.match(prompt, /## 回复风格（强制/);
+  assert.match(prompt, /默认极简/);
+  assert.match(prompt, /内容确实较多时/);
 });
 
 test("deferred tools: 默认不注入 schema，命中关键词自动加载，tool_load 也可加载", async () => {

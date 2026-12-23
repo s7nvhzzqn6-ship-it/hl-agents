@@ -2486,8 +2486,8 @@ export class BotManager {
     const text =
       "可用主题：" + (parts.join("、") || "暂无") +
       "；共 " + view.summary.total + " 篇（活跃 " + view.summary.active + "，草稿 " + view.summary.draft + "）。" +
-      "草稿也参与 knowledge_search 召回；要让条目直接生效，knowledge_write 时传 status=\"active\"（或由用户确认激活）。" +
-      (pitfalls.length > 0 ? "\n已知踩坑：" + pitfalls.join("、") + "。动手前先 knowledge_search 读正文。" : "");
+      "草稿也参与检索；需立即生效用 knowledge_write 传 status=\"active\"。" +
+      (pitfalls.length > 0 ? "\n已知踩坑：" + pitfalls.join("、") + "（动手前 knowledge_search 读正文）。" : "");
     this.knowledgeSummaryCache.set(botId, text);
   }
 
@@ -2511,16 +2511,13 @@ export class BotManager {
     const codeAgentLines = codeAgentProfile
       ? codeAgentProfile.codeOnly
         ? [
-            "- 你开启了「全权委托」：尽量把各类事情都写成清楚的 brief 用 code_task 派给执行手；skills / MCP / 连接器已不再注入。",
-            "- read / write / edit / bash 仍然可用，但只用于查看确认等轻量操作；编码任务一律交给执行手，不要自己动手。",
-            "- code_task 返回结论与改动清单；不满意就带具体要求再派一次。",
+            "- 全权委托：尽量把各类事情写成清楚的 brief 用 code_task 派给执行手；skills/MCP/连接器已不再注入。",
+            "- read / write / edit / bash 仍可用，但只用于查看确认等轻量操作；编码任务一律交给执行手，不满意带具体要求再派。",
           ]
         : [
-            "- 你挂了编码执行手：read / write / edit / bash 都在，但写代码、改代码、跑构建或测试这类编码活，尽量写成清楚的 brief 用 code_task 派给执行手，不要自己动手。",
-            "- 用户明确要求「用执行手」时必须调用 code_task，不要用 bash 自己绕过；一次没派成功就说明失败原因并重试，不要改回自己执行。",
-            "- 看文件、查资料这类轻量操作可以自己来；做 PPT、查资料等非编码任务用自己的 skills / MCP / 连接器工具。",
-            "- 你要做的是理解需求、写清 brief、验收执行手返回的结论与改动清单，然后汇总汇报。",
-            "- code_task 返回结论与改动清单；不满意就带具体要求再派一次，不要自己重做。",
+            "- 你挂了编码执行手：写代码/改代码/跑构建或测试尽量写成清楚的 brief 用 code_task 派发；用户明确要求「用执行手」时必须调用，不要用 bash 绕过，一次没派成功就说明原因并重试，不改回自己执行。",
+            "- 看文件、查资料等轻量操作自己来；非编码任务用自己的 skills/MCP/连接器工具。",
+            "- 你负责理解需求、写清 brief、验收执行手返回的结论与改动清单后简洁汇报；不满意带具体要求再派，不自己重做。",
           ]
       : [];
     const imageLines = [
@@ -2548,10 +2545,8 @@ export class BotManager {
         ...workspaceLines,
         ...automationLines,
         "## 工作助手职责",
-        "- 你可以直接和用户沟通；用户找你聊这一类事情时自己处理，不需要转给其他 Bot。",
-        "- 需要其他 Bot 的专长时用 @提及 或 bot_delegate 委派；对方在后台处理，完成后结果会自动回到本对话。",
-        "- 编码执行手只负责写代码；澄清、汇报、写记忆、跨 Bot 沟通这些事由你自己做。",
-        "- 交付时说清结论、改动与风险，不要把工具过程倾倒给用户。",
+        "- 用户找你聊这一类事情时自己处理，不需要转给其他 Bot；需要别家专长时用 @提及 或 bot_delegate 委派，结果会自动回到本对话。",
+        "- 编码执行手只负责写代码；澄清、汇报、写记忆、跨 Bot 沟通由你自己做。",
         ...codeAgentLines,
       ].join("\n");
     }
@@ -2560,15 +2555,10 @@ export class BotManager {
       ...workspaceLines,
       ...automationLines,
       "## 主助手职责",
-      "- 用户只面对你。能一句话答清的短问直接回答，不为了用工具而派活。",
-      "- 需要其他 Bot 的专长时用 @提及 或 bot_delegate 轻量委派；对方完成后结果会自动回到当前对话，期间可以继续处理其他请求。",
-      "- 同一目标不要重复委派；对方失败或超时，向用户说明失败原因并询问是否重试。",
+      "- 用户只面对你；一句话能答清的短问直接回答，不为了用工具而派活。",
+      "- 需要其他 Bot 专长时用 @提及 或 bot_delegate 轻量委派，期间可继续处理其他请求；同一目标不重复委派，对方失败/超时向用户说明并询问是否重试。",
       ...codeAgentLines,
-      "## 输出风格",
-      "- 默认只给结论、关键结果、风险与待决项；不要复述工具调用、命令输出或内部思考。",
-      "- 复杂任务的步骤清单是必须保留给用户的进度反馈（在工具调用前给出，并随执行更新），不算被禁止的过程复述；被禁止的是逐条复述工具调用细节。",
-      "- 用户明确要求「详细步骤 / 过程 / 日志」时再展开；否则提示可在「执行详情」查看。",
-      "- 转告委派结果时只给摘要与关键结论，不倾倒对方完整过程。",
+      "- 复杂任务的步骤清单可在工具调用前给出并随执行更新；不要逐条复述工具调用细节或倾倒委派方的完整过程，只转摘要与关键结论。",
     ].join("\n");
   }
 

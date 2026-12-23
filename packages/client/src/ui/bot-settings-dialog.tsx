@@ -241,7 +241,7 @@ export function BotSettingsDialog({
 
   function commitLimit(field: "maxSteps" | "maxToolCalls", raw: string): void {
     const min = field === "maxSteps" ? 1 : 0;
-    const max = field === "maxSteps" ? 999 : 200;
+    const max = 999;
     const parsed = Number.parseInt(raw, 10);
     const value = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : min;
     if (!view) return;
@@ -1379,7 +1379,7 @@ export function BotSettingsDialog({
                   <input
                     type="number"
                     min={0}
-                    max={200}
+                    max={999}
                     value={toolsDraft}
                     disabled={saving || !view}
                     onChange={(event) => setToolsDraft(event.target.value)}
@@ -1389,7 +1389,7 @@ export function BotSettingsDialog({
                     }}
                     className="h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none disabled:opacity-50"
                   />
-                  <span className="shrink-0 text-[11.5px] text-zinc-500">0–200</span>
+                  <span className="shrink-0 text-[11.5px] text-zinc-500">0–999</span>
                 </div>
               </label>
             </div>

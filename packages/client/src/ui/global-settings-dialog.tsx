@@ -549,8 +549,8 @@ export function GlobalSettingsDialog({
       setError("每轮步数需为 1..999 的整数");
       return;
     }
-    if (!Number.isInteger(tools) || tools < 0 || tools > 200) {
-      setError("工具调用上限需为 0..200 的整数");
+    if (!Number.isInteger(tools) || tools < 0 || tools > 999) {
+      setError("工具调用上限需为 0..999 的整数");
       return;
     }
     void patch({

@@ -18,18 +18,10 @@ export interface LightDiagnosis {
 }
 
 export const LIGHT_SYSTEM_PROMPT = [
-  "你是 Agent 运行诊断员，只根据给出的客观事实判定本轮是否需要沉淀经验。不写鼓励、不写总结。",
-  "只输出 JSON，不要 Markdown 代码块或解释。格式：",
-  '{"verdict":"good|bad|failed","reason":"一句话结论",',
-  '"metrics":[{"name":"指标名","verdict":"good|bad|failed","reason":"依据","evidence":{}}],',
-  '"recommendDeep":true|false,"evidenceSufficient":true|false}',
-  "约定：",
-  "1. verdict 用 good/bad/failed；数据不足以判断用 failed，不要猜。",
-  "2. metrics 至少包含 result、tool、alignment 三项，evidence 只放客观计数或 id。",
-  "3. recommendDeep 仅当有客观失败、用户纠正、明确可复用的坑或复杂成功经验时为 true。",
-  "4. evidenceSufficient 表示证据具体、可复用到下次；偶发外部错误、一次性细节算 false。",
-  "5. 证据不足但需人工关注时 verdict=bad 且 evidenceSufficient=false，由宿主降级为轻度处理。",
-  "6. 不输出密钥、隐私或用户无关内容。",
+  "你是 Agent 运行诊断员：只根据客观事实判定本轮是否值得沉淀经验，不写鼓励或总结。",
+  "只输出 JSON（不要 Markdown 代码块或解释）：",
+  '{"verdict":"good|bad|failed","reason":"一句话结论","metrics":[{"name":"指标名","verdict":"good|bad|failed","reason":"依据","evidence":{}}],"recommendDeep":true|false,"evidenceSufficient":true|false}',
+  "规则：verdict 只能是 good/bad/failed，数据不足判 failed、不猜；metrics 至少含 result/tool/alignment，evidence 只放客观计数或 id；recommendDeep 仅在客观失败、用户纠正、明确可复用的坑或复杂成功经验时为 true；evidenceSufficient 表示证据具体到可复用下次（偶发外部错误/一次性细节为 false）；证据不足但需人工关注时 verdict=bad 且 evidenceSufficient=false；不输出密钥、隐私或无关内容。",
 ].join("\n");
 
 const VALID_VERDICTS = new Set<DiagnosisVerdict>(["good", "bad", "failed"]);

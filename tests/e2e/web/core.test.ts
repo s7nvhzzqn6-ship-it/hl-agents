@@ -579,7 +579,14 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
           deliveryStatus: "streaming",
           createdAt: now,
         },
-        tools: [],
+        tools: [
+          {
+            callId: "call-reboot",
+            name: "bash",
+            state: "running",
+            summary: "nr exec 213 reboot",
+          },
+        ],
       },
     ];
     record.clientTurns = { "ct-dead": { turnId: "turn-dead", status: "running" } };
@@ -597,6 +604,18 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
     assert.equal(recovered.turns[0]?.retryable, true);
     assert.equal(recovered.turns[0]?.assistant?.content, "partial text");
     assert.equal(recovered.activeTurn, null);
+    // 进程重启时未落盘的本轮消息必须补回上下文，否则用户说「继续」时模型不知道上一步做了什么
+    const recoveredRecord = JSON.parse(await readFile(file, "utf8")) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const body = recoveredRecord.messages.filter((message) => message.role !== "system");
+    assert.equal(body[0]?.role, "user");
+    assert.equal(body[0]?.content, "was running");
+    assert.equal(body[1]?.role, "assistant");
+    assert.match(body[1]?.content ?? "", /partial text/);
+    assert.match(body[1]?.content ?? "", /\[上一轮未完成\] 运行被中断/);
+    assert.match(body[1]?.content ?? "", /nr exec 213 reboot/);
+    assert.match(body[1]?.content ?? "", /不要从头重做/);
 
     const stale = await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -1834,7 +1853,18 @@ test("web: per-bot turn limits are configurable", async () => {
     assert.equal(reloaded.maxToolCalls, 7);
 
     // 越界拒绝
-    for (const body of [{ maxSteps: 0 }, { maxSteps: 1000 }, { maxToolCalls: -1 }, { maxToolCalls: 201 }]) {
+    const maxed = await fetch(server.url + BOT + "/settings", {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ maxSteps: 999, maxToolCalls: 999 }),
+    });
+    assert.equal(maxed.status, 200, "步数与工具调用上限都应支持设置到 999");
+    const maxedView = (await maxed.json()) as { maxSteps: number; maxToolCalls: number };
+    assert.equal(maxedView.maxSteps, 999);
+    assert.equal(maxedView.maxToolCalls, 999);
+
+    // 越界拒绝
+    for (const body of [{ maxSteps: 0 }, { maxSteps: 1000 }, { maxToolCalls: -1 }, { maxToolCalls: 1000 }]) {
       const bad = await fetch(server.url + BOT + "/settings", {
         method: "PATCH",
         headers,

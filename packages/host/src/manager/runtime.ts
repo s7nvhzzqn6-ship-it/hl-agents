@@ -108,10 +108,9 @@ const OPENUI_PROMPT = generateSystemPrompt({
       ].join("\n"),
     ],
     additionalRules: [
-      "简单表格/清单优先直接输出 GFM Markdown 表格，前端会自动渲染成 OpenUI Table；不要同时用 Markdown 表格和 OpenUI 代码块表达同一份数据。",
-      "只有需要卡片、图表、表单、标签、交互、数值列右对齐等 Markdown 做不到的效果时，才输出 ```openui 代码块。",
-      "KPI/指标卡片必须用聊天库支持的形式：root 保持 Card，KPI 区用 OverviewCardBlock([OverviewCardItem(id, Text(\"text\", 标签), MetricIndicatorInline(数值, 说明))])；聊天库没有 Stack，禁止用 Stack 或把 Card 当作 Stack 的子节点，否则组件会被解析器丢弃。",
-      "OpenUI 代码块必须完整闭合；代码块前后不要重复源码或解释组件语法。",
+      "简单表格/清单直接用 GFM Markdown 表格（前端自动渲染成 OpenUI Table）；同一份数据不要同时写 Markdown 表格和 OpenUI 代码块。",
+      "只有 Markdown 做不到的卡片、图表、表单、标签、交互或数值右对齐才用 ```openui 代码块；代码块必须闭合，前后不要重复源码或解释语法。",
+      "KPI/指标卡片固定用 root=Card，KPI 区用 OverviewCardBlock([OverviewCardItem(id, Text(\"text\", 标签), MetricIndicatorInline(数值, 说明))])；聊天库没有 Stack，禁止用 Stack 或把 Card 当 Stack 子节点，否则组件会被丢弃。",
     ],
   },
 });

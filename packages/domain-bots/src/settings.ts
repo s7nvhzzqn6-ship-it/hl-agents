@@ -268,7 +268,7 @@ export function normalizeComputerSettings(
 
 
 export const MAX_STEPS_LIMIT = 999;
-export const MAX_TOOL_CALLS_LIMIT = 200;
+export const MAX_TOOL_CALLS_LIMIT = 999;
 
 /** 编码执行手：provider 必须已知，permission 只允许两档 */
 export function normalizeCodeAgent(value: unknown): CodeAgentSettings | undefined {

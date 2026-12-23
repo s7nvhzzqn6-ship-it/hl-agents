@@ -24,6 +24,7 @@ import { availableVoiceView } from "./voice-view.ts";
 import {
   isReasoningEffortSetting,
   MAX_STEPS_LIMIT,
+  MAX_TOOL_CALLS_LIMIT,
   normalizeAvatar,
   normalizeComputerSettings,
   normalizeVoiceSettings,
@@ -270,9 +271,13 @@ export const settingsApi = {
         typeof input.defaultMaxToolCalls !== "number" ||
         !Number.isInteger(input.defaultMaxToolCalls) ||
         input.defaultMaxToolCalls < 0 ||
-        input.defaultMaxToolCalls > 200
+        input.defaultMaxToolCalls > MAX_TOOL_CALLS_LIMIT
       ) {
-        throw new HttpError(422, "INVALID_INPUT", "defaultMaxToolCalls must be 0..200");
+        throw new HttpError(
+          422,
+          "INVALID_INPUT",
+          `defaultMaxToolCalls must be 0..${MAX_TOOL_CALLS_LIMIT}`,
+        );
       }
       nextDefaults.maxToolCalls = input.defaultMaxToolCalls;
     }
@@ -628,12 +633,12 @@ export const settingsApi = {
         typeof input.maxToolCalls !== "number" ||
         !Number.isInteger(input.maxToolCalls) ||
         input.maxToolCalls < 0 ||
-        input.maxToolCalls > 200
+        input.maxToolCalls > MAX_TOOL_CALLS_LIMIT
       ) {
         throw new HttpError(
           422,
           "INVALID_INPUT",
-          "maxToolCalls must be an integer between 0 and 200",
+          `maxToolCalls must be an integer between 0 and ${MAX_TOOL_CALLS_LIMIT}`,
         );
       }
       limitsChanged = limitsChanged || input.maxToolCalls !== profile.maxToolCalls;

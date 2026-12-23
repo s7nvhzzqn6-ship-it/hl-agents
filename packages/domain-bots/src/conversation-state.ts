@@ -1,5 +1,5 @@
 import type { AgentRuntime, RunEvent } from "@hl/agent-core";
-import type { ReasoningEffort } from "@hl/ai";
+import type { Message, ReasoningEffort } from "@hl/ai";
 import type { SkillRegistry } from "@hl/harness";
 import type {
   ConversationMeta,
@@ -120,6 +120,89 @@ export function ensureState(ctx: ConversationCtx, botId: string): Promise<Conver
   return task;
 }
 
+/**
+ * 运行中断轮次的上下文摘要：宿主重启/进程退出时 record.messages 还没写入本轮，
+ * 恢复时把用户原话 + 已完成工具摘要补回消息历史，下一轮说「继续」才知道断点在哪。
+ */
+export function interruptedTurnNote(turn: TurnView): string {
+  const counts = new Map<string, number>();
+  for (const tool of turn.tools) {
+    counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+  }
+  const toolLine = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => `${name}×${count}`)
+    .join("、");
+  const recent = turn.tools.slice(-3).map((tool) => {
+    const summary = (tool.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 220);
+    return `- ${tool.name}${summary ? "：" + summary : ""}`;
+  });
+  return [
+    "[上一轮未完成] 运行被中断（宿主重启/进程退出）",
+    toolLine ? `已执行工具：${toolLine}` : "尚未执行工具",
+    ...(recent.length > 0 ? ["最近步骤：", ...recent] : []),
+    "继续时请从上述断点继续，必要时先核对当前状态，不要从头重做。",
+  ].join("\n");
+}
+
+/**
+ * 修复历史记录里缺失的「运行中被中断」轮次消息。
+ * 正常取消/失败路径会写 record.messages；只有进程被强杀/重启时本轮消息还没落盘，
+ * 但 record.turns 已保存完整 user/tools 状态，可用它补齐上下文。
+ */
+function recoverInterruptedTurnMessages(
+  record: ConversationRecord,
+  crashedTurnIds: ReadonlySet<string> = new Set(),
+): boolean {
+  const visible = record.turns.filter(
+    (turn) => !turn.internal && !turn.silent && !turn.queued,
+  );
+  // 只检查最近几轮，避免把很早以前已被压缩的旧中断轮次重新塞回上下文
+  const recentTurns = visible.slice(-3);
+  const windowStart = Math.max(0, record.messages.length - 40);
+  let changed = false;
+  for (let index = 0; index < recentTurns.length; index += 1) {
+    const turn = recentTurns[index]!;
+    if (turn.status !== "interrupted") continue;
+    const userContent = turn.user.content.trim();
+    if (!userContent) continue;
+    const crashed = crashedTurnIds.has(turn.id);
+    // 本次启动刚从 running 恢复的轮次必然还没写过 messages（即使内容与旧消息重复也要补）；
+    // 历史遗留的 interrupted 轮次按内容判重，避免重复插入。
+    const alreadyPresent =
+      !crashed &&
+      record.messages
+        .slice(windowStart)
+        .some((message) => message.role === "user" && message.content.trim() === userContent);
+    if (alreadyPresent) continue;
+    const partial = turn.assistant?.content?.trim() ?? "";
+    const assistantContent = partial
+      ? `${partial}\n\n${interruptedTurnNote(turn)}`
+      : interruptedTurnNote(turn);
+    // 若后面还有已完成/失败的轮次，恢复消息插到下一轮 user 消息前面，保持时间顺序
+    let insertAt = record.messages.length;
+    for (let nextIndex = index + 1; nextIndex < recentTurns.length; nextIndex += 1) {
+      const nextContent = recentTurns[nextIndex]!.user.content.trim();
+      if (!nextContent) continue;
+      for (let mi = record.messages.length - 1; mi >= windowStart; mi -= 1) {
+        const message = record.messages[mi]!;
+        if (message.role === "user" && message.content.trim() === nextContent) {
+          insertAt = mi;
+          break;
+        }
+      }
+      if (insertAt < record.messages.length) break;
+    }
+    const recovered: Message[] = [
+      { role: "user", content: userContent },
+      { role: "assistant", content: assistantContent },
+    ];
+    record.messages.splice(insertAt, 0, ...recovered);
+    changed = true;
+  }
+  return changed;
+}
+
 async function loadConversationState(ctx: ConversationCtx, botId: string): Promise<ConversationState> {
     const definition = await ctx.registry.get(botId);
     if (!definition || definition.status === "retired") {
@@ -134,10 +217,12 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       await ctx.store.save(record);
     }
     let changed = false;
+    const crashedTurnIds = new Set<string>();
     // 旧版本可能留下超大的 turns：首次加载就收缩，后续启动才更快
     if (trimConversationTurns(record, ctx.turnRetention)) changed = true;
     for (const turn of record.turns) {
       if (turn.status !== "running") continue;
+      crashedTurnIds.add(turn.id);
       turn.status = "interrupted";
       turn.endedAt = Date.now();
       turn.retryable = true;
@@ -153,6 +238,10 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
     }
     if (record.status === "running") {
       record.status = "idle";
+      changed = true;
+    }
+    // 宿主异常退出时本轮消息可能还没落盘：用 turn 记录补齐用户原话与断点摘要
+    if (recoverInterruptedTurnMessages(record, crashedTurnIds)) {
       changed = true;
     }
     if (changed) await ctx.store.save(record);

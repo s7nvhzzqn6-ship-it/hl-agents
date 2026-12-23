@@ -114,7 +114,7 @@ export function GeneralSection({
           <input
             type="number"
             min={0}
-            max={200}
+            max={999}
             value={tools}
             onChange={(event) => onTools(event.target.value)}
             className="mt-1 h-8 w-full min-w-0 border-0 bg-transparent p-0 font-mono text-[18px] text-zinc-900 focus:outline-none"

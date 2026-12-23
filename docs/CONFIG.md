@@ -58,7 +58,7 @@ max_context_chars: 200000        # 默认 200000
   - `peak`（可选）：高峰时段单价档，结构同上。填了之后按调用时间自动选档——北京时间工作日 9:00-12:00、14:00-18:00 为高峰，其余为空闲；法定节假日无法在本地判断，按工作日估算。以 DeepSeek Flash 为例（人民币）：空闲档 `{ inputPerMillion: 1, cacheReadPerMillion: 0.02, outputPerMillion: 4 }`，高峰档 `{ inputPerMillion: 2, cacheReadPerMillion: 0.04, outputPerMillion: 8 }`。
 - `fallbackModel`：备用模型名（须在模型池内）；主模型失败且尚未输出内容时自动降级，空字符串表示不启用。
 - `defaultMaxSteps`：默认单轮步数，上限 999。
-- `defaultMaxToolCalls`：默认单轮工具调用上限，上限 200。
+- `defaultMaxToolCalls`：默认单轮工具调用上限，上限 999。
 - `defaultWorkspace` / `defaultWorkspaceEnv` / `defaultWorkspaceConnectionId`：新 Bot 默认工作目录、运行环境（`windows` / `wsl` / `remote`）与远端连接。
 - `hostName`：host 显示名；`uiFontSize`：界面字号（`sm` / `md` / `lg`）；`uiTheme`：界面主题（`light` / `dark` / `system`）。
 - `remoteConnections`：远端 SSH 连接列表（凭证只存保管库引用，见 README「远端工作区（SSH）」）。

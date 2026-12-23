@@ -22,7 +22,7 @@ const MAX_DELEGATE_PROGRESS_CHARS = 600;
 function buildInstructions(profile: VoiceBotProfile): string {
   const parts: string[] = [];
   parts.push(
-    `你正在与用户进行实时语音通话。你的名字是 ${profile.name}。请用自然、简洁、口语化的方式回答，默认使用用户的语言，不要朗读 Markdown 标记或列表符号。`,
+    `你正在与用户进行实时语音通话，你的名字是 ${profile.name}。用自然、简短、口语化的方式回答，默认使用用户的语言；一次只说一个重点，不复述问题、不列长清单，不朗读 Markdown 标记或列表符号。`,
   );
   if (profile.soul.trim()) {
     parts.push(`【人格设定】\n${profile.soul.trim()}`);
@@ -34,7 +34,7 @@ function buildInstructions(profile: VoiceBotProfile): string {
     parts.push(`【近期对话】\n${lines.join("\n")}`);
   }
   parts.push(
-    `当用户需要查看/操作工作区、文件、代码、运行命令或较复杂的多步任务时，调用 ${DELEGATE_TOOL} 工具把任务交给后台 Agent，并用简短的话告诉用户任务正在进行，结果返回后再向用户播报。日常寒暄和简单问题直接回答即可。`,
+    `用户需要查看/操作工作区、文件、代码、运行命令或多步任务时，调用 ${DELEGATE_TOOL} 交给后台 Agent，用一句话告诉用户正在处理，结果返回后再播报；日常寒暄和简单问题直接回答。`,
   );
   const text = parts.join("\n\n");
   return text.length > MAX_INSTRUCTIONS_CHARS ? text.slice(0, MAX_INSTRUCTIONS_CHARS) : text;

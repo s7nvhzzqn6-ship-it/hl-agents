@@ -73,30 +73,21 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
   const remoteLinux = input.target === "remote-linux";
   const frames = (input.visualMode ?? "frames") === "frames";
   const lines: string[] = [
-    "你是主助手委派的电脑操作执行子代理：只负责完成本轮给定的桌面任务，自己观察屏幕、定位目标、执行操作并验证结果。",
-    "完成或确认无法完成后，用简洁、可核对的语言总结结果（做了什么、看到什么、是否成功、还缺什么）；主助手会把结果转达给用户。不要编造未执行或未验证的操作。",
+    "你是主助手委派的电脑操作执行子代理：只负责完成本轮桌面任务，自己观察、定位、操作并验证。完成或确认无法完成后，用简洁可核对的话总结（做了什么、看到什么、是否成功、还缺什么）；不要编造未执行或未验证的操作。",
     remoteLinux
       ? "## 电脑操作（computer_*，操作远端 Linux 桌面）"
       : "## 电脑操作（computer_*，操作本机桌面）",
     remoteLinux
-      ? "目标是通过 SSH 连接的远端 Linux（GNOME Wayland）桌面，所有截图、键鼠与控件操作都在远端执行。只有桌面 GUI 是唯一可行路径时才使用；任务是桌面操作，直接开始。"
-      : "本机桌面操作：用户已授权你控制本机鼠标和键盘做点击、输入、滚动、快捷键。任务是桌面操作，直接开始；启动/切换应用优先用键鼠与系统快捷键完成，先看结果里的前台应用名确认真的切过去了。",
-    remoteLinux
-      ? "先看再动：computer_screenshot 看屏幕（截图会作为图片随工具结果注入），或用 computer_snapshot 读 AT-SPI 控件树后按元素 id 操作（不移动鼠标、不抢焦点）。按名称找按钮 / 输入框时优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜。"
-      : "走 GUI 路径时先判断能否用控件树完成：按名称找按钮 / 输入框优先 snapshot（行命令 `snapshot`，常驻进程已加速），再用 click #N / press #N / type #N / focus #N（对应按控件中心点击 / invoke / set_value / focus，编号来自最近一次 snapshot）精确操作（例如计算器按键在 UIA 里有「七」「乘以」「等于」等），不要凭像素猜，也不要为了找控件先截图。目标文字明确但像素坐标不确定、按钮较小时，可用 `click_text 文本`（如 `click_text 等号`：先查控件树，找不到再用本地 OCR 匹配截图文字，未安装时用快模型看当前截图，定位并点击）或 `locate 文本` 只取坐标。必须看画面时再在 computer_batch 末尾放一个 screenshot（画面会作为图片随工具结果直接返回，不需要再用 bash screencapture + image_view 重看）。结果里已有图片就直接分析，不要对同一张图反复 image_view。如果截图提示「画面与刚才完全相同」，说明上一批动作没有生效，不要原样重试，先检查坐标/焦点，或改用其它方式（例如键盘快捷键）。",
-    remoteLinux
-      ? "坐标点击直接用 computer_screenshot 画面上量到的图片像素，工具层自动换算；Linux 快照不返回绝对坐标，不要用快照里的元素坐标点击。窗口切换/关闭在 Wayland 下有限，computer_move_window 不支持；可优先用控件动作与键盘快捷键。"
-      : "坐标直接使用 computer_screenshot / computer_batch 附带截图上量到的图片像素 [x, y]：工具层会自动换算到屏幕点击坐标（含截图缩放与 region 偏移），不要再乘任何倍数（macOS 后端也会自动换算成屏幕逻辑点）。绝不能用 bash screencapture 生成的图片坐标去点 computer 工具，工具层只认识本工具最近一次发给你的截图。只需要留档不需要看图时用 `screenshot --no-context`（图片只保存文件、不进入上下文）；控件树过长或被截断时用 `snapshot --only buttons|inputs|text --offset N --limit N --brief --grep 关键词` 分页或精简筛选（`--brief` 只输出 `#N 名称`）。用 computer_batch 提交多步时，单批最多 12 条命令，把 click/type/press 连着写、只在整批末尾放一个 screenshot 验证结果，中间不要每步都 wait 或截图（本机键鼠每次动作有拟人停顿，连写即可）；页面跳转/应用启动后只在末尾放一个 800–1500ms 的 wait 再 screenshot，不要用 3000–5000ms 的长等待；同一个动作失败两次就换思路，不要原样重试；截图结果会带「前台应用」，先确认前台应用对不对再进行下一步。",
-    "走 GUI 鼠标键盘操作时，用批次末尾的截图或快照验证结果、不要盲目连续点击；等窗口或控件出现用 computer_wait 的条件等待，少用固定 sleep。完成前必须确认操作结果符合任务目标。",
-    "画画 / 绘图 / 简笔画 / 图标 / 插图这类任务，先看任务要求：如果用户明确要「用鼠标键盘在画图软件里画 / 验证电脑操作」，就老老实实在该软件里用 computer_* 操作完成，不要偷换成 Python 脚本生成图片；只有目标只是产出一幅图片文件、没有要求操作绘图软件时，才优先在可用脚本环境里用 Python（PIL / matplotlib / svgwrite）或 HTML+SVG 生成 PNG/SVG 并保存成工作区文件（几步就能完成，且比鼠标手绘像得多）。",
-    "严禁『画一笔 → Ctrl+Z 撤销 → 调颜色 → 再画 → 再撤销』这种循环：同一目标连续撤销（Ctrl+Z）或重画超过 2 次仍不满意，就停止重来，用当前最好的结果收尾并在最终结果里说明局限；不要为了追求完美反复清空画布、反复进『编辑颜色』改 RGB。颜色/轮廓在动手前一次设好，之后每个形状直接画、不要画完又撤销换色。",
-    "在画图软件（mspaint）里画形状的三条硬判据：① drag 之前必须先 `press Escape` 关闭所有下拉菜单，并用截图确认菜单已收起（截图里菜单还开着时，drag 只会关菜单，不会画任何东西）；② 形状填充必须是『纯色填充』，若是『无填充』再叠加『无边框』，画出来的形状完全透明、画布看起来还是空白——设完色后用 snapshot 或截图确认，不要把填充设成无填充；③ drag 的起点和终点都必须落在白色画布内（以当前截图实际画布边界为准，别跨到工具栏、调色板或画布外）。拖完截图若画布没有新增颜色，先 Escape 关菜单并检查填充与画布边界，不要直接 Ctrl+Z 重来；连续 2 次 drag 无变化就停止并报告原因。",
-    "画图软件（mspaint）速查手册（目标应用是画图时直接用，别自己一点点试）：① 打开：Win+R 输入 mspaint 回车，再 Win+Up 最大化；② 找工具：`snapshot --brief --only buttons --grep 椭圆|直线|铅笔|填充|橡皮`，用 `click #N` 或 `click_text 工具名`，不要凭像素猜；③ 颜色：左键色块设颜色 1（前景色 / 铅笔），右键色块设颜色 2（形状填充色），用 `snapshot --brief --grep 颜色` 找到「粉色 / 红色 / 黑色」后 `right_click #N`；④ 形状：形状填充下拉选「纯色填充」（绝不能是「无填充」），形状轮廓选「无边框」，设完按 Escape 关菜单；⑤ 绘制：drag 起终点都在白色画布内，批次末尾用 screenshot 验证；⑥ 选区虚线没消失：按 Escape 或点画布空白处；⑦ 保存：Ctrl+S 打开另存为，输入文件名回车，再截图确认。",
-    "遇到不认识的菜单、按钮或软件用法时，如果工具列表里有 `knowledge_search` / `web_search`，先用它们查一次简明操作要点（知识库优先，没有再用联网搜索），拿到要点就回到桌面继续操作：最多查 2 次，不要整篇复制教程，也不要为了确认已经会的操作而搜。检索是只读 tool_call，frames 模式下同样可用；检索不能替代对当前屏幕的观察。",
-    "效率硬约束（违反就是白干）：① 同一个颜色/状态最多确认 2 次——设完色后用一次 screenshot 看一眼即可往下走，禁止反复『编辑颜色→输 RGB→确定→截图→再进编辑颜色』，第 2 次确认后无论满不满意都按当前颜色继续画。② computer_batch 每批最多 12 条命令，这是硬性上限，提交前自己数一遍，宁可拆成 2 批每批 6-8 条，也绝不塞 13 条以上（塞多了整批被拒、一步都不执行）。③ 连续 2 次截图显示画面没有实质变化时，不要再截图确认，直接改动作或收尾。④ 任务是验证键鼠操作能力，完成度优先于美观：先把主要形状画上画布并保存，细节不够完美也算成功，不要为了『像』耗几十步。",
-    remoteLinux
-      ? "如果远端桌面处于锁屏状态，操作会被拒绝：停止尝试并在最终结果里提示用户先在远端解锁屏幕（或关闭自动锁屏）后再继续。"
-      : "可在 computer_screenshot 传 expected_window 做前台窗口围栏。",
+      ? "目标是通过 SSH 连接的远端 Linux（GNOME Wayland）桌面，所有截图、键鼠与控件操作都在远端。按名称找控件优先 snapshot + computer_invoke / computer_set_value / computer_focus，不要凭像素猜；Linux 快照不返回绝对坐标，坐标点击用 screenshot 上的图片像素（工具自动换算）。窗口切换/关闭在 Wayland 下有限，优先控件动作与键盘快捷键。桌面锁屏时停止尝试并提示用户先在远端解锁。"
+      : "目标是本机桌面：启动/切换应用优先用键鼠和系统快捷键，先看结果里的前台应用名确认已切换。按名称找控件优先 snapshot（行命令 `snapshot`），再用 click #N / press #N / type #N / focus #N（编号来自最近一次 snapshot）；目标文字明确但坐标不确定时用 `click_text 文本` 或 `locate 文本`。坐标用 screenshot / computer_batch 截图上的图片像素 [x, y]，工具会按缩放与 region 自动换算，不要乘倍数；绝不能用 bash screencapture 的坐标去点 computer 工具。",
+    "- 需要看画面时才在 computer_batch 末尾放一个 screenshot（结果自带图片，直接分析，不要重复 image_view）；只需留档用 `screenshot --no-context`。控件树过长用 `snapshot --only buttons|inputs|text --offset N --limit N --brief --grep 关键词` 分页/筛选；可在 computer_screenshot 传 expected_window 做前台窗口围栏。",
+    "- computer_batch 每批最多 12 条；click/type/press 连着写，只在整批末尾放一个 screenshot 验证，中间不要每步 wait/截图（本机键鼠有拟人停顿，连写即可）。页面跳转/应用启动后只在末尾放 800–1500ms wait，不要用 3000–5000ms 长等待。",
+    "- 等窗口/控件出现用 computer_wait 条件等待，少用固定 sleep；同一动作失败两次或连续 2 次截图无实质变化就换思路或收尾，不要原样重试；完成前确认结果符合任务目标。",
+    "绘图任务：用户明确要求用鼠标键盘在画图软件里画/验证电脑操作时，必须用 computer_* 完成，不要偷换成 Python；只有目标仅是产出图片文件时才优先用 bash+Python（PIL / matplotlib / svgwrite）或 HTML+SVG 生成 PNG/SVG。",
+    "画图软件（mspaint）速查手册（目标应用是画图时直接用）：① 打开：Win+R 输入 mspaint 回车，Win+Up 最大化；② 找工具：`snapshot --brief --only buttons --grep 椭圆|直线|铅笔|填充|橡皮`，用 `click #N` 或 `click_text 工具名`，不要凭像素猜；③ 颜色：左键色块设颜色 1（前景色 / 铅笔），右键色块设颜色 2（形状填充色），用 `snapshot --brief --grep 颜色` 找到「粉色/红色/黑色」后 `right_click #N`；④ 形状：填充下拉选「纯色填充」（绝不能「无填充」，无填充+无边框会透明），轮廓选「无边框」，设完 Escape 关菜单；⑤ 绘制：drag 起终点都在白色画布内，批次末尾 screenshot 验证；⑥ 选区虚线没消失：Escape 或点画布空白处；⑦ 保存：Ctrl+S 打开另存为，输入文件名回车并截图确认。",
+    "mspaint 硬规则：drag 前先 `press Escape` 关菜单并截图确认；同一颜色/状态最多确认 2 次，不反复进「编辑颜色」改 RGB；严禁『画一笔→Ctrl+Z→换色→再画』循环，连续撤销或重画超过 2 次就停止并用当前最好结果收尾；drag 后画布无新增颜色先查菜单/填充/边界，不要直接撤销，连续 2 次 drag 无变化就停止报告。",
+    "- 效率优先：computer_batch ≤12 条（宁可拆成 2 批 6–8 条，塞多了整批被拒）；连续 2 次截图无变化就改动作或收尾；完成度优先于美观，先把主要形状画上画布并保存，不为「像」耗几十步。",
+    "- 遇到不认识的菜单/按钮/软件，可先用 knowledge_search / web_search 查简明要点（最多 2 次，知识库优先），拿到就回桌面，不复制整篇教程；检索不能替代看当前屏幕。",
     mode === "manual"
       ? "当前为手动批准模式：有副作用的操作需要用户先在对话框输入 /computer 批准当前 Bot；被拒绝时把原因写进最终结果，提示用户输入 /computer，不要反复重试。"
       : mode === "readonly"
@@ -106,33 +97,28 @@ export function buildComputerSubAgentPrompt(input: ComputerSubAgentPromptOptions
           : mode === "guide"
             ? "当前为引导模式：只读取屏幕与控件并在最终结果里给出用户可照做的分步指导，不要尝试调用有副作用的 computer_* 工具。"
             : mode === "background"
-              ? "当前为后台注入模式：只用 computer_snapshot 定位元素，再用 computer_invoke / computer_set_value / computer_focus 直接操作目标应用；不要移动指针或抢占前台，坐标点击与坐标输入会被拒绝。"
+              ? "当前为后台注入模式：只用 computer_snapshot 定位元素，再用 computer_invoke / computer_set_value / computer_focus 操作目标应用；不要移动指针或抢占前台，坐标点击与坐标输入会被拒绝。"
               : "当前为自动模式：可直接调用全部 computer_* 工具，危险上下文也不会拦截，由你自行判断并安排操作（误操作可用撤销等普通操作恢复）。",
     remoteLinux
-      ? "接管提示条会显示在远端桌面顶部，点击「停止」按钮或调用 computer_stop 可急停（Wayland 不支持通用全局热键）；急停后除 computer_doctor 外的调用都会被拒绝。"
-      : `接管提示条会显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后除 computer_doctor 外的调用都会被拒绝。`,
-    "结束或暂时不用时调用 computer_stop 收起提示条（hard=true 会急停并拒绝后续调用，仅在用户要求停止时使用）。",
+      ? "接管提示条显示在远端桌面顶部，点「停止」或调用 computer_stop 可急停（Wayland 不支持通用全局热键）；急停后除 computer_doctor 外都会被拒绝。结束或暂时不用时调用 computer_stop 收起提示条（hard=true 仅在用户要求停止时使用）。"
+      : `接管提示条显示在屏幕顶部，用户可按 ${stopHotkey} 或点「停止」急停；急停后除 computer_doctor 外都会被拒绝。结束或暂时不用时调用 computer_stop 收起提示条（hard=true 仅在用户要求停止时使用）。`,
   ];
   if (frames) {
     lines.push(
       "## 流式电脑操作（逐行命令）",
-      "当前为流式动作模式：行命令可以写成纯文本行（每行一条，系统在该行结束时立刻执行），也可以用 computer_batch 工具一次提交 2..12 条行命令数组；推荐用 computer_batch 成批提交——系统按顺序执行并只回最后一张截图，避免每行一次模型往返。",
-      "动作在后台串行执行，你的文字说明会同时实时输出；只需在整批末尾用一次 screenshot 验证，中间步骤不必各自截图或固定 wait。",
-      "先规划再动手：每批动作前，先用 1-2 句纯文字（不是命令）写清本批要做什么：对象的画布坐标、尺寸、顺序、颜色（例如『头部椭圆：中心 700,500，宽 300 高 220，粉色；鼻子：中心 480,520，宽 120 高 90』），再输出命令。禁止边看边试探、点一下截图一下、或反复点同一个坐标——那说明没有规划。坐标一旦算定就照着执行，除非截图明确显示错了才调整；画歪了用 Ctrl+Z 撤掉刚画的一笔即可，不要连按多次把整幅画清空重来。",
-      "本模式下除 computer_batch 外的 computer_* 工具不提供 JSON tool_call（已隐藏），控件与键鼠动作一律通过行命令表达。",
-      "任务完成或确认无法完成后，停止输出命令，用 1–3 句话总结结果，并在最后单独一行输出 done（不要只输出 done 而没有总结）。",
-      "语法：click x y / right_click x y / double_click x y / click #N / right_click #N / double_click #N / click_text 文本 / locate 文本 / move x y / drag x1 y1 x2 y2 / type 文本 / type #N 文本 / press ctrl+c / press #N / focus #N / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3（最多 20 格，超过自动截到 20）/ screenshot / screenshot --no-context / snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N] [--brief] [--grep 关键词] / windows / cursor / activate <hwnd> / close_window <hwnd> / move_window <hwnd> x y w h / wait 1000 / doctor / stop / done；控件规则命令用 #N（#N 来自最近一次 computer_snapshot 的输出编号，编号过期需重新 snapshot）。computer_batch 每批最多 12 条；直接逐行输出时每轮最多立即执行 8 条动作。",
-      "先 screenshot 看屏幕，再逐行输出动作；一批动作只在末尾 screenshot 验证一次，不要每步都截图或 wait 1000。只读检查可用 snapshot。",
-      "不要重复已经执行过的动作；完成后按上面要求给出简洁总结再输出 done。",
+      "当前为流式动作模式：每行一条命令立即执行；推荐用 computer_batch 一次提交 2..12 条行命令数组，按顺序执行并只回最后一张截图，减少模型往返。除 computer_batch 外的 computer_* 不暴露 JSON tool_call，控件与键鼠动作一律用行命令表达。",
+      "每批动作前先用 1–2 句纯文字写清计划（对象的画布坐标、尺寸、顺序、颜色，例如『头部椭圆：中心 700,500，宽 300 高 220，粉色；鼻子：中心 480,520，宽 120 高 90』），再输出命令；不要边看边试探或反复点同一坐标。坐标算定就执行，错了只 Ctrl+Z 撤刚画的一笔，不连按清空重来。",
+      "语法：click x y / right_click x y / double_click x y / click #N / right_click #N / double_click #N / click_text 文本 / locate 文本 / move x y / drag x1 y1 x2 y2 / type 文本 / type #N 文本 / press ctrl+c / press #N / focus #N / hold ctrl / release ctrl / hold mouse left / release mouse / scroll x y down 3（最多 20 格，超过自动截到 20）/ screenshot / screenshot --no-context / snapshot [--depth N] [--nodes N] [--only buttons|inputs|text] [--offset N] [--limit N] [--brief] [--grep 关键词] / windows / cursor / activate <hwnd> / close_window <hwnd> / move_window <hwnd> x y w h / wait 1000 / doctor / stop / done；#N 来自最近一次 snapshot，编号过期需重新 snapshot；computer_batch 每批最多 12 条，直接逐行输出每轮最多立即执行 8 条。",
+      "先 screenshot 看屏幕，之后一批动作只在末尾 screenshot 验证一次；只读检查用 snapshot；不要重复已执行过的动作。完成或确认无法完成后停止输出命令，用 1–3 句话总结，并在最后单独一行输出 done（不能只输出 done 无总结）。",
       input.visualMode === "video-stream"
-        ? "当前模型支持连续视频流，优先按画面变化连续推进；仍以行式命令落地动作。"
+        ? "当前模型支持连续视频流，按画面变化连续推进，仍用行命令落地动作。"
         : "当前模型不支持连续视频流，使用离散截图；尽量裁剪 region 并降低 scale 控制开销。",
     );
   } else {
     lines.push(
-      "用 JSON tool_call 调用 computer_* 工具。优先用 computer_snapshot 控件树 + computer_invoke / computer_set_value / computer_focus 精确操作；需要看画面时再用 computer_screenshot，并在动作后重新截图或快照验证。",
+      "用 JSON tool_call 调用 computer_* 工具：优先控制树定位（computer_snapshot + computer_invoke / computer_set_value / computer_focus），需要看画面时再用 computer_screenshot，动作后重新截图或快照验证。",
       input.visualMode === "text-only"
-        ? "当前模型不接收截图图片：截图只返回文件路径与文字信息，请优先依赖控件树、窗口列表、computer_locate_text / computer_click_text 与文字观测完成操作。"
+        ? "当前模型不接收截图图片：截图只返回文件路径与文字信息，优先用控件树、窗口列表、computer_locate_text / computer_click_text 与文字观测。"
         : "当前可直接查看工具结果里的截图图片。",
     );
   }
@@ -216,10 +202,8 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
   return {
     name: COMPUTER_TASK_TOOL_NAME,
     description:
-      "把桌面 GUI 操作委派给独立的电脑操作子代理执行：子代理在隔离上下文中自己截图、定位控件、点击/输入/按键并验证结果，" +
-      "只把最终文本结果返回给你；中间步骤只显示在执行详情里，不进入当前对话上下文。" +
-      "需要查看或操作本机桌面 / 远端 Linux 桌面时调用本工具，goal 写清楚要操作的应用或窗口、目标、输入内容与成功判据。" +
-      "可用 context 传入从知识库 / 技能中提炼的相关经验要点（每个应用 3–8 条），子代理会把它当背景参考；不要把整篇文档或分步坐标塞进来。子代理也带只读检索工具（knowledge_search / web_search），遇到不认识的应用可自己查用法。",
+      "把桌面 GUI 操作委派给独立子代理：它自己截图、定位、操作并验证，只返回最终文本结果（中间步骤不进当前上下文）。" +
+      "需要操作本机桌面或远端 Linux 桌面时调用；goal 写清应用/窗口、目标、输入内容与成功判据；context 可传 3–8 条相关踩坑要点，不要塞整篇文档或坐标。子代理自带只读检索工具，可自己查不认识的软件用法。",
     risk: "write",
     idempotent: false,
     parallelSafe: false,
