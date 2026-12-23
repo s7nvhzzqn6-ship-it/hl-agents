@@ -39,6 +39,7 @@ class FakeProvider implements Provider {
   readonly toolLists: string[][] = [];
   readonly prompts: string[] = [];
   private readonly callTool: boolean;
+  private toolCalled = false;
 
   constructor(callTool = false) {
     this.callTool = callTool;
@@ -47,7 +48,12 @@ class FakeProvider implements Provider {
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     this.toolLists.push(request.tools.map((tool) => tool.name));
     this.prompts.push(JSON.stringify(request.messages));
-    if (this.callTool && request.tools.some((tool) => tool.name === "connector_windows_notify_send")) {
+    if (
+      this.callTool &&
+      !this.toolCalled &&
+      request.tools.some((tool) => tool.name === "connector_windows_notify_send")
+    ) {
+      this.toolCalled = true;
       yield {
         type: "tool_call",
         call: {
