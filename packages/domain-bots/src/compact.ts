@@ -95,18 +95,20 @@ export type CompactionTriggerReason =
   | "many_messages";
 
 /**
- * 自动压缩触发策略：不只看 70%/100% 窗口，还包括：
+ * 自动压缩触发策略（对齐 OpenCode）：只在接近模型窗口上限时压缩，不再按消息条数、
+ * 工具爆发或轮次数提前触发——那些条件会让长任务在只用了 20%~30% 窗口时就反复压缩，
+ * 摘要还没积累出价值就被重写，旧任务重新执行时只能重新探索。
  * - hard_ceiling：到达窗口预留线，必须压；
- * - soft_ceiling：窗口 55% 或 320k 字符软线（1M 窗口也提前压，避免长上下文体验下降）；
- * - many_turns：积累较多轮次且上下文至少占 25%；
- * - tool_burst：上一轮工具调用爆发（≥8 次）且上下文至少占 30%；
- * - many_messages：消息条数 ≥60 且上下文至少占 20%。
- * 非 hard 触发都受冷却轮次限制，避免刚压完又连续压。
+ * - soft_ceiling：到达预留线约 90% 处提前压（近似 OpenCode 在阈值前约 60k tokens
+ *   预生成摘要的余量），避免恰好在硬线处同步摘要导致卡顿；
+ * 非 hard 触发仍保留冷却轮次，避免刚压完又连续压。
  */
 export const DEFAULT_COMPACTION_POLICY = {
-  softRatio: 0.55,
-  softAbsChars: 320_000,
+  softRatio: 0.9,
   softMinTurns: 2,
+  cooldownTurns: 3,
+  // 兼容旧调用方保留的字段，当前策略不再使用。
+  softAbsChars: 320_000,
   staleTurns: 20,
   staleMinRatio: 0.25,
   toolBurstCalls: 8,
@@ -115,7 +117,6 @@ export const DEFAULT_COMPACTION_POLICY = {
   manyMessages: 60,
   manyMessagesMinRatio: 0.2,
   minSoftChars: 50_000,
-  cooldownTurns: 3,
 } as const;
 
 export function compactionTriggerReason(
@@ -125,36 +126,9 @@ export function compactionTriggerReason(
   const ceiling = Math.max(1, input.ceilingChars);
   if (input.usedChars >= ceiling) return "hard_ceiling";
   if (input.turnsSinceLastCompact < policy.cooldownTurns) return null;
-  // 软线：窗口 55% 或 320k 字符；小预算配置下额外受 contextChars 预算保护，
-  // 避免 100k 预算的测试/小 Bot 在消息还很少时就被压。
-  const softFloor = Math.min((input.contextChars ?? ceiling) * 0.75, 120_000);
-  const softCeiling = Math.max(
-    Math.min(ceiling * policy.softRatio, policy.softAbsChars),
-    softFloor,
-  );
+  const softCeiling = Math.max(1, Math.floor(ceiling * policy.softRatio));
   if (input.usedChars >= softCeiling && input.turnsSinceLastCompact >= policy.softMinTurns) {
     return "soft_ceiling";
-  }
-  if (input.usedChars < Math.min(policy.minSoftChars, softCeiling * 0.5)) return null;
-  const conversationChars = input.messagesChars ?? input.usedChars;
-  if (
-    input.turnsSinceLastCompact >= policy.staleTurns &&
-    conversationChars >= ceiling * policy.staleMinRatio
-  ) {
-    return "many_turns";
-  }
-  if (
-    input.lastTurnToolCalls >= policy.toolBurstCalls &&
-    input.turnsSinceLastCompact >= policy.toolBurstMinTurns &&
-    conversationChars >= ceiling * policy.toolBurstMinRatio
-  ) {
-    return "tool_burst";
-  }
-  if (
-    input.messageCount >= policy.manyMessages &&
-    conversationChars >= ceiling * policy.manyMessagesMinRatio
-  ) {
-    return "many_messages";
   }
   return null;
 }
@@ -250,35 +224,101 @@ function planSingleTurnCompaction(
   return { head, tail };
 }
 
-export function formatForSummary(messages: readonly Message[]): string {
-  const lines: string[] = [];
-  for (const message of messages) {
-    const content = message.content.trim();
-    if (message.role === "user") {
-      if (content) lines.push("User: " + clip(content, 800));
-      continue;
+/** 摘要转录里单条用户/助手正文、工具参数/结果保留字符上限；超出时保留首尾关键片段。 */
+const TRANSCRIPT_CLIP = 2_000;
+/** 压缩到下一步时，较早轮次逐级缩短：先截工具回显，再省工具回显/截参数，再只留对话正文，最后省略。 */
+const TRANSCRIPT_CLIP_SHORT = 600;
+
+function clipEnds(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const room = Math.max(2, max - 3);
+  const head = Math.ceil(room * 0.58);
+  const tail = Math.max(0, room - head);
+  return text.slice(0, head) + " … " + (tail > 0 ? text.slice(-tail) : "");
+}
+
+function formatSummaryMessage(message: Message, level: number): string {
+  if (level >= 4) return "";
+  const content = message.content.trim();
+  if (message.role === "user") {
+    if (!content) return "";
+    return "User: " + clip(content, level >= 3 ? TRANSCRIPT_CLIP_SHORT : TRANSCRIPT_CLIP);
+  }
+  if (message.role === "assistant") {
+    const parts: string[] = [];
+    if (content) {
+      parts.push(
+        "Assistant: " + clip(content, level >= 3 ? TRANSCRIPT_CLIP_SHORT : TRANSCRIPT_CLIP),
+      );
     }
-    if (message.role === "assistant") {
-      if (content) lines.push("Assistant: " + clip(content, 800));
+    if (level < 3) {
       for (const call of message.toolCalls ?? []) {
-        lines.push("Tool call: " + call.name + " " + clip(call.arguments, 300));
+        const args =
+          level < 2
+            ? clipEnds(call.arguments, TRANSCRIPT_CLIP)
+            : clipEnds(call.arguments, TRANSCRIPT_CLIP_SHORT);
+        parts.push("Tool call: " + call.name + " " + args);
       }
-      continue;
     }
-    if (message.role === "tool" && content) {
-      // 工具错误/退出码常在末尾，保留首尾两侧
-      const excerpt = content.length > 480 ? `${content.slice(0, 200)} … ${content.slice(-240)}` : content;
-      lines.push("Tool result: " + excerpt);
+    return parts.join("\n");
+  }
+  if (message.role === "tool" && content) {
+    if (level >= 3) return "";
+    if (level >= 2) return "Tool result: [omitted]";
+    return (
+      "Tool result: " +
+      clipEnds(content, level === 1 ? TRANSCRIPT_CLIP_SHORT : TRANSCRIPT_CLIP)
+    );
+  }
+  return "";
+}
+
+/**
+ * 供摘要模型阅读的对话转录：默认保留每条最多 2,000 字符（工具结果/参数保留首尾）；
+ * 超出总预算时按 OpenCode 式逐级缩短较早轮次，而不是固定把所有内容砍成几百字。
+ */
+export function formatForSummary(messages: readonly Message[]): string {
+  const exchanges: Message[][] = [];
+  for (const message of messages) {
+    if (message.role !== "user" && exchanges.length > 0) {
+      exchanges[exchanges.length - 1]!.push(message);
+    } else {
+      exchanges.push([message]);
     }
   }
-  const text = lines.join("\n");
+  if (exchanges.length === 0) return "";
+  const levels = [0, 1, 2, 3, 4];
+  const rendered = exchanges.map((group) =>
+    levels.map((level) =>
+      group
+        .map((message) => formatSummaryMessage(message, level))
+        .filter(Boolean)
+        .join("\n"),
+    ),
+  );
+  const chosen = exchanges.map(() => 0);
+  let total = rendered.reduce((sum, versions) => sum + versions[0]!.length, 0);
+  const budget = 60_000;
+  for (const level of levels.slice(1)) {
+    for (let index = 0; index < rendered.length && total > budget; index += 1) {
+      const next = rendered[index]![level]!;
+      // 最新一轮即使超长也保留其文字内容（只缩短，不整体省略）
+      if (index === rendered.length - 1 && !next) continue;
+      total += next.length - rendered[index]![chosen[index]!]!.length;
+      chosen[index] = level;
+    }
+  }
+  let text = rendered
+    .map((versions, index) => versions[chosen[index]!] ?? "")
+    .filter(Boolean)
+    .join("\n");
   if (text.length <= 60_000) return text;
-  // 首次压缩时早期目标/约束不能被尾部截掉：保留头 8k + 尾 52k
-  return (
+  // 单轮自身超长：保留首尾，避免只看到开头而丢掉最新状态。
+  text =
     text.slice(0, 8_000) +
     "\n…[中间较早历史已省略]…\n" +
-    text.slice(-52_000)
-  );
+    text.slice(-52_000);
+  return text;
 }
 
 export async function summarizeHistory(
@@ -306,14 +346,19 @@ export async function summarizeHistory(
     updating ? "Existing summary:\n" + safeExisting : "",
     (updating ? "New history to merge:\n" : "Conversation history:\n") + safeHistory,
     updating
-      ? "Update the summary: PRESERVE existing information, ADD new progress and decisions, " +
-        "UPDATE Progress (move completed items from In Progress to Done) and Next Steps. " +
-        "Remove items that are no longer relevant."
+      ? "Update the existing checkpoint in the conversation above into one consolidated summary. " +
+        "PRESERVE previous information unless newer history contradicts, supersedes, resolves, or makes it stale, " +
+        "ADD new progress/decisions, UPDATE Work State (move completed work from In Progress to Done) and Next Steps, " +
+        "and remove items that are no longer relevant."
       : "Create the complete summary from the history above.",
+    "Rules: Keep each section concise with single-line bullets. Preserve exact file paths, commands, symbols, " +
+      "error strings, URLs, IDs, timestamps and user wording. Prefer short references over restating long tool output; " +
+      "do not omit reusable commands, paths, state, or open issues just to shorten the summary. " +
+      "Do not mention the summary process or that context was compacted.",
     contextKeepInstruction(safeKeep),
     "Return only the complete summary, with these exact sections, no preamble or template tags:\n" +
       "## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n" +
-      "## Key Decisions\n## Next Steps\n## Critical Context",
+      "## Key Decisions\n## Relevant Files\n## Next Steps\n## Critical Context",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -330,7 +375,8 @@ export async function summarizeHistory(
             "so another model can continue the work without the raw history. " +
             "Preserve exact file paths, commands, function names, error messages, IDs, dates and user wording. " +
             "Drop small talk and raw tool output. Write in the language the user mostly uses. " +
-            "Keep it under 800 words (or 600 Chinese characters). Do not mention that this is a summary. " +
+            "Keep it concise but do not drop reusable commands, paths, state, or open issues to hit a word limit. " +
+            "Do not mention that this is a summary. " +
             "Output only the summary with the requested sections; no opening line or extra tags.",
         },
         { role: "user", content: prompt },
@@ -382,6 +428,7 @@ function localFallbackSummary(
     "### In Progress",
     "### Blocked",
     "## Key Decisions",
+    "## Relevant Files",
     "## Next Steps",
     "## Critical Context",
   ];

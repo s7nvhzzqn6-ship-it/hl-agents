@@ -4,6 +4,13 @@ export type {
 } from "./runtime/index.ts";
 export { AgentRuntime } from "./runtime/index.ts";
 export { ToolRegistry } from "./tools/index.ts";
+export {
+  TOOL_OUTPUT_DIR,
+  TOOL_OUTPUT_MAX_BYTES,
+  TOOL_OUTPUT_MAX_LINES,
+  saveToolOutput,
+  truncateToolOutput,
+} from "./tool-output.ts";
 export type {
   Tool,
   ToolContext,

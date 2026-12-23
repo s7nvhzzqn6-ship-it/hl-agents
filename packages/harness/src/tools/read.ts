@@ -4,7 +4,8 @@ import { PathFailure, resolveWorkspacePath } from "./paths.ts";
 import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_CONTENT_BYTES = 64 * 1024;
+// 由运行时统一截断到 50KB 并保存完整内容，避免 read 自己丢尾部。
+const MAX_CONTENT_BYTES = 1024 * 1024;
 
 export function createReadTool(
   options: {

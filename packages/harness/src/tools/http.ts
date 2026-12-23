@@ -6,7 +6,8 @@ import type { VaultBinding, VaultResolver } from "./bash.ts";
 import { redactSecrets } from "./redact.ts";
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
-const MAX_CONTENT_BYTES = 64 * 1024;
+// 运行时统一截断并保存完整响应，工具层不再提前砍到 64KB。
+const MAX_CONTENT_BYTES = MAX_RESPONSE_BYTES;
 const MAX_BODY_CHARS = 1024 * 1024;
 const MAX_VAULT_REFS = 4;
 const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;

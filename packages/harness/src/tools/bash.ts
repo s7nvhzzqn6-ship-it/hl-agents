@@ -6,7 +6,8 @@ import { resolveWindowsBash, wslDistro, wslEnv, wslUncToLinux, type WorkspaceEnv
 import { runWslSessionCommand } from "./wsl-session.ts";
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
-const MAX_CONTENT_BYTES = 64 * 1024;
+// 工具自身不再砍成 64KB：返回完整捕获，由运行时统一截断（50KB / 2000 行）并落盘完整文本。
+const MAX_CONTENT_BYTES = MAX_CAPTURE_BYTES;
 const MAX_VAULT_REFS = 4;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const DENIED_ENV = new Set([
@@ -215,7 +216,7 @@ async function runCommand(
       try {
         const result = await execRemote(command, { cwd: workspace, env: extraEnv, timeoutMs, signal });
         const content = (result.stderr ? result.stderr + "\n" : "") + result.stdout;
-        const clipped = truncateUtf8(content || "(no output)", 64 * 1024);
+        const clipped = truncateUtf8(content || "(no output)", MAX_CONTENT_BYTES);
         if (result.timedOut) {
           return { ok: false, content: clipped.text, error: { code: "TIMEOUT", message: "remote command timed out", retryable: true } };
         }
@@ -252,7 +253,7 @@ async function runCommand(
         signal,
       });
       const content = (result.stderr ? result.stderr + "\n" : "") + result.stdout;
-      const clipped = truncateUtf8(content || "(no output)", 64 * 1024);
+      const clipped = truncateUtf8(content || "(no output)", MAX_CONTENT_BYTES);
       if (result.timedOut) {
         return {
           ok: false,

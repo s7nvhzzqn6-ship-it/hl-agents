@@ -98,7 +98,7 @@ test("compact: 无法切分时返回 null", () => {
 });
 
 test("compact: 摘要输入保留角色与工具信息并截断超长内容", () => {
-  const long = "x".repeat(2_000);
+  const long = "x".repeat(10_000);
   const text = formatForSummary([
     user("需求"),
     assistant(long, [{ id: "call-1", name: "bash", arguments: "npm test" }]),
@@ -108,7 +108,19 @@ test("compact: 摘要输入保留角色与工具信息并截断超长内容", ()
   assert.match(text, /Assistant: x+/);
   assert.match(text, /Tool call: bash npm test/);
   assert.match(text, /Tool result: x+/);
-  assert.ok(text.length < 2_000, "单条超长内容应被截断");
+  assert.ok(text.length < 6_000, "单条超长内容应被截断到 2,000 字符级别");
+  // 旧实现把用户/助手/参数/结果固定砍到 800/300/480，长命令和结果细节在摘要里丢失；
+  // 现在 2,000 字符内的可复用命令/路径/回显应完整保留。
+  const kept = formatForSummary([
+    user("执行用例 6"),
+    assistant("准备执行", [
+      { id: "call-1", name: "bash", arguments: "mdrun log " + "a".repeat(1_200) },
+    ]),
+    { role: "tool", content: "HEAD-" + "b".repeat(1_500) + "-TAIL", toolCallId: "call-1" },
+  ]);
+  assert.match(kept, /a{1200}/, "2,000 字符内的命令参数不应被砍");
+  assert.match(kept, /HEAD-b{500}/);
+  assert.match(kept, /b{500}-TAIL/);
 });
 
 class SummaryProvider implements Provider {
@@ -121,6 +133,18 @@ class SummaryProvider implements Provider {
     yield { type: "done", stopReason: "end" };
   }
 }
+
+test("compact: 摘要转录超预算时从旧轮次开始省略，最新轮次保留", () => {
+  const messages: Message[] = [];
+  for (let index = 0; index < 200; index += 1) {
+    messages.push(user(`任务${index}-` + "a".repeat(500)));
+    messages.push(assistant(`答${index}-` + "b".repeat(500)));
+  }
+  const text = formatForSummary(messages);
+  assert.ok(text.length <= 60_000, `转录总长应控制在预算内，实际 ${text.length}`);
+  assert.doesNotMatch(text, /任务0-/);
+  assert.match(text, /任务199-/);
+});
 
 test("compact: summarizeHistory 合并历史并跳过空历史", async () => {
   const provider = new SummaryProvider();
@@ -211,7 +235,7 @@ test("compact: 压缩阈值按模型窗口和预留计算，并受 contextChars 
   assert.equal(compactCeilingChars(1_000), 750);
 });
 
-test("compact: 多条件触发策略（1M 窗口也不只等到 70% 才压）", () => {
+test("compact: 自动压缩只在接近窗口上限时触发，不按消息数/工具数提前压", () => {
   const base = {
     usedChars: 0,
     ceilingChars: 1_088_000,
@@ -222,27 +246,30 @@ test("compact: 多条件触发策略（1M 窗口也不只等到 70% 才压）", 
   };
   // 硬线
   assert.equal(compactionTriggerReason({ ...base, usedChars: 1_088_000 }), "hard_ceiling");
-  // 1M 窗口下 soft 绝对线 320k 字符（≈250k tokens）
-  assert.equal(compactionTriggerReason({ ...base, usedChars: 320_000 }), "soft_ceiling");
-  assert.equal(compactionTriggerReason({ ...base, usedChars: 319_999 }), null);
+  // 硬线即使在冷却期内也必须压
+  assert.equal(
+    compactionTriggerReason({ ...base, usedChars: 1_088_000, turnsSinceLastCompact: 1 }),
+    "hard_ceiling",
+  );
+  // 软线：到达硬线前约 10%（≈OpenCode 预生成摘要的提前量）
+  assert.equal(compactionTriggerReason({ ...base, usedChars: 979_200 }), "soft_ceiling");
+  assert.equal(compactionTriggerReason({ ...base, usedChars: 979_199 }), null);
   // 冷却轮次内不重复软触发
   assert.equal(
-    compactionTriggerReason({ ...base, usedChars: 500_000, turnsSinceLastCompact: 2 }),
+    compactionTriggerReason({ ...base, usedChars: 1_000_000, turnsSinceLastCompact: 2 }),
     null,
   );
-  // 多轮未压缩 + 对话至少占 25%
-  const medium = { ...base, ceilingChars: 400_000, usedChars: 105_000, messagesChars: 105_000 };
+  // 以前按轮次/工具爆发/消息条数在 20%~30% 窗口就提前压缩，现在这些都不再触发
+  const medium = { ...base, ceilingChars: 400_000, usedChars: 130_000, messagesChars: 130_000 };
   assert.equal(compactionTriggerReason(medium), null);
   assert.equal(
-    compactionTriggerReason({ ...medium, turnsSinceLastCompact: 20 }),
-    "many_turns",
+    compactionTriggerReason({ ...medium, usedChars: 105_000, messagesChars: 105_000, turnsSinceLastCompact: 20 }),
+    null,
   );
-  // 工具爆发
   assert.equal(
-    compactionTriggerReason({ ...medium, usedChars: 130_000, messagesChars: 130_000, lastTurnToolCalls: 10 }),
-    "tool_burst",
+    compactionTriggerReason({ ...medium, usedChars: 130_000, lastTurnToolCalls: 10 }),
+    null,
   );
-  // 消息条数过多
   assert.equal(
     compactionTriggerReason({
       ...medium,
@@ -250,6 +277,15 @@ test("compact: 多条件触发策略（1M 窗口也不只等到 70% 才压）", 
       usedChars: 85_000,
       messagesChars: 85_000,
     }),
-    "many_messages",
+    null,
+  );
+  // 小窗口：软线约为 ceiling 的 90%
+  assert.equal(
+    compactionTriggerReason({
+      ...base,
+      ceilingChars: 139_264,
+      usedChars: Math.floor(139_264 * 0.9),
+    }),
+    "soft_ceiling",
   );
 });

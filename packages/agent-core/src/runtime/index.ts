@@ -14,6 +14,7 @@ import type {
 } from "@hl/ai";
 import type { ToolContext, ToolResult } from "../types.ts";
 import { ToolRegistry } from "../tools/index.ts";
+import { TOOL_OUTPUT_MAX_BYTES, TOOL_OUTPUT_MAX_LINES, truncateToolOutput } from "../tool-output.ts";
 
 export type RunEvent =
   | { type: "step"; index: number }
@@ -53,15 +54,15 @@ export interface RuntimeOptions {
   maxRequestImages?: number;
   /** 超限时静默裁剪历史；宿主自己管理摘要压缩时应设为 false（默认 true） */
   trimHistory?: boolean;
-  /** 长任务中保留最近多少条工具回显原文，更早的大段输出自动折叠为摘要（默认 8；0 关闭） */
+  /** 长任务中保留最近多少条工具回显原文，更早的大段输出自动折叠为摘要（默认 16；0 关闭） */
   keepRecentToolResults?: number;
-  /** 折叠后的旧工具回显目标长度上限（字符，默认 700） */
+  /** 折叠后的旧工具回显目标长度上限（字符，默认 1,200） */
   staleToolResultChars?: number;
-  /** 所有旧工具回显折叠后的总字符预算（默认 10,000）；消息再多也不会线性膨胀 */
+  /** 旧工具回显折叠后的总字符预算（默认随 maxContextChars 缩放，约 8%，10k–80k） */
   staleToolResultTotalChars?: number;
-  /** 折叠后的旧 toolCalls.arguments 目标长度上限（字符，默认 800；0 关闭） */
+  /** 折叠后的旧 toolCalls.arguments 目标长度上限（字符，默认 1,200；0 关闭） */
   staleToolArgChars?: number;
-  /** 所有旧 toolCalls.arguments 折叠后的总字符预算（默认 8,000） */
+  /** 旧 toolCalls.arguments 折叠后的总字符预算（默认随 maxContextChars 缩放，约 5%，8k–50k） */
   staleToolArgTotalChars?: number;
   temperature?: number;
   maxTokens?: number;
@@ -380,9 +381,11 @@ function isExplorationToolCall(call: ToolCall): boolean {
   return scriptIsReadOnly(withoutNull);
 }
 
-const MAX_CONTEXT_BYTES = 32 * 1024;
+const MAX_CONTEXT_BYTES = TOOL_OUTPUT_MAX_BYTES;
 const DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS = 10_000;
 const DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS = 8_000;
+const MAX_STALE_TOOL_RESULT_TOTAL_CHARS = 80_000;
+const MAX_STALE_TOOL_ARG_TOTAL_CHARS = 50_000;
 const COMPACT_STALE_MARKER = "\n…[较早工具回显已折叠]…\n";
 const COMPACT_ARG_MARKER = "\n…[参数已折叠]…\n";
 /** 每轮最多立即执行的流式动作，防止模型一次吐出过长批次造成失控 */
@@ -471,16 +474,34 @@ export class AgentRuntime {
     this.maxContextChars = options.maxContextChars ?? 200_000;
     this.maxRequestImages = Math.max(0, Math.floor(options.maxRequestImages ?? 2));
     this.trimEnabled = options.trimHistory ?? true;
-    this.keepRecentToolResults = Math.max(0, Math.floor(options.keepRecentToolResults ?? 8));
-    this.staleToolResultChars = Math.max(200, Math.floor(options.staleToolResultChars ?? 700));
+    this.keepRecentToolResults = Math.max(0, Math.floor(options.keepRecentToolResults ?? 16));
+    this.staleToolResultChars = Math.max(200, Math.floor(options.staleToolResultChars ?? 1_200));
     this.staleToolResultTotalChars = Math.max(
       1_000,
-      Math.floor(options.staleToolResultTotalChars ?? DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS),
+      Math.floor(
+        options.staleToolResultTotalChars ??
+          Math.min(
+            MAX_STALE_TOOL_RESULT_TOTAL_CHARS,
+            Math.max(
+              DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS,
+              Math.floor(this.maxContextChars * 0.08),
+            ),
+          ),
+      ),
     );
-    this.staleToolArgChars = Math.max(0, Math.floor(options.staleToolArgChars ?? 800));
+    this.staleToolArgChars = Math.max(0, Math.floor(options.staleToolArgChars ?? 1_200));
     this.staleToolArgTotalChars = Math.max(
       1_000,
-      Math.floor(options.staleToolArgTotalChars ?? DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS),
+      Math.floor(
+        options.staleToolArgTotalChars ??
+          Math.min(
+            MAX_STALE_TOOL_ARG_TOTAL_CHARS,
+            Math.max(
+              DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS,
+              Math.floor(this.maxContextChars * 0.05),
+            ),
+          ),
+      ),
     );
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
@@ -1481,9 +1502,12 @@ export class AgentRuntime {
 
   /**
    * 折叠较早的工具回显：只保留最近 keepRecentToolResults 条原文，更早的大段输出
-   * 保留首尾并加省略说明。除了单条上限外还有总量预算——长对话里旧工具消息可能上百条，
-   * 只按“每条 700 字符”折叠仍会累积成几十 KB，导致每一步都重发整段历史。
-   * 不改 tool_calls 配对/消息顺序，不额外调用模型。
+   * 保留首尾并加省略说明。除了单条上限外还有总量预算，消息再多也不会线性膨胀。
+   *
+   * 预算分配优先保住「上一轮 + 当前轮」的细节：用户常在原任务上改一点再跑，
+   * 上一轮的命令与回显是最重要的可复用上下文；把它们早早就压成几十个字符，
+   * 模型下一轮只能重新读文档、重新探索命令，表现为同样的事每次都要很多步。
+   * 更早的历史仍按小预算折叠；不改 tool_calls 配对/消息顺序，不额外调用模型。
    */
   private pruneStaleToolResults(): void {
     const keep = this.keepRecentToolResults;
@@ -1500,67 +1524,113 @@ export class AgentRuntime {
       const id = this.messages[index]?.toolCallId;
       if (id) recentToolCallIds.add(id);
     }
-    // 预算按全部旧工具消息拟合：单条上限不变，历史很多时自动收窄每条上限，总占用有界。
-    const staleToolIndices = indices.filter((index) => index < cutoff);
-    const staleLengths = staleToolIndices.map((index) => this.messages[index]?.content.length ?? 0);
-    const cap = fitStaleCap(
-      staleLengths,
-      this.staleToolResultChars,
-      this.staleToolResultTotalChars,
-      COMPACT_STALE_MARKER.length,
-    );
-    const headLen = Math.max(1, Math.floor(cap * 0.58));
-    const tailLen = Math.max(0, cap - headLen);
-    for (const index of staleToolIndices) {
-      const message = this.messages[index];
-      if (!message) continue;
-      const content = message.content;
-      if (content.length <= cap + COMPACT_STALE_MARKER.length - 1) continue;
-      this.messages[index] = {
-        ...message,
-        content:
-          `${content.slice(0, headLen)}${COMPACT_STALE_MARKER}` +
-          (tailLen > 0 ? content.slice(-tailLen) : ""),
-      };
+    // 最近两轮（上一条用户消息起）之外算旧历史；没有历史用户消息时只保当前轮。
+    const currentStart = this.turnUserIndex >= 0 ? this.turnUserIndex : 0;
+    let previousTurnStart = -1;
+    for (let index = currentStart - 1; index > 0; index -= 1) {
+      if (this.messages[index]?.role === "user") {
+        previousTurnStart = index;
+        break;
+      }
     }
-    // 旧 assistant toolCalls.arguments 同样会常驻历史，按同一保留窗口和总预算折叠。
+    const protectedStart = previousTurnStart >= 0 ? previousTurnStart : currentStart;
+    const staleToolIndices = indices.filter((index) => index < cutoff);
+    const nearIndices = staleToolIndices.filter((index) => index > protectedStart);
+    const farIndices = staleToolIndices.filter((index) => index <= protectedStart);
+
+    const foldResults = (group: readonly number[], budget: number): number => {
+      if (group.length === 0 || budget <= 0) return 0;
+      const cap = fitStaleCap(
+        group.map((index) => this.messages[index]?.content.length ?? 0),
+        this.staleToolResultChars,
+        budget,
+        COMPACT_STALE_MARKER.length,
+      );
+      const headLen = Math.max(1, Math.floor(cap * 0.58));
+      const tailLen = Math.max(0, cap - headLen);
+      let used = 0;
+      for (const index of group) {
+        const message = this.messages[index];
+        if (!message) continue;
+        const content = message.content;
+        if (content.length <= cap + COMPACT_STALE_MARKER.length - 1) {
+          used += content.length;
+          continue;
+        }
+        const folded =
+          `${content.slice(0, headLen)}${COMPACT_STALE_MARKER}` +
+          (tailLen > 0 ? content.slice(-tailLen) : "");
+        used += folded.length;
+        this.messages[index] = { ...message, content: folded };
+      }
+      return used;
+    };
+
+    const usedNear = foldResults(nearIndices, this.staleToolResultTotalChars);
+    foldResults(farIndices, Math.max(1_000, this.staleToolResultTotalChars - usedNear));
+
+    // 旧 assistant toolCalls.arguments 同样常驻历史，按相同保留窗口和预算折叠。
     const argCap = this.staleToolArgChars;
     if (argCap <= 0) return;
-    const oldCallArgs: string[] = [];
+    const oldCalls: Array<{ messageIndex: number; call: ToolCall }> = [];
     for (let index = 0; index < cutoff; index += 1) {
       const message = this.messages[index];
       if (!message?.toolCalls?.length) continue;
       for (const call of message.toolCalls) {
-        if (!recentToolCallIds.has(call.id)) oldCallArgs.push(call.arguments);
+        if (!recentToolCallIds.has(call.id)) oldCalls.push({ messageIndex: index, call });
       }
     }
-    if (oldCallArgs.length === 0) return;
-    const boundedArgCap = fitStaleCap(
-      oldCallArgs.map((value) => value.length),
-      argCap,
-      this.staleToolArgTotalChars,
-      COMPACT_ARG_MARKER.length,
-    );
-    const argHead = Math.max(1, Math.floor(boundedArgCap * 0.65));
-    const argTail = Math.max(0, boundedArgCap - argHead);
-    for (let index = 0; index < cutoff; index += 1) {
-      const message = this.messages[index];
-      if (!message?.toolCalls?.length) continue;
-      let changed = false;
-      const toolCalls = message.toolCalls.map((call) => {
-        if (recentToolCallIds.has(call.id)) return call;
-        if (call.arguments.length <= boundedArgCap + COMPACT_ARG_MARKER.length - 1) return call;
-        changed = true;
-        return {
-          ...call,
-          arguments:
-            call.arguments.slice(0, argHead) +
-            COMPACT_ARG_MARKER +
-            (argTail > 0 ? call.arguments.slice(-argTail) : ""),
+    if (oldCalls.length === 0) return;
+    const nearCalls = oldCalls.filter((item) => item.messageIndex > protectedStart);
+    const farCalls = oldCalls.filter((item) => item.messageIndex <= protectedStart);
+
+    const foldArgs = (
+      items: ReadonlyArray<{ messageIndex: number; call: ToolCall }>,
+      budget: number,
+    ): number => {
+      if (items.length === 0 || budget <= 0) return 0;
+      const cap = fitStaleCap(
+        items.map((item) => item.call.arguments.length),
+        argCap,
+        budget,
+        COMPACT_ARG_MARKER.length,
+      );
+      const headLen = Math.max(1, Math.floor(cap * 0.65));
+      const tailLen = Math.max(0, cap - headLen);
+      const replacements = new Map<string, string>();
+      const touched = new Set<number>();
+      let used = 0;
+      for (const item of items) {
+        const args = item.call.arguments;
+        if (args.length <= cap + COMPACT_ARG_MARKER.length - 1) {
+          used += args.length;
+          continue;
+        }
+        const folded =
+          args.slice(0, headLen) +
+          COMPACT_ARG_MARKER +
+          (tailLen > 0 ? args.slice(-tailLen) : "");
+        replacements.set(item.call.id, folded);
+        touched.add(item.messageIndex);
+        used += folded.length;
+      }
+      if (replacements.size === 0) return used;
+      for (const messageIndex of touched) {
+        const message = this.messages[messageIndex];
+        if (!message?.toolCalls) continue;
+        this.messages[messageIndex] = {
+          ...message,
+          toolCalls: message.toolCalls.map((call) => {
+            const next = replacements.get(call.id);
+            return next === undefined ? call : { ...call, arguments: next };
+          }),
         };
-      });
-      if (changed) this.messages[index] = { ...message, toolCalls };
-    }
+      }
+      return used;
+    };
+
+    const usedNearArgs = foldArgs(nearCalls, this.staleToolArgTotalChars);
+    foldArgs(farCalls, Math.max(1_000, this.staleToolArgTotalChars - usedNearArgs));
   }
 
   private trimHistory(): void {
@@ -1683,11 +1753,19 @@ export class AgentRuntime {
     this.logger?.({ event: "tool.call", name: call.name, callId: call.id });
     try {
       const result = await tool.run(input, context);
-      const clipped = clip(result.content);
+      const clipped = await truncateToolOutput(result.content, {
+        workspace: this.workspace,
+        callId: call.id,
+        maxBytes: MAX_CONTEXT_BYTES,
+        maxLines: TOOL_OUTPUT_MAX_LINES,
+      });
       const finalResult: ToolResult = {
         ...result,
         content: clipped.text,
         truncated: result.truncated === true || clipped.truncated,
+        ...(clipped.outputPath
+          ? { meta: { ...(result.meta ?? {}), outputPath: clipped.outputPath } }
+          : {}),
       };
       this.logger?.({
         event: "tool.result",
@@ -1797,15 +1875,4 @@ function messageSize(message: Message): number {
     0,
   ) ?? 0;
   return message.content.length + calls;
-}
-
-function clip(content: string): { text: string; truncated: boolean } {
-  const bytes = Buffer.from(content, "utf8");
-  if (bytes.length <= MAX_CONTEXT_BYTES) {
-    return { text: content, truncated: false };
-  }
-  return {
-    text: `${bytes.subarray(0, MAX_CONTEXT_BYTES).toString("utf8")}\n[truncated]`,
-    truncated: true,
-  };
 }
