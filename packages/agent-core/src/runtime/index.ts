@@ -57,8 +57,12 @@ export interface RuntimeOptions {
   keepRecentToolResults?: number;
   /** 折叠后的旧工具回显目标长度上限（字符，默认 700） */
   staleToolResultChars?: number;
+  /** 所有旧工具回显折叠后的总字符预算（默认 10,000）；消息再多也不会线性膨胀 */
+  staleToolResultTotalChars?: number;
   /** 折叠后的旧 toolCalls.arguments 目标长度上限（字符，默认 800；0 关闭） */
   staleToolArgChars?: number;
+  /** 所有旧 toolCalls.arguments 折叠后的总字符预算（默认 8,000） */
+  staleToolArgTotalChars?: number;
   temperature?: number;
   maxTokens?: number;
   reasoningEffort?: ReasoningEffort;
@@ -104,7 +108,11 @@ interface StreamActionTask {
   emittedResult?: boolean;
 }
 
-const MAX_CONTEXT_BYTES = 64 * 1024;
+const MAX_CONTEXT_BYTES = 32 * 1024;
+const DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS = 10_000;
+const DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS = 8_000;
+const COMPACT_STALE_MARKER = "\n…[较早工具回显已折叠]…\n";
+const COMPACT_ARG_MARKER = "\n…[参数已折叠]…\n";
 /** 每轮最多立即执行的流式动作，防止模型一次吐出过长批次造成失控 */
 const MAX_STREAM_ACTIONS = 8;
 /** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
@@ -126,7 +134,9 @@ export class AgentRuntime {
   private readonly trimEnabled: boolean;
   private readonly keepRecentToolResults: number;
   private readonly staleToolResultChars: number;
+  private readonly staleToolResultTotalChars: number;
   private readonly staleToolArgChars: number;
+  private readonly staleToolArgTotalChars: number;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
   private reasoningEffort: ReasoningEffort | undefined;
@@ -191,7 +201,15 @@ export class AgentRuntime {
     this.trimEnabled = options.trimHistory ?? true;
     this.keepRecentToolResults = Math.max(0, Math.floor(options.keepRecentToolResults ?? 8));
     this.staleToolResultChars = Math.max(200, Math.floor(options.staleToolResultChars ?? 700));
+    this.staleToolResultTotalChars = Math.max(
+      1_000,
+      Math.floor(options.staleToolResultTotalChars ?? DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS),
+    );
     this.staleToolArgChars = Math.max(0, Math.floor(options.staleToolArgChars ?? 800));
+    this.staleToolArgTotalChars = Math.max(
+      1_000,
+      Math.floor(options.staleToolArgTotalChars ?? DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS),
+    );
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
     this.reasoningEffort = options.reasoningEffort;
@@ -470,11 +488,14 @@ export class AgentRuntime {
       if (this.trimEnabled) this.trimHistory();
       this.pruneStaleToolResults();
       // 弱模型经常把可批处理的步骤拆成多轮单发 bash，模型往返才是任务慢的主因。
-      // 连续单发 bash ≥4 步时在本次请求里临时提示合批/走技能批量流程（不写入历史）。
+      // 连续单发 bash ≥2 步时在本次请求里临时提示合批/并行/走技能批量流程（不写入历史）。
       const singleBash = lastStepCalls.length === 1 && lastStepCalls[0]?.name === "bash";
       this.efficiencyHint =
-        step >= 4 && toolCalls >= 3 && singleBash
-          ? "【执行效率提示】本轮已连续多步单独调用 bash。剩余无分支的连续步骤请合并进同一次 bash 内联命令（或按已加载 skill 的批量/脚本协议一次跑完），等待/轮询写在同一条命令里；不要每步单独来一次工具调用。"
+        step >= 3 && toolCalls >= 2 && singleBash
+          ? "【执行效率提示】已连续多步每次只调用 1 个工具，模型往返会让任务变慢、上下文变大。" +
+            "剩余互不依赖的调用请在同一回复里并行发多个 tool_calls（或一次 parallel）；" +
+            "同一串命令、等待与轮询合并进一次 bash；只有确实有前后依赖才分步。" +
+            "已经执行过的命令不要为了写日志/报告再整组重放一遍。"
           : "";
 
       let text = "";
@@ -1122,8 +1143,9 @@ export class AgentRuntime {
 
   /**
    * 折叠较早的工具回显：只保留最近 keepRecentToolResults 条原文，更早的大段输出
-   * 保留首尾并加省略说明。不改 tool_calls 配对/消息顺序，不额外调用模型；
-   * 长 turn 与后续轮次的上下文都能显著变轻，避免每一步都重发几十 KB 历史日志。
+   * 保留首尾并加省略说明。除了单条上限外还有总量预算——长对话里旧工具消息可能上百条，
+   * 只按“每条 700 字符”折叠仍会累积成几十 KB，导致每一步都重发整段历史。
+   * 不改 tool_calls 配对/消息顺序，不额外调用模型。
    */
   private pruneStaleToolResults(): void {
     const keep = this.keepRecentToolResults;
@@ -1140,45 +1162,63 @@ export class AgentRuntime {
       const id = this.messages[index]?.toolCallId;
       if (id) recentToolCallIds.add(id);
     }
-    const cap = this.staleToolResultChars;
-    const headLen = Math.floor(cap * 0.58);
-    const tailLen = cap - headLen;
-    for (const index of indices) {
-      if (index >= cutoff) break;
+    // 预算按全部旧工具消息拟合：单条上限不变，历史很多时自动收窄每条上限，总占用有界。
+    const staleToolIndices = indices.filter((index) => index < cutoff);
+    const staleLengths = staleToolIndices.map((index) => this.messages[index]?.content.length ?? 0);
+    const cap = fitStaleCap(
+      staleLengths,
+      this.staleToolResultChars,
+      this.staleToolResultTotalChars,
+      COMPACT_STALE_MARKER.length,
+    );
+    const headLen = Math.max(1, Math.floor(cap * 0.58));
+    const tailLen = Math.max(0, cap - headLen);
+    for (const index of staleToolIndices) {
       const message = this.messages[index];
       if (!message) continue;
       const content = message.content;
-      if (content.length <= cap + 80) continue;
-      const omitted = content.length - headLen - tailLen;
+      if (content.length <= cap + COMPACT_STALE_MARKER.length - 1) continue;
       this.messages[index] = {
         ...message,
         content:
-          `${content.slice(0, headLen)}\n` +
-          `…[较早工具回显已折叠 ${omitted} 字符；需要细节时可重新执行该命令]\n` +
-          content.slice(-tailLen),
+          `${content.slice(0, headLen)}${COMPACT_STALE_MARKER}` +
+          (tailLen > 0 ? content.slice(-tailLen) : ""),
       };
     }
-    // 旧 assistant toolCalls.arguments 同样会常驻历史，按同一保留窗口折叠。
+    // 旧 assistant toolCalls.arguments 同样会常驻历史，按同一保留窗口和总预算折叠。
     const argCap = this.staleToolArgChars;
     if (argCap <= 0) return;
-    const argHead = Math.floor(argCap * 0.65);
-    const argTail = argCap - argHead;
-    for (let index = 0; index < this.messages.length; index += 1) {
-      if (index >= cutoff) break;
+    const oldCallArgs: string[] = [];
+    for (let index = 0; index < cutoff; index += 1) {
+      const message = this.messages[index];
+      if (!message?.toolCalls?.length) continue;
+      for (const call of message.toolCalls) {
+        if (!recentToolCallIds.has(call.id)) oldCallArgs.push(call.arguments);
+      }
+    }
+    if (oldCallArgs.length === 0) return;
+    const boundedArgCap = fitStaleCap(
+      oldCallArgs.map((value) => value.length),
+      argCap,
+      this.staleToolArgTotalChars,
+      COMPACT_ARG_MARKER.length,
+    );
+    const argHead = Math.max(1, Math.floor(boundedArgCap * 0.65));
+    const argTail = Math.max(0, boundedArgCap - argHead);
+    for (let index = 0; index < cutoff; index += 1) {
       const message = this.messages[index];
       if (!message?.toolCalls?.length) continue;
       let changed = false;
       const toolCalls = message.toolCalls.map((call) => {
         if (recentToolCallIds.has(call.id)) return call;
-        if (call.arguments.length <= argCap + 80) return call;
+        if (call.arguments.length <= boundedArgCap + COMPACT_ARG_MARKER.length - 1) return call;
         changed = true;
-        const omitted = call.arguments.length - argHead - argTail;
         return {
           ...call,
           arguments:
             call.arguments.slice(0, argHead) +
-            `\n…[参数已折叠 ${omitted} 字符；原文见 tool-output/${call.id}.args.json；需要细节可重跑该工具]\n` +
-            call.arguments.slice(-argTail),
+            COMPACT_ARG_MARKER +
+            (argTail > 0 ? call.arguments.slice(-argTail) : ""),
         };
       });
       if (changed) this.messages[index] = { ...message, toolCalls };
@@ -1388,6 +1428,29 @@ function formatToolMessage(result: ToolResult): string {
   const code = result.error?.code ?? "TOOL_ERROR";
   const message = result.error?.message ?? "tool failed";
   return `ERROR ${code}: ${message}\n${result.content}`.trim();
+}
+
+/**
+ * 在“单条上限 + 总字符预算”下拟合旧回显/参数的单条保留上限：
+ * 未超过上限的短内容按原样计入，超长内容按 cap + marker 估算，逐步收窄直到总量不超预算。
+ */
+function fitStaleCap(
+  lengths: readonly number[],
+  maxCap: number,
+  budget: number,
+  markerLen: number,
+): number {
+  let cap = maxCap;
+  for (let round = 0; round < 8; round += 1) {
+    let total = 0;
+    for (const length of lengths) {
+      total += length <= cap + markerLen ? length : cap + markerLen;
+    }
+    if (total <= budget) break;
+    cap = Math.max(32, Math.floor((cap * budget) / total));
+    if (cap <= 32) break;
+  }
+  return Math.max(32, Math.min(maxCap, cap));
 }
 
 function messageSize(message: Message): number {
