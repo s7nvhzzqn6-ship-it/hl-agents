@@ -381,6 +381,15 @@ body {
   background: rgb(0 0 0 / 0.032);
 }
 
+/* 当前运行中的命令默认露出两行，长前缀后真正执行的部分也能直接看到 */
+.exec-step-running .exec-command:not(.is-open) {
+  max-height: 54px;
+}
+
+.exec-step-running .exec-command:not(.is-open) .exec-command-text {
+  -webkit-line-clamp: 2;
+}
+
 /* 收起时单行省略，展开后显示全文（保留 max-height 过渡） */
 .exec-command-text {
   display: -webkit-box;
@@ -458,6 +467,70 @@ body {
 
 .exec-jump-latest {
   animation: exec-step-in 180ms ease-out both;
+}
+
+/* 运行状态行与流式思考摘要：轻量、可快速扫读，不再用大块原文占据主界面 */
+.exec-running-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--text-3, #71717a);
+}
+
+.exec-running-text {
+  color: var(--text-2, #52525b);
+  font-weight: 500;
+}
+
+.thinking-live-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px solid rgb(0 0 0 / 0.055);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgb(0 0 0 / 0.022), rgb(0 0 0 / 0.012));
+  color: var(--text-3, #71717a);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.thinking-live-label {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-top: 1px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-500) 12%, transparent);
+  color: var(--brand-700, #0f766e);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.thinking-live-text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+:root[data-theme="dark"] .thinking-live-preview {
+  border-color: rgb(255 255 255 / 0.07);
+  background: rgb(255 255 255 / 0.035);
+}
+
+:root[data-theme="dark"] .thinking-live-label {
+  color: var(--brand-300, #5eead4);
 }
 
 .think-chevron {

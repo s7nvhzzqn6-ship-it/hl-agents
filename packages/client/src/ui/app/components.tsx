@@ -1435,6 +1435,26 @@ function useExecElapsed(startedAt: number, running: boolean, endedAt?: number): 
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
+/** 把流式思考尾部整理成 1–2 句完整的话，避免从半个词/半个符号中间开始截断。 */
+function thinkingSnippet(raw: string, maxChars = 180): string {
+  // 只看尾部一小段即可，避免每帧对整段超长思考做正则与空白折叠。
+  const tail = raw.length > 1_200 ? raw.slice(-1_200) : raw;
+  const tidy = tail.replace(/\s+/g, " ").trim();
+  if (!tidy) return "";
+  const sentences = tidy.match(/[^。！？!?；;]+[。！？!?；;]?/g) ?? [tidy];
+  let out = "";
+  for (let index = sentences.length - 1; index >= 0; index -= 1) {
+    const part = sentences[index]?.trim() ?? "";
+    if (!part) continue;
+    const joined = out ? part + out : part;
+    if (out && joined.length > maxChars) break;
+    out = joined;
+    if (out.length >= Math.min(maxChars, 120)) break;
+  }
+  if (!out) out = tidy.slice(-maxChars);
+  return out.length > maxChars ? "… " + out.slice(-maxChars) : out;
+}
+
 /** 运行中步骤的实时耗时：工具开始时计时，每秒刷新，结束后隐藏。 */
 function useRunningSeconds(running: boolean): number | null {
   const startedRef = useRef(Date.now());
@@ -1934,17 +1954,13 @@ function TurnBlockView({
   const streaming = active || turn.status === "running";
   const duration = turnDurationText(turn);
   const metaText = turnMetaText(turn);
-  const liveThinking = useMemo(() => {
-    if (!streaming) return "";
-    const raw = assistant?.thinking ?? "";
-    if (!raw) return "";
-    const tail = raw.slice(-220).replace(/\s+/g, " ").trim();
-    if (!tail) return "";
-    return raw.length > 220 ? "… " + tail : tail;
-  }, [assistant?.thinking, streaming]);
   const runningTool = streaming
     ? [...turn.tools].reverse().find((tool) => tool.state === "running")
     : undefined;
+  const liveThinking = useMemo(() => {
+    if (!streaming) return "";
+    return thinkingSnippet(assistant?.thinking ?? "");
+  }, [assistant?.thinking, streaming]);
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   // 自动通知与定时任务用独立紧凑卡片：不展示整段任务提示词、空用户气泡与「执行详情」。
@@ -2252,30 +2268,50 @@ function TurnBlockView({
             />
           ) : streaming ? (
             // 工具调用/结果切换时保持这一行常驻，避免「正在思考」反复出现/消失导致界面抖动；
-            // 同时把流式思考尾部贴出来，主界面也能看出任务在持续推进，而不是只有省略号。
+            // 模型思考时露出 1–2 句完整思考摘要；执行长命令时保留最近思考并显示当前动作。
             <div className="flex flex-col gap-1.5 py-1">
-              <div className="flex min-h-[24px] items-center gap-2 text-[13px] text-zinc-500">
-                <span className="typing-dots">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                <span className="pulse-soft">
-                  {turn.queued
-                    ? "排队中，等待前面的任务结束…"
-                    : runningTool
-                      ? `正在执行 ${toolLabel(runningTool.name)}…`
-                      : "正在思考"}
-                </span>
-              </div>
-              {liveThinking ? (
-                <div className="thinking-live-preview max-w-full rounded-xl border border-black/[0.06] bg-black/[0.025] px-3 py-2 text-[12px] leading-5 text-zinc-500">
-                  <span className="mr-1.5 select-none text-[11px] font-medium text-zinc-400">
-                    {runningTool ? "最近思考" : "实时思考"}
+              {turn.queued ? (
+                <div className="flex min-h-[24px] items-center gap-2 text-[13px] text-zinc-500">
+                  <span className="typing-dots">
+                    <i />
+                    <i />
+                    <i />
                   </span>
-                  <span className="break-words">{liveThinking}</span>
+                  <span className="pulse-soft">排队中，等待前面的任务结束…</span>
                 </div>
-              ) : null}
+              ) : runningTool ? (
+                <>
+                  <div className="exec-running-row">
+                    <i className="exec-live-dot" aria-hidden="true" />
+                    <span className="exec-running-text">
+                      正在{toolLabel(runningTool.name)}…
+                    </span>
+                  </div>
+                  {liveThinking ? (
+                    <div className="thinking-live-preview">
+                      <span className="thinking-live-label">最近思考</span>
+                      <span className="thinking-live-text">{liveThinking}</span>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <div className="flex min-h-[24px] items-center gap-2 text-[13px] text-zinc-500">
+                    <span className="typing-dots">
+                      <i />
+                      <i />
+                      <i />
+                    </span>
+                    <span className="pulse-soft">正在思考…</span>
+                  </div>
+                  {liveThinking ? (
+                    <div className="thinking-live-preview">
+                      <span className="thinking-live-label">实时思考</span>
+                      <span className="thinking-live-text">{liveThinking}</span>
+                    </div>
+                  ) : null}
+                </>
+              )}
             </div>
           ) : null}
 
