@@ -74,6 +74,23 @@ const MAX_SKILLS = 500;
 const MAX_SKILL_BYTES = 256 * 1024;
 const DEFAULT_MAX_BODY_BYTES = 48 * 1024;
 const MAX_WARNINGS = 50;
+const COMMAND_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_.-]{1,63}$/;
+/** 出现在命令位置也不该触发技能预检的通用 shell 命令/词：它们只是碰巧和触发词同名。 */
+const GENERIC_COMMAND_WORDS = new Set([
+  "alias", "awk", "bash", "bg", "bind", "builtin", "cat", "cd", "chmod", "chown",
+  "cp", "curl", "cut", "date", "declare", "df", "diff", "dirs", "disown", "docker",
+  "du", "echo", "env", "eval", "exec", "exit", "export", "false", "fc", "fg",
+  "file", "find", "ftp", "getopts", "git", "grep", "hash", "head", "help", "history",
+  "hostname", "id", "jobs", "journalctl", "jq", "kill", "less", "let", "ln", "local",
+  "ls", "make", "man", "mapfile", "mkdir", "more", "mount", "mv", "node", "npm",
+  "npx", "openssl", "patch", "pnpm", "popd", "printf", "ps", "pushd", "pwd",
+  "python", "python3", "read", "readarray", "reboot", "return", "rg", "rm", "rsync",
+  "script", "sed", "service", "set", "sh", "shift", "shopt", "sleep", "sort", "source",
+  "ssh", "stat", "stty", "sudo", "systemctl", "tail", "tar", "tee", "test", "time",
+  "timeout", "touch", "tput", "tr", "trap", "true", "tty", "type", "ulimit", "umask",
+  "unalias", "unset", "unzip", "wait", "wc", "wget", "which", "whoami", "xargs", "yq",
+  "zip", "shell", "switchd", "packet", "bug",
+]);
 
 export class SkillError extends Error {
   readonly code: "SKILL_NOT_FOUND" | "SKILL_NOT_ENABLED" | "SKILL_INVALID";
@@ -277,6 +294,52 @@ export class SkillRegistry {
     });
   }
 
+  /**
+   * bash 命令预检专用：只把“真正作为命令调用”的技能命令/触发词算命中。
+   * 不能直接复用用户文本 match()——文件路径里的项目名（如 liuliangshaixuan）、
+   * 文件名里的 hzbs、参数/注释里的普通词，以及 tail/make/shell 这类通用 shell 命令
+   * 都不该触发技能门禁，否则 ls/sed/查看文件都会被误拦成 SKILL_PREFLIGHT_REQUIRED。
+   */
+  matchCommand(command: string, enabledIds?: string[] | null): SkillMeta[] {
+    const text = command ?? "";
+    if (!text.trim()) return [];
+    const views: string[] = [stripShellQuotedText(text)];
+    let pending = embeddedShellCommands(text);
+    for (let depth = 0; depth < 3 && pending.length > 0; depth += 1) {
+      const next: string[] = [];
+      for (const inner of pending) {
+        views.push(stripShellQuotedText(inner));
+        next.push(...embeddedShellCommands(inner));
+      }
+      pending = next;
+    }
+    const atCommandPosition = (token: string): boolean => {
+      const escaped = token.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(
+        `(?:^|[\\n;&|(])\\s*(?:(?:sudo|env|time|nohup|timeout\\s+\\S+)\\s+)*` +
+          `${escaped}(?=$|[\\s;&|)])`,
+        "i",
+      );
+      return views.some((view) => re.test(view));
+    };
+    return this.menu(enabledIds).filter((skill) => {
+      const tokens = new Set<string>();
+      for (const commandName of skill.commands) {
+        const first = commandName.trim().split(/\s+/)[0] ?? "";
+        if (COMMAND_TOKEN_RE.test(first)) tokens.add(first.toLowerCase());
+      }
+      if (COMMAND_TOKEN_RE.test(skill.name)) tokens.add(skill.name.toLowerCase());
+      for (const trigger of skill.triggers) {
+        const token = trigger.trim();
+        if (!COMMAND_TOKEN_RE.test(token)) continue;
+        const lower = token.toLowerCase();
+        if (lower.length < 2 || GENERIC_COMMAND_WORDS.has(lower)) continue;
+        tokens.add(lower);
+      }
+      return [...tokens].some((token) => atCommandPosition(token));
+    });
+  }
+
   search(query: string, limit = 8, enabledIds?: string[] | null): SkillMeta[] {
     const pool = this.menu(enabledIds);
     const raw = query.trim();
@@ -372,6 +435,51 @@ export class SkillRegistry {
       path: file,
     });
   }
+}
+
+/** 去掉 shell 引号内的参数/记录文本，只留下真正的命令行骨架；换行保留用于分行判断。 */
+function stripShellQuotedText(command: string): string {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let index = 0; index < command.length; index += 1) {
+    const ch = command[index]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"' && index + 1 < command.length) {
+        out += "  ";
+        index += 1;
+        continue;
+      }
+      if (ch === quote) {
+        out += " ";
+        quote = null;
+        continue;
+      }
+      out += ch === "\n" ? "\n" : " ";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += " ";
+      continue;
+    }
+    if (ch === "\\" && index + 1 < command.length) {
+      out += "  ";
+      index += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** 嵌套 `bash -c '...'` / `sh -c '...'` 的脚本内容按命令文本继续检查。 */
+function embeddedShellCommands(command: string): string[] {
+  const found: string[] = [];
+  const re = /(?:^|[\s;&|(])(?:bash|sh|zsh)\s+(?:-[A-Za-z]+\s+)*-c\s*(['"])([\s\S]*?)\1/g;
+  for (let match = re.exec(command); match; match = re.exec(command)) {
+    if (match[2]) found.push(match[2]);
+  }
+  return found;
 }
 
 function scoreSkill(skill: SkillMeta, terms: string[]): number {
