@@ -2469,8 +2469,27 @@ export class BotManager {
   ): void {
     const sections: string[] = [];
     const summary = state.record.summary?.trim();
-    // 摘要放进 system prompt 的固定位置（稳定前缀，摘要只在压缩时变化）
+    // 摘要、长期记忆、知识库摘要都放进本轮动态上下文（当前 user 消息），
+    // 不放进 system prompt；反思/学习写回知识库时 system 前缀不变，不会整段打掉缓存。
     state.runtime.setContextSummary(summary ?? "");
+    const botId = state.record.botId;
+    const memory = this.memoryPrompt(botId);
+    const memoryText = memory.content.trim();
+    if (memoryText) {
+      sections.push(
+        "## 核心记忆（MEMORY.md）\n" +
+          `标记为自动同步的块由系统维护。用户明确说「记住」或纠正偏好时优先用 memory_append 写短条目，一次写清后继续当前任务；不要用 bash/heredoc 改此文件，也不要反复重写、读回或逐行校验（${memory.path}）。\n` +
+          memoryText.slice(0, 12_000),
+      );
+    }
+    const knowledge = this.knowledgeSummaryCache.get(botId)?.trim();
+    if (knowledge) {
+      sections.push(
+        "## 专属知识库（knowledge）\n" +
+          "knowledge 记录可复用做法、手册与踩坑，与 memory 独立。动手前先看本轮动态块里自动召回的经验，不够再用 knowledge_search 查 runbook/pitfall 正文，按现成做法执行，不要每轮重读同一批文档；有长期价值的做法或踩坑用 knowledge_write 写回（立即生效传 status=\"active\"），不重复建档。\n" +
+          knowledge.slice(0, 1_600),
+      );
+    }
     const facts = this.factsPromptFor(state, query);
     if (facts) sections.push(facts);
     const session = state.sessionState ? formatSessionState(state.sessionState) : "";
@@ -2488,7 +2507,7 @@ export class BotManager {
     };
   }
 
-  /** 只把知识库的目录规模注入 system prompt，全文由工具按需取。 */
+  /** 把知识库目录规模放进每轮动态上下文，全文由工具按需取。 */
   private async refreshKnowledgeSummary(botId: string): Promise<void> {
     const view = await this.knowledge.view(botId);
     const parts = Object.entries(view.summary.byType)

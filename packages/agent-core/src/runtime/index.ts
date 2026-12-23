@@ -418,6 +418,10 @@ export class AgentRuntime {
   private readonly maxTokens: number | undefined;
   private reasoningEffort: ReasoningEffort | undefined;
   private adaptiveReasoning = false;
+  /** 自适应模式下本轮固定使用的思考强度；整轮不切换，避免打掉前缀缓存 */
+  private turnReasoningEffort: ReasoningEffort | undefined;
+  /** 上一轮自适应选择的强度；“继续”类消息沿用，减少跨轮缓存分区切换 */
+  private lastAdaptiveEffort: ReasoningEffort | undefined;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
   private readonly approveTool:
     | ((request: {
@@ -559,6 +563,8 @@ export class AgentRuntime {
     this.dropAllImages = false;
     this.shrinkFraction = undefined;
     this.turnUserIndex = -1;
+    this.turnReasoningEffort = undefined;
+    this.lastAdaptiveEffort = undefined;
   }
 
   setModel(model: string): void {
@@ -575,10 +581,35 @@ export class AgentRuntime {
     this.adaptiveReasoning = enabled;
   }
 
-  /** 自适应模式：规划、报错恢复、只读停滞时高强度；其余工具执行步低强度。 */
-  private stepReasoningEffort(plan: boolean): ReasoningEffort | undefined {
+  /**
+   * 自适应模式按轮决定思考强度，整轮保持不变。
+   * DeepSeek / OpenCode Go 的前缀缓存按 reasoning_effort 分区：同一轮里 high/low
+   * 来回切会让整段历史缓存反复失效，成本反而更高。只有简单/短消息用 low，
+   * 复杂任务用 high；“继续”沿用上一轮强度，减少跨轮重新预热缓存。
+   */
+  private chooseAdaptiveEffort(input: string): ReasoningEffort {
+    const text = input.trim();
+    const head = text.slice(0, 800);
+    if (
+      this.lastAdaptiveEffort &&
+      /^(继续|接着做?|接着|continue|go on|keep going)[。.!！…\s]*$/i.test(head)
+    ) {
+      return this.lastAdaptiveEffort;
+    }
+    const complex =
+      text.length >= 160 ||
+      /(排查|定位|根因|调试|debug|重构|refactor|架构|设计|规划|方案|分析|复盘|实现|修复|迁移|优化|编译|部署|算法|并发|死锁|报错|异常|审查|review|audit)/i.test(
+        head,
+      );
+    const effort: ReasoningEffort = complex ? "high" : "low";
+    this.lastAdaptiveEffort = effort;
+    return effort;
+  }
+
+  /** 当前轮应传给模型的思考强度（自适应模式整轮一致） */
+  private activeReasoningEffort(): ReasoningEffort | undefined {
     if (!this.adaptiveReasoning) return this.reasoningEffort;
-    return plan ? "high" : "low";
+    return this.turnReasoningEffort ?? "low";
   }
 
   /** 每 Bot 可调上下文预算；下一次模型步的 trimHistory 立即生效 */
@@ -633,17 +664,17 @@ export class AgentRuntime {
     return added;
   }
 
-  /** 压缩后的历史摘要，拼进当前 system prompt，不额外占用一条 message */
+  /** 压缩后的历史摘要，附在当前 user 消息里，不放进 system 前缀 */
   setContextSummary(summary: string | undefined): void {
     this.contextSummary = summary?.trim() ?? "";
   }
 
-  /** 结构化会话状态，拼进当前 system prompt；重建窗口后仍然生效 */
+  /** 结构化会话状态，附在当前 user 消息里；重建窗口后仍然生效 */
   setSessionState(state: string | undefined): void {
     this.contextState = state?.trim() ?? "";
   }
 
-  /** 生效的长期事实，拼进当前 system prompt；已撤销的事实不得传入 */
+  /** 生效的长期事实，附在当前 user 消息里；已撤销的事实不得传入 */
   setPersistentFacts(facts: string | undefined): void {
     this.contextFacts = facts?.trim() ?? "";
   }
@@ -769,8 +800,11 @@ export class AgentRuntime {
     let lastStepCalls: ToolCall[] = [];
     let consecutiveExploreCalls = 0;
     let blockedExploreSteps = 0;
-    let lastBatchHadError = false;
-    let planNeeded = true;
+    if (this.adaptiveReasoning) {
+      this.turnReasoningEffort = this.chooseAdaptiveEffort(input);
+    } else {
+      this.turnReasoningEffort = undefined;
+    }
     const recordUsage = (usage: Usage): void => {
       const cacheRead =
         usage.cacheReadTokens !== undefined
@@ -795,7 +829,7 @@ export class AgentRuntime {
         return;
       }
       this.flushDeferredContextMessages();
-      if (this.drainQueuedUserMessages()) planNeeded = true;
+      this.drainQueuedUserMessages();
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
       this.pruneStaleToolResults();
@@ -815,27 +849,14 @@ export class AgentRuntime {
             "资料已经够用：立即停止继续翻文档/列目录/重复读文件，直接用已有信息执行用户任务（运行脚本、下发命令、发报文、写文件），或直接给出结论并说明缺什么。"
           : "";
       this.efficiencyHint = [batchHint, exploreHint].filter(Boolean).join("\n");
-      // 自适应思考强度：每轮首个规划步、只读查资料/看文档后、工具报错后恢复、只读停滞时
-      // 用高强度重新想清楚；执行实际命令/写文件后的返回处理步骤降为低强度。
-      // 提示词前缀和消息不变，只切换请求参数 reasoning_effort，不破坏前缀缓存。
-      const previousWasResearch =
-        lastStepCalls.length > 0 && lastStepCalls.every((call) => isExplorationToolCall(call));
-      const planStep =
-        this.adaptiveReasoning &&
-        (step === 1 ||
-          planNeeded ||
-          previousWasResearch ||
-          lastBatchHadError ||
-          consecutiveExploreCalls >= EXPLORATION_NUDGE_AT);
-      const stepReasoningEffort = this.stepReasoningEffort(planStep);
-      planNeeded = false;
-      lastBatchHadError = false;
+      // 自适应思考强度整轮固定为同一档，保证请求前缀与缓存分区稳定。
+      const stepReasoningEffort = this.activeReasoningEffort();
       if (this.adaptiveReasoning) {
         this.logger?.({
           event: "reasoning.effort",
           step,
           effort: stepReasoningEffort,
-          reason: planStep ? "plan" : "execute",
+          reason: "turn",
         });
       }
 
@@ -1252,7 +1273,6 @@ export class AgentRuntime {
           };
         }
         for (const { call, result } of results) {
-          if (!result.ok) lastBatchHadError = true;
           this.messages.push({
             role: "tool",
             toolCallId: call.id,
@@ -1285,7 +1305,6 @@ export class AgentRuntime {
           toolCalls += 1;
 
           const result = await this.executeTool(call, { turnId, runId, signal }, true);
-          if (!result.ok) lastBatchHadError = true;
           this.messages.push({
             role: "tool",
             toolCallId: call.id,
@@ -1348,9 +1367,7 @@ export class AgentRuntime {
       "上限，必须马上收尾。请用 2–5 句话说明：已经完成了什么、产出的文件或结论在哪里、还差什么。" +
       "不要再调用工具，不要编造未完成的结果。使用用户使用的语言。";
     let text = "";
-    const summaryEffort: ReasoningEffort | undefined = this.adaptiveReasoning
-      ? "low"
-      : this.reasoningEffort;
+    const summaryEffort: ReasoningEffort | undefined = this.activeReasoningEffort();
     try {
       const request = {
         model,
@@ -1413,9 +1430,16 @@ export class AgentRuntime {
     return sections.join("\n\n");
   }
 
-  /** 注入到当前用户消息里的动态上下文（上下文管理、工具组提示词等） */
+  /** 摘要等易变内容只附到当前 user 消息，保持 system 前缀稳定以命中缓存 */
   private injectedUserText(): string {
-    return [this.dynamicContext, this.toolContext, this.efficiencyHint].filter(Boolean).join("\n\n");
+    return [
+      this.systemExtraText(),
+      this.dynamicContext,
+      this.toolContext,
+      this.efficiencyHint,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
 
   /**
@@ -1465,18 +1489,7 @@ export class AgentRuntime {
 
   private requestMessages(rebuild = false, shrinkFraction?: number): Message[] {
     const system = this.messages[0]?.role === "system" ? this.messages[0] : undefined;
-    const extraSystem = this.systemExtraText();
     const userText = this.injectedUserText();
-    const applySystem = (messages: Message[]): Message[] => {
-      if (!extraSystem) return messages;
-      if (messages[0]?.role === "system") {
-        return [
-          { ...messages[0], content: messages[0].content + "\n\n" + extraSystem },
-          ...messages.slice(1),
-        ];
-      }
-      return [{ role: "system", content: extraSystem }, ...messages];
-    };
     const applyUser = (messages: Message[], userIndex: number): Message[] => {
       if (!userText) return messages;
       const message = messages[userIndex];
@@ -1499,7 +1512,6 @@ export class AgentRuntime {
       let messages: Message[] = system ? [system] : [];
       if (current?.role === "user") messages.push(current);
       else messages.push({ role: "user", content: "" });
-      messages = applySystem(messages);
       messages = applyUser(messages, messages.length - 1);
       return normalizeToolMessageOrder(this.pruneHistoryImages(messages));
     }
@@ -1513,8 +1525,7 @@ export class AgentRuntime {
     } else {
       base = this.messages;
     }
-    let messages = applySystem(base);
-    messages = applyUser(messages, userIndex);
+    let messages = applyUser(base, userIndex);
     // 历史可能来自旧版本落盘数据：发出前兜底修复 tool_calls/tool 错位，
     // 保证上游看到的每一条 tool_call 都紧跟对应结果。
     const imageLimit = this.dropAllImages ? 0 : this.maxRequestImages;

@@ -19,6 +19,7 @@ import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
 import { HttpError } from "@hl/contracts";
 import { isCompactCommand } from "./turn-runner.ts";
+import { resumeContextFor } from "./resume.ts";
 import {
   contextNeedQuery,
   contextPlanSections,
@@ -900,10 +901,22 @@ export const turnStart = {
       if (lessons.hits.length > 0) state.recallByTurn.set(turnId, lessons.hits);
       if (lessons.rules.length > 0) state.rulesByTurn.set(turnId, lessons.rules);
       if (lessons.preferences.length > 0) state.preferencesByTurn.set(turnId, lessons.preferences);
+      // 换模型/内容拦截/异常中止后用户只说“继续”时，从上一轮记录恢复脱敏任务目标与最近步骤，
+      // 避免模型靠猜或重新从第一步开始。
+      const resumeNote = resumeContextFor(state.record.turns, text);
+      if (resumeNote) {
+        this.logger?.({
+          event: "web.turn.resume_context",
+          botId,
+          turnId,
+          chars: resumeNote.length,
+        });
+      }
       const extra = [
         ...prefetched,
         ...(lessons.text ? [lessons.text] : []),
         ...planSections,
+        ...(resumeNote ? [resumeNote] : []),
       ];
       this.refreshRuntimeContext(state, recallQuery || text, extra);
       state.activeRun = this.runTurn(

@@ -663,7 +663,6 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           ];
     const persona = ctx.soulCache.get(botId);
     const memory = ctx.memoryPrompt(botId);
-    const knowledgeSummary = ctx.knowledgeSummaryCache.get(botId);
     const rolePrompt = ctx.rolePromptFor(botId, codeAgent);
     // OpenUI 规范不再无条件占用 system prompt：作为延迟提示词组按需加载。
     const uiPrompt = undefined;
@@ -881,8 +880,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ? (event) => ctx.logger?.({ ...event, botId })
         : undefined,
       persona,
-      memory,
-      knowledgeSummary,
+      // 记忆/知识库摘要属于每轮可变上下文，由 refreshRuntimeContext 注入当前 user 消息，
+      // 不进入 system prompt，避免学习写回后 system 前缀变化导致整段缓存失效。
+      memory: { content: "", path: memory.path },
+      knowledgeSummary: "",
       vaultTools: true,
       rolePrompt,
       uiPrompt,
@@ -940,8 +941,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         maxToolCalls,
         contextChars,
         persona,
-        memory,
-        knowledgeSummary,
+        memory: { content: "", path: memory.path },
+        knowledgeSummary: "",
         rolePrompt,
         uiPrompt,
         modelProfile,

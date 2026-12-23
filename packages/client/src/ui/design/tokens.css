@@ -68,6 +68,17 @@
   --type-xl: 20px;
   --type-2xl: 24px;
   --type-3xl: 32px;
+
+  /* 优先使用打包的 JetBrains Mono（网上常用的开源编程等宽字体），
+     缺失时回落系统 Cascadia Code 等，中文交由系统中文黑体，保证代码/数字风格统一又不影响中文可读性。 */
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Fira Code",
+    "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-ui: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Fira Code",
+    "SFMono-Regular", "SF Mono", Menlo, Consolas, "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-chat: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Fira Code",
+    "SFMono-Regular", "SF Mono", Menlo, Consolas, "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans SC", "Microsoft YaHei", sans-serif;
 }
 
 /* ---------- semantic：浅色主题 ---------- */

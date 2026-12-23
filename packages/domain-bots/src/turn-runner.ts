@@ -10,8 +10,9 @@ import type {
   TurnView,
 } from "@hl/contracts";
 import { errorLabelOf, finalizePlan } from "@hl/contracts";
-import { redactKeyword, redactSecrets } from "@hl/harness";
+import { redactSecrets } from "@hl/harness";
 import { messagesChars } from "./compact.ts";
+import { pruneIncompleteToolCalls, sanitizeBlockedText } from "./resume.ts";
 import type { RetrievalCache } from "@hl/domain-memory";
 import type { ConversationState } from "@hl/domain-bots";
 import type { LearningStore, TurnTrace } from "@hl/domain-intelligence";
@@ -259,6 +260,7 @@ function failureContextNote(
   aborted: boolean,
   changes?: TurnChangeView,
   residualFiles: string[] = [],
+  taskText = "",
 ): string {
   const counts = new Map<string, number>();
   for (const tool of turn.tools) {
@@ -268,12 +270,18 @@ function failureContextNote(
     .sort((a, b) => b[1] - a[1])
     .map(([name, count]) => `${name}×${count}`)
     .join("、");
-  const last = turn.tools[turn.tools.length - 1];
+  const recent = turn.tools.slice(-6).map((tool) => {
+    const summary = (tool.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+    return `- ${tool.name}${tool.state !== "done" ? `[${tool.state}]` : ""}${summary ? "：" + summary : ""}`;
+  });
+  const goal = taskText.replace(/\s+/g, " ").trim().slice(0, 400);
   const lines = [
     `[上一轮未完成] ${aborted ? "已中止" : "失败"}：${code}（${message}）`,
+    goal ? `任务目标：${goal}` : "",
     toolLine ? `已执行工具：${toolLine}` : "",
-    last ? `最后一步：${last.name} ${(last.summary ?? "").slice(0, 200)}` : "",
+    ...(recent.length > 0 ? ["最近步骤：", ...recent] : []),
     changes ? turnChangesLine(changes) : residualChangesLine(residualFiles),
+    "继续时请从上述断点继续，必要时先核对当前状态，不要从头重做。",
   ];
   return lines.filter(Boolean).join("\n");
 }
@@ -565,34 +573,80 @@ async function failTurn(
   // 失败/中止后主动核对工作区残留改动，用户不必自己 ls / git status。
   // 这是只读 git 查询，失败就当没有改动，绝不让核对逻辑影响失败处理主流程。
   const residualFiles = await ctx.residualFilesOf(turn.botId).catch(() => []);
-  // 内容审核拦截时，命中的关键词必须从历史里抹掉：失败轮会保留原话，
-  // 下一轮整包重发会再次触发同一个 400，用户不改写就永久卡死。
+  // 内容审核拦截时，命中的内容必须从历史里抹掉，避免下一轮整包重发再次触发同一 400；
+  // 但不再把整段原话和本轮进度一起删光：脱敏后保留任务目标与已完成步骤，
+  // 用户换模型或直接说“继续”时能从最后一步接着做。
   const scrub =
-    code === "CONTENT_BLOCKED" && blockedKeyword
-      ? (text: string) => redactKeyword(text, blockedKeyword)
+    code === "CONTENT_BLOCKED"
+      ? (text: string) => sanitizeBlockedText(text, blockedKeyword, blockedDetail)
       : (text: string) => text;
-  const note = scrub(failureContextNote(turn, code, safeMessage, aborted, changes, residualFiles));
   const rawUserText = turn.user.content.trim()
     ? turn.user.content
     : turn.user.attachments?.length
       ? "（本轮输入为附件：" + turn.user.attachments.map((item) => item.name).join("、") + "）"
       : "（空输入）";
-  // 拿不到命中词时无法精确替换，只能把原话整体换成安全说明，同样避免自循环
-  const userText =
+  const note = scrub(
+    failureContextNote(turn, code, safeMessage, aborted, changes, residualFiles, rawUserText),
+  );
+  const genericUser =
     code === "CONTENT_BLOCKED"
-      ? blockedKeyword
-        ? scrub(rawUserText)
-        : "（本轮输入未通过上游内容审核，原文已从历史中移除；如需继续，请换一种表述重新输入。）"
-      : rawUserText;
-  const keptBase =
-    code === "CONTENT_BLOCKED" && blockedKeyword
-      ? baseMessages.map((item) => ({ ...item, content: scrub(item.content) }))
-      : baseMessages;
-  const keptMessages: Message[] = [
-    ...keptBase,
-    { role: "user", content: userText },
-    { role: "assistant", content: partial ? `${scrub(partial)}\n\n${note}` : note },
-  ];
+      ? "（本轮原话命中内容审核并已脱敏移除；进度仍保留，可直接说「继续」接着做，或换一种表述补充要求。）"
+      : "（空输入）";
+  const userText = scrub(rawUserText).trim() ? scrub(rawUserText) : genericUser;
+  // 实时进度消息：优先用本轮 runtime 已经真实执行过的步骤（含工具调用与回显），
+  // 异常中断/被拦时脱敏后继续保留，而不是只留下“工具次数 + 最后一步”的简略摘要。
+  const progress = pruneIncompleteToolCalls(state.runtime.snapshotMessages());
+  const sanitizedProgress =
+    code === "CONTENT_BLOCKED"
+      ? progress.map((message) => ({
+          ...message,
+          content:
+            message.role === "user"
+              ? scrub(message.content).trim()
+                ? scrub(message.content)
+                : genericUser
+              : scrub(message.content),
+          ...(message.toolCalls
+            ? {
+                toolCalls: message.toolCalls.map((call) => ({
+                  ...call,
+                  arguments: scrub(call.arguments),
+                })),
+              }
+            : {}),
+        }))
+      : progress;
+  const hasTurnUser =
+    sanitizedProgress.length > baseMessages.length &&
+    sanitizedProgress
+      .slice(baseMessages.length)
+      .some((message) => message.role === "user" && message.content.trim().length > 0);
+  let keptMessages: Message[] = hasTurnUser
+    ? [...sanitizedProgress]
+    : [
+        ...(code === "CONTENT_BLOCKED"
+          ? baseMessages.map((message) => ({
+              ...message,
+              content: scrub(message.content),
+            }))
+          : baseMessages),
+        { role: "user", content: userText },
+      ];
+  const failureContent = partial ? `${scrub(partial)}\n\n${note}` : note;
+  const tail = keptMessages[keptMessages.length - 1];
+  if (tail?.role === "assistant" && !tail.toolCalls?.length) {
+    const prior = tail.content.trim();
+    keptMessages[keptMessages.length - 1] = {
+      ...tail,
+      content: prior.includes("[上一轮未完成]")
+        ? prior
+        : prior
+          ? `${prior}\n\n${failureContent}`
+          : failureContent,
+    };
+  } else {
+    keptMessages.push({ role: "assistant", content: failureContent });
+  }
   // 没有收尾总结时也给界面一个可读说明，避免只显示“（无回复）”和错误码。
   // 上游原始错误不进对话正文，只留在日志和上面的历史摘要里供排查。
   if (!partial && turn.assistant) {
@@ -607,8 +661,8 @@ async function failTurn(
       code === "CONTENT_BLOCKED"
         ? `本轮未完成：${shown}\n\n${completedOpsLine(turn)}\n\n${
             blockedKeyword
-              ? "命中的词已从会话历史中清除，下一轮不会再发送，直接换其他措辞继续即可。"
-              : "已移除本轮原话；若后续仍被拦截，请新开一个会话。"
+              ? "命中的词已从会话历史中清除，任务目标与已完成步骤进度已保留；换模型或直接说「继续」即可接着做。"
+              : "命中内容已脱敏，任务目标与已完成步骤进度已保留；换模型或直接说「继续」即可接着做。"
           }`
         : `本轮未完成：${shown}`;
     // 内容拦截场景下残留文件本来就不该出现，避免把敏感路径显示给用户
@@ -825,6 +879,11 @@ export const turnRunner = {
             .catch(() => undefined);
         }
         applyEvent(this, state, turn, event);
+        // 每一步都同步当前 runtime 消息到会话记录（applyEvent 已安排 1s 内落盘），
+        // 这样长任务中途被拦、被中止或进程重启时，已完成步骤和工具回显不会丢。
+        if (event.type === "step" || event.type === "tool_call" || event.type === "tool_result") {
+          state.record.messages = state.runtime.snapshotMessages();
+        }
         if (event.type === "done") {
           terminal = true;
           const usage = event.usage;

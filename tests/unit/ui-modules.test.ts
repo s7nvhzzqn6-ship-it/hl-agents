@@ -15,6 +15,10 @@ import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages
 import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client/src/ui/app/artifacts.ts";
 import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
 import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/client/src/ui/proactive-model.ts";
+import {
+  parseDelegationTask,
+  splitDelegationDetail,
+} from "../../packages/client/src/ui/app/delegation-detail.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 import { parseToolData, showToolDataList } from "@hl/contracts";
 import { errorLabel } from "../../packages/client/src/ui/bot-settings/tool-labels.ts";
@@ -464,4 +468,42 @@ test("错误显示：所有错误码都有中文文案，上游原始错误不�
     }),
     /拦截发生在工具执行前/,
   );
+});
+
+test("ui delegation: 尾注 [委派详情] 拆成元信息并聚合旧箭头工具序列", () => {
+  const old = splitDelegationDetail(
+    "全部 PASS\n\n[委派详情] 目标 Bot：流量筛选项目-测试（bot） · 耗时 3min24s · 工具调用 5 次：bash → bash → read → edit → edit · 产出 1 个文件",
+  );
+  assert.equal(old.body, "全部 PASS");
+  assert.equal(old.detail?.target, "流量筛选项目-测试");
+  assert.equal(old.detail?.targetId, "bot");
+  assert.equal(old.detail?.duration, "3min24s");
+  assert.equal(old.detail?.toolCount, 5);
+  assert.deepEqual(old.detail?.tools, [
+    { name: "bash", count: 2 },
+    { name: "edit", count: 2 },
+    { name: "read", count: 1 },
+  ]);
+  assert.equal(old.detail?.files, "产出 1 个文件");
+
+  const grouped = splitDelegationDetail(
+    "结论\n\n[委派详情] 目标 Bot：通信（mail） · 耗时 12s · 工具调用 3 次（read×2、http_request×1）",
+  );
+  assert.equal(grouped.body, "结论");
+  assert.deepEqual(grouped.detail?.tools, [
+    { name: "read", count: 2 },
+    { name: "http_request", count: 1 },
+  ]);
+
+  // 普通正文里提到 [委派详情] 不是尾注时不误拆
+  const inline = splitDelegationDetail("说明里提到 [委派详情] 这个词");
+  assert.equal(inline.detail, null);
+  assert.equal(inline.body, "说明里提到 [委派详情] 这个词");
+
+  const task = parseDelegationTask(
+    "委派 流量筛选项目-测试：收尾今天「未闭环项 2」\n\n具体要落的三件事：\n1. 补上延长抓包等待",
+  );
+  assert.equal(task?.target, "流量筛选项目-测试");
+  assert.match(task?.task ?? "", /收尾今天「未闭环项 2」/);
+  assert.equal(parseDelegationTask("普通用户消息：不是委派"), null);
 });

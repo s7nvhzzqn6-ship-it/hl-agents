@@ -57,6 +57,11 @@ import {
   type PendingAttachment,
 } from "./helpers.ts";
 import { markdownTablesToOpenUI, OpenUIStreamingContext } from "./openui-markdown.ts";
+import {
+  parseDelegationTask,
+  splitDelegationDetail,
+  type DelegationDetailView,
+} from "./delegation-detail.ts";
 import { OpenUIBlock, ToolDataBlock } from "./openui-lazy.tsx";
 
 /** 回复正文中的工作区图片/视频：像文章插图一样嵌在文字中间 */
@@ -862,6 +867,97 @@ function stripDelegationMention(
   return text;
 }
 
+/** 委派任务卡片：长指令默认折叠成两行，点“展开全部”再看完整要求 */
+function DelegatedTaskCard({ target, task }: { target: string; task: string }) {
+  const [open, setOpen] = useState(false);
+  const longTask = task.length > 160 || task.split("\n").length > 2;
+  return (
+    <div className="flex max-w-[85%] items-start gap-1">
+      <CopyButton
+        text={task}
+        label="复制委派内容"
+        className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+      />
+      <div className="min-w-0 rounded-2xl rounded-tr-md border border-black/[0.07] bg-black/[0.025] px-4 py-2.5 text-[13px] leading-6 text-zinc-700">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-[var(--accent)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+            委派给
+          </span>
+          <span className="font-medium text-zinc-800">{target}</span>
+          {longTask ? (
+            <button
+              type="button"
+              onClick={() => setOpen((value) => !value)}
+              aria-expanded={open}
+              className="ml-auto shrink-0 rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+            >
+              {open ? "收起" : "展开全部"}
+            </button>
+          ) : null}
+        </div>
+        <p
+          className={
+            "mt-1.5 whitespace-pre-wrap break-words " +
+            (longTask && !open ? "line-clamp-2 text-zinc-500" : "")
+          }
+        >
+          {task}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** 委派结果尾注：把目标 Bot、耗时、工具统计做成紧凑元信息条，而不是一长串箭头文本 */
+function DelegationDetailBar({ detail }: { detail: DelegationDetailView }) {
+  const shownTools = detail.tools.slice(0, 8);
+  const hiddenTools = detail.tools.length - shownTools.length;
+  return (
+    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-black/[0.055] bg-black/[0.018] px-2.5 py-2 text-[11.5px] leading-5 text-zinc-500">
+      <span className="mr-0.5 text-[11px] font-medium tracking-wide text-zinc-400">委派详情</span>
+      {detail.target ? (
+        <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-zinc-600">
+          目标 {detail.target}
+          {detail.targetId ? `（${detail.targetId}）` : ""}
+        </span>
+      ) : null}
+      {detail.duration ? (
+        <span className="rounded-full bg-black/[0.045] px-2 py-0.5 tabular-nums text-zinc-600">
+          耗时 {detail.duration}
+        </span>
+      ) : null}
+      {detail.toolCount !== undefined ? (
+        <span className="rounded-full bg-black/[0.045] px-2 py-0.5 tabular-nums text-zinc-600">
+          工具 {detail.toolCount} 次
+        </span>
+      ) : null}
+      {shownTools.map((tool) => (
+        <span
+          key={tool.name}
+          className="rounded-full bg-black/[0.035] px-2 py-0.5 font-mono text-[11px] text-zinc-500"
+        >
+          {tool.name} × {tool.count}
+        </span>
+      ))}
+      {hiddenTools > 0 ? (
+        <span className="rounded-full bg-black/[0.035] px-2 py-0.5 text-zinc-500">
+          +{hiddenTools} 种工具
+        </span>
+      ) : null}
+      {detail.files ? (
+        <span className="rounded-full bg-[var(--success)]/10 px-2 py-0.5 text-[var(--success)]">
+          {detail.files}
+        </span>
+      ) : null}
+      {detail.extra.map((item, index) => (
+        <span key={index} className="text-zinc-400">
+          {item}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** 与某个 Bot 的委托往来：Bot 面板弹窗内复用同一套渲染 */
 function DelegationThread({
   target,
@@ -991,14 +1087,18 @@ function DelegationThread({
             const reply = replyFor(turn.clientTurnId);
             const replyText =
               reply?.assistant?.content?.trim() || turn.assistant?.content?.trim() || "";
+            const replySplit = splitDelegationDetail(cleanAssistantMarkdown(replyText));
             const message = stripDelegationMention(turn.user.content, [
               target.name,
               target.id,
             ]);
+            const delegatedTask = parseDelegationTask(turn.user.content);
             return (
               <div key={turn.id} className="space-y-1.5">
                 <div className="flex justify-end">
-                  {message ? (
+                  {delegatedTask ? (
+                    <DelegatedTaskCard target={delegatedTask.target} task={delegatedTask.task} />
+                  ) : message ? (
                     <div className={"max-w-[88%] " + bubble}>{message}</div>
                   ) : (
                     <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[11.5px] text-zinc-500">
@@ -1031,18 +1131,19 @@ function DelegationThread({
                       ) : null}
                     </div>
                     <div className="[overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
-                      {replyText ? (
+                      {replySplit.body.trim() ? (
                         <MarkdownBody
-                          text={cleanAssistantMarkdown(replyText)}
+                          text={replySplit.body}
                           botId={target.id}
                           className="markdown text-[13px] leading-5 text-zinc-800"
                           streaming={turn.status === "running"}
                         />
-                      ) : (
+                      ) : replySplit.detail ? null : (
                         <span className="text-zinc-500">
                           {turn.status === "running" ? "正在处理…" : "（无回复）"}
                         </span>
                       )}
+                      {replySplit.detail ? <DelegationDetailBar detail={replySplit.detail} /> : null}
                     </div>
                   </div>
                 </div>
@@ -1694,6 +1795,12 @@ function ExecutionTrace({
   const autoFollowRef = useRef(false);
   const elapsed = useExecElapsed(turn.startedAt, running, turn.endedAt);
   const errorCount = turn.tools.filter((tool) => tool.state === "error").length;
+  // 只把最终未完成的轮次标成红色失败；已完成轮次里的中间报错多是门禁拦截/重试，
+  // 展示为“已恢复”，避免一轮成功任务因为一次中间重试看起来像失败。
+  const turnFailed =
+    !running &&
+    (turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted");
+  const recoveredErrorCount = !running && !turnFailed ? errorCount : 0;
   const traceSignature = turn.tools
     .map(
       (tool) =>
@@ -1739,11 +1846,11 @@ function ExecutionTrace({
           <span
             className={
               "exec-trace-badge " +
-              (running ? "is-running" : errorCount > 0 ? "is-error" : "is-done")
+              (running ? "is-running" : turnFailed ? "is-error" : "is-done")
             }
             aria-hidden="true"
           >
-            {running ? null : errorCount > 0 ? <XIcon size={10} /> : <CheckIcon size={10} />}
+            {running ? null : turnFailed ? <XIcon size={10} /> : <CheckIcon size={10} />}
           </span>
           <span className="shrink-0 font-semibold text-zinc-800">执行过程</span>
           <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-zinc-400">
@@ -1754,9 +1861,19 @@ function ExecutionTrace({
               用时 {elapsed}
             </span>
             {errorCount > 0 ? (
-              <span className="rounded-full bg-rose-500/10 px-1.5 py-px tabular-nums text-rose-600">
-                {errorCount} 失败
-              </span>
+              turnFailed ? (
+                <span className="rounded-full bg-rose-500/10 px-1.5 py-px tabular-nums text-rose-600">
+                  {errorCount} 失败
+                </span>
+              ) : running ? (
+                <span className="rounded-full bg-amber-500/10 px-1.5 py-px tabular-nums text-amber-700">
+                  {errorCount} 次异常
+                </span>
+              ) : recoveredErrorCount > 0 ? (
+                <span className="rounded-full bg-amber-500/10 px-1.5 py-px tabular-nums text-amber-700">
+                  {recoveredErrorCount} 次异常已恢复
+                </span>
+              ) : null
             ) : null}
           </span>
           {running ? (
@@ -1961,6 +2078,8 @@ function TurnBlockView({
     if (!streaming) return "";
     return thinkingSnippet(assistant?.thinking ?? "");
   }, [assistant?.thinking, streaming]);
+  const delegationSplit = useMemo(() => splitDelegationDetail(replyText), [replyText]);
+  const delegatedTask = useMemo(() => parseDelegationTask(turn.user.content), [turn.user.content]);
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   // 自动通知与定时任务用独立紧凑卡片：不展示整段任务提示词、空用户气泡与「执行详情」。
@@ -2047,16 +2166,20 @@ function TurnBlockView({
         <>
           <div className="flex flex-col items-end gap-1.5">
             {turn.user.content ? (
-              <div className="flex max-w-[85%] items-end gap-1">
-                <CopyButton
-                  text={turn.user.content}
-                  label="复制消息"
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
-                />
-                <div className="user-bubble min-w-0 px-4 py-2.5 text-[16px] leading-7">
-                  {turn.user.content}
+              turn.forwardedTo && delegatedTask ? (
+                <DelegatedTaskCard target={delegatedTask.target} task={delegatedTask.task} />
+              ) : (
+                <div className="flex max-w-[85%] items-end gap-1">
+                  <CopyButton
+                    text={turn.user.content}
+                    label="复制消息"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+                  />
+                  <div className="user-bubble min-w-0 px-4 py-2.5 text-[16px] leading-7">
+                    {turn.user.content}
+                  </div>
                 </div>
-              </div>
+              )
             ) : null}
             {editing && onEdit ? (
               <div className="w-full max-w-[85%] rounded-2xl border border-black/[0.12] bg-white p-2.5 shadow-sm">
@@ -2155,18 +2278,23 @@ function TurnBlockView({
               {failed ? errorLabel(turn.errorCode ?? "失败") : streaming ? "处理中" : "已完成"}
             </span>
           </div>
-          {replyText.trim() ? (
+          {delegationSplit.body.trim() ? (
             <MarkdownBody
-              text={replyText}
+              text={delegationSplit.body}
               botId={turn.forwardedTo ?? turn.botId}
-              className="markdown mt-2.5 text-[14px] leading-6 text-zinc-800 [overflow-wrap:anywhere]"
+              className="markdown markdown-chat mt-2.5 text-zinc-800 [overflow-wrap:anywhere]"
               streaming={streaming}
             />
-          ) : (
+          ) : streaming ? (
             <p className="mt-2.5 text-[14px] leading-6 text-zinc-500">
-              {streaming ? "正在处理…" : "（暂无结论）"}
+              正在处理…
             </p>
-          )}
+          ) : !delegationSplit.detail ? (
+            <p className="mt-2.5 text-[14px] leading-6 text-zinc-500">
+              （暂无结论）
+            </p>
+          ) : null}
+          {delegationSplit.detail ? <DelegationDetailBar detail={delegationSplit.detail} /> : null}
           <div className="mt-2 flex items-center justify-between gap-3">
             <span className="truncate text-[11.5px] text-zinc-400">
               {formatClock(turn.startedAt)}
@@ -2262,7 +2390,7 @@ function TurnBlockView({
             <MarkdownBody
               text={replyText}
               botId={turn.botId}
-              className="markdown answer-in text-[16px] leading-7 text-zinc-900"
+              className="markdown markdown-chat answer-in text-zinc-900"
               highlight
               streaming={streaming}
             />
@@ -2496,7 +2624,11 @@ function turnUsageText(turn: TurnView): string | null {
   const digits = (value: number): string => Math.round(value).toLocaleString("zh-CN");
   const parts = [`输入 ${digits(usage.inputTokens)}`, `输出 ${digits(usage.outputTokens)}`];
   if (usage.cacheReadTokens !== undefined) {
-    parts.push(`缓存命中 ${digits(usage.cacheReadTokens)}`);
+    const rate =
+      usage.inputTokens > 0
+        ? Math.round((usage.cacheReadTokens / usage.inputTokens) * 100)
+        : 0;
+    parts.push(`缓存命中率 ${rate}%（命中 ${digits(usage.cacheReadTokens)}）`);
   }
   // undefined 表示旧记录没有单价信息；null 才是明确未配置单价。
   parts.push(

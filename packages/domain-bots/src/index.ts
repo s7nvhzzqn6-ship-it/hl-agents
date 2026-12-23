@@ -33,6 +33,7 @@ export * from "./memory-scope.ts";
 export * from "./plugin-api.ts";
 export * from "./plugin-registry.ts";
 export * from "./remote-registry.ts";
+export * from "./resume.ts";
 export * from "./session-state.ts";
 export * from "./session-writer.ts";
 export * from "./settings-api.ts";

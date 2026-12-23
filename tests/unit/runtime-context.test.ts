@@ -296,7 +296,7 @@ test("runtime: 超长工具输出保留头尾并落盘完整文本，旧实现�
   }
 });
 
-test("runtime: 自适应思考强度 规划/报错用 high、常规执行步用 low", async () => {
+test("runtime: 自适应思考强度按轮选择并整轮保持不变", async () => {
   class AdaptiveProvider implements Provider {
     readonly id = "adaptive";
     readonly requests: CompletionRequest[] = [];
@@ -354,11 +354,22 @@ test("runtime: 自适应思考强度 规划/报错用 high、常规执行步用 
     maxToolCalls: 6,
     adaptiveReasoning: true,
   });
-  for await (const _event of runtime.run("go", new AbortController().signal)) {
+  // 复杂任务整轮 high：即使中间工具报错也不切到 low，避免打掉前缀缓存
+  for await (const _event of runtime.run("排查一下这个 bug 的根因", new AbortController().signal)) {
     // consume
   }
   assert.equal(provider.requests.length, 3);
-  assert.equal(provider.requests[0]?.reasoningEffort, "high", "首步规划用高强度");
-  assert.equal(provider.requests[1]?.reasoningEffort, "low", "常规工具执行步用低强度");
-  assert.equal(provider.requests[2]?.reasoningEffort, "high", "工具报错后恢复用高强度");
+  assert.equal(provider.requests[0]?.reasoningEffort, "high", "复杂任务首步用高强度");
+  assert.equal(provider.requests[1]?.reasoningEffort, "high", "整轮保持同一强度");
+  assert.equal(provider.requests[2]?.reasoningEffort, "high", "工具报错后也不切换强度");
+
+  // “继续”沿用上一轮强度；普通短消息整轮 low
+  for await (const _event of runtime.run("继续", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(provider.requests[3]?.reasoningEffort, "high", "继续沿用上一轮强度");
+  for await (const _event of runtime.run("你好", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(provider.requests[4]?.reasoningEffort, "low", "普通短消息用低强度");
 });

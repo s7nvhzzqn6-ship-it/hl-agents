@@ -25,6 +25,7 @@ import {
   type ConversationRecord,
 } from "./store.ts";
 import type { ConversationState, RuntimeOptions } from "@hl/domain-bots";
+import { pruneIncompleteToolCalls } from "./resume.ts";
 
 const MAX_RING = 2000;
 
@@ -167,14 +168,29 @@ function recoverInterruptedTurnMessages(
     const userContent = turn.user.content.trim();
     if (!userContent) continue;
     const crashed = crashedTurnIds.has(turn.id);
-    // 本次启动刚从 running 恢复的轮次必然还没写过 messages（即使内容与旧消息重复也要补）；
-    // 历史遗留的 interrupted 轮次按内容判重，避免重复插入。
-    const alreadyPresent =
-      !crashed &&
-      record.messages
-        .slice(windowStart)
-        .some((message) => message.role === "user" && message.content.trim() === userContent);
-    if (alreadyPresent) continue;
+    // 实时进度已把当前轮 user 消息写进 messages 时不再重复插入；
+    // 崩溃恢复时若已有真实工具步骤，也只需补一条中断说明，避免重头再来。
+    const alreadyPresent = record.messages
+      .slice(windowStart)
+      .some((message) => message.role === "user" && message.content.trim() === userContent);
+    if (alreadyPresent) {
+      if (
+        crashed &&
+        !record.messages
+          .slice(windowStart)
+          .some((message) => message.role === "assistant" && message.content.includes("[上一轮未完成]"))
+      ) {
+        const partial = turn.assistant?.content?.trim() ?? "";
+        const cleaned = pruneIncompleteToolCalls(record.messages);
+        cleaned.push({
+          role: "assistant",
+          content: partial ? `${partial}\n\n${interruptedTurnNote(turn)}` : interruptedTurnNote(turn),
+        });
+        record.messages = cleaned;
+        changed = true;
+      }
+      continue;
+    }
     const partial = turn.assistant?.content?.trim() ?? "";
     const assistantContent = partial
       ? `${partial}\n\n${interruptedTurnNote(turn)}`

@@ -79,13 +79,16 @@ export function delegationDetailLine(
   const endedAt = targetTurn.endedAt ?? Date.now();
   const duration = Math.max(0, endedAt - (targetTurn.startedAt || pending.startedAt));
   const names = targetTurn.tools.map((tool) => tool.name);
-  const shown = names.slice(0, 30);
+  // 按工具名聚合，避免 26 次调用显示成一长串 bash → bash → bash…；
+  // 同次数按首次出现的顺序排列，方便看出主要用了哪些工具。
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const grouped = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => `${name}×${count}`)
+    .join("、");
   const chain =
-    names.length === 0
-      ? "工具调用 0 次"
-      : `工具调用 ${names.length} 次：${shown.join(" → ")}${
-          names.length > shown.length ? ` …(+${names.length - shown.length})` : ""
-        }`;
+    names.length === 0 ? "工具调用 0 次" : `工具调用 ${names.length} 次（${grouped}）`;
   const files = targetTurn.files?.length ? ` · 产出 ${targetTurn.files.length} 个文件` : "";
   return (
     `\n\n[委派详情] 目标 Bot：${pending.targetName}（${pending.targetId}）` +

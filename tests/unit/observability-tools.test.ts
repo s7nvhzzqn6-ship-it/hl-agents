@@ -151,5 +151,9 @@ test("delegation result carries target id, elapsed time and tool sequence", () =
   );
   assert.match(line, /通信（child）/);
   assert.match(line, /12(\.0)?s/);
-  assert.match(line, /http_request → read → bot_notify_main/);
+  assert.match(line, /工具调用 3 次/);
+  assert.match(line, /http_request×1/);
+  assert.match(line, /read×1/);
+  assert.match(line, /bot_notify_main×1/);
+  assert.doesNotMatch(line, /→/);
 });

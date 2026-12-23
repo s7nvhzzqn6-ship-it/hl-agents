@@ -41,7 +41,7 @@ function runtimeWith(messages: Message[], provider: Provider, logger?: (e: Recor
   return runtime;
 }
 
-test("runtime: 摘要放进 system 固定位置，动态上下文仍注入当前 user 消息", async () => {
+test("runtime: 摘要和动态上下文都注入当前 user 消息，system 前缀保持稳定", async () => {
   const provider = new OverflowProvider(0);
   const runtime = runtimeWith(
     [
@@ -59,9 +59,10 @@ test("runtime: 摘要放进 system 固定位置，动态上下文仍注入当前
   const system = request.messages[0];
   const currentUser = request.messages.at(-1);
   assert.equal(system?.role, "system");
-  assert.match(system?.content ?? "", /SUMMARY-MARKER/);
-  assert.doesNotMatch(system?.content ?? "", /DYNAMIC-MARKER/);
+  assert.equal(system?.content, "sys");
+  assert.doesNotMatch(system?.content ?? "", /SUMMARY-MARKER|DYNAMIC-MARKER/);
   assert.equal(currentUser?.role, "user");
+  assert.match(currentUser?.content ?? "", /SUMMARY-MARKER/);
   assert.match(currentUser?.content ?? "", /DYNAMIC-MARKER/);
   assert.match(currentUser?.content ?? "", /新问题/);
 });
@@ -124,7 +125,8 @@ test("runtime: 溢出时先执行宿主持久化压缩，再用压缩后的消�
   const recovery = events.filter((event) => event.event === "provider.context_overflow.recover");
   assert.equal(recovery[0]?.action, "compact");
   assert.equal(provider.requests.length, 2);
-  assert.match(provider.requests[1]!.messages[0]?.content ?? "", /COMPACTED-SUMMARY/);
+  assert.equal(provider.requests[1]!.messages[0]?.content, "sys");
+  assert.match(provider.requests[1]!.messages.at(-1)?.content ?? "", /COMPACTED-SUMMARY/);
   assert.deepEqual(
     provider.requests[1]!.messages.filter((message) => message.role !== "system").map((message) => message.role),
     ["user"],

@@ -1702,6 +1702,7 @@ test("web: external soul, memory and knowledge changes reload without restart", 
       readonly id = "capture";
       readonly systems: string[] = [];
       readonly turnSystems: string[] = [];
+      readonly turnPrompts: string[] = [];
 
       async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
         const system =
@@ -1713,6 +1714,7 @@ test("web: external soul, memory and knowledge changes reload without restart", 
           return;
         }
         this.turnSystems.push(system);
+        this.turnPrompts.push(request.messages.map((message) => message.content).join("\n"));
         yield { type: "text", delta: "上下文已更新" };
         yield { type: "done", stopReason: "end" };
       }
@@ -1780,9 +1782,13 @@ test("web: external soul, memory and knowledge changes reload without restart", 
     }
 
     const system = provider.turnSystems[0] ?? "";
+    const prompt = provider.turnPrompts[0] ?? "";
     assert.match(system, /外部人格：自动重载测试/);
-    assert.match(system, /外部记忆：自动重载测试/);
-    assert.match(system, /外部知识自动重载/);
+    // 记忆和知识库摘要放在本轮动态上下文里，不改 system 前缀
+    assert.doesNotMatch(system, /外部记忆：自动重载测试/);
+    assert.doesNotMatch(system, /外部知识自动重载/);
+    assert.match(prompt, /外部记忆：自动重载测试/);
+    assert.match(prompt, /外部知识自动重载/);
 
     // 只改知识库正文、不改标题/类型：摘要不变，system prompt 必须保持稳定，避免打掉前缀缓存。
     await writeFile(
