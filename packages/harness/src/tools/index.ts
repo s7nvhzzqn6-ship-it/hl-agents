@@ -3,6 +3,8 @@ export { createPlanTool, type PlanStep, type PlanStepStatus } from "./plan.ts";
 export { createWriteTool } from "./write.ts";
 export { createEditTool } from "./edit.ts";
 export { createBashTool } from "./bash.ts";
+export { runWslSessionCommand, disposeWslSessions, type WslSessionExecResult } from "./wsl-session.ts";
+export { createRunScriptTool, type RunScriptToolOptions } from "./run-script.ts";
 export { createHttpTool, assertAllowedUrl } from "./http.ts";
 export { createBrowserTool, extractReadableText } from "./browser.ts";
 export {

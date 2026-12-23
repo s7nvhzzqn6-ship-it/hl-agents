@@ -183,7 +183,7 @@ function startKeepAliveHidden(distro: string, pidFile: string): boolean {
   const argumentList = [
     "-d",
     safeDistro,
-    "--",
+    "--exec",
     "sh",
     "-c",
     `"while :; do sleep 3600; done # ${KEEPALIVE_MARKER}"`,
@@ -254,7 +254,7 @@ export function wslDirectoryExists(linuxPath: string, distro = wslDistro()): boo
   if (cached !== undefined) return cached;
   const result = spawnSync(
     "wsl.exe",
-    ["-d", distro, "--", "test", "-d", linuxPath],
+    ["-d", distro, "--exec", "test", "-d", linuxPath],
     { stdio: "ignore", windowsHide: true, timeout: 8_000 },
   );
   const ok = result.error === undefined && result.status === 0;
@@ -273,7 +273,7 @@ export async function wslDirectoryExistsAsync(
   const pending = directoryInflight.get(key);
   if (pending) return await pending;
   const task = (async (): Promise<boolean> => {
-    const { code } = await captureWsl(["-d", distro, "--", "test", "-d", linuxPath]);
+    const { code } = await captureWsl(["-d", distro, "--exec", "test", "-d", linuxPath]);
     const ok = code === 0;
     directoryCache.set(key, { ok, at: Date.now() });
     return ok;
@@ -295,7 +295,7 @@ export function wslHome(distro = wslDistro()): string {
   if (cached) return cached;
   const fallback = `/home/${os.userInfo().username}`;
   try {
-    const result = spawnSync("wsl.exe", ["-d", distro, "--", "sh", "-c", "printf %s \"$HOME\""], {
+    const result = spawnSync("wsl.exe", ["-d", distro, "--exec", "sh", "-c", "printf %s \"$HOME\""], {
       encoding: "utf8",
       windowsHide: true,
       timeout: 8_000,
@@ -322,7 +322,7 @@ export async function wslHomeAsync(distro = wslDistro()): Promise<string> {
     const { code, stdout } = await captureWsl([
       "-d",
       distro,
-      "--",
+      "--exec",
       "sh",
       "-c",
       "printf %s \"$HOME\"",

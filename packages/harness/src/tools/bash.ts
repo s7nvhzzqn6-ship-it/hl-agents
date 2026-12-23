@@ -3,6 +3,7 @@ import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
 import { redactSecrets } from "./redact.ts";
 import { resolveWindowsBash, wslDistro, wslEnv, wslUncToLinux, type WorkspaceEnvironment } from "./wsl.ts";
+import { runWslSessionCommand } from "./wsl-session.ts";
 
 const MAX_CAPTURE_BYTES = 1024 * 1024;
 const MAX_CONTENT_BYTES = 64 * 1024;
@@ -289,6 +290,43 @@ async function runCommand(
       `WSL 工作目录必须是 Linux 绝对路径或 \\\\wsl$\\ UNC 路径：${workspace}`,
     );
   }
+  // WSL 常驻执行器：同一 (distro, workspace) 复用一条 wsl.exe/python 工作进程，
+  // 省掉每条 bash 命令重新启动 wsl.exe 的 ~250ms；不可用时自动回退到下面的一次性 spawn。
+  if (environment === "wsl") {
+    const viaSession = await runWslSessionCommand({
+      distro,
+      cwd: linuxCwd,
+      command,
+      timeoutMs,
+      signal,
+      env: extraEnv,
+    });
+    if (viaSession) {
+      if (viaSession.aborted) return fail("TIMEOUT", "command aborted");
+      if (viaSession.error) return fail("INTERNAL", viaSession.error);
+      if (viaSession.timedOut) {
+        return fail("TIMEOUT", `command timed out after ${timeoutMs}ms`);
+      }
+      if (viaSession.overflow) return fail("TOO_LARGE", "command output exceeded 1MB");
+      const output = redactSecrets(
+        [viaSession.stdout.trimEnd(), viaSession.stderr.trimEnd()].filter(Boolean).join("\n[stderr]\n"),
+        secrets,
+      );
+      const exitCode = viaSession.code ?? -1;
+      const clipped = truncateUtf8(output || "(no output)", MAX_CONTENT_BYTES);
+      if (exitCode === 0) {
+        return { ok: true, content: clipped.text, truncated: clipped.truncated, meta: { exitCode } };
+      }
+      return {
+        ok: false,
+        content: `exit ${exitCode}\n${clipped.text}`.trim(),
+        truncated: clipped.truncated,
+        error: { code: "EXIT_NONZERO", message: `exit code ${exitCode}`, retryable: false },
+        meta: { exitCode },
+      };
+    }
+  }
+
   // 宿主环境必须用 Git Bash：直接 spawn("bash") 在 Windows 上会命中
   // System32 的 WSL 启动器，命令被悄悄送进 WSL，路径和工具链全变。
   const bashPath = environment === "wsl" ? "bash" : resolveWindowsBash();
@@ -314,7 +352,9 @@ async function runCommand(
       environment === "wsl"
         ? spawn(
             "wsl.exe",
-            ["-d", distro, "--cd", linuxCwd, "--", "bash", "--noprofile", "--norc", "-c", command],
+            // 必须用 --exec：`--` 会让 WSL 把命令参数再经默认 shell 解析一次，
+            // 引号里的反引号 / $() / $VAR 会被提前展开（heredoc 写记忆时甚至把正文里的命令真的执行了）。
+            ["-d", distro, "--cd", linuxCwd, "--exec", "bash", "--noprofile", "--norc", "-c", command],
             {
               // WSL 不导入 Windows 环境变量，HOME/PWD 与 vault 注入的密钥要经 WSLENV 声明
               env: wslEnv(env, ["HOME", "PWD", ...Object.keys(extraEnv)]),

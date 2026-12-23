@@ -110,7 +110,7 @@ test("code agents: WSL 启动参数统一转换路径并包一层 wsl.exe", () =
     "Ubuntu",
     "--cd",
     "/mnt/c/Users/Some User/project",
-    "--",
+    "--exec",
     "/mnt/c/Users/Some User/.hl/code-agents/pi",
     "--mode",
     "rpc",

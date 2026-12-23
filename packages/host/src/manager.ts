@@ -2605,6 +2605,7 @@ export class BotManager {
       ...this.buildDelegateTools(botId),
       ...this.buildNoticeTools(botId),
       ...this.buildNoteTools(botId),
+      this.buildMemoryAppendTool(botId),
       ...this.buildHistoryTools(botId),
       ...this.buildKnowledgeTools(botId),
       ...this.buildVaultTools(botId),
@@ -2612,6 +2613,108 @@ export class BotManager {
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
       ...(botId === DEFAULT_BOT_ID ? this.buildDiagnosticsTools(botId) : []),
     ];
+  }
+
+  /** 高频操作：直接追加一条长期记忆，避免模型用 bash heredoc 改 MEMORY.md */
+  private buildMemoryAppendTool(botId: string): Tool {
+    return {
+      name: "memory_append",
+      description:
+        "把一条长期教训/偏好/约定追加到本 Bot 的长期记忆（MEMORY.md），写入后后续对话自动生效。用户明确说「记住」、纠正做法或要求「以后别再犯」时直接调用本工具，不要用 bash/heredoc 改 MEMORY.md；一次写清短条目即可，不要反复重写或校验。",
+      risk: "write",
+      idempotent: true,
+      inputSchema: {
+        type: "object",
+        properties: {
+          text: {
+            type: "string",
+            description: "要长期记住的内容，用简洁的 Markdown 要点（可含多行，无需自己加重叠标题）",
+          },
+          title: {
+            type: "string",
+            description: "可选小节标题（如「工具调用教训」「用户偏好」）；同名小节存在时直接追加到该小节末尾",
+          },
+        },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      run: async (raw) => {
+        const input = (raw ?? {}) as Record<string, unknown>;
+        const text = typeof input.text === "string" ? input.text.trim() : "";
+        if (!text) {
+          return {
+            ok: false,
+            content: "text 不能为空",
+            error: { code: "INVALID_ARGS", message: "text is required", retryable: false },
+          };
+        }
+        if (text.length > 4_000) {
+          return {
+            ok: false,
+            content: "条目太长（上限 4000 字符）；请压缩成短要点",
+            error: { code: "TOO_LARGE", message: "memory entry too large", retryable: false },
+          };
+        }
+        const title =
+          typeof input.title === "string" ? input.title.replace(/\s+/g, " ").trim().slice(0, 80) : "";
+        const current = stripFactProjection(this.memoryCache.get(botId) ?? "").trimEnd();
+        if (current.includes(text)) {
+          return { ok: true, content: "长期记忆里已有这条内容，未重复写入。" };
+        }
+        const bullet = /^([-*+]|\d+[.)])\s/m.test(text)
+          ? text
+          : "- " + text.replace(/\n/g, "\n  ");
+        let next: string;
+        if (title) {
+          const heading = "## " + title;
+          const lines = current.split("\n");
+          const headingIndex = lines.findIndex((line) => line.trim() === heading);
+          if (headingIndex >= 0) {
+            let insertAt = lines.length;
+            for (let index = headingIndex + 1; index < lines.length; index += 1) {
+              if (/^#{1,2}\s/.test(lines[index] ?? "")) {
+                insertAt = index;
+                break;
+              }
+            }
+            let before = insertAt;
+            while (before > headingIndex + 1 && !(lines[before - 1] ?? "").trim()) before -= 1;
+            lines.splice(before, 0, bullet);
+            next = lines.join("\n") + "\n";
+          } else {
+            next = `${current}\n\n${heading}\n\n${bullet}\n`;
+          }
+        } else {
+          next = `${current}\n\n${bullet}\n`;
+        }
+        if (next.length > 20_000) {
+          return {
+            ok: false,
+            content: "MEMORY.md 将超过 20000 字符上限，请合并/精简旧条目后再写。",
+            error: { code: "TOO_LARGE", message: "MEMORY.md too large", retryable: false },
+          };
+        }
+        try {
+          const saved = await this.writeMemoryContent(botId, next);
+          return {
+            ok: true,
+            content:
+              "已写入长期记忆" +
+              (title ? `「${title}」` : "") +
+              "，后续对话自动生效。" +
+              (saved.warning ? `（${saved.warning}）` : ""),
+            meta: { title: title || undefined, chars: text.length },
+          };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            content: "写入长期记忆失败：" + message,
+            error: { code: "MEMORY_WRITE_FAILED", message, retryable: false },
+          };
+        }
+      },
+    };
   }
 
   /** 让 Bot 为工作区产物生成页面下载链接，而不是反复探测本地端口 */

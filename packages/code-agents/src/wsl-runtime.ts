@@ -67,9 +67,11 @@ export function wslAgentsHome(runtime: AgentRuntimeEnv): string {
 
 /** 在 WSL 里判断文件/目录是否存在（Node 的 existsSync 对 \\wsl$\ 不可靠） */
 export function wslPathExists(linuxPath: string, runtime: AgentRuntimeEnv): boolean {
+  // 等价 `--` 但没有 shell：`wsl.exe -d <distro> -- <cmd>` 会把整条命令再经默认 shell
+  // 解析一次，反引号 / $() / $VAR 会在真正执行前被展开（heredoc 正文里的命令也会被跑掉）。
   const result = spawnSync(
     "wsl.exe",
-    ["-d", runtime.distro, "--", "test", "-e", toLinuxPath(linuxPath)],
+    ["-d", runtime.distro, "--exec", "test", "-e", toLinuxPath(linuxPath)],
     { stdio: "ignore", windowsHide: true, timeout: 8_000 },
   );
   return result.error === undefined && result.status === 0;
@@ -139,7 +141,8 @@ export function agentSpawnSpec(input: {
         "-d",
         runtime.distro,
         ...(input.cwd ? ["--cd", toLinuxPath(input.cwd)] : []),
-        "--",
+        // 用 --exec 直传 argv，避免 WSL 再经默认 shell 展开参数里的引号/$变量
+        "--exec",
         toLinuxPath(input.exe),
         ...input.args,
       ],

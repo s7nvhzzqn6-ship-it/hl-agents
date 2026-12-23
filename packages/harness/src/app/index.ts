@@ -14,6 +14,7 @@ import {
   createPlanTool,
   createReadTool,
   createParallelTool,
+  createRunScriptTool,
   createWebSearchTool,
   createWorkspaceSearchTool,
   createWriteTool,
@@ -373,17 +374,23 @@ export function createHarness(options: HarnessOptions): Harness {
   register(createImageViewTool({ extraRoots, fs }));
   register(createWriteTool({ extraRoots, fs }));
   register(createEditTool({ extraRoots, fs }));
+  const rawBashTool = createBashTool({
+    allowed: options.allowBash,
+    resolveVault: options.vaultResolver,
+    workspaceEnv: options.workspaceEnv,
+    wslDistro: options.wslDistro,
+    resolveRemote: options.resolveRemote,
+    execRemote: options.execRemote,
+  });
+  register(withSkillPreflight(rawBashTool));
   register(
-    withSkillPreflight(
-      createBashTool({
-        allowed: options.allowBash,
-        resolveVault: options.vaultResolver,
-        workspaceEnv: options.workspaceEnv,
-        wslDistro: options.wslDistro,
-        resolveRemote: options.resolveRemote,
-        execRemote: options.execRemote,
-      }),
-    ),
+    createRunScriptTool({
+      workspace: options.config.workspace,
+      environment: options.workspaceEnv ?? "windows",
+      fs,
+      extraRoots,
+      runBash: (input, ctx) => rawBashTool.run(input, ctx),
+    }),
   );
   register(
     createHttpTool({
@@ -596,7 +603,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "Use tools to inspect and change files. Read before edit; edits require a unique old_string. Act through tools, not just describe.",
         "优先用最少步骤完成：先判断是否需要工具；需要时把互不依赖的调用放在同一条消息里并行发出（bash/read/search 等可并发）。同一串命令、等待与轮询尽量写进一次 bash 调用；只有确有依赖才拆步。已经执行并拿到结果的命令不要为了写日志/报告再整组重放一遍。长耗时命令用 bash 的 timeout_ms 同步等待（最大 300s），不要 nohup 后台 + 反复 sleep 轮询。",
         "可用技能菜单命中当前领域时，先用 skill_load 读取正文，按正文流程和其中提供的封装命令/别名/脚本执行；技能确实没覆盖的能力才自己写脚本或裸敲命令。可复用踩坑先查 knowledge_search，历史细节查 history_search。检索无结果就说明不知道，不要编造。",
-        "技能提供的封装命令/脚本直接复用；项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确实需要一次性脚本时再内联或 /tmp heredoc，不要先 write 再执行删除；不要用临时 python 脚本替代技能/工作区现成命令（确需时命令开头加 # custom: 原因）；工具输出只保留关键片段，避免把整页日志回灌上下文。",
+        "技能/项目里已有封装就直接用：工作区 scripts/ 下的脚本用 run_script 列出/执行（自动转义参数、复用常驻执行通道），不要现场重拼长命令或反复重写脚本；稳定流程写成 scripts/<名字>.sh 并在开头写一行 `# 用途：...`，下次直接复用；项目/用例特定逻辑放项目 scripts/，不要写进技能目录；确实需要一次性脚本再内联或 /tmp heredoc，不要先 write 再执行删除，也不要用临时 python 替代现成命令（确需时开头加 # custom: 原因）；工具输出只保留关键片段，避免把整页日志回灌上下文。",
         "任务需要可视化图表/看板/组件界面时加载 openui 规范；普通回答保持简洁 Markdown，可用紧凑表格与要点，不重复已知信息。",
         "上下文由系统自动管理（摘要/压缩）；任务阶段变化或需要记住要点时可调用 context_manage。长任务需要计划时再用 update_plan，简单任务不用。",
         "安全与事实优先：用户意图 > 安全 > 正确性 > 环境/仓库完整性 > 效率 > 速度。不要越权破坏数据或绕过审批；不确定的关键假设先问用户，其余直接推进。",
@@ -733,8 +740,9 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "memory",
       "## 你的核心记忆（MEMORY.md）",
       "下面是你长期记忆的当前内容。标记为自动同步的块由系统维护，不要手工编辑；" +
-        "用户明确说「记住」时，系统会自动写入长期事实。只在需要补充手写笔记时编辑这个文件：" +
+        "用户明确说「记住」或纠正偏好时，优先调用 memory_append 写入长期记忆（不要用 bash/heredoc 改 MEMORY.md）；只有补充手写笔记才编辑这个文件：" +
         options.memory.path,
+      "一次写清短条目后直接继续用户当前任务；不要为排版反复重写、反复读回或逐行校验整个 MEMORY.md。",
       options.memory.content.trim().slice(0, MAX_MEMORY_CHARS),
     );
   }

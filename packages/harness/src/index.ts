@@ -20,6 +20,7 @@ export type {
 } from "./connectors/index.ts";
 export {
   createBashTool,
+  createRunScriptTool,
   createBrowserRuntime,
   createBrowserTool,
   createBrowserUiTools,
@@ -47,7 +48,8 @@ export {
   scrubVaultSecrets,
   takeVaultArgs,
 } from "./tools/index.ts";
-export type { VaultInjectInput, ResolvedVault } from "./tools/index.ts";
+export type { VaultInjectInput, ResolvedVault, RunScriptToolOptions } from "./tools/index.ts";
+export { disposeWslSessions } from "./tools/index.ts";
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
 export { atomicWriteJson } from "./storage/index.ts";
