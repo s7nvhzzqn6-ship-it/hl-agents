@@ -108,6 +108,44 @@ interface StreamActionTask {
   emittedResult?: boolean;
 }
 
+/** 连续只读查资料达到该次数后开始注入停滞警告 */
+const EXPLORATION_NUDGE_AT = 8;
+/** 连续只读查资料达到该次数后暂停继续执行只读工具，强制模型行动或收尾 */
+const EXPLORATION_BLOCK_AT = 24;
+const EXPLORATION_TOOL_NAMES = new Set([
+  "read",
+  "workspace_search",
+  "skill_load",
+  "skill_search",
+  "knowledge_search",
+  "history_search",
+]);
+const ACTION_COMMAND_RE =
+  /(?:^|[;&|\n]\s*)(?:bash\s+scripts\/|python3?\b|node\b|npm\b|pnpm\b|npr\b(?!\s+--help)|ndclish\b|ndopencli\b|ndshell\b|ndcheck\b|ndhealth\b|ndservice\b|nr\s|nzt\b|mdrun\b|curl\b|wget\b|ssh\b|scp\b|tee\b|rm\s|mv\s|cp\s|mkdir\b|touch\b|chmod\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|apply|checkout|reset|add))/;
+
+function isExplorationToolCall(call: ToolCall): boolean {
+  if (EXPLORATION_TOOL_NAMES.has(call.name)) return true;
+  if (call.name !== "bash") return false;
+  let command = "";
+  try {
+    const parsed = JSON.parse(call.arguments) as { command?: unknown };
+    if (typeof parsed.command === "string") command = parsed.command;
+  } catch {
+    return false;
+  }
+  const text = command.trim();
+  if (!text) return false;
+  // --help / 版本探测也属于查资料，不作为推进动作
+  const body = text.replace(/\bnpr\s+--help\b[^;&|\n]*/g, "").replace(/\b\w+\s+--help\b[^;&|\n]*/g, "");
+  if (ACTION_COMMAND_RE.test(body)) return false;
+  // 去掉重定向到 /dev/null 后再判断是否写文件
+  const withoutNull = body.replace(/2>\s*\/dev\/null|2>&1/g, "");
+  if (/(?:^|[^>])>(?![>&])/.test(withoutNull) || />>/.test(withoutNull)) return false;
+  return /(?:^|[;&|\n]\s*|\b(?:timeout\s+\S+\s+)?)(?:cd\s|ls\b|cat\b|sed\s+-n|head\b|tail\b|grep\b|rg\b|find\b|wc\b|cut\b|sort\b|uniq\b|file\b|stat\b|echo\b|printf\b|pwd\b|date\b|awk\b|tr\b|git\s+(?:status|diff|log|show|grep|ls-files)\b)/.test(
+    body,
+  );
+}
+
 const MAX_CONTEXT_BYTES = 32 * 1024;
 const DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS = 10_000;
 const DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS = 8_000;
@@ -459,6 +497,8 @@ export class AgentRuntime {
     let overflowShrinkIndex = -1;
     let overflowCompacted = false;
     let lastStepCalls: ToolCall[] = [];
+    let consecutiveExploreCalls = 0;
+    let blockedExploreSteps = 0;
     const recordUsage = (usage: Usage): void => {
       const cacheRead =
         usage.cacheReadTokens !== undefined
@@ -490,13 +530,19 @@ export class AgentRuntime {
       // 弱模型经常把可批处理的步骤拆成多轮单发 bash，模型往返才是任务慢的主因。
       // 连续单发 bash ≥2 步时在本次请求里临时提示合批/并行/走技能批量流程（不写入历史）。
       const singleBash = lastStepCalls.length === 1 && lastStepCalls[0]?.name === "bash";
-      this.efficiencyHint =
+      const batchHint =
         step >= 3 && toolCalls >= 2 && singleBash
           ? "【执行效率提示】已连续多步每次只调用 1 个工具，模型往返会让任务变慢、上下文变大。" +
             "剩余互不依赖的调用请在同一回复里并行发多个 tool_calls（或一次 parallel）；" +
             "同一串命令、等待与轮询合并进一次 bash；只有确实有前后依赖才分步。" +
             "已经执行过的命令不要为了写日志/报告再整组重放一遍。"
           : "";
+      const exploreHint =
+        consecutiveExploreCalls >= EXPLORATION_NUDGE_AT
+          ? `【停滞警告】本轮已连续 ${consecutiveExploreCalls} 次只读查看/检索资料，尚未执行任何实际操作或修改。` +
+            "资料已经够用：立即停止继续翻文档/列目录/重复读文件，直接用已有信息执行用户任务（运行脚本、下发命令、发报文、写文件），或直接给出结论并说明缺什么。"
+          : "";
+      this.efficiencyHint = [batchHint, exploreHint].filter(Boolean).join("\n");
 
       let text = "";
       const calls: ToolCall[] = [];
@@ -808,6 +854,59 @@ export class AgentRuntime {
       this.messages.push({ role: "assistant", content: text, toolCalls: calls });
       lastStepCalls = calls;
 
+      // 只读查资料/翻目录的死循环护栏：连续多步没有实际执行就注入警告，
+      // 超过上限后暂停执行只读工具，逼模型直接行动或收尾，避免拖到 200 次工具预算耗尽。
+      const allExploration = calls.every((call) => isExplorationToolCall(call));
+      if (allExploration) {
+        consecutiveExploreCalls += calls.length;
+        if (consecutiveExploreCalls > EXPLORATION_BLOCK_AT) {
+          blockedExploreSteps += 1;
+          const abort = blockedExploreSteps >= 2;
+          const notice = abort
+            ? `ERROR NO_PROGRESS: 本轮已连续 ${consecutiveExploreCalls} 次只读查看/检索资料，未执行任何实际操作，已中止空转。请直接用已有信息执行任务或说明缺什么。`
+            : `ERROR NO_PROGRESS: 本轮已连续 ${consecutiveExploreCalls} 次只读查看/检索资料，已暂停继续读取资料。不要再查文档/列目录；请立即执行实际操作（运行脚本、下发命令、写文件、发报文）或直接给出结论。`;
+          const blocked: ToolResult = {
+            ok: false,
+            content: notice,
+            error: {
+              code: "NO_PROGRESS",
+              message: "too many consecutive read-only tool calls",
+              retryable: false,
+            },
+          };
+          for (const call of calls) {
+            this.messages.push({
+              role: "tool",
+              toolCallId: call.id,
+              content: formatToolMessage(blocked),
+            });
+            yield { type: "tool_result", call, result: blocked };
+          }
+          if (abort) {
+            yield* this.budgetSummary(
+              activeProvider,
+              activeModel,
+              "NO_PROGRESS",
+              signal,
+              recordUsage,
+            );
+            yield {
+              type: "error",
+              message:
+                `连续 ${consecutiveExploreCalls} 次只读查看未执行任何实际操作，已中止本轮以免空转；` +
+                "请直接执行任务，或给出更明确的下一步指令。",
+              code: "NO_PROGRESS",
+              retryable: false,
+            };
+            return;
+          }
+          continue;
+        }
+      } else {
+        consecutiveExploreCalls = 0;
+        blockedExploreSteps = 0;
+      }
+
       // 图片必须等这一批 tool_calls 的所有 tool 结果都写完后才能插入：
       // OpenAI 兼容协议（DeepSeek 等）要求 assistant.tool_calls 后面紧跟每个 call_id 的 tool 消息，
       // 中途插入 user 图片消息会让下一次请求直接 400。
@@ -935,12 +1034,17 @@ export class AgentRuntime {
   private async *budgetSummary(
     provider: Provider,
     model: string,
-    code: "MAX_STEPS" | "TOOL_BUDGET",
+    code: "MAX_STEPS" | "TOOL_BUDGET" | "NO_PROGRESS",
     signal: AbortSignal,
     recordUsage: (usage: Usage) => void,
   ): AsyncIterable<RunEvent> {
     if (signal.aborted) return;
-    const limitText = code === "MAX_STEPS" ? "步数" : "工具调用次数";
+    const limitText =
+      code === "NO_PROGRESS"
+        ? "连续只读查看次数"
+        : code === "MAX_STEPS"
+          ? "步数"
+          : "工具调用次数";
     const instruction =
       "系统提示（不是用户的新指令）：本轮已达到" +
       limitText +

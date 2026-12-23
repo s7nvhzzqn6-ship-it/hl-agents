@@ -246,6 +246,7 @@ export const ERROR_LABELS: Record<string, string> = {
   TIMEOUT: "执行超时",
   MAX_STEPS: "执行步数超限",
   TOOL_BUDGET: "工具调用次数超限",
+  NO_PROGRESS: "连续只读查资料空转，已中止",
   RATE_LIMITED: "请求过于频繁",
   HOST_CLOSING: "服务正在关闭",
   HOST_RESTARTED: "服务已重启",

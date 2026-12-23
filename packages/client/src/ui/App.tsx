@@ -1924,11 +1924,11 @@ export function App() {
             onPointerDown={(event) => {
               if (event.target === event.currentTarget) cancelFollowBottom(scrollRef.current);
             }}
-            className="chat-scroll h-full overflow-y-auto"
+            className="chat-scroll h-full overflow-x-hidden overflow-y-auto"
           >
             <div
               ref={contentRef}
-              className="mx-auto flex min-h-full w-full max-w-[1040px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1200px] 2xl:max-w-[1400px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8"
+              className="mx-auto flex min-h-full w-full min-w-0 max-w-[1040px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1200px] 2xl:max-w-[1400px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8"
             >
               {emptyChat ? (
                 <EmptyState

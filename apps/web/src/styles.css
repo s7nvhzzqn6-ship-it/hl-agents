@@ -90,6 +90,12 @@ body {
   scrollbar-color: #d4d4d0 transparent;
 }
 
+/* 对话只做纵向滚动；长命令/Markdown 表格/代码负责在自己的容器内换行或横向滚动，
+   不能把整个会话区撑出底部横向滚动条。 */
+.chat-scroll {
+  overflow-x: hidden;
+}
+
 .chat-scroll::-webkit-scrollbar,
 .thin-scroll::-webkit-scrollbar {
   width: 10px;
@@ -342,6 +348,7 @@ body {
 
 .exec-trace {
   max-height: min(48vh, 360px);
+  overflow-x: hidden;
 }
 
 .exec-command {
@@ -395,6 +402,14 @@ body {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.exec-summary,
+.exec-summary p {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .exec-result-wrap {
@@ -458,8 +473,12 @@ details summary::-webkit-details-marker {
 }
 
 .markdown {
+  max-width: 100%;
+  min-width: 0;
   font-size: 16px;
   line-height: 27px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* 知识库文档阅读视图：比对话正文更紧凑 */
@@ -621,8 +640,11 @@ details summary::-webkit-details-marker {
 }
 
 .markdown table {
+  display: block;
   margin: 0.8rem 0;
   width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   font-size: 0.82rem;
 }
@@ -1192,9 +1214,12 @@ button:active:not(:disabled),
 }
 
 .user-bubble {
+  max-width: 100%;
   border-radius: 16px 16px 6px 16px;
   background: var(--surface-2);
   color: var(--text-1);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .menu-popover {
@@ -1649,6 +1674,8 @@ button:active:not(:disabled),
    遵循 frontend-design + design-taste：避开暖米+赤陶、近黑+荧光、报纸发丝线、
    全大写 eyebrow、等宽小标签、统一灰阴影卡片套件；一个焦点、一档圆角、靠边框定层级。 */
 .hl-openui {
+  max-width: 100%;
+  min-width: 0;
   --hl-bg: #fbfaf8;
   --hl-surface: #ffffff;
   --hl-ink: #1c1b1a;
