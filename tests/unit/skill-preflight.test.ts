@@ -94,6 +94,56 @@ test("skills: match() 按名称/触发词匹配命令，并归一化连字符", 
   }
 });
 
+test("skills: matchCommand 只看命令位置的技能命令，不被路径/参数/通用 shell 命令误触发", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-match-command-"));
+  try {
+    await mkdir(path.join(root, "device"), { recursive: true });
+    await writeFile(
+      path.join(root, "device", "SKILL.md"),
+      skillMarkdown("device", ["tail", "shell", "表", "clish", "adr", "adr-en"], [
+        "commands:",
+        "  - ndclish",
+        "  - nr",
+        "avoid:",
+        "  - adr",
+      ]),
+    );
+    await mkdir(path.join(root, "kb"), { recursive: true });
+    await writeFile(
+      path.join(root, "kb", "SKILL.md"),
+      skillMarkdown("kb", ["知识库", "liuliangshaixuan", "hzbs"]),
+    );
+    const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
+    await registry.refresh();
+
+    const names = (command: string) =>
+      registry.matchCommand(command).map((skill) => skill.name);
+    // 用户反馈的真实误拦：cd/ls/sed + 路径/文件名里的项目名与 hzbs 不应命中
+    assert.deepEqual(
+      names(
+        "cd /root/code/liushai/ceshi/liuliangshaixuan && ls; echo \"=== 005 head ===\"; sed -n '1,60p' 005-hzbs-suffix-tlv.md",
+      ),
+      [],
+    );
+    // 普通 shell 命令 tail/shell 即使出现在命令位置也不触发 device
+    assert.deepEqual(
+      names("cd /root/code/nps-testcases && git status --porcelain | head -10; git diff --stat | tail -3"),
+      [],
+    );
+    // 真实设备命令仍命中
+    assert.deepEqual(names("adr 'show version'"), ["device"]);
+    assert.deepEqual(names("cd /root/code/liushai/ceshi && timeout 25 bash -c 'source scripts/aliases.sh && adr-en \"show version\"'"), ["device"]);
+    assert.deepEqual(names("ndclish 213 'show version'"), ["device"]);
+    // mdrun log 的 --cmd 字符串里引用 adr 只是记录文本，不是真正执行 adr
+    assert.deepEqual(
+      names("cd /root/code/liushai/ceshi && source scripts/aliases.sh && mdrun log '1 清场' --cmd 'adr \"delete rule apn-dnn all\"' --echo ok --pass"),
+      [],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("skills: 命中技能触发词的 bash 命令必须先 skill_load，加载后放行", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-gate-"));
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-gate-ws-"));
@@ -172,9 +222,10 @@ test("skills: 命中技能触发词的 bash 命令必须先 skill_load，加载�
       }
     }
 
-    // 1) 命中 clish 触发词，但本轮未加载技能：被门禁挡回
+    // 1) 命中 clish 触发词，但本轮未加载技能：被门禁挡回，同时自动附带技能正文省一次往返
     assert.equal(results[0]?.code, "SKILL_PREFLIGHT_REQUIRED");
     assert.match(results[0]?.content ?? "", /skill_load\(name="device"\)/);
+    assert.match(results[0]?.content ?? "", /已自动加载技能正文：device/);
     // 2) 不命中任何触发词的普通命令：不拦截
     assert.notEqual(results[1]?.code, "SKILL_PREFLIGHT_REQUIRED");
     // 3) skill_load 成功
@@ -289,6 +340,89 @@ test("skills: 加载后优先用技能声明的封装命令，底层写法被拦
       provider.requests.some((request) => JSON.stringify(request.messages).includes("技能执行约束")),
       "skill_load 后应在后续请求注入技能执行约束",
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("skills: 已加载技能有现成命令时拦截临时 python heredoc/脚本，确需自定义可用 # custom: 放行", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-script-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-script-ws-"));
+  try {
+    await mkdir(path.join(root, "device"), { recursive: true });
+    await writeFile(
+      path.join(root, "device", "SKILL.md"),
+      skillMarkdown("device", ["clish", "device"], [
+        "commands:",
+        "  - ndclish",
+        "  - mdrun",
+        "  - mdpoll",
+      ]),
+    );
+    const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
+    await registry.refresh();
+
+    const pyScript = "python3 - <<'PY'\nimport time\nprint('custom loop')\nPY";
+    const provider = new ScriptedProvider([
+      [{ type: "tool_call", id: "c1", name: "skill_load", input: { name: "device" } }],
+      [{ type: "tool_call", id: "c2", name: "bash", input: { command: pyScript } }],
+      [
+        {
+          type: "tool_call",
+          id: "c3",
+          name: "bash",
+          input: { command: `# custom: 解析自定义数据\\n${pyScript}` },
+        },
+      ],
+      [
+        {
+          type: "tool_call",
+          id: "c4",
+          name: "bash",
+          input: { command: "mdpoll --timeout 60 --until 'ok' opencli 'show version'" },
+        },
+      ],
+      [{ type: "text", delta: "done" }],
+    ]);
+
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 8,
+        maxToolCalls: 16,
+        configPath: null,
+      },
+      provider,
+      allowBash: false,
+      skillMenu: registry.menuText(["device"]),
+      skillRegistry: registry,
+      enabledSkills: ["device"],
+      skillTools: createSkillTools(registry, { enabledIds: ["device"] }),
+    });
+
+    const results: Array<{ id: string; name: string; code?: string; content: string }> = [];
+    for await (const event of runtime.run("处理数据", new AbortController().signal)) {
+      if (event.type === "tool_result") {
+        results.push({
+          id: event.call.id,
+          name: event.call.name,
+          code: event.result.error?.code,
+          content: event.result.content,
+        });
+      }
+    }
+    const byId = (id: string) => results.find((item) => item.id === id);
+    // 直接写 python heredoc：被引导用技能现成命令
+    assert.equal(byId("c2")?.code, "SKILL_SCRIPT_PREFERRED");
+    assert.match(byId("c2")?.content ?? "", /mdpoll/);
+    // 显式 # custom: 说明技能没覆盖：放行到 bash 本体（allowBash=false → PERMISSION）
+    assert.equal(byId("c3")?.code, "PERMISSION");
+    // 直接用技能命令 mdpoll：放行
+    assert.equal(byId("c4")?.code, "PERMISSION");
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(workspace, { recursive: true, force: true });
