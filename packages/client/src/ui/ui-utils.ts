@@ -25,8 +25,9 @@ export function prettyModel(name: string): string {
     .join("-");
 }
 
-// 界面只保留三档：Low / High / Max，对应供应商的 low / medium / high
+// 界面四档：自适应 / Low / High / Max；自适应按步骤在 high/low 间切换
 export const EFFORT_LEVELS: Array<{ value: ReasoningEffortSetting; label: string }> = [
+  { value: "adaptive", label: "自适应" },
   { value: "low", label: "Low" },
   { value: "medium", label: "High" },
   { value: "high", label: "Max" },

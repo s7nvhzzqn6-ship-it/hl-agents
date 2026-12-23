@@ -423,6 +423,7 @@ export function normalizeModel(value: unknown, fallback: string): string {
 
 const REASONING_EFFORTS: ReasoningEffortSetting[] = [
   "auto",
+  "adaptive",
   "off",
   "low",
   "medium",

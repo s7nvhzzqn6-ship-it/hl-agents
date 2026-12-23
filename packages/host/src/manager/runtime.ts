@@ -237,6 +237,7 @@ export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): Ru
       maxToolCalls: state.profile.maxToolCalls,
       enabledTools: state.profile.enabledTools,
       reasoningEffort: ctx.reasoningEffortFor(state.profile),
+      adaptiveReasoning: state.profile.reasoningEffort === "adaptive",
       contextChars: state.profile.contextChars,
       enabledSkills: ctx.enabledSkillsFor(state.profile, env, state.record.botId),
       enabledMcpServers: ctx.enabledMcpServersFor(state.profile),
@@ -469,6 +470,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       maxToolCalls,
       enabledTools,
       reasoningEffort,
+      adaptiveReasoning,
       contextChars = ctx.maxContextChars,
       enabledSkills,
       enabledMcpServers,
@@ -971,6 +973,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     const harness = createHarness({ ...harnessOptions, systemPromptOverride: systemPrompt });
     harness.runtime.setModel(entry.model);
     harness.runtime.setReasoningEffort(reasoningEffort);
+    harness.runtime.setAdaptiveReasoning(adaptiveReasoning === true);
     harness.runtime.setUserMessageSource(() => ctx.drainSteer(botId));
     const toolChars = harness.registry
       .schemas()

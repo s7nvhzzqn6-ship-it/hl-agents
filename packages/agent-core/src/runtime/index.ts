@@ -67,6 +67,8 @@ export interface RuntimeOptions {
   temperature?: number;
   maxTokens?: number;
   reasoningEffort?: ReasoningEffort;
+  /** 自适应思考强度：规划/纠错/停滞步用 high，常规工具执行步用 low，不影响提示词缓存前缀 */
+  adaptiveReasoning?: boolean;
   logger?: (event: Record<string, unknown>) => void;
   /** 危险工具执行前由宿主审批；返回 false 时拒绝本次调用。 */
   approveTool?: (request: {
@@ -415,6 +417,7 @@ export class AgentRuntime {
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
   private reasoningEffort: ReasoningEffort | undefined;
+  private adaptiveReasoning = false;
   private readonly logger: ((event: Record<string, unknown>) => void) | undefined;
   private readonly approveTool:
     | ((request: {
@@ -506,6 +509,7 @@ export class AgentRuntime {
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
     this.reasoningEffort = options.reasoningEffort;
+    this.adaptiveReasoning = options.adaptiveReasoning === true;
     this.logger = options.logger;
     this.approveTool = options.approveTool;
     this.streamActionLine = options.streamActionLine;
@@ -564,6 +568,17 @@ export class AgentRuntime {
 
   setReasoningEffort(effort: ReasoningEffort | undefined): void {
     this.reasoningEffort = effort;
+  }
+
+  /** 开启后每步按阶段选择思考强度：规划/纠错/停滞 high，常规执行 low。 */
+  setAdaptiveReasoning(enabled: boolean): void {
+    this.adaptiveReasoning = enabled;
+  }
+
+  /** 自适应模式：规划、报错恢复、只读停滞时高强度；其余工具执行步低强度。 */
+  private stepReasoningEffort(plan: boolean): ReasoningEffort | undefined {
+    if (!this.adaptiveReasoning) return this.reasoningEffort;
+    return plan ? "high" : "low";
   }
 
   /** 每 Bot 可调上下文预算；下一次模型步的 trimHistory 立即生效 */
@@ -754,6 +769,8 @@ export class AgentRuntime {
     let lastStepCalls: ToolCall[] = [];
     let consecutiveExploreCalls = 0;
     let blockedExploreSteps = 0;
+    let lastBatchHadError = false;
+    let planNeeded = true;
     const recordUsage = (usage: Usage): void => {
       const cacheRead =
         usage.cacheReadTokens !== undefined
@@ -778,7 +795,7 @@ export class AgentRuntime {
         return;
       }
       this.flushDeferredContextMessages();
-      this.drainQueuedUserMessages();
+      if (this.drainQueuedUserMessages()) planNeeded = true;
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
       this.pruneStaleToolResults();
@@ -798,6 +815,29 @@ export class AgentRuntime {
             "资料已经够用：立即停止继续翻文档/列目录/重复读文件，直接用已有信息执行用户任务（运行脚本、下发命令、发报文、写文件），或直接给出结论并说明缺什么。"
           : "";
       this.efficiencyHint = [batchHint, exploreHint].filter(Boolean).join("\n");
+      // 自适应思考强度：每轮首个规划步、只读查资料/看文档后、工具报错后恢复、只读停滞时
+      // 用高强度重新想清楚；执行实际命令/写文件后的返回处理步骤降为低强度。
+      // 提示词前缀和消息不变，只切换请求参数 reasoning_effort，不破坏前缀缓存。
+      const previousWasResearch =
+        lastStepCalls.length > 0 && lastStepCalls.every((call) => isExplorationToolCall(call));
+      const planStep =
+        this.adaptiveReasoning &&
+        (step === 1 ||
+          planNeeded ||
+          previousWasResearch ||
+          lastBatchHadError ||
+          consecutiveExploreCalls >= EXPLORATION_NUDGE_AT);
+      const stepReasoningEffort = this.stepReasoningEffort(planStep);
+      planNeeded = false;
+      lastBatchHadError = false;
+      if (this.adaptiveReasoning) {
+        this.logger?.({
+          event: "reasoning.effort",
+          step,
+          effort: stepReasoningEffort,
+          reason: planStep ? "plan" : "execute",
+        });
+      }
 
       let text = "";
       const calls: ToolCall[] = [];
@@ -882,7 +922,7 @@ export class AgentRuntime {
             tools: this.tools.schemas(),
             temperature: this.temperature,
             maxTokens: this.maxTokens,
-            ...(this.reasoningEffort ? { reasoningEffort: this.reasoningEffort } : {}),
+            ...(stepReasoningEffort ? { reasoningEffort: stepReasoningEffort } : {}),
             signal,
           };
 
@@ -1212,6 +1252,7 @@ export class AgentRuntime {
           };
         }
         for (const { call, result } of results) {
+          if (!result.ok) lastBatchHadError = true;
           this.messages.push({
             role: "tool",
             toolCallId: call.id,
@@ -1244,6 +1285,7 @@ export class AgentRuntime {
           toolCalls += 1;
 
           const result = await this.executeTool(call, { turnId, runId, signal }, true);
+          if (!result.ok) lastBatchHadError = true;
           this.messages.push({
             role: "tool",
             toolCallId: call.id,
@@ -1306,6 +1348,9 @@ export class AgentRuntime {
       "上限，必须马上收尾。请用 2–5 句话说明：已经完成了什么、产出的文件或结论在哪里、还差什么。" +
       "不要再调用工具，不要编造未完成的结果。使用用户使用的语言。";
     let text = "";
+    const summaryEffort: ReasoningEffort | undefined = this.adaptiveReasoning
+      ? "low"
+      : this.reasoningEffort;
     try {
       const request = {
         model,
@@ -1316,7 +1361,7 @@ export class AgentRuntime {
         tools: [],
         temperature: this.temperature,
         maxTokens: Math.min(this.maxTokens ?? 800, 800),
-        ...(this.reasoningEffort ? { reasoningEffort: this.reasoningEffort } : {}),
+        ...(summaryEffort ? { reasoningEffort: summaryEffort } : {}),
         signal,
       };
       for await (const event of provider.complete(request)) {

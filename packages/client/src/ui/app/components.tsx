@@ -1435,6 +1435,20 @@ function useExecElapsed(startedAt: number, running: boolean, endedAt?: number): 
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
+/** 运行中步骤的实时耗时：工具开始时计时，每秒刷新，结束后隐藏。 */
+function useRunningSeconds(running: boolean): number | null {
+  const startedRef = useRef(Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    startedRef.current = Date.now();
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+  return running ? Math.max(0, Math.floor((now - startedRef.current) / 1000)) : null;
+}
+
 /** 单步工具调用：紧凑卡片 + 时间线节点；命令/输出默认单行，点击展开查看全文 */
 function ExecutionStep({
   tool,
@@ -1446,6 +1460,13 @@ function ExecutionStep({
   isLast: boolean;
 }) {
   const running = tool.state === "running";
+  const runningSeconds = useRunningSeconds(running);
+  const runningLabel =
+    runningSeconds === null
+      ? ""
+      : runningSeconds < 60
+        ? `${runningSeconds} 秒`
+        : `${Math.floor(runningSeconds / 60)} 分 ${runningSeconds % 60} 秒`;
   const failed = tool.state === "error";
   const summary = tool.summary?.trim() ?? "";
   const preview = tool.preview?.trim() ?? "";
@@ -1504,6 +1525,9 @@ function ExecutionStep({
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-700">
                 <i className="exec-live-dot" aria-hidden="true" />
                 运行中
+                {runningLabel ? (
+                  <span className="font-normal tabular-nums text-amber-700/75">{runningLabel}</span>
+                ) : null}
               </span>
             ) : failed ? (
               <span className="text-[11px] font-medium text-rose-600">
@@ -1910,6 +1934,17 @@ function TurnBlockView({
   const streaming = active || turn.status === "running";
   const duration = turnDurationText(turn);
   const metaText = turnMetaText(turn);
+  const liveThinking = useMemo(() => {
+    if (!streaming) return "";
+    const raw = assistant?.thinking ?? "";
+    if (!raw) return "";
+    const tail = raw.slice(-220).replace(/\s+/g, " ").trim();
+    if (!tail) return "";
+    return raw.length > 220 ? "… " + tail : tail;
+  }, [assistant?.thinking, streaming]);
+  const runningTool = streaming
+    ? [...turn.tools].reverse().find((tool) => tool.state === "running")
+    : undefined;
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   // 自动通知与定时任务用独立紧凑卡片：不展示整段任务提示词、空用户气泡与「执行详情」。
@@ -2217,16 +2252,30 @@ function TurnBlockView({
             />
           ) : streaming ? (
             // 工具调用/结果切换时保持这一行常驻，避免「正在思考」反复出现/消失导致界面抖动；
-            // 执行细节由上方执行轨迹展示。
-            <div className="flex min-h-[28px] items-center gap-2 py-1 text-[13px] text-zinc-500">
-              <span className="typing-dots">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span className="pulse-soft">
-                {turn.queued ? "排队中，等待前面的任务结束…" : "正在思考"}
-              </span>
+            // 同时把流式思考尾部贴出来，主界面也能看出任务在持续推进，而不是只有省略号。
+            <div className="flex flex-col gap-1.5 py-1">
+              <div className="flex min-h-[24px] items-center gap-2 text-[13px] text-zinc-500">
+                <span className="typing-dots">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span className="pulse-soft">
+                  {turn.queued
+                    ? "排队中，等待前面的任务结束…"
+                    : runningTool
+                      ? `正在执行 ${toolLabel(runningTool.name)}…`
+                      : "正在思考"}
+                </span>
+              </div>
+              {liveThinking ? (
+                <div className="thinking-live-preview max-w-full rounded-xl border border-black/[0.06] bg-black/[0.025] px-3 py-2 text-[12px] leading-5 text-zinc-500">
+                  <span className="mr-1.5 select-none text-[11px] font-medium text-zinc-400">
+                    {runningTool ? "最近思考" : "实时思考"}
+                  </span>
+                  <span className="break-words">{liveThinking}</span>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

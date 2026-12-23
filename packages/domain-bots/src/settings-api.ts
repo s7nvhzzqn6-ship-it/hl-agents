@@ -604,7 +604,7 @@ export const settingsApi = {
         throw new HttpError(
           422,
           "INVALID_INPUT",
-          "reasoningEffort must be auto, off, low, medium or high",
+          "reasoningEffort must be auto, adaptive, off, low, medium or high",
         );
       }
       limitsChanged = limitsChanged || input.reasoningEffort !== profile.reasoningEffort;
@@ -1040,6 +1040,7 @@ export const settingsApi = {
         maxToolCalls: profile.maxToolCalls,
         enabledTools: profile.enabledTools,
         reasoningEffort: this.reasoningEffortFor(profile),
+        adaptiveReasoning: profile.reasoningEffort === "adaptive",
         contextChars: profile.contextChars,
         enabledSkills: this.enabledSkillsFor(profile, env, botId),
         enabledMcpServers: this.enabledMcpServersFor(profile),

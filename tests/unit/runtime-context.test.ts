@@ -295,3 +295,70 @@ test("runtime: 超长工具输出保留头尾并落盘完整文本，旧实现�
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("runtime: 自适应思考强度 规划/报错用 high、常规执行步用 low", async () => {
+  class AdaptiveProvider implements Provider {
+    readonly id = "adaptive";
+    readonly requests: CompletionRequest[] = [];
+    private calls = 0;
+    async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+      this.requests.push(request);
+      this.calls += 1;
+      if (this.calls === 1) {
+        yield { type: "tool_call", call: { id: "ok-1", name: "ok_tool", arguments: "{}" } };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      if (this.calls === 2) {
+        yield { type: "tool_call", call: { id: "fail-1", name: "fail_tool", arguments: "{}" } };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text", delta: "done" };
+      yield { type: "done", stopReason: "end" };
+    }
+  }
+  const provider = new AdaptiveProvider();
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "ok_tool",
+    description: "ok",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      return { ok: true, content: "ok" };
+    },
+  });
+  tools.register({
+    name: "fail_tool",
+    description: "fail",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      return {
+        ok: false,
+        content: "boom",
+        error: { code: "TEST_ERROR", message: "boom", retryable: false },
+      };
+    },
+  });
+  const runtime = new AgentRuntime({
+    provider,
+    model: "m",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 6,
+    maxToolCalls: 6,
+    adaptiveReasoning: true,
+  });
+  for await (const _event of runtime.run("go", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(provider.requests.length, 3);
+  assert.equal(provider.requests[0]?.reasoningEffort, "high", "首步规划用高强度");
+  assert.equal(provider.requests[1]?.reasoningEffort, "low", "常规工具执行步用低强度");
+  assert.equal(provider.requests[2]?.reasoningEffort, "high", "工具报错后恢复用高强度");
+});

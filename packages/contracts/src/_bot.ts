@@ -140,7 +140,7 @@ export interface BotSettingsView {
   maxToolCalls: number;
   /** 自动摘要阈值（字符）；每 Bot 可调 */
   contextChars: number;
-  /** auto 使用模型默认；off/low/medium/high 显式控制思考强度 */
+  /** auto 使用模型默认；adaptive 按步骤自动切换 high/low；off/low/medium/high 显式控制思考强度 */
   reasoningEffort: ReasoningEffortSetting;
   context: "auto-summary";
   /** SOUL.md 人格内容 */

@@ -274,6 +274,7 @@ async function loadConversationState(ctx: ConversationCtx, botId: string): Promi
       maxToolCalls: profile.maxToolCalls,
       enabledTools: profile.enabledTools,
       reasoningEffort: ctx.reasoningEffortFor(profile),
+      adaptiveReasoning: profile.reasoningEffort === "adaptive",
       contextChars: profile.contextChars,
       enabledSkills: ctx.enabledSkillsFor(profile, botEnv, botId),
       enabledMcpServers: ctx.enabledMcpServersFor(profile),

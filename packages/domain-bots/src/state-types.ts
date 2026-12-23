@@ -164,6 +164,8 @@ export type RuntimeOptions = {
   maxToolCalls: number;
   enabledTools?: string[];
   reasoningEffort?: ReasoningEffort;
+  /** 自适应思考强度：规划/纠错 high、常规执行 low */
+  adaptiveReasoning?: boolean;
   contextChars?: number;
   enabledSkills?: string[];
   enabledMcpServers?: string[];

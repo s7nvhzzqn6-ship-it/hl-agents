@@ -1595,7 +1595,8 @@ export class BotManager {
   }
 
   private reasoningEffortFor(settings: BotSettings): ReasoningEffort | undefined {
-    return settings.reasoningEffort === "auto" ? undefined : settings.reasoningEffort;
+    const effort = settings.reasoningEffort;
+    return effort === "auto" || effort === "adaptive" ? undefined : effort;
   }
 
   /**

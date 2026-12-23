@@ -76,8 +76,13 @@ export function ModelContextPopups({
 
   const openSettings = onOpenSettings;
   const savedEffortIndex = EFFORT_LEVELS.findIndex((level) => level.value === effort);
-  // 旧设置 auto / off 不在三档里：auto 按 High 展示，off 按 Low 展示；动滑杆后才落成新值
-  const effortIndex = savedEffortIndex >= 0 ? savedEffortIndex : effort === "off" ? 0 : 1;
+  // 旧设置 auto / off 不在档位里：auto 按 High 展示，off 按 Low 展示；动按钮后才落成新值
+  const effortIndex =
+    savedEffortIndex >= 0
+      ? savedEffortIndex
+      : effort === "off"
+        ? Math.max(0, EFFORT_LEVELS.findIndex((level) => level.value === "low"))
+        : Math.max(0, EFFORT_LEVELS.findIndex((level) => level.value === "medium"));
   const effortLabel = EFFORT_LEVELS[effortIndex]?.label ?? "High";
   const contextLimit = contextUsage?.ceiling ?? (contextChars > 0 ? contextChars : contextUsage?.limit ?? 200_000);
   const contextUsed = contextUsage?.used ?? 0;
@@ -430,7 +435,7 @@ export function ModelContextPopups({
                                   {effortLabel}
                                 </span>
                               </div>
-                              <div className="mt-2 grid grid-cols-3 gap-1">
+                              <div className="mt-2 grid grid-cols-4 gap-1">
                                 {EFFORT_LEVELS.map((level, index) => {
                                   const selected = index === effortIndex;
                                   return (
