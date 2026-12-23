@@ -186,30 +186,190 @@ body {
   }
 }
 
-/* 执行轨迹：新步骤只做轻微淡入，不做位移动画，避免步骤追加时整块上下晃动 */
+/* 执行轨迹：卡片淡入 + 时间线节点 + 平滑展开/跟随，避免步骤追加时整块上下晃动 */
 .exec-step {
-  animation: exec-step-in 140ms ease-out both;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  animation: exec-step-in 180ms ease-out both;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
 }
 
 @keyframes exec-step-in {
   from {
-    opacity: 0.45;
+    opacity: 0;
   }
   to {
     opacity: 1;
   }
 }
 
-.exec-running-dot {
+.exec-step-running {
+  background: linear-gradient(
+    90deg,
+    rgb(254 243 199 / 0.5),
+    rgb(255 255 255 / 0.86) 55%
+  );
+}
+
+.exec-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  margin-top: 3px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition: color 180ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+
+.exec-node.is-done,
+.exec-trace-badge.is-done {
+  color: #059669;
+  border-color: rgb(16 185 129 / 0.32);
+  background: rgb(16 185 129 / 0.1);
+}
+
+.exec-node.is-error,
+.exec-trace-badge.is-error {
+  color: #e11d48;
+  border-color: rgb(244 63 94 / 0.32);
+  background: rgb(244 63 94 / 0.1);
+}
+
+.exec-node.is-running,
+.exec-trace-badge.is-running {
+  color: #d97706;
+  border-color: rgb(245 158 11 / 0.35);
+  background: rgb(245 158 11 / 0.1);
+}
+
+.exec-node.is-running::after,
+.exec-trace-badge.is-running::after {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.6px solid currentColor;
+  border-right-color: transparent;
+  animation: exec-spin 0.85s linear infinite;
+}
+
+.exec-rail {
+  position: absolute;
+  top: 24px;
+  bottom: -12px;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: linear-gradient(to bottom, rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.025));
+  pointer-events: none;
+}
+
+.exec-trace-badge {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  transition: color 180ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+
+.exec-live-dot {
   display: inline-block;
-  animation: exec-spin 1.4s linear infinite;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+  animation: exec-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes exec-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 @keyframes exec-spin {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* 折叠/展开用 grid-template-rows 过渡，高度变化不突然跳动 */
+.exec-trace-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.exec-trace-body.is-open {
+  grid-template-rows: 1fr;
+}
+
+.exec-trace {
+  max-height: min(48vh, 360px);
+}
+
+.exec-command {
+  max-height: 34px;
+  overflow: hidden;
+  transition: max-height 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms ease, border-color 160ms ease;
+}
+
+.exec-command.is-open {
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.exec-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.exec-result-wrap {
+  max-height: 20px;
+  overflow: hidden;
+  transition: max-height 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.exec-result-wrap.is-open {
+  max-height: 200px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.exec-result-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.exec-result-text.is-open {
+  display: block;
+  overflow: visible;
+}
+
+.exec-jump-latest {
+  animation: exec-step-in 180ms ease-out both;
 }
 
 .think-chevron {
@@ -605,11 +765,18 @@ details summary::-webkit-details-marker {
   .typing-dots i,
   .pulse-soft,
   .exec-step,
-  .exec-running-dot {
+  .exec-live-dot,
+  .exec-jump-latest,
+  .exec-node.is-running::after,
+  .exec-trace-badge.is-running::after {
     animation: none;
   }
 
-  .think-chevron {
+  .think-chevron,
+  .exec-trace-body,
+  .exec-command,
+  .exec-result-wrap,
+  .exec-step {
     transition: none;
   }
 }

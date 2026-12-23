@@ -1436,83 +1436,169 @@ function useExecElapsed(startedAt: number, running: boolean, endedAt?: number): 
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
-/** 单步工具调用：命令保留原始换行按代码块展示，浏览器访问突出 URL，输出只取首行避免抖动 */
-function ExecutionStep({ tool, index }: { tool: ToolView; index: number }) {
+/** 单步工具调用：紧凑卡片 + 时间线节点；命令/输出默认单行，点击展开查看全文 */
+function ExecutionStep({
+  tool,
+  index,
+  isLast,
+}: {
+  tool: ToolView;
+  index: number;
+  isLast: boolean;
+}) {
   const running = tool.state === "running";
+  const failed = tool.state === "error";
   const summary = tool.summary?.trim() ?? "";
-  const resultLine = tool.preview?.trim().split("\n")[0] ?? "";
+  const preview = tool.preview?.trim() ?? "";
+  const previewLines = preview ? preview.split("\n") : [];
+  const resultLine = previewLines[0] ?? "";
   const isCommand =
     tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_");
+  const label = toolLabel(tool.name);
+  const showRawName = label === tool.name;
+  const hasDetail =
+    summary.split("\n").length > 1 ||
+    summary.length > 90 ||
+    previewLines.length > 1 ||
+    preview.length > 90;
+  const [open, setOpen] = useState(false);
+  const expanded = hasDetail && open;
   return (
-    <div
-      className={
-        "exec-step rounded-lg border px-2.5 py-1.5 " +
-        (running
-          ? "border-amber-500/30 bg-amber-500/[0.06]"
-          : tool.state === "error"
-            ? "border-rose-500/20 bg-rose-500/[0.03]"
-            : "border-black/[0.06] bg-black/[0.015]")
-      }
-    >
-      <div className="flex items-center gap-2 text-[12px]">
+    <div className="exec-step-wrap flex gap-2.5">
+      <div className="relative flex w-[18px] shrink-0 flex-col items-center">
         <span
           className={
-            "w-4 shrink-0 text-center font-mono " +
-            (running
-              ? "exec-running-dot text-[var(--accent)]"
-              : tool.state === "error"
-                ? "text-rose-600"
-                : "text-emerald-600")
+            "exec-node " +
+            (running ? "is-running" : failed ? "is-error" : "is-done")
           }
+          aria-hidden="true"
         >
-          {running ? "◌" : tool.state === "error" ? "×" : "✓"}
+          {running ? null : failed ? <XIcon size={10} /> : <CheckIcon size={10} />}
         </span>
-        <span className="shrink-0 tabular-nums text-[11px] text-zinc-400">
-          {String(index + 1).padStart(2, "0")}
-        </span>
-        <span className="shrink-0 font-medium text-zinc-800">{toolLabel(tool.name)}</span>
-        <code
-          className="min-w-0 truncate font-mono text-[10.5px] text-zinc-400"
-          title={tool.name}
-        >
-          {tool.name}
-        </code>
-        {running ? <span className="ml-auto shrink-0 text-[11px] text-amber-700">运行中…</span> : null}
+        {!isLast ? <span className="exec-rail" aria-hidden="true" /> : null}
       </div>
-      {summary ? (
-        isCommand ? (
-          <pre className="thin-scroll mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-black/[0.035] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-700">
-            {tool.name === "bash" ? <span className="select-none text-zinc-400">$ </span> : null}
-            {summary}
-          </pre>
-        ) : (
-          <p className="mt-0.5 truncate text-[11.5px] leading-5 text-zinc-600" title={summary}>
-            {summary}
-          </p>
-        )
-      ) : running ? (
-        <p className="mt-0.5 text-[11.5px] text-zinc-400">正在准备参数…</p>
-      ) : null}
-      {tool.steps && tool.steps.length > 0 ? (
-        <p className="mt-0.5 text-[11.5px] text-zinc-500">
-          子代理执行 {tool.steps.length} 步 · 步骤详情见「执行详情」
-        </p>
-      ) : null}
-      {resultLine ? (
-        <div className="mt-1 flex items-start gap-1.5 text-[11.5px] leading-4 text-zinc-400">
-          <span className="shrink-0">↳</span>
-          <span className="min-w-0 flex-1 truncate" title={tool.preview}>
-            {resultLine}
+      <div
+        className={
+          "exec-step relative min-w-0 flex-1 rounded-xl border px-3 py-2 transition-[border-color,background-color,box-shadow] duration-200 " +
+          (running
+            ? "exec-step-running border-amber-500/25 shadow-[0_2px_12px_-8px_rgba(180,83,9,0.35)]"
+            : failed
+              ? "border-rose-500/20 bg-rose-50/45"
+              : "border-black/[0.06] bg-white/75 hover:border-black/[0.11] hover:bg-white")
+        }
+      >
+        <div className="flex items-center gap-2">
+          <span className="w-5 shrink-0 font-mono text-[10.5px] tabular-nums text-zinc-300">
+            {String(index + 1).padStart(2, "0")}
+          </span>
+          <span
+            className="min-w-0 truncate text-[12.5px] font-medium text-zinc-800"
+            title={tool.name}
+          >
+            {label}
+          </span>
+          {showRawName ? (
+            <code
+              className="shrink-0 rounded bg-black/[0.04] px-1.5 py-px font-mono text-[10.5px] text-zinc-500"
+              title={tool.name}
+            >
+              {tool.name}
+            </code>
+          ) : null}
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            {running ? (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-700">
+                <i className="exec-live-dot" aria-hidden="true" />
+                运行中
+              </span>
+            ) : failed ? (
+              <span className="text-[11px] font-medium text-rose-600">
+                {tool.errorCode ? errorLabel(tool.errorCode) : "失败"}
+              </span>
+            ) : null}
+            {hasDetail ? (
+              <button
+                type="button"
+                onClick={() => setOpen((value) => !value)}
+                aria-expanded={expanded}
+                aria-label={expanded ? "收起步骤详情" : "展开步骤详情"}
+                className="flex h-5 w-5 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-700"
+              >
+                <ChevronDownIcon
+                  size={12}
+                  className={"transition-transform duration-200 " + (expanded ? "rotate-180" : "")}
+                />
+              </button>
+            ) : null}
           </span>
         </div>
-      ) : null}
+        {summary ? (
+          isCommand ? (
+            <div
+              className={
+                "exec-command mt-1.5 rounded-lg border border-black/[0.035] bg-black/[0.028] px-2.5 py-1.5 font-mono text-[11.5px] leading-5 text-zinc-700 " +
+                (expanded ? "is-open" : "")
+              }
+              title={hasDetail ? undefined : summary}
+            >
+              {tool.name === "bash" ? (
+                <span className="select-none text-zinc-400">$ </span>
+              ) : null}
+              <span className="whitespace-pre-wrap break-words">{summary}</span>
+            </div>
+          ) : (
+            <p
+              className={
+                "mt-1 text-[11.5px] leading-5 text-zinc-600 " +
+                (expanded ? "whitespace-pre-wrap break-words" : "exec-clamp-2")
+              }
+              title={hasDetail ? undefined : summary}
+            >
+              {summary}
+            </p>
+          )
+        ) : running ? (
+          <p className="pulse-soft mt-1 text-[11.5px] text-zinc-400">正在准备参数…</p>
+        ) : null}
+        {resultLine ? (
+          <div className="mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-5">
+            <span
+              className={"mt-px shrink-0 " + (failed ? "text-rose-400" : "text-zinc-300")}
+              aria-hidden="true"
+            >
+              ↳
+            </span>
+            <div
+              className={
+                "exec-result-wrap min-w-0 flex-1 " + (expanded ? "is-open" : "")
+              }
+            >
+              <div
+                className={
+                  "exec-result-text " +
+                  (expanded ? "is-open " : "") +
+                  (failed ? "text-rose-600/90" : "text-zinc-500")
+                }
+                title={hasDetail ? undefined : preview}
+              >
+                {expanded ? preview : resultLine}
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {tool.steps && tool.steps.length > 0 ? (
+          <div className="mt-1.5 inline-flex items-center rounded-full bg-black/[0.035] px-2 py-0.5 text-[11px] text-zinc-500">
+            子代理执行 {tool.steps.length} 步 · 步骤详情见「执行详情」
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
 
 /**
  * 执行轨迹：运行中逐条追加命令与结果，完成后保留可折叠记录而不是整块消失。
- * 列表内部滚动并跟随最新一步，长任务不会把整页撑得不停跳动。
+ * 列表内部平滑跟随最新一步，用户上滚后暂停跟随并出现「跟随最新」按钮。
  */
 function ExecutionTrace({
   turn,
@@ -1529,69 +1615,122 @@ function ExecutionTrace({
   const [following, setFollowing] = useState(true);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const elapsed = useExecElapsed(turn.startedAt, running, turn.endedAt);
-  const latestState = turn.tools[turn.tools.length - 1]?.state;
+  const errorCount = turn.tools.filter((tool) => tool.state === "error").length;
+  const traceSignature = turn.tools
+    .map(
+      (tool) =>
+        `${tool.callId}:${tool.state}:${tool.summary?.length ?? 0}:${tool.preview?.length ?? 0}`,
+    )
+    .join("|");
 
   useEffect(() => {
-    if (running) setOpen(true);
+    if (running) {
+      setOpen(true);
+      setFollowing(true);
+    }
   }, [running]);
 
   useEffect(() => {
     if (!open || !following) return;
     const node = bodyRef.current;
     if (!node) return;
-    followBottom(node, 180);
+    followBottom(node, 220);
     return () => cancelFollowBottom(node);
-  }, [open, following, turn.tools.length, latestState]);
+  }, [open, following, traceSignature]);
 
   return (
-    <section className="mt-2 rounded-xl border border-black/[0.07] bg-white/60" aria-label="执行过程">
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+    <section
+      className="exec-trace-shell fade-in relative mt-3 overflow-hidden rounded-2xl border border-black/[0.07] bg-white/70"
+      aria-label="执行过程"
+    >
+      <div className="flex items-center gap-1.5 pr-2">
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[12px] text-zinc-500 transition hover:text-zinc-800"
+          className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-500 transition-colors hover:bg-black/[0.018] hover:text-zinc-700"
         >
-          <span className={running ? "exec-running-dot text-amber-600" : "text-emerald-600"}>
-            {running ? "◌" : "✓"}
+          <span
+            className={
+              "exec-trace-badge " +
+              (running ? "is-running" : errorCount > 0 ? "is-error" : "is-done")
+            }
+            aria-hidden="true"
+          >
+            {running ? null : errorCount > 0 ? <XIcon size={10} /> : <CheckIcon size={10} />}
           </span>
-          <span className="font-medium text-zinc-700">执行过程</span>
-          <span>· {turn.tools.length} 步</span>
-          <span>· 用时 {elapsed}</span>
+          <span className="shrink-0 font-semibold text-zinc-800">执行过程</span>
+          <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-zinc-400">
+            <span className="rounded-full bg-black/[0.04] px-1.5 py-px tabular-nums text-zinc-500">
+              {turn.tools.length} 步
+            </span>
+            <span className="rounded-full bg-black/[0.04] px-1.5 py-px tabular-nums text-zinc-500">
+              用时 {elapsed}
+            </span>
+            {errorCount > 0 ? (
+              <span className="rounded-full bg-rose-500/10 px-1.5 py-px tabular-nums text-rose-600">
+                {errorCount} 失败
+              </span>
+            ) : null}
+          </span>
           {running ? (
-            <span className="rounded-full bg-amber-500/10 px-1.5 py-px text-[11px] text-amber-700">
+            <span className="ml-1 inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-500/10 px-2 py-px text-[11px] font-medium text-amber-700">
+              <i className="exec-live-dot" aria-hidden="true" />
               进行中
             </span>
           ) : null}
           <ChevronDownIcon
-            size={12}
-            className={`ml-auto shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+            size={13}
+            className={
+              "ml-auto shrink-0 text-zinc-400 transition-transform duration-200 " +
+              (open ? "rotate-180" : "")
+            }
           />
         </button>
         {active && running && onStop ? (
           <button
             type="button"
             onClick={onStop}
-            className="shrink-0 rounded-full border border-black/[0.08] px-2 py-0.5 text-[12px] text-zinc-500 transition hover:border-black/20 hover:text-zinc-800"
+            className="shrink-0 rounded-full border border-black/[0.08] bg-white/70 px-2.5 py-1 text-[11.5px] text-zinc-500 transition-colors hover:border-rose-300/70 hover:bg-rose-50 hover:text-rose-600"
           >
-            停止本轮
+            停止
           </button>
         ) : null}
       </div>
-      {open ? (
-        <div
-          ref={bodyRef}
-          onScroll={(event) => {
-            const node = event.currentTarget;
-            const next = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
-            setFollowing((value) => (value === next ? value : next));
-          }}
-          className="thin-scroll exec-trace max-h-[248px] space-y-1 overflow-y-auto border-t border-black/[0.05] px-2.5 py-2"
-        >
-          {turn.tools.map((tool, index) => (
-            <ExecutionStep key={tool.callId} tool={tool} index={index} />
-          ))}
+      <div className={"exec-trace-body " + (open ? "is-open" : "")}>
+        <div className="min-h-0 overflow-hidden">
+          <div
+            ref={bodyRef}
+            onScroll={(event) => {
+              const node = event.currentTarget;
+              const next = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+              setFollowing((value) => (value === next ? value : next));
+            }}
+            className="thin-scroll exec-trace space-y-2 overflow-y-auto border-t border-black/[0.055] px-3 py-2.5"
+          >
+            {turn.tools.map((tool, index) => (
+              <ExecutionStep
+                key={tool.callId}
+                tool={tool}
+                index={index}
+                isLast={index === turn.tools.length - 1}
+              />
+            ))}
+          </div>
         </div>
+      </div>
+      {open && !following ? (
+        <button
+          type="button"
+          onClick={() => {
+            setFollowing(true);
+            followBottom(bodyRef.current, 220);
+          }}
+          className="exec-jump-latest absolute bottom-2.5 right-4 inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-white/95 px-2.5 py-1 text-[11.5px] font-medium text-zinc-600 shadow-[0_4px_14px_-6px_rgba(0,0,0,0.25)] backdrop-blur transition-colors hover:border-black/[0.16] hover:text-zinc-900"
+        >
+          <ChevronDownIcon size={12} />
+          跟随最新
+        </button>
       ) : null}
     </section>
   );
