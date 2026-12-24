@@ -103,14 +103,11 @@ export function UsersSection() {
   return (
     <div className="space-y-4">
       <section className="rounded-2xl bg-black/[0.04] p-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-[13px] font-medium text-zinc-900">用户管理</div>
-            <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-              仅所有者和管理员可创建、修改用户。角色由高到低：所有者 / 管理员 / 成员 / 只读。
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 text-[12px] leading-5 text-zinc-500">
+            仅所有者和管理员可创建、修改用户。角色由高到低：所有者 / 管理员 / 成员 / 只读。
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
             <button type="button" onClick={() => void load()} disabled={busy !== null} className={ghostBtnCls}>刷新</button>
             <button type="button" onClick={() => setShowCreate((v) => !v)} disabled={busy !== null} className={btnCls}>
               {showCreate ? "取消" : "新建用户"}

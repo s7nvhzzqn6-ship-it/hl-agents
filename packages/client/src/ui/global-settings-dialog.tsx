@@ -88,6 +88,140 @@ export type SettingsSection =
 
 const RESOURCE_SECTIONS = new Set<SettingsSection>(["vault", "skills", "mcp", "connectors", "inbox"]);
 
+/** 设置导航：常用/能力/管理默认展开，远程与归档等低频项收进「更多设置」 */
+const SETTINGS_NAV_GROUPS: Array<{
+  id: string;
+  label: string;
+  advanced?: boolean;
+  items: Array<{ key: SettingsSection; label: string }>;
+}> = [
+  {
+    id: "common",
+    label: "常用",
+    items: [
+      { key: "general", label: "通用" },
+      { key: "models", label: "模型" },
+      { key: "computer", label: "电脑操作" },
+      { key: "voice", label: "语音通话" },
+      { key: "pwa", label: "手机端 / 通知" },
+    ],
+  },
+  {
+    id: "capability",
+    label: "能力与集成",
+    items: [
+      { key: "vault", label: "保管库" },
+      { key: "skills", label: "Skills" },
+      { key: "mcp", label: "MCP" },
+      { key: "connectors", label: "连接器" },
+    ],
+  },
+  {
+    id: "manage",
+    label: "管理与数据",
+    items: [
+      { key: "users", label: "用户管理" },
+      { key: "usage", label: "用量" },
+      { key: "logs", label: "运行日志" },
+      { key: "data", label: "数据" },
+      { key: "inbox", label: "收件箱" },
+    ],
+  },
+  {
+    id: "more",
+    label: "远程与更多",
+    advanced: true,
+    items: [
+      { key: "wechat", label: "个人微信" },
+      { key: "remoteHosts", label: "远端主机 (SSH)" },
+      { key: "remoteBots", label: "远端 Bot 实例" },
+      { key: "remote", label: "远程连接" },
+      { key: "templates", label: "模板" },
+      { key: "archived", label: "已归档 Bot" },
+      { key: "about", label: "关于" },
+    ],
+  },
+];
+
+const SETTINGS_ADVANCED_KEYS = new Set<SettingsSection>(
+  SETTINGS_NAV_GROUPS.filter((group) => group.advanced).flatMap((group) =>
+    group.items.map((item) => item.key),
+  ),
+);
+
+/** 非资源分区的统一页头文案（资源分区保留各自的嵌入式页面头） */
+const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: string }> = {
+  general: {
+    title: "通用设置",
+    subtitle: "默认模型、运行默认值、工作区与界面偏好；大部分改动保存后对新 Bot 生效。",
+  },
+  users: {
+    title: "用户管理",
+    subtitle: "创建成员、分配角色与重置密码；仅所有者和管理员可管理用户。",
+  },
+  models: {
+    title: "模型",
+    subtitle: "管理模型供应商、API Key 与计费单价，并选择默认模型和备用模型。",
+  },
+  usage: {
+    title: "用量与费用",
+    subtitle: "查看模型调用量、缓存命中与按单价估算的费用；按天汇总趋势与模型/Bot 归因。",
+  },
+  logs: {
+    title: "运行日志与诊断",
+    subtitle: "宿主日志、每轮 token 指标、错误统计、工具输出与执行手日志都在本机。",
+  },
+  data: {
+    title: "数据备份",
+    subtitle: "导出或导入 host 数据、Bot 记忆/知识库与技能库；导入后需重启生效。",
+  },
+  vault: { title: "保管库", subtitle: "加密保存密钥、Token 与账号信息。" },
+  skills: { title: "Skills", subtitle: "管理技能安装、扫描目录与启用状态。" },
+  mcp: { title: "MCP", subtitle: "管理 MCP 服务器与连接配置。" },
+  connectors: { title: "连接器", subtitle: "管理外部服务连接与 Bot 授权。" },
+  computer: {
+    title: "电脑操作",
+    subtitle: "配置桌面截屏、鼠标键盘控制与远程桌面安全策略。",
+  },
+  voice: {
+    title: "语音通话",
+    subtitle: "配置实时语音服务、语音识别与合成；密钥只保存在本机，音频不落盘。",
+  },
+  wechat: {
+    title: "个人微信",
+    subtitle: "通过微信 iLink 网关连接个人微信，接收消息与任务通知。",
+  },
+  pwa: {
+    title: "手机端 / 通知",
+    subtitle: "把应用安装到手机主屏幕，并开启锁屏/后台的任务完成与审批通知。",
+  },
+  inbox: { title: "收件箱", subtitle: "查看主动建议与待处理消息。" },
+  archived: {
+    title: "已归档 Bot",
+    subtitle: "已归档 Bot 不参与对话与调度；可在这里恢复或彻底删除。",
+  },
+  templates: {
+    title: "模板",
+    subtitle: "管理 Bot 模板与部署模板，快速复用已有配置。",
+  },
+  remoteHosts: {
+    title: "远端主机 (SSH)",
+    subtitle: "管理用于远程执行与远端 Bot 部署的 SSH 主机连接。",
+  },
+  remoteBots: {
+    title: "远端 Bot 实例",
+    subtitle: "把 Bot worker 部署到远程主机，并管理运行中的远端实例。",
+  },
+  remote: {
+    title: "远程连接",
+    subtitle: "配置云端映射与局域网访问，手机扫码即可从任意网络连接。",
+  },
+  about: {
+    title: "关于",
+    subtitle: "查看版本信息、检查更新与退出本机认证。",
+  },
+};
+
 export function GlobalSettingsDialog({
   meta,
   onClose,
@@ -122,6 +256,8 @@ export function GlobalSettingsDialog({
   const [section, setSection] = useState<SettingsSection>(initialSection);
   /** 分区搜索：按标签过滤左侧导航，命中后可直接跳转（Grok Build 风格设置搜索） */
   const [navQuery, setNavQuery] = useState("");
+  /** 低频分区默认收起，避免设置侧栏一屏全是陌生选项 */
+  const [navAdvancedOpen, setNavAdvancedOpen] = useState(false);
   /** 打开过的分区常驻挂载：切回来时保留滚动位置、已加载数据与页内状态 */
   const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set<SettingsSection>([initialSection]),
@@ -217,6 +353,14 @@ export function GlobalSettingsDialog({
     setVisitedSections((current) =>
       current.has(initialSection) ? current : new Set(current).add(initialSection),
     );
+  }, [initialSection]);
+
+  useEffect(() => {
+    if (SETTINGS_ADVANCED_KEYS.has(section)) setNavAdvancedOpen(true);
+  }, [section]);
+
+  useEffect(() => {
+    if (SETTINGS_ADVANCED_KEYS.has(initialSection)) setNavAdvancedOpen(true);
   }, [initialSection]);
 
   function goSection(next: SettingsSection): void {
@@ -618,58 +762,22 @@ export function GlobalSettingsDialog({
     return [...groups.entries()];
   })();
 
-  const navGroups: Array<{
-    label: string;
-    items: Array<{ key: SettingsSection; label: string }>;
-  }> = [
-    {
-      label: "常规",
-      items: [
-        { key: "general", label: "通用" },
-        { key: "users", label: "用户管理" },
-        { key: "models", label: "模型" },
-        { key: "usage", label: "用量" },
-        { key: "logs", label: "运行日志" },
-        { key: "data", label: "数据" },
-      ],
-    },
-    {
-      label: "能力",
-      items: [
-        { key: "vault", label: "保管库" },
-        { key: "skills", label: "Skills" },
-        { key: "mcp", label: "MCP" },
-        { key: "connectors", label: "连接器" },
-        { key: "computer", label: "电脑操作" },
-        { key: "voice", label: "语音通话" },
-        { key: "wechat", label: "个人微信" },
-        { key: "pwa", label: "手机端 / 通知" },
-        { key: "inbox", label: "收件箱" },
-        { key: "archived", label: "已归档 Bot" },
-        { key: "templates", label: "模板" },
-      ],
-    },
-    {
-      label: "本机",
-      items: [
-        { key: "remoteHosts", label: "远端主机 (SSH)" },
-        { key: "remoteBots", label: "远端 Bot 实例" },
-        { key: "remote", label: "远程连接" },
-        { key: "about", label: "关于" },
-      ],
-    },
-  ];
-
   const query = navQuery.trim().toLowerCase();
-  const filteredGroups = query
-    ? navGroups
-        .map((group) => ({
-          ...group,
-          items: group.items.filter((item) => item.label.toLowerCase().includes(query)),
-        }))
-        .filter((group) => group.items.length > 0)
-    : navGroups;
+  const filteredGroups = SETTINGS_NAV_GROUPS.map((group) => ({
+    ...group,
+    items: query
+      ? group.items.filter(
+          (item) =>
+            item.label.toLowerCase().includes(query) || item.key.toLowerCase().includes(query),
+        )
+      : group.items,
+  })).filter((group) => group.items.length > 0);
   const hasNavMatch = filteredGroups.some((group) => group.items.length > 0);
+  const advancedGroup = SETTINGS_NAV_GROUPS.find((group) => group.advanced);
+  const visibleGroups = query
+    ? filteredGroups
+    : filteredGroups.filter((group) => !group.advanced || navAdvancedOpen);
+  const sectionMeta = SETTINGS_SECTION_META[section];
 
   /** 悬停/聚焦先把分区 chunk 取回来，点开时不再闪空白 */
   const navPreload: Record<string, PageKey | undefined> = {
@@ -727,8 +835,8 @@ export function GlobalSettingsDialog({
           {!hasNavMatch ? (
             <p className="px-3 py-4 text-center text-[12px] text-[var(--text-3)]">{t("settings.noMatch")}</p>
           ) : null}
-          {filteredGroups.map((group, index) => (
-            <div key={group.label} className="block">
+          {visibleGroups.map((group, index) => (
+            <div key={group.id} className="block">
               {index > 0 ? <div className="settings-nav-divider" aria-hidden="true" /> : null}
               <div className="settings-nav-group">{group.label}</div>
               {group.items.map((item) => (
@@ -741,16 +849,27 @@ export function GlobalSettingsDialog({
                     goSection(item.key);
                   }}
                   aria-current={section === item.key ? "page" : undefined}
-                  className={
-                    "source-row w-full shrink-0 px-3 py-2 text-left text-[13px] " +
-                    (section === item.key ? "source-row-active" : "text-zinc-700")
-                  }
+                  className="settings-nav-item"
                 >
                   {item.label}
                 </button>
               ))}
             </div>
           ))}
+          {!query && advancedGroup ? (
+            <button
+              type="button"
+              className="settings-nav-more"
+              aria-expanded={navAdvancedOpen}
+              onClick={() => setNavAdvancedOpen((open) => !open)}
+            >
+              <ChevronDownIcon
+                size={11}
+                className={"shrink-0 transition " + (navAdvancedOpen ? "rotate-180" : "")}
+              />
+              {navAdvancedOpen ? "收起更多设置" : `更多设置 (${advancedGroup.items.length})`}
+            </button>
+          ) : null}
         </nav>
 
         <div
@@ -811,9 +930,21 @@ export function GlobalSettingsDialog({
           className={
             RESOURCE_SECTIONS.has(section)
               ? "hidden"
-              : "thin-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5"
+              : "flex min-h-0 min-w-0 flex-1 flex-col"
           }
         >
+          <div className="shrink-0 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3 sm:px-6 sm:py-4">
+            <div className="mx-auto w-full max-w-3xl">
+              <h2 className="text-[17px] font-semibold tracking-tight text-[var(--text-1)]">
+                {sectionMeta.title}
+              </h2>
+              <p className="mt-0.5 text-[12px] leading-5 text-[var(--text-3)]">
+                {sectionMeta.subtitle}
+              </p>
+            </div>
+          </div>
+          <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+            <div className="settings-content mx-auto w-full max-w-3xl space-y-4 px-4 py-4 pb-[max(20px,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
           {/* 模型：多供应商条目 */}
           {section === "models" ? (
             <>
@@ -1454,6 +1585,8 @@ export function GlobalSettingsDialog({
               {error}
             </div>
           ) : null}
+            </div>
+          </div>
         </div>
       </div>
     </DialogShell>

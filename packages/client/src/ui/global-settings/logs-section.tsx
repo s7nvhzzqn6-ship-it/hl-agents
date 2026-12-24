@@ -122,23 +122,7 @@ export function LogsSection() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold text-zinc-900">运行日志</h2>
-          <p className="mt-1 max-w-[560px] text-[12px] leading-5 text-zinc-500">
-            宿主日志、每轮 token/缓存指标、错误码计数和执行手日志都在本地；出问题时先在这里查，不必再派人去宿主机翻文件。
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="shrink-0 rounded-lg bg-zinc-900 px-3 py-1.5 text-[12px] text-white hover:bg-zinc-700"
-        >
-          {loading ? "读取中…" : "刷新"}
-        </button>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {SOURCES.map((item) => (
           <button
             key={item.key}
@@ -155,6 +139,13 @@ export function LogsSection() {
             {item.label}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="ml-auto shrink-0 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-[12px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+        >
+          {loading ? "读取中…" : "刷新"}
+        </button>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">

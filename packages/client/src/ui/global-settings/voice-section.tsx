@@ -365,16 +365,7 @@ export function VoiceSection({
   );
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto max-w-3xl space-y-4 pb-8">
-        <div>
-          <h2 className="text-[15px] font-semibold text-zinc-900">语音通话</h2>
-          <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-            配置电话式全双工语音通话使用的语音服务。密钥只保存在 Host 的 settings.json，
-            不会回传浏览器；通话音频不落盘、不写录音历史，仅转写文字进入会话。
-          </p>
-        </div>
-
+    <div className="space-y-4">
         {error ? (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12.5px] text-rose-700">
             {error}
@@ -985,7 +976,6 @@ export function VoiceSection({
           </button>
           {dirty ? <span className="text-[11.5px] text-zinc-400">有未保存的修改</span> : null}
         </div>
-      </div>
     </div>
   );
 }

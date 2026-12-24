@@ -280,14 +280,8 @@ export function UsageSection() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold text-zinc-900">用量与费用</h2>
-          <p className="mt-1 max-w-[520px] text-[12px] leading-5 text-zinc-500">
-            对话、复盘与主动思考的模型用量都会记入这里；费用按「模型」里填写的每百万 token 单价估算，缓存命中按命中价、高峰时段按高峰价分别计算。
-          </p>
-        </div>
-        <div className="flex shrink-0 rounded-lg bg-black/[0.04] p-0.5">
+      <div className="flex justify-end">
+        <div className="flex shrink-0 rounded-lg bg-[var(--surface-2)] p-0.5">
           {RANGES.map((range) => (
             <button
               key={range}
@@ -296,8 +290,8 @@ export function UsageSection() {
               className={
                 "rounded-md px-2.5 py-1 text-[12px] transition " +
                 (range === days
-                  ? "bg-white text-zinc-900 shadow-sm"
-                  : "text-zinc-500 hover:text-zinc-800")
+                  ? "bg-[var(--surface-1)] text-[var(--text-1)] shadow-sm"
+                  : "text-[var(--text-3)] hover:text-[var(--text-1)]")
               }
             >
               {range} 天
