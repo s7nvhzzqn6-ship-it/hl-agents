@@ -17,6 +17,7 @@
       "@hl/harness": ["./packages/harness/src/index.ts"],
       "@hl/code-agents": ["./packages/code-agents/src/index.ts"],
       "@hl/host": ["./packages/host/src/index.ts"],
+      "@hl/gateway": ["./packages/gateway/src/index.ts"],
       "@hl/contracts": ["./packages/contracts/src/index.ts"],
       "@hl/domain-bots": ["./packages/domain-bots/src/index.ts"],
       "@hl/domain-memory": ["./packages/domain-memory/src/index.ts"],

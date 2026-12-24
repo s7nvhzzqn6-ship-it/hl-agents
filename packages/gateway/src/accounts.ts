@@ -1,0 +1,210 @@
+/**
+ * Gateway 全局账号认证：复用 domain-auth 的用户/会话存储。
+ * 与 Host 本地账号不同，这里是跨电脑唯一的 User 身份。
+ */
+import { randomBytes } from "node:crypto";
+import type { Principal, User, UserRole } from "@hl/contracts";
+import { HttpError } from "@hl/contracts";
+import { SessionStore, UserStore } from "@hl/domain-auth";
+
+const SESSION_COOKIE = "hl_gw_session";
+const HANDLE_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
+
+export interface GatewayAccountsOptions {
+  dataDir: string;
+  secure?: boolean | (() => boolean);
+  sessionTtlMs?: number;
+  admin?: { username: string; password: string };
+}
+
+export class GatewayAccounts {
+  readonly users: UserStore;
+  readonly sessions: SessionStore;
+  private readonly sessionTtlMs: number;
+  private readonly secure: boolean | (() => boolean);
+  private readonly admin?: { username: string; password: string };
+  private bootstrapToken: string | null = null;
+
+  constructor(options: GatewayAccountsOptions) {
+    this.users = new UserStore(options.dataDir);
+    this.sessions = new SessionStore(options.dataDir);
+    this.sessionTtlMs = options.sessionTtlMs ?? 30 * 24 * 60 * 60 * 1000;
+    this.secure = options.secure ?? false;
+    this.admin = options.admin;
+  }
+
+  async init(): Promise<void> {
+    await this.users.load();
+    await this.sessions.load();
+    if (this.users.hasOwner()) return;
+    const envUser = this.admin?.username.trim() ?? process.env.HL_GATEWAY_ADMIN_USER?.trim();
+    const envPass = this.admin?.password ?? process.env.HL_GATEWAY_ADMIN_PASSWORD;
+    if (envUser && envPass) {
+      try {
+        await this.users.createUser(envUser, envPass, "owner");
+        return;
+      } catch {
+        // 已存在或非法配置时回退到一次性 bootstrap
+      }
+    }
+    this.bootstrapToken = randomBytes(16).toString("hex");
+  }
+
+  get bootstrapTokenValue(): string | null {
+    return this.bootstrapToken;
+  }
+
+  private isSecure(): boolean {
+    return typeof this.secure === "function" ? this.secure() : this.secure;
+  }
+
+  validateHandle(name: string): string {
+    const value = name.trim();
+    if (!HANDLE_RE.test(value)) {
+      throw new HttpError(422, "INVALID_HANDLE", "用户名需为 3-32 位字母、数字、下划线、点或短横线");
+    }
+    return value;
+  }
+
+  /** 首次初始化：一次性 token 创建第一个 owner */
+  async bootstrapOwner(token: string, username: string, password: string): Promise<User> {
+    if (!this.bootstrapToken || token !== this.bootstrapToken) {
+      throw new HttpError(403, "INVALID_BOOTSTRAP", "bootstrap 链接无效或已使用");
+    }
+    const name = this.validateHandle(username);
+    if (password.length < 6) throw new HttpError(422, "WEAK_PASSWORD", "密码至少 6 位");
+    if (this.users.hasOwner()) throw new HttpError(409, "ALREADY_BOOTSTRAPPED", "Gateway 已有 owner");
+    const user = await this.users.createUser(name, password, "owner").catch((error) => {
+      if (String(error?.message ?? error) === "USER_EXISTS") {
+        throw new HttpError(409, "USER_EXISTS", "用户名已存在");
+      }
+      throw error;
+    });
+    this.bootstrapToken = null;
+    return user;
+  }
+
+  async createUser(username: string, password: string, role: UserRole): Promise<User> {
+    const name = this.validateHandle(username);
+    if (password.length < 6) throw new HttpError(422, "WEAK_PASSWORD", "密码至少 6 位");
+    try {
+      return await this.users.createUser(name, password, role);
+    } catch (error) {
+      if (String((error as Error)?.message ?? error) === "USER_EXISTS") {
+        throw new HttpError(409, "USER_EXISTS", "用户名已存在");
+      }
+      throw error;
+    }
+  }
+
+  async login(username: string, password: string): Promise<{ user: User; cookie: string; expiresAt: number }> {
+    const result = await this.users.authenticate(username, password);
+    if (!result.user) {
+      throw new HttpError(
+        401,
+        result.reason === "LOCKED" ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS",
+        result.reason === "LOCKED" ? "账号已临时锁定，请稍后重试" : "用户名或密码错误",
+      );
+    }
+    const session = await this.sessions.create(result.user.id, this.sessionTtlMs);
+    return { user: result.user, cookie: this.cookieHeader(session.token), expiresAt: session.expiresAt };
+  }
+
+  cookieHeader(token: string): string {
+    return [
+      `${SESSION_COOKIE}=${token}`,
+      "HttpOnly",
+      "SameSite=Lax",
+      "Path=/",
+      `Max-Age=${Math.floor(this.sessionTtlMs / 1000)}`,
+      ...(this.isSecure() ? ["Secure"] : []),
+    ].join("; ");
+  }
+
+  logoutCookie(): string {
+    return `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${this.isSecure() ? "; Secure" : ""}`;
+  }
+
+  private sessionToken(cookieHeader: string | undefined): string | null {
+    if (!cookieHeader) return null;
+    const part = cookieHeader
+      .split(";")
+      .map((value) => value.trim())
+      .find((value) => value.startsWith(`${SESSION_COOKIE}=`));
+    return part ? part.slice(SESSION_COOKIE.length + 1) : null;
+  }
+
+  authenticate(cookieHeader: string | undefined): Principal | null {
+    const token = this.sessionToken(cookieHeader);
+    if (!token) return null;
+    const session = this.sessions.resolve(token);
+    if (!session) return null;
+    const user = this.users.get(session.userId);
+    if (!user) return null;
+    return { kind: "user", userId: user.id, role: user.role };
+  }
+
+  requireUser(cookieHeader: string | undefined): User {
+    const principal = this.authenticate(cookieHeader);
+    if (!principal || principal.kind !== "user" || !principal.userId) {
+      throw new HttpError(401, "UNAUTHENTICATED", "请先登录");
+    }
+    const user = this.users.get(principal.userId);
+    if (!user) throw new HttpError(401, "UNAUTHENTICATED", "请先登录");
+    return user;
+  }
+
+  requireAdmin(cookieHeader: string | undefined): User {
+    const user = this.requireUser(cookieHeader);
+    if (user.role !== "owner" && user.role !== "admin") {
+      throw new HttpError(403, "FORBIDDEN", "需要管理员权限");
+    }
+    return user;
+  }
+
+  async logout(cookieHeader: string | undefined): Promise<void> {
+    const token = this.sessionToken(cookieHeader);
+    if (!token) return;
+    const session = this.sessions.resolve(token);
+    if (session) await this.sessions.revoke(session.id);
+  }
+
+  async resetPassword(userId: string, password: string): Promise<void> {
+    if (password.length < 6) throw new HttpError(422, "WEAK_PASSWORD", "密码至少 6 位");
+    const ok = await this.users.resetPassword(userId, password);
+    if (!ok) throw new HttpError(404, "USER_NOT_FOUND", "用户不存在");
+    await this.sessions.revokeAllForUser(userId);
+  }
+
+  async setRole(userId: string, role: UserRole): Promise<User> {
+    const target = this.users.get(userId);
+    if (!target) throw new HttpError(404, "USER_NOT_FOUND", "用户不存在");
+    if (target.role === "owner" && role !== "owner") {
+      const owners = this.users.list().filter((user) => user.role === "owner");
+      if (owners.length <= 1) throw new HttpError(409, "LAST_OWNER", "不能降级最后一个 owner");
+    }
+    if (!(await this.users.setRole(userId, role))) {
+      throw new HttpError(422, "INVALID_ROLE", "角色无效");
+    }
+    return this.users.get(userId)!;
+  }
+
+  async deleteUser(userId: string): Promise<void> {
+    if (!(await this.users.deleteUser(userId))) {
+      throw new HttpError(409, "CANNOT_DELETE", "不能删除不存在的用户或 owner");
+    }
+    await this.sessions.revokeAllForUser(userId);
+  }
+
+  user(id: string): User | undefined {
+    return this.users.get(id);
+  }
+
+  requireUserById(id: string): User {
+    const user = this.users.get(id);
+    if (!user) throw new HttpError(404, "USER_NOT_FOUND", "用户不存在");
+    return user;
+  }
+}
+
+export { SESSION_COOKIE as GATEWAY_SESSION_COOKIE };

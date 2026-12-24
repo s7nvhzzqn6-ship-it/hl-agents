@@ -9,6 +9,7 @@
   },
   "scripts": {
     "web": "node --import ./scripts/workspace-ts-loader.mjs packages/host/bin/hl-web.mjs",
+    "gateway": "node --import ./scripts/workspace-ts-loader.mjs packages/gateway/bin/hl-gateway.mjs",
     "web:ui": "pnpm --dir apps/web dev",
     "web:build": "pnpm --dir apps/web build",
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",
@@ -40,6 +41,7 @@
     "playwright": "^1.65.1",
     "typescript": "^7.0.2",
     "@hl/host": "workspace:*",
+    "@hl/gateway": "workspace:*",
     "@hl/contracts": "workspace:*",
     "@hl/domain-bots": "workspace:*",
     "@hl/domain-memory": "workspace:*",

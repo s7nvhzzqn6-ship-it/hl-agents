@@ -1,0 +1,109 @@
+# Gateway：全局账号、好友、私聊与主机注册
+
+`packages/gateway` 是独立于 Host 的云端 Gateway 后端，负责跨电脑/跨用户的共享事实：
+
+- 全局账号（`userId` / 用户名即 handle）与 Session
+- 好友关系、好友请求、拉黑、分组、备注、隐私设置
+- 好友一对一**纯文字**私聊：消息、幂等发送、未读/已读、用户级 SSE 事件
+- Host 注册、成员/邀请、`homeHostId` 主电脑归属、唯一 `desktopControlUserId`
+
+## 已锁定的产品决策
+
+- 共享一台电脑采用 **每系统账号一个 Host 实例** 的强隔离路线；同一台电脑允许多个 OS 账号各自注册 Host。
+- 每个用户只有一个 `homeHostId`；主 Bot 固定属于 `(userId, homeHostId)`。
+- 主电脑离线时：好友私聊仍存在 Gateway，消息可收发；主 Bot 监听/回复不可用；上线后不自动回复陈旧消息。
+- 第一台注册的 Host 自动成为主电脑；已有主电脑时，加入共享 Host / 注册新电脑不改变主电脑。
+- 每台 Host 只有一个 `desktopControlUserId`（默认 owner），只有 Host owner 能变更；其他成员不能使用 `computer_*` / 桌面控制。
+- 好友请求：管理员/账号可重置密码；全局用户由 owner/admin 创建；不开放公开自助注册。
+- 私聊第一阶段只支持文字；好友才能私聊；拉黑立即阻断私聊与好友请求。
+- 主 Bot 私聊默认 `off`；`listen / draft / reply` 逐会话授权在后续阶段接入，自动回复默认关闭并后置。
+- 纯 IP 部署走单 Gateway 入口 + `/h/<hostId>/` 路径路由；本包只提供 Gateway 后端，路径代理与 Host 隧道在后续阶段接入。
+
+## 运行
+
+```bash
+# 首次启动：没有 owner 时输出一次性 bootstrap token
+pnpm gateway
+
+# 创建首个 owner
+curl -X POST http://127.0.0.1:2077/api/bootstrap \
+  -H 'content-type: application/json' \
+  -d '{"token":"<bootstrap-token>","username":"admin","password":"your-password"}'
+
+# 也可以直接用环境变量初始化 owner
+HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
+```
+
+环境变量：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `HL_GATEWAY_DATA` | `~/.hl/gateway` | Gateway 数据目录（`users.json`、`sessions.json`、`gateway-social.json`、`gateway-dm.json`、`gateway-hosts.json`） |
+| `HL_GATEWAY_PORT` | `2077` | 监听端口 |
+| `HL_GATEWAY_HOST` | `127.0.0.1` | 监听地址 |
+| `HL_GATEWAY_PUBLIC_URL` | — | 对外地址（HTTPS 时为 cookie 追加 Secure） |
+
+## API 概览
+
+认证：
+
+- `POST /api/bootstrap` `{ token, username, password }`
+- `POST /api/auth/login` `{ username, password }` → `Set-Cookie: hl_gw_session=...`
+- `POST /api/auth/logout`
+- `GET /api/auth/me`
+- `GET /api/auth/users` / `POST /api/auth/users`（owner/admin）
+- `PATCH /api/auth/users/:id` `{ role?, password? }`（owner/admin）
+- `POST /api/auth/users/:id/reset-password` `{ password }`（owner/admin，撤销该用户全部 Session）
+
+好友与分组：
+
+- `GET /api/users/search?handle=@name`（精确搜索，受对方隐私设置限制）
+- `GET /api/friends` → `{ friends, groups }`
+- `GET /api/friends/requests` → `{ incoming, outgoing }`
+- `POST /api/friends/requests` `{ handle? | userId?, message? }`
+- `POST /api/friends/requests/:id/accept|reject|cancel`
+- `PATCH /api/friends/:friendUserId` `{ remark?, groupId?, pinned?, order? }`
+- `DELETE /api/friends/:friendUserId`
+- `GET /api/friends/blocks` / `POST /api/friends/blocks` `{ userId }` / `DELETE /api/friends/blocks/:userId`
+- `GET /api/friend-groups` / `POST /api/friend-groups` `{ name }`
+- `PATCH /api/friend-groups/:id` `{ name }` / `DELETE /api/friend-groups/:id`
+- `POST /api/friend-groups/reorder` `{ groupIds }`
+- `GET/PATCH /api/me/privacy`
+
+私聊：
+
+- `POST /api/dm/conversations` `{ userId }`（仅好友）
+- `GET /api/dm/conversations`
+- `GET /api/dm/conversations/:id/messages?limit=&before=`
+- `POST /api/dm/conversations/:id/messages` `{ content, clientMessageId? }`
+- `POST /api/dm/conversations/:id/read` `{ messageId? }`
+- `GET /api/events`（SSE：好友请求、接受、私聊消息、已读等用户级事件）
+
+主机与主电脑：
+
+- `GET /api/hosts` → `{ hosts, homeHostId }`
+- `POST /api/hosts` `{ id?, name, platform?, version?, endpoint?, makeHome? }` → `{ host, hostSecret }`（`hostSecret` 只返回一次）
+- `GET/PATCH /api/hosts/:id`
+- `POST /api/hosts/:id/invites` `{ role?, expiresInMs? }`
+- `POST /api/host-invites/:token/accept`
+- `PATCH /api/hosts/:id/members/:userId` `{ role }`
+- `DELETE /api/hosts/:id/members/:userId`（主电脑在该 Host 的成员需先迁移主电脑）
+- `POST /api/hosts/:id/desktop-control` `{ userId }`（仅 Host owner）
+- `POST /api/host/heartbeat`（Header `x-host-id` / `x-host-secret`）
+
+## 当前状态与后续阶段
+
+当前代码完成了**阶段 0 + 阶段 1 的 Gateway 后端基础**：
+
+- 全局账号、管理员重置密码、bootstrap
+- 好友/请求/拉黑/分组/备注/隐私
+- 纯文字私聊、未读/已读、幂等发送、多设备 SSE 同步
+- Host 注册、邀请、主电脑归属、唯一桌面控制用户校验
+
+后续阶段：
+
+1. Host 运行时接入 Gateway（每系统账号一个 Host、强隔离目录/沙箱、桌面控制权限真实阻断）
+2. 前端接入：登录 Gateway、好友页、侧栏好友分组、私聊界面、我的电脑页
+3. 主 Bot 私聊监听（`listen / draft / reply`）、独立 DM assistant 会话、租约与安全隔离
+4. 纯 IP 单入口路径路由 `/h/<hostId>/`、Host 出站隧道、Push Hub 与 PWA 深链
+5. 远端 Bot / placement 统一、主电脑迁移复制与只读归档

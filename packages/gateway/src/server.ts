@@ -1,0 +1,595 @@
+/**
+ * Gateway HTTP 服务：全局账号、好友/分组、纯文字私聊与主机注册。
+ * 纯 Node http + JSON；不依赖 host 进程或任何外部数据库。
+ */
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import type { User, UserRole } from "@hl/contracts";
+import { HttpError } from "@hl/contracts";
+import { GatewayAccounts } from "./accounts.ts";
+import { DmStore } from "./dm.ts";
+import { GatewayEvents } from "./events.ts";
+import { HostStore } from "./hosts.ts";
+import { SocialStore } from "./social.ts";
+
+export interface GatewayOptions {
+  dataDir: string;
+  host?: string;
+  port?: number;
+  publicUrl?: string;
+  secure?: boolean;
+  /** 仅测试/脚本用：预先指定首个 owner（否则读 HL_GATEWAY_ADMIN_USER/PASSWORD 或 bootstrap token） */
+  admin?: { username: string; password: string };
+  logger?: (event: Record<string, unknown>) => void;
+}
+
+export interface RunningGateway {
+  port: number;
+  url: string;
+  /** 首次启动且未配置 owner 时存在；用它 POST /api/bootstrap 创建 owner */
+  bootstrapToken?: string;
+  accounts: GatewayAccounts;
+  social: SocialStore;
+  dm: DmStore;
+  hosts: HostStore;
+  events: GatewayEvents;
+  close: () => Promise<void>;
+}
+
+const MAX_BODY_BYTES = 512 * 1024;
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) throw new HttpError(413, "BODY_TOO_LARGE", "请求体过大");
+    chunks.push(buffer);
+  }
+  if (size === 0) return {};
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("not object");
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new HttpError(400, "INVALID_JSON", "请求体不是合法 JSON");
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string | string[]> = {}): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...headers,
+  });
+  res.end(payload);
+}
+
+function sendNoContent(res: ServerResponse, status = 204): void {
+  res.writeHead(status, { "Cache-Control": "no-store" });
+  res.end();
+}
+
+function requireString(value: unknown, field: string, max = 4000): string {
+  if (typeof value !== "string") throw new HttpError(422, "INVALID_INPUT", `${field} 必须是字符串`);
+  if (value.length > max) throw new HttpError(422, "INVALID_INPUT", `${field} 过长`);
+  return value;
+}
+
+function requireRole(value: unknown): UserRole {
+  if (value !== "owner" && value !== "admin" && value !== "member" && value !== "viewer") {
+    throw new HttpError(422, "INVALID_ROLE", "角色无效");
+  }
+  return value;
+}
+
+export async function startGateway(options: GatewayOptions): Promise<RunningGateway> {
+  await mkdir(options.dataDir, { recursive: true, mode: 0o700 });
+  const accounts = new GatewayAccounts({
+    dataDir: options.dataDir,
+    secure: options.secure ?? options.publicUrl?.startsWith("https://") ?? false,
+    ...(options.admin ? { admin: options.admin } : {}),
+  });
+  await accounts.init();
+  const social = new SocialStore(options.dataDir, accounts);
+  await social.load();
+  const dm = new DmStore(options.dataDir, accounts, social);
+  await dm.load();
+  const hosts = new HostStore(options.dataDir, accounts);
+  await hosts.load();
+  const events = new GatewayEvents();
+
+  const requireUser = (req: IncomingMessage): User => accounts.requireUser(req.headers.cookie);
+  const requireAdmin = (req: IncomingMessage): User => accounts.requireAdmin(req.headers.cookie);
+
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.method === "OPTIONS") {
+        sendNoContent(res);
+        return;
+      }
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const pathname = url.pathname.replace(/\/+$/, "") || "/";
+      const method = req.method ?? "GET";
+
+      if (method === "GET" && pathname === "/api/health") {
+        sendJson(res, 200, { ok: true, version: "0.0.10", service: "hl-gateway" });
+        return;
+      }
+
+      // ---- 账号认证 ----
+      if (method === "POST" && pathname === "/api/bootstrap") {
+        const body = await readJson(req);
+        const token = requireString(body.token, "token", 128);
+        const username = requireString(body.username, "username", 64);
+        const password = requireString(body.password, "password", 256);
+        await accounts.bootstrapOwner(token, username, password);
+        const login = await accounts.login(username, password);
+        sendJson(res, 200, { user: login.user, expiresAt: login.expiresAt }, { "Set-Cookie": login.cookie });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/auth/login") {
+        const body = await readJson(req);
+        const result = await accounts.login(
+          requireString(body.username, "username", 64),
+          requireString(body.password, "password", 256),
+        );
+        sendJson(res, 200, { user: result.user, expiresAt: result.expiresAt }, { "Set-Cookie": result.cookie });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/auth/logout") {
+        await accounts.logout(req.headers.cookie);
+        sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/auth/me") {
+        const user = requireUser(req);
+        sendJson(res, 200, { user, privacy: social.privacyOf(user.id) });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/auth/users") {
+        requireAdmin(req);
+        sendJson(res, 200, { users: accounts.users.list() });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/auth/users") {
+        requireAdmin(req);
+        const body = await readJson(req);
+        const username = typeof body.username === "string" ? body.username : requireString(body.name, "username", 64);
+        const user = await accounts.createUser(
+          username,
+          requireString(body.password, "password", 256),
+          requireRole(body.role ?? "member"),
+        );
+        sendJson(res, 201, { user });
+        return;
+      }
+      const resetMatch = /^\/api\/auth\/users\/([^/]+)\/reset-password$/.exec(pathname);
+      if (method === "POST" && resetMatch) {
+        requireAdmin(req);
+        const body = await readJson(req);
+        await accounts.resetPassword(decodeURIComponent(resetMatch[1]!), requireString(body.password, "password", 256));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const userMatch = /^\/api\/auth\/users\/([^/]+)$/.exec(pathname);
+      if (userMatch) {
+        const targetId = decodeURIComponent(userMatch[1]!);
+        if (method === "PATCH") {
+          requireAdmin(req);
+          const body = await readJson(req);
+          if (body.role !== undefined) await accounts.setRole(targetId, requireRole(body.role));
+          if (body.password !== undefined) {
+            await accounts.resetPassword(targetId, requireString(body.password, "password", 256));
+          }
+          sendJson(res, 200, { user: accounts.user(targetId) });
+          return;
+        }
+        if (method === "DELETE") {
+          requireAdmin(req);
+          await accounts.deleteUser(targetId);
+          await Promise.all([social.cleanupUser(targetId), dm.cleanupUser(targetId), hosts.cleanupUser(targetId)]);
+          sendNoContent(res);
+          return;
+        }
+      }
+
+      // ---- 隐私与用户搜索 ----
+      if (method === "GET" && pathname === "/api/me/privacy") {
+        const user = requireUser(req);
+        sendJson(res, 200, { privacy: social.privacyOf(user.id) });
+        return;
+      }
+      if (method === "PATCH" && pathname === "/api/me/privacy") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const privacy = await social.updatePrivacy(user.id, {
+          ...(body.searchableByHandle !== undefined
+            ? { searchableByHandle: body.searchableByHandle as boolean }
+            : {}),
+          ...(body.requestPolicy !== undefined
+            ? { requestPolicy: body.requestPolicy as never }
+            : {}),
+          ...(body.showOnline !== undefined ? { showOnline: body.showOnline as boolean } : {}),
+        });
+        sendJson(res, 200, { privacy });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/users/search") {
+        const user = requireUser(req);
+        const found = social.searchByHandle(user.id, url.searchParams.get("handle") ?? "");
+        if (!found) throw new HttpError(404, "USER_NOT_FOUND", "未找到可添加的用户");
+        sendJson(res, 200, { user: found });
+        return;
+      }
+
+      // ---- 好友相关 ----
+      if (method === "GET" && pathname === "/api/friends") {
+        const user = requireUser(req);
+        sendJson(res, 200, {
+          friends: social.listFriends(user.id),
+          groups: social.listGroups(user.id),
+        });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/friends/requests") {
+        const user = requireUser(req);
+        sendJson(res, 200, social.listRequests(user.id));
+        return;
+      }
+      if (method === "POST" && pathname === "/api/friends/requests") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const result = await social.sendRequest(user.id, {
+          ...(typeof body.userId === "string" ? { userId: body.userId } : {}),
+          ...(typeof body.handle === "string" ? { handle: body.handle } : {}),
+          ...(typeof body.message === "string" ? { message: body.message } : {}),
+        });
+        if (result.autoAccepted) {
+          // 对方之前已经发过请求：直接成为好友，双方各自收到 accepted 事件
+          const targetId = result.autoAccepted.user.id;
+          events.publish(targetId, {
+            type: "friend.accepted",
+            friend:
+              social.listFriends(targetId).find((entry) => entry.user.id === user.id) ??
+              result.autoAccepted,
+          });
+          const myContact = social.listFriends(user.id).find((entry) => entry.user.id === targetId);
+          if (myContact) events.publish(user.id, { type: "friend.accepted", friend: myContact });
+        } else {
+          events.publish(result.request.to.id, {
+            type: "friend.request",
+            request: result.request,
+          });
+        }
+        sendJson(res, 201, result);
+        return;
+      }
+      const requestAction = /^\/api\/friends\/requests\/([^/]+)\/(accept|reject|cancel)$/.exec(pathname);
+      if (method === "POST" && requestAction) {
+        const user = requireUser(req);
+        const requestId = decodeURIComponent(requestAction[1]!);
+        const action = requestAction[2]!;
+        if (action === "accept") {
+          const friend = await social.acceptRequest(user.id, requestId);
+          events.publish(friend.user.id, {
+            type: "friend.accepted",
+            friend: social.listFriends(friend.user.id).find((f) => f.user.id === user.id) ?? friend,
+          });
+          sendJson(res, 200, { friend });
+          return;
+        }
+        const request =
+          action === "reject"
+            ? await social.rejectRequest(user.id, requestId)
+            : await social.cancelRequest(user.id, requestId);
+        sendJson(res, 200, { request });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/friends/blocks") {
+        const user = requireUser(req);
+        sendJson(res, 200, { blocks: social.listBlocks(user.id) });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/friends/blocks") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const targetId = requireString(body.userId, "userId", 128);
+        await social.blockUser(user.id, targetId);
+        events.publish(targetId, { type: "friend.blocked", userId: user.id });
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const blockMatch = /^\/api\/friends\/blocks\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && blockMatch) {
+        const user = requireUser(req);
+        await social.unblockUser(user.id, decodeURIComponent(blockMatch[1]!));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const friendMatch = /^\/api\/friends\/([^/]+)$/.exec(pathname);
+      if (method === "PATCH" && friendMatch) {
+        const user = requireUser(req);
+        const friendId = decodeURIComponent(friendMatch[1]!);
+        const body = await readJson(req);
+        const friend = await social.updateContact(user.id, friendId, {
+          ...(body.remark !== undefined ? { remark: body.remark === null ? null : String(body.remark) } : {}),
+          ...(body.groupId !== undefined ? { groupId: body.groupId === null ? null : String(body.groupId) } : {}),
+          ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+          ...(body.order !== undefined
+            ? { order: body.order === null ? null : Number(body.order) }
+            : {}),
+        });
+        sendJson(res, 200, { friend });
+        return;
+      }
+      if (method === "DELETE" && friendMatch) {
+        const user = requireUser(req);
+        const friendId = decodeURIComponent(friendMatch[1]!);
+        await social.removeFriend(user.id, friendId);
+        events.publish(friendId, { type: "friend.removed", userId: user.id });
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // ---- 好友分组 ----
+      if (method === "GET" && pathname === "/api/friend-groups") {
+        const user = requireUser(req);
+        sendJson(res, 200, { groups: social.listGroups(user.id) });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/friend-groups") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const group = await social.createGroup(user.id, requireString(body.name, "name", 64));
+        sendJson(res, 201, { group });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/friend-groups/reorder") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        if (!Array.isArray(body.groupIds) || !body.groupIds.every((id) => typeof id === "string")) {
+          throw new HttpError(422, "INVALID_GROUP_ORDER", "groupIds 必须是字符串数组");
+        }
+        const groups = await social.reorderGroups(user.id, body.groupIds);
+        sendJson(res, 200, { groups });
+        return;
+      }
+      const groupMatch = /^\/api\/friend-groups\/([^/]+)$/.exec(pathname);
+      if (groupMatch) {
+        const userId = requireUser(req).id;
+        const groupId = decodeURIComponent(groupMatch[1]!);
+        if (method === "PATCH") {
+          const body = await readJson(req);
+          const group = await social.renameGroup(userId, groupId, requireString(body.name, "name", 64));
+          sendJson(res, 200, { group });
+          return;
+        }
+        if (method === "DELETE") {
+          await social.deleteGroup(userId, groupId);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+
+      // ---- 私聊 ----
+      if (method === "POST" && pathname === "/api/dm/conversations") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const conversation = await dm.openConversation(user.id, requireString(body.userId, "userId", 128));
+        sendJson(res, 200, { conversation });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/dm/conversations") {
+        const user = requireUser(req);
+        sendJson(res, 200, { conversations: dm.listConversations(user.id) });
+        return;
+      }
+      const dmMessages = /^\/api\/dm\/conversations\/([^/]+)\/messages$/.exec(pathname);
+      if (dmMessages) {
+        const user = requireUser(req);
+        const conversationId = decodeURIComponent(dmMessages[1]!);
+        if (method === "GET") {
+          const limit = Number(url.searchParams.get("limit") ?? 50);
+          const beforeRaw = url.searchParams.get("before");
+          const before = beforeRaw && Number.isFinite(Number(beforeRaw)) ? Number(beforeRaw) : undefined;
+          const result = dm.listMessages(user.id, conversationId, {
+            limit: Number.isFinite(limit) ? limit : 50,
+            ...(before !== undefined ? { before } : {}),
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+        if (method === "POST") {
+          const body = await readJson(req);
+          const result = await dm.sendMessage(user.id, conversationId, {
+            content: requireString(body.content, "content", 4000),
+            ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
+          });
+          const conversation = dm.getConversation(user.id, conversationId);
+          const recipientId = conversation.participants.find((p) => p.id !== user.id)?.id;
+          if (recipientId) {
+            events.publish(recipientId, {
+              type: "dm.message",
+              conversationId,
+              message: result.message,
+            });
+          }
+          events.publish(user.id, {
+            type: "dm.message",
+            conversationId,
+            message: result.message,
+          });
+          sendJson(res, 201, result);
+          return;
+        }
+      }
+      const dmRead = /^\/api\/dm\/conversations\/([^/]+)\/read$/.exec(pathname);
+      if (method === "POST" && dmRead) {
+        const user = requireUser(req);
+        const conversationId = decodeURIComponent(dmRead[1]!);
+        const body = await readJson(req);
+        const conversation = await dm.markRead(user.id, conversationId, {
+          ...(typeof body.messageId === "string" ? { messageId: body.messageId } : {}),
+        });
+        const otherId = conversation.participants.find((p) => p.id !== user.id)?.id;
+        if (otherId) {
+          events.publish(otherId, {
+            type: "dm.read",
+            conversationId,
+            userId: user.id,
+            readAt: Date.now(),
+          });
+        }
+        sendJson(res, 200, { conversation });
+        return;
+      }
+
+      // ---- 主机与成员 ----
+      if (method === "GET" && pathname === "/api/hosts") {
+        const user = requireUser(req);
+        sendJson(res, 200, { hosts: hosts.listHosts(user.id), homeHostId: hosts.homeHostId(user.id) });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/hosts") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const result = await hosts.registerHost(user.id, {
+          ...(typeof body.id === "string" ? { id: body.id } : {}),
+          name: requireString(body.name, "name", 80),
+          ...(typeof body.platform === "string" ? { platform: body.platform } : {}),
+          ...(typeof body.version === "string" ? { version: body.version } : {}),
+          ...(typeof body.endpoint === "string" ? { endpoint: body.endpoint } : {}),
+          ...(body.makeHome === true ? { makeHome: true } : {}),
+        });
+        sendJson(res, 201, result);
+        return;
+      }
+      if (method === "POST" && pathname === "/api/host/heartbeat") {
+        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
+        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
+        await hosts.heartbeat(hostId, secret, "online");
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      const hostInviteAccept = /^\/api\/host-invites\/([^/]+)\/accept$/.exec(pathname);
+      if (method === "POST" && hostInviteAccept) {
+        const user = requireUser(req);
+        const host = await hosts.acceptInvite(user.id, decodeURIComponent(hostInviteAccept[1]!));
+        sendJson(res, 200, { host });
+        return;
+      }
+      const hostMatch = /^\/api\/hosts\/([^/]+)$/.exec(pathname);
+      if (hostMatch) {
+        const hostId = decodeURIComponent(hostMatch[1]!);
+        if (method === "GET") {
+          const user = requireUser(req);
+          sendJson(res, 200, { host: hosts.getHostView(user.id, hostId) });
+          return;
+        }
+        if (method === "PATCH") {
+          const user = requireUser(req);
+          const body = await readJson(req);
+          const host = await hosts.updateHost(user.id, hostId, {
+            ...(typeof body.name === "string" ? { name: body.name } : {}),
+            ...(typeof body.endpoint === "string" ? { endpoint: body.endpoint } : {}),
+            ...(typeof body.version === "string" ? { version: body.version } : {}),
+            ...(body.status === "online" || body.status === "offline" ? { status: body.status } : {}),
+          });
+          sendJson(res, 200, { host });
+          return;
+        }
+      }
+      const hostInvites = /^\/api\/hosts\/([^/]+)\/invites$/.exec(pathname);
+      if (method === "POST" && hostInvites) {
+        const user = requireUser(req);
+        const hostId = decodeURIComponent(hostInvites[1]!);
+        const body = await readJson(req);
+        const invite = await hosts.invite(user.id, hostId, {
+          ...(body.role !== undefined ? { role: body.role } : {}),
+          ...(typeof body.expiresInMs === "number" ? { expiresInMs: body.expiresInMs } : {}),
+        });
+        sendJson(res, 201, { invite });
+        return;
+      }
+      const hostMember = /^\/api\/hosts\/([^/]+)\/members\/([^/]+)$/.exec(pathname);
+      if (hostMember) {
+        const user = requireUser(req);
+        const hostId = decodeURIComponent(hostMember[1]!);
+        const targetId = decodeURIComponent(hostMember[2]!);
+        if (method === "PATCH") {
+          const body = await readJson(req);
+          const host = await hosts.updateMemberRole(user.id, hostId, targetId, body.role);
+          sendJson(res, 200, { host });
+          return;
+        }
+        if (method === "DELETE") {
+          await hosts.removeMember(user.id, hostId, targetId);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+      const hostDesktop = /^\/api\/hosts\/([^/]+)\/desktop-control$/.exec(pathname);
+      if (method === "POST" && hostDesktop) {
+        const user = requireUser(req);
+        const hostId = decodeURIComponent(hostDesktop[1]!);
+        const body = await readJson(req);
+        const host = await hosts.setDesktopControlUser(user.id, hostId, requireString(body.userId, "userId", 128));
+        sendJson(res, 200, { host });
+        return;
+      }
+
+      // ---- 用户事件 SSE ----
+      if (method === "GET" && pathname === "/api/events") {
+        const user = requireUser(req);
+        events.subscribe(user.id, res);
+        return;
+      }
+
+      throw new HttpError(404, "NOT_FOUND", "接口不存在");
+    } catch (error) {
+      if (res.headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      if (error instanceof HttpError) {
+        sendJson(res, error.status, { error: { code: error.code, message: error.message } });
+        return;
+      }
+      options.logger?.({ event: "gateway.request.error", error: String(error) });
+      sendJson(res, 500, { error: { code: "INTERNAL", message: "Gateway 内部错误" } });
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Gateway address unavailable");
+  const actualPort = address.port;
+  const hostForUrl = options.host && options.host !== "0.0.0.0" && options.host !== "::" ? options.host : "127.0.0.1";
+  const url = (options.publicUrl ?? `http://${hostForUrl}:${actualPort}`).replace(/\/$/, "");
+
+  return {
+    port: actualPort,
+    url,
+    ...(accounts.bootstrapTokenValue ? { bootstrapToken: accounts.bootstrapTokenValue } : {}),
+    accounts,
+    social,
+    dm,
+    hosts,
+    events,
+    close: async () => {
+      events.closeAll();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

@@ -44,6 +44,9 @@ importers:
       '@hl/domain-security':
         specifier: workspace:*
         version: link:packages/domain-security
+      '@hl/gateway':
+        specifier: workspace:*
+        version: link:packages/gateway
       '@hl/harness':
         specifier: workspace:*
         version: link:packages/harness
@@ -394,6 +397,18 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
+
+  packages/gateway:
+    dependencies:
+      '@hl/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@hl/domain-auth':
+        specifier: workspace:*
+        version: link:../domain-auth
+      '@hl/harness':
+        specifier: workspace:*
+        version: link:../harness
 
   packages/harness:
     dependencies:

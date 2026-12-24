@@ -1,0 +1,363 @@
+/**
+ * Gateway 主机注册、成员、邀请、主电脑归属与唯一桌面控制用户。
+ * 共享电脑强隔离的运行时在 Host/桌面端实现；Gateway 负责身份、成员关系与权限事实。
+ */
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type { GatewayHostView, HostInviteView, HostMemberRole, User } from "@hl/contracts";
+import { HttpError } from "@hl/contracts";
+import { atomicWriteJson } from "@hl/harness";
+import type { GatewayAccounts } from "./accounts.ts";
+
+interface HostRecord {
+  id: string;
+  ownerUserId: string;
+  name: string;
+  platform: string;
+  version?: string;
+  endpoint?: string;
+  status: "online" | "offline";
+  desktopControlUserId: string;
+  secretHash: string;
+  createdAt: number;
+  lastSeenAt?: number;
+}
+
+interface HostMemberRecord {
+  hostId: string;
+  userId: string;
+  role: HostMemberRole;
+  createdAt: number;
+}
+
+interface HostInviteRecord {
+  tokenHash: string;
+  hostId: string;
+  role: Exclude<HostMemberRole, "owner">;
+  createdBy: string;
+  createdAt: number;
+  expiresAt: number;
+  usedAt?: number;
+  usedBy?: string;
+  revokedAt?: number;
+}
+
+interface HostState {
+  hosts: HostRecord[];
+  members: HostMemberRecord[];
+  invites: HostInviteRecord[];
+  homes: Record<string, string>;
+}
+
+const ROLE_RANK: Record<HostMemberRole, number> = {
+  owner: 0,
+  admin: 1,
+  member: 2,
+  viewer: 3,
+};
+
+function hashSecret(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function isHostRole(value: unknown): value is HostMemberRole {
+  return value === "owner" || value === "admin" || value === "member" || value === "viewer";
+}
+
+export class HostStore {
+  private readonly file: string;
+  private readonly accounts: GatewayAccounts;
+  private state: HostState = { hosts: [], members: [], invites: [], homes: {} };
+
+  constructor(dataDir: string, accounts: GatewayAccounts) {
+    this.file = path.join(dataDir, "gateway-hosts.json");
+    this.accounts = accounts;
+  }
+
+  async load(): Promise<void> {
+    try {
+      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<HostState>;
+      this.state = {
+        hosts: Array.isArray(raw.hosts) ? raw.hosts : [],
+        members: Array.isArray(raw.members) ? raw.members : [],
+        invites: Array.isArray(raw.invites) ? raw.invites : [],
+        homes: raw.homes && typeof raw.homes === "object" ? raw.homes : {},
+      };
+    } catch {
+      this.state = { hosts: [], members: [], invites: [], homes: {} };
+    }
+  }
+
+  private async persist(): Promise<void> {
+    await atomicWriteJson(this.file, this.state);
+  }
+
+  private memberOf(hostId: string, userId: string): HostMemberRecord | undefined {
+    return this.state.members.find((entry) => entry.hostId === hostId && entry.userId === userId);
+  }
+
+  private requireMember(hostId: string, userId: string, minRole: HostMemberRole = "viewer"): HostMemberRecord {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
+    const member = this.memberOf(hostId, userId);
+    if (!member) throw new HttpError(403, "FORBIDDEN", "不是该主机成员");
+    if (ROLE_RANK[member.role] > ROLE_RANK[minRole]) {
+      throw new HttpError(403, "FORBIDDEN", "权限不足");
+    }
+    return member;
+  }
+
+  private view(host: HostRecord, userId: string, role: HostMemberRole): GatewayHostView {
+    return {
+      id: host.id,
+      ownerUserId: host.ownerUserId,
+      name: host.name,
+      platform: host.platform,
+      ...(host.version ? { version: host.version } : {}),
+      ...(host.endpoint ? { endpoint: host.endpoint } : {}),
+      status: host.status,
+      desktopControlUserId: host.desktopControlUserId,
+      createdAt: host.createdAt,
+      ...(typeof host.lastSeenAt === "number" ? { lastSeenAt: host.lastSeenAt } : {}),
+      role,
+      isHome: this.state.homes[userId] === host.id,
+    };
+  }
+
+  listHosts(userId: string): GatewayHostView[] {
+    const out: GatewayHostView[] = [];
+    for (const host of this.state.hosts) {
+      const member = this.memberOf(host.id, userId);
+      if (member) out.push(this.view(host, userId, member.role));
+    }
+    return out.sort((a, b) => {
+      if (a.isHome !== b.isHome) return a.isHome ? -1 : 1;
+      return b.createdAt - a.createdAt;
+    });
+  }
+
+  getHostView(userId: string, hostId: string): GatewayHostView {
+    const member = this.requireMember(hostId, userId, "viewer");
+    const host = this.state.hosts.find((entry) => entry.id === hostId)!;
+    return this.view(host, userId, member.role);
+  }
+
+  homeHostId(userId: string): string | undefined {
+    const hostId = this.state.homes[userId];
+    if (!hostId) return undefined;
+    if (!this.memberOf(hostId, userId)) return undefined;
+    return hostId;
+  }
+
+  /** 注册一台主机；每个系统账号一个 Host 实例。返回一次性的 hostSecret 供后续隧道认证 */
+  async registerHost(
+    userId: string,
+    input: {
+      id?: string;
+      name: string;
+      platform?: string;
+      version?: string;
+      endpoint?: string;
+      makeHome?: boolean;
+    },
+  ): Promise<{ host: GatewayHostView; hostSecret: string }> {
+    const name = input.name?.trim();
+    if (!name) throw new HttpError(422, "INVALID_HOST_NAME", "主机名称不能为空");
+    if (name.length > 60) throw new HttpError(422, "INVALID_HOST_NAME", "主机名称过长");
+    const id = input.id?.trim() || "host-" + randomUUID();
+    if (!/^[a-zA-Z0-9_.-]{3,64}$/.test(id)) {
+      throw new HttpError(422, "INVALID_HOST_ID", "主机 ID 需为 3-64 位字母、数字、下划线、点或短横线");
+    }
+    if (this.state.hosts.some((entry) => entry.id === id)) {
+      throw new HttpError(409, "HOST_EXISTS", "主机 ID 已存在");
+    }
+    const now = Date.now();
+    const hostSecret = randomBytes(32).toString("hex");
+    const record: HostRecord = {
+      id,
+      ownerUserId: userId,
+      name,
+      platform: input.platform?.trim().slice(0, 32) || "unknown",
+      ...(input.version ? { version: input.version.trim().slice(0, 32) } : {}),
+      ...(input.endpoint ? { endpoint: input.endpoint.trim() } : {}),
+      status: "online",
+      desktopControlUserId: userId,
+      secretHash: hashSecret(hostSecret),
+      createdAt: now,
+      lastSeenAt: now,
+    };
+    this.state.hosts.push(record);
+    this.state.members.push({ hostId: id, userId, role: "owner", createdAt: now });
+    // 用户还没有主电脑时，第一台注册的 Host 自动成为主电脑；已有主电脑时不自动改
+    if (!this.homeHostId(userId) || input.makeHome === true) {
+      this.state.homes[userId] = id;
+    }
+    await this.persist();
+    return { host: this.view(record, userId, "owner"), hostSecret };
+  }
+
+  async invite(
+    actorUserId: string,
+    hostId: string,
+    input: { role?: unknown; expiresInMs?: number },
+  ): Promise<HostInviteView> {
+    const member = this.requireMember(hostId, actorUserId, "admin");
+    const role = input.role ?? "member";
+    if (role !== "admin" && role !== "member" && role !== "viewer") {
+      throw new HttpError(422, "INVALID_ROLE", "邀请角色只能是 admin / member / viewer");
+    }
+    const ttl = Math.max(60_000, Math.min(input.expiresInMs ?? 24 * 60 * 60 * 1000, 14 * 24 * 60 * 60 * 1000));
+    const token = randomBytes(24).toString("hex");
+    const now = Date.now();
+    const record: HostInviteRecord = {
+      tokenHash: hashSecret(token),
+      hostId,
+      role,
+      createdBy: member.userId,
+      createdAt: now,
+      expiresAt: now + ttl,
+    };
+    this.state.invites.push(record);
+    await this.persist();
+    return { token, hostId, role, expiresAt: record.expiresAt, createdAt: record.createdAt };
+  }
+
+  /** 接受邀请加入共享 Host；只有用户还没有主电脑时才把该 Host 设为主电脑 */
+  async acceptInvite(userId: string, token: string): Promise<GatewayHostView> {
+    const tokenHash = hashSecret(token);
+    const invite = this.state.invites.find((entry) => entry.tokenHash === tokenHash);
+    if (!invite) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请不存在");
+    if (invite.usedAt || invite.revokedAt) throw new HttpError(409, "INVITE_USED", "邀请已使用或已撤销");
+    if (invite.expiresAt <= Date.now()) throw new HttpError(410, "INVITE_EXPIRED", "邀请已过期");
+    const host = this.state.hosts.find((entry) => entry.id === invite.hostId);
+    if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
+    if (this.memberOf(host.id, userId)) {
+      throw new HttpError(409, "ALREADY_MEMBER", "已经是该主机成员");
+    }
+    const now = Date.now();
+    invite.usedAt = now;
+    invite.usedBy = userId;
+    this.state.members.push({ hostId: host.id, userId, role: invite.role, createdAt: now });
+    if (!this.homeHostId(userId)) {
+      this.state.homes[userId] = host.id;
+    }
+    await this.persist();
+    return this.view(host, userId, invite.role);
+  }
+
+  async updateMemberRole(
+    actorUserId: string,
+    hostId: string,
+    targetUserId: string,
+    role: unknown,
+  ): Promise<GatewayHostView> {
+    if (!isHostRole(role) || role === "owner") {
+      throw new HttpError(422, "INVALID_ROLE", "成员角色只能是 admin / member / viewer");
+    }
+    const actor = this.requireMember(hostId, actorUserId, "admin");
+    const target = this.memberOf(hostId, targetUserId);
+    if (!target) throw new HttpError(404, "MEMBER_NOT_FOUND", "成员不存在");
+    if (target.role === "owner") throw new HttpError(403, "OWNER_IMMUTABLE", "不能修改主机所有者角色");
+    if (actor.role !== "owner" && ROLE_RANK[target.role] < ROLE_RANK[actor.role]) {
+      throw new HttpError(403, "FORBIDDEN", "不能修改同级或更高权限成员");
+    }
+    target.role = role;
+    await this.persist();
+    return this.getHostView(actorUserId, hostId);
+  }
+
+  async removeMember(actorUserId: string, hostId: string, targetUserId: string): Promise<void> {
+    const actor = this.requireMember(hostId, actorUserId, "admin");
+    const target = this.memberOf(hostId, targetUserId);
+    if (!target) throw new HttpError(404, "MEMBER_NOT_FOUND", "成员不存在");
+    if (target.role === "owner") throw new HttpError(403, "OWNER_IMMUTABLE", "不能移除主机所有者");
+    if (actor.role !== "owner" && ROLE_RANK[target.role] < ROLE_RANK[actor.role]) {
+      throw new HttpError(403, "FORBIDDEN", "不能移除同级或更高权限成员");
+    }
+    if (this.state.homes[targetUserId] === hostId) {
+      throw new HttpError(409, "HOME_HOST_REQUIRES_MIGRATION", "该成员的主电脑在此主机，请先迁移主电脑");
+    }
+    const host = this.state.hosts.find((entry) => entry.id === hostId)!;
+    if (host.desktopControlUserId === targetUserId) {
+      // 桌面控制用户被移除时回落到主机所有者
+      host.desktopControlUserId = host.ownerUserId;
+    }
+    this.state.members = this.state.members.filter(
+      (entry) => !(entry.hostId === hostId && entry.userId === targetUserId),
+    );
+    await this.persist();
+  }
+
+  /** 每台 Host 只能有一个桌面控制用户，默认 owner；仅 owner 可变更 */
+  async setDesktopControlUser(
+    actorUserId: string,
+    hostId: string,
+    targetUserId: string,
+  ): Promise<GatewayHostView> {
+    const actor = this.requireMember(hostId, actorUserId, "viewer");
+    if (actor.role !== "owner") throw new HttpError(403, "FORBIDDEN", "只有主机所有者可指定桌面控制用户");
+    const target = this.memberOf(hostId, targetUserId);
+    if (!target) throw new HttpError(404, "MEMBER_NOT_FOUND", "目标用户不是该主机成员");
+    const host = this.state.hosts.find((entry) => entry.id === hostId)!;
+    host.desktopControlUserId = targetUserId;
+    await this.persist();
+    return this.view(host, actorUserId, actor.role);
+  }
+
+  async updateHost(
+    actorUserId: string,
+    hostId: string,
+    input: { name?: string; endpoint?: string; version?: string; status?: "online" | "offline" },
+  ): Promise<GatewayHostView> {
+    const actor = this.requireMember(hostId, actorUserId, "admin");
+    const host = this.state.hosts.find((entry) => entry.id === hostId)!;
+    if (input.name !== undefined) {
+      const name = input.name.trim();
+      if (!name || name.length > 60) throw new HttpError(422, "INVALID_HOST_NAME", "主机名称无效");
+      host.name = name;
+    }
+    if (input.endpoint !== undefined) {
+      const endpoint = input.endpoint.trim();
+      host.endpoint = endpoint || undefined;
+    }
+    if (input.version !== undefined) host.version = input.version.trim().slice(0, 32) || undefined;
+    if (input.status === "online" || input.status === "offline") host.status = input.status;
+    host.lastSeenAt = Date.now();
+    await this.persist();
+    return this.view(host, actorUserId, actor.role);
+  }
+
+  /** 由 Host 隧道使用 hostSecret 更新在线状态（后续接入真实 frp/Gateway 时复用） */
+  async heartbeat(hostId: string, hostSecret: string, status: "online" | "offline" = "online"): Promise<void> {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host || host.secretHash !== hashSecret(hostSecret)) {
+      throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
+    }
+    host.status = status;
+    host.lastSeenAt = Date.now();
+    await this.persist();
+  }
+
+  /** 邀请好友直接加入 Host 的便捷封装（仍返回一次性 token） */
+  async inviteByUserId(
+    actorUserId: string,
+    hostId: string,
+    targetUserId: string,
+    role: Exclude<HostMemberRole, "owner">,
+  ): Promise<{ invite: HostInviteView; target: User }> {
+    const invite = await this.invite(actorUserId, hostId, { role });
+    return { invite, target: this.accounts.requireUserById(targetUserId) };
+  }
+
+  async cleanupUser(userId: string): Promise<void> {
+    // 删除账号时移除其成员关系；其作为 owner 的主机需先转移/删除（这里只清理非 owner 成员）
+    this.state.members = this.state.members.filter((entry) => {
+      if (entry.userId !== userId) return true;
+      if (entry.role === "owner") return true;
+      return false;
+    });
+    delete this.state.homes[userId];
+    await this.persist();
+  }
+}

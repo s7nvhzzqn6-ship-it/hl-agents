@@ -1,0 +1,576 @@
+/**
+ * 好友关系、好友请求、拉黑、分组、备注与隐私设置。
+ * 全部按全局 userId 存储，属于 Gateway 账号级数据。
+ */
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import type {
+  FriendContactView,
+  FriendGroupView,
+  FriendPrivacyView,
+  FriendRequestView,
+  User,
+  UserRole,
+} from "@hl/contracts";
+import { HttpError } from "@hl/contracts";
+import { atomicWriteJson } from "@hl/harness";
+import type { GatewayAccounts } from "./accounts.ts";
+
+interface FriendshipRecord {
+  id: string;
+  userA: string;
+  userB: string;
+  createdAt: number;
+}
+
+interface FriendRequestRecord {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  status: "pending" | "accepted" | "rejected" | "cancelled";
+  message?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface BlockRecord {
+  userId: string;
+  blockedUserId: string;
+  createdAt: number;
+}
+
+interface FriendGroupRecord {
+  id: string;
+  ownerUserId: string;
+  name: string;
+  order: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface FriendContactRecord {
+  ownerUserId: string;
+  friendUserId: string;
+  remark?: string;
+  groupId?: string;
+  pinned?: boolean;
+  order?: number;
+  updatedAt: number;
+}
+
+interface SocialState {
+  friendships: FriendshipRecord[];
+  requests: FriendRequestRecord[];
+  blocks: BlockRecord[];
+  groups: FriendGroupRecord[];
+  contacts: FriendContactRecord[];
+  privacy: Record<string, FriendPrivacyView>;
+}
+
+const DEFAULT_PRIVACY: FriendPrivacyView = {
+  searchableByHandle: true,
+  requestPolicy: "everyone",
+  showOnline: true,
+};
+
+function pairKey(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
+export class SocialStore {
+  private readonly file: string;
+  private readonly accounts: GatewayAccounts;
+  private state: SocialState = {
+    friendships: [],
+    requests: [],
+    blocks: [],
+    groups: [],
+    contacts: [],
+    privacy: {},
+  };
+
+  constructor(dataDir: string, accounts: GatewayAccounts) {
+    this.file = path.join(dataDir, "gateway-social.json");
+    this.accounts = accounts;
+  }
+
+  async load(): Promise<void> {
+    try {
+      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<SocialState>;
+      this.state = {
+        friendships: Array.isArray(raw.friendships) ? raw.friendships : [],
+        requests: Array.isArray(raw.requests) ? raw.requests : [],
+        blocks: Array.isArray(raw.blocks) ? raw.blocks : [],
+        groups: Array.isArray(raw.groups) ? raw.groups : [],
+        contacts: Array.isArray(raw.contacts) ? raw.contacts : [],
+        privacy: raw.privacy && typeof raw.privacy === "object" ? raw.privacy : {},
+      };
+    } catch {
+      this.state = {
+        friendships: [],
+        requests: [],
+        blocks: [],
+        groups: [],
+        contacts: [],
+        privacy: {},
+      };
+    }
+  }
+
+  private async persist(): Promise<void> {
+    await atomicWriteJson(this.file, this.state);
+  }
+
+  privacyOf(userId: string): FriendPrivacyView {
+    return { ...DEFAULT_PRIVACY, ...(this.state.privacy[userId] ?? {}) };
+  }
+
+  async updatePrivacy(userId: string, patch: Partial<FriendPrivacyView>): Promise<FriendPrivacyView> {
+    const next: FriendPrivacyView = { ...this.privacyOf(userId) };
+    if (typeof patch.searchableByHandle === "boolean") next.searchableByHandle = patch.searchableByHandle;
+    if (typeof patch.showOnline === "boolean") next.showOnline = patch.showOnline;
+    if (patch.requestPolicy !== undefined) {
+      if (!["everyone", "link-only", "nobody"].includes(patch.requestPolicy)) {
+        throw new HttpError(422, "INVALID_PRIVACY", "好友请求策略无效");
+      }
+      next.requestPolicy = patch.requestPolicy;
+    }
+    this.state.privacy[userId] = next;
+    await this.persist();
+    return next;
+  }
+
+  areFriends(a: string, b: string): boolean {
+    const [x, y] = pairKey(a, b);
+    return this.state.friendships.some((entry) => entry.userA === x && entry.userB === y);
+  }
+
+  hasBlocked(userId: string, blockedUserId: string): boolean {
+    return this.state.blocks.some(
+      (entry) => entry.userId === userId && entry.blockedUserId === blockedUserId,
+    );
+  }
+
+  isBlockedBetween(a: string, b: string): boolean {
+    return this.hasBlocked(a, b) || this.hasBlocked(b, a);
+  }
+
+  /** 按精确 handle 搜索用户；只返回满足对方隐私设置的用户 */
+  searchByHandle(actorUserId: string, handle: string): User | null {
+    const needle = handle.trim().replace(/^@/, "").toLowerCase();
+    if (!needle) return null;
+    const target = this.accounts.users
+      .list()
+      .find((user) => user.name.toLowerCase() === needle);
+    if (!target || target.id === actorUserId) return null;
+    if (this.hasBlocked(target.id, actorUserId) || this.hasBlocked(actorUserId, target.id)) return null;
+    if (!this.privacyOf(target.id).searchableByHandle) return null;
+    return target;
+  }
+
+  private toRequestView(record: FriendRequestRecord): FriendRequestView {
+    return {
+      id: record.id,
+      from: this.accounts.requireUserById(record.fromUserId),
+      to: this.accounts.requireUserById(record.toUserId),
+      status: record.status,
+      ...(record.message ? { message: record.message } : {}),
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  listRequests(userId: string): { incoming: FriendRequestView[]; outgoing: FriendRequestView[] } {
+    const map = (record: FriendRequestRecord) => this.toRequestView(record);
+    return {
+      incoming: this.state.requests
+        .filter((entry) => entry.toUserId === userId && entry.status === "pending")
+        .map(map)
+        .sort((a, b) => b.createdAt - a.createdAt),
+      outgoing: this.state.requests
+        .filter((entry) => entry.fromUserId === userId && entry.status === "pending")
+        .map(map)
+        .sort((a, b) => b.createdAt - a.createdAt),
+    };
+  }
+
+  async sendRequest(
+    fromUserId: string,
+    input: { userId?: string; handle?: string; message?: string },
+  ): Promise<{ request: FriendRequestView; autoAccepted?: FriendContactView }> {
+    const from = this.accounts.requireUserById(fromUserId);
+    let target: User | undefined;
+    if (input.userId) {
+      target = this.accounts.user(input.userId);
+    } else if (input.handle) {
+      target = this.searchByHandle(fromUserId, input.handle) ?? undefined;
+      if (!target) {
+        // 隐私关闭时也不能区分“不存在”和“不可搜索”，统一 404
+        throw new HttpError(404, "USER_NOT_FOUND", "未找到可添加的用户");
+      }
+    }
+    if (!target) throw new HttpError(404, "USER_NOT_FOUND", "未找到可添加的用户");
+    if (target.id === from.id) throw new HttpError(422, "SELF_FRIEND", "不能添加自己为好友");
+
+    if (this.isBlockedBetween(from.id, target.id)) {
+      throw new HttpError(403, "BLOCKED", "无法向该用户发送好友请求");
+    }
+    if (this.areFriends(from.id, target.id)) {
+      throw new HttpError(409, "ALREADY_FRIENDS", "已经是好友");
+    }
+    const reverse = this.state.requests.find(
+      (entry) =>
+        entry.status === "pending" && entry.fromUserId === target.id && entry.toUserId === from.id,
+    );
+    if (reverse) {
+      // 对方已经发过请求：直接接受，避免双挂起
+      const contact = await this.acceptRequest(from.id, reverse.id);
+      return { request: this.toRequestView(reverse), autoAccepted: contact };
+    }
+    const existing = this.state.requests.find(
+      (entry) =>
+        entry.status === "pending" && entry.fromUserId === from.id && entry.toUserId === target.id,
+    );
+    if (existing) {
+      throw new HttpError(409, "REQUEST_PENDING", "好友请求已发送，等待对方处理");
+    }
+    const targetPrivacy = this.privacyOf(target.id);
+    if (targetPrivacy.requestPolicy === "nobody" || targetPrivacy.requestPolicy === "link-only") {
+      throw new HttpError(403, "FRIEND_REQUESTS_CLOSED", "对方暂不接收直接好友请求");
+    }
+    const now = Date.now();
+    const message = input.message?.trim().slice(0, 200);
+    const record: FriendRequestRecord = {
+      id: randomUUID(),
+      fromUserId: from.id,
+      toUserId: target.id,
+      status: "pending",
+      ...(message ? { message } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.state.requests.push(record);
+    await this.persist();
+    return { request: this.toRequestView(record) };
+  }
+
+  async acceptRequest(userId: string, requestId: string): Promise<FriendContactView> {
+    const record = this.state.requests.find((entry) => entry.id === requestId);
+    if (!record) throw new HttpError(404, "REQUEST_NOT_FOUND", "好友请求不存在");
+    if (record.toUserId !== userId) throw new HttpError(403, "FORBIDDEN", "只能处理发给自己的好友请求");
+    if (record.status !== "pending") throw new HttpError(409, "REQUEST_CLOSED", "好友请求已处理");
+    if (this.isBlockedBetween(record.fromUserId, record.toUserId)) {
+      throw new HttpError(403, "BLOCKED", "无法接受该好友请求");
+    }
+    const now = Date.now();
+    record.status = "accepted";
+    record.updatedAt = now;
+    const [userA, userB] = pairKey(record.fromUserId, record.toUserId);
+    if (!this.areFriends(userA, userB)) {
+      this.state.friendships.push({ id: randomUUID(), userA, userB, createdAt: now });
+    }
+    // 清理同一对用户的其它 pending 请求
+    for (const entry of this.state.requests) {
+      if (entry.status !== "pending") continue;
+      const [a, b] = pairKey(entry.fromUserId, entry.toUserId);
+      if (a === userA && b === userB) {
+        entry.status = "cancelled";
+        entry.updatedAt = now;
+      }
+    }
+    await this.persist();
+    return this.friendView(userId, record.fromUserId);
+  }
+
+  async rejectRequest(userId: string, requestId: string): Promise<FriendRequestView> {
+    const record = this.state.requests.find((entry) => entry.id === requestId);
+    if (!record) throw new HttpError(404, "REQUEST_NOT_FOUND", "好友请求不存在");
+    if (record.toUserId !== userId) throw new HttpError(403, "FORBIDDEN", "只能处理发给自己的好友请求");
+    if (record.status !== "pending") throw new HttpError(409, "REQUEST_CLOSED", "好友请求已处理");
+    record.status = "rejected";
+    record.updatedAt = Date.now();
+    await this.persist();
+    return this.toRequestView(record);
+  }
+
+  async cancelRequest(userId: string, requestId: string): Promise<FriendRequestView> {
+    const record = this.state.requests.find((entry) => entry.id === requestId);
+    if (!record) throw new HttpError(404, "REQUEST_NOT_FOUND", "好友请求不存在");
+    if (record.fromUserId !== userId) throw new HttpError(403, "FORBIDDEN", "只能撤回自己的好友请求");
+    if (record.status !== "pending") throw new HttpError(409, "REQUEST_CLOSED", "好友请求已处理");
+    record.status = "cancelled";
+    record.updatedAt = Date.now();
+    await this.persist();
+    return this.toRequestView(record);
+  }
+
+  private contactRecord(ownerUserId: string, friendUserId: string): FriendContactRecord | undefined {
+    return this.state.contacts.find(
+      (entry) => entry.ownerUserId === ownerUserId && entry.friendUserId === friendUserId,
+    );
+  }
+
+  private friendView(userId: string, friendUserId: string): FriendContactView {
+    const friend = this.accounts.requireUserById(friendUserId);
+    const friendship = this.state.friendships.find((entry) => {
+      const [a, b] = pairKey(userId, friendUserId);
+      return entry.userA === a && entry.userB === b;
+    });
+    const pref = this.contactRecord(userId, friendUserId);
+    return {
+      user: friend,
+      friendSince: friendship?.createdAt ?? Date.now(),
+      ...(pref?.remark ? { remark: pref.remark } : {}),
+      ...(pref?.groupId ? { groupId: pref.groupId } : {}),
+      ...(pref?.pinned ? { pinned: true } : {}),
+      ...(typeof pref?.order === "number" ? { order: pref.order } : {}),
+      online: false,
+    };
+  }
+
+  listFriends(userId: string): FriendContactView[] {
+    const friendIds: string[] = [];
+    for (const entry of this.state.friendships) {
+      if (entry.userA === userId) friendIds.push(entry.userB);
+      else if (entry.userB === userId) friendIds.push(entry.userA);
+    }
+    return friendIds
+      .filter((id) => this.accounts.user(id) !== undefined)
+      .map((id) => this.friendView(userId, id))
+      .sort((a, b) => {
+        if (a.pinned && !b.pinned) return -1;
+        if (!a.pinned && b.pinned) return 1;
+        const ao = a.order ?? Number.POSITIVE_INFINITY;
+        const bo = b.order ?? Number.POSITIVE_INFINITY;
+        if (ao !== bo) return ao - bo;
+        return (a.remark ?? a.user.name).localeCompare(b.remark ?? b.user.name, "zh-CN");
+      });
+  }
+
+  async removeFriend(userId: string, friendUserId: string): Promise<void> {
+    const [a, b] = pairKey(userId, friendUserId);
+    const before = this.state.friendships.length;
+    this.state.friendships = this.state.friendships.filter(
+      (entry) => !(entry.userA === a && entry.userB === b),
+    );
+    if (this.state.friendships.length === before) {
+      throw new HttpError(404, "NOT_FRIENDS", "对方不是你的好友");
+    }
+    this.state.contacts = this.state.contacts.filter(
+      (entry) =>
+        !(
+          (entry.ownerUserId === userId && entry.friendUserId === friendUserId) ||
+          (entry.ownerUserId === friendUserId && entry.friendUserId === userId)
+        ),
+    );
+    await this.persist();
+  }
+
+  async blockUser(userId: string, targetUserId: string): Promise<void> {
+    if (userId === targetUserId) throw new HttpError(422, "SELF_BLOCK", "不能拉黑自己");
+    this.accounts.requireUserById(targetUserId);
+    if (!this.hasBlocked(userId, targetUserId)) {
+      this.state.blocks.push({ userId, blockedUserId: targetUserId, createdAt: Date.now() });
+    }
+    // 拉黑同时解除好友关系与待处理请求
+    const [a, b] = pairKey(userId, targetUserId);
+    this.state.friendships = this.state.friendships.filter(
+      (entry) => !(entry.userA === a && entry.userB === b),
+    );
+    for (const request of this.state.requests) {
+      if (request.status !== "pending") continue;
+      const [x, y] = pairKey(request.fromUserId, request.toUserId);
+      if (x === a && y === b) {
+        request.status = "cancelled";
+        request.updatedAt = Date.now();
+      }
+    }
+    this.state.contacts = this.state.contacts.filter(
+      (entry) =>
+        !(
+          (entry.ownerUserId === userId && entry.friendUserId === targetUserId) ||
+          (entry.ownerUserId === targetUserId && entry.friendUserId === userId)
+        ),
+    );
+    await this.persist();
+  }
+
+  async unblockUser(userId: string, targetUserId: string): Promise<void> {
+    this.state.blocks = this.state.blocks.filter(
+      (entry) => !(entry.userId === userId && entry.blockedUserId === targetUserId),
+    );
+    await this.persist();
+  }
+
+  listBlocks(userId: string): User[] {
+    return this.state.blocks
+      .filter((entry) => entry.userId === userId)
+      .map((entry) => this.accounts.user(entry.blockedUserId))
+      .filter((user): user is User => Boolean(user));
+  }
+
+  listGroups(userId: string): FriendGroupView[] {
+    return this.state.groups
+      .filter((group) => group.ownerUserId === userId)
+      .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)
+      .map((group) => ({
+        id: group.id,
+        name: group.name,
+        order: group.order,
+        createdAt: group.createdAt,
+        updatedAt: group.updatedAt,
+      }));
+  }
+
+  private validateGroupName(userId: string, name: string, exceptId?: string): string {
+    const value = name.trim();
+    if (!value) throw new HttpError(422, "EMPTY_GROUP_NAME", "分组名不能为空");
+    if (value.length > 24) throw new HttpError(422, "GROUP_NAME_TOO_LONG", "分组名不能超过 24 个字符");
+    const duplicate = this.state.groups.some(
+      (group) =>
+        group.ownerUserId === userId &&
+        group.id !== exceptId &&
+        group.name.toLowerCase() === value.toLowerCase(),
+    );
+    if (duplicate) throw new HttpError(409, "GROUP_EXISTS", "已有同名分组");
+    return value;
+  }
+
+  async createGroup(userId: string, name: string): Promise<FriendGroupView> {
+    const value = this.validateGroupName(userId, name);
+    const now = Date.now();
+    const maxOrder = this.state.groups
+      .filter((group) => group.ownerUserId === userId)
+      .reduce((max, group) => Math.max(max, group.order), -1);
+    const record: FriendGroupRecord = {
+      id: randomUUID(),
+      ownerUserId: userId,
+      name: value,
+      order: maxOrder + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.state.groups.push(record);
+    await this.persist();
+    return {
+      id: record.id,
+      name: record.name,
+      order: record.order,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  private ownGroup(userId: string, groupId: string): FriendGroupRecord {
+    const group = this.state.groups.find((entry) => entry.id === groupId && entry.ownerUserId === userId);
+    if (!group) throw new HttpError(404, "GROUP_NOT_FOUND", "分组不存在");
+    return group;
+  }
+
+  async renameGroup(userId: string, groupId: string, name: string): Promise<FriendGroupView> {
+    const group = this.ownGroup(userId, groupId);
+    const next = this.validateGroupName(userId, name, groupId);
+    group.name = next;
+    group.updatedAt = Date.now();
+    await this.persist();
+    return {
+      id: group.id,
+      name: group.name,
+      order: group.order,
+      createdAt: group.createdAt,
+      updatedAt: group.updatedAt,
+    };
+  }
+
+  async deleteGroup(userId: string, groupId: string): Promise<void> {
+    this.ownGroup(userId, groupId);
+    this.state.groups = this.state.groups.filter((entry) => entry.id !== groupId);
+    // 分组里的好友回到“未分组”
+    for (const contact of this.state.contacts) {
+      if (contact.ownerUserId === userId && contact.groupId === groupId) {
+        delete contact.groupId;
+        contact.updatedAt = Date.now();
+      }
+    }
+    await this.persist();
+  }
+
+  async reorderGroups(userId: string, groupIds: string[]): Promise<FriendGroupView[]> {
+    const own = this.state.groups.filter((group) => group.ownerUserId === userId);
+    const ownIds = new Set(own.map((group) => group.id));
+    if (groupIds.length !== own.length || groupIds.some((id) => !ownIds.has(id))) {
+      throw new HttpError(422, "INVALID_GROUP_ORDER", "分组顺序不完整");
+    }
+    const now = Date.now();
+    for (const [index, id] of groupIds.entries()) {
+      const group = own.find((entry) => entry.id === id)!;
+      group.order = index;
+      group.updatedAt = now;
+    }
+    await this.persist();
+    return this.listGroups(userId);
+  }
+
+  async updateContact(
+    userId: string,
+    friendUserId: string,
+    input: {
+      remark?: string | null;
+      groupId?: string | null;
+      pinned?: boolean;
+      order?: number | null;
+    },
+  ): Promise<FriendContactView> {
+    if (!this.areFriends(userId, friendUserId)) {
+      throw new HttpError(404, "NOT_FRIENDS", "对方不是你的好友");
+    }
+    if (input.groupId) this.ownGroup(userId, input.groupId);
+    let record = this.contactRecord(userId, friendUserId);
+    if (!record) {
+      record = { ownerUserId: userId, friendUserId, updatedAt: Date.now() };
+      this.state.contacts.push(record);
+    }
+    if (input.remark !== undefined) {
+      const remark = input.remark?.trim().slice(0, 32);
+      if (remark) record.remark = remark;
+      else delete record.remark;
+    }
+    if (input.groupId !== undefined) {
+      if (input.groupId) record.groupId = input.groupId;
+      else delete record.groupId;
+    }
+    if (typeof input.pinned === "boolean") {
+      if (input.pinned) record.pinned = true;
+      else delete record.pinned;
+    }
+    if (input.order !== undefined) {
+      if (typeof input.order === "number" && Number.isFinite(input.order)) record.order = input.order;
+      else delete record.order;
+    }
+    record.updatedAt = Date.now();
+    await this.persist();
+    return this.friendView(userId, friendUserId);
+  }
+
+  /** 删除用户时清理所有社交关系（账号删除调用） */
+  async cleanupUser(userId: string): Promise<void> {
+    this.state.friendships = this.state.friendships.filter(
+      (entry) => entry.userA !== userId && entry.userB !== userId,
+    );
+    this.state.requests = this.state.requests.filter(
+      (entry) => entry.fromUserId !== userId && entry.toUserId !== userId,
+    );
+    this.state.blocks = this.state.blocks.filter(
+      (entry) => entry.userId !== userId && entry.blockedUserId !== userId,
+    );
+    this.state.groups = this.state.groups.filter((entry) => entry.ownerUserId !== userId);
+    this.state.contacts = this.state.contacts.filter(
+      (entry) => entry.ownerUserId !== userId && entry.friendUserId !== userId,
+    );
+    delete this.state.privacy[userId];
+    await this.persist();
+  }
+}
+
+export type { UserRole };
