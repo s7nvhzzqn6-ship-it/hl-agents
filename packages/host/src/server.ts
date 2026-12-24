@@ -246,10 +246,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   // ---- Gateway 身份/主机元数据（提前加载，供桌面控制权限校验与 Bot 运行时使用） ----
   const explicitHostId = options.gateway?.hostId?.trim() || process.env.HL_GATEWAY_HOST_ID?.trim();
   const explicitHostSecret = options.gateway?.hostSecret?.trim() || process.env.HL_GATEWAY_HOST_SECRET?.trim();
+  // 优先读取本机已保存的身份：它会在自动绑定/密码重置轮换 secret 后更新；
+  // 环境变量/desktop.json 里的旧 secret 只能作为没有身份文件时的初始值。
+  const savedHostIdentity = await loadGatewayHostIdentity(dataDir);
   let hostIdentity: { id: string; secret: string } | null =
-    explicitHostId && explicitHostSecret
+    savedHostIdentity ??
+    (explicitHostId && explicitHostSecret
       ? { id: explicitHostId, secret: explicitHostSecret }
-      : await loadGatewayHostIdentity(dataDir);
+      : null);
   /** Host 凭证被 Gateway 吊销（如一账户密码重置）后需重新登录领取新 secret */
   let gatewayHostRejected = false;
   let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string } | null = null;
