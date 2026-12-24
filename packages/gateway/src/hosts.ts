@@ -143,6 +143,41 @@ export class HostStore {
     return this.view(host, userId, member.role);
   }
 
+  /** 管理员控制台：查看所有主机与成员（不暴露 secretHash） */
+  adminList(): Array<{
+    id: string;
+    ownerUserId: string;
+    name: string;
+    platform: string;
+    version?: string;
+    endpoint?: string;
+    status: "online" | "offline";
+    desktopControlUserId: string;
+    createdAt: number;
+    lastSeenAt?: number;
+    members: Array<{ userId: string; name: string; role: HostMemberRole }>;
+  }> {
+    return this.state.hosts.map((host) => ({
+      id: host.id,
+      ownerUserId: host.ownerUserId,
+      name: host.name,
+      platform: host.platform,
+      ...(host.version ? { version: host.version } : {}),
+      ...(host.endpoint ? { endpoint: host.endpoint } : {}),
+      status: host.status,
+      desktopControlUserId: host.desktopControlUserId,
+      createdAt: host.createdAt,
+      ...(typeof host.lastSeenAt === "number" ? { lastSeenAt: host.lastSeenAt } : {}),
+      members: this.state.members
+        .filter((entry) => entry.hostId === host.id)
+        .map((entry) => ({
+          userId: entry.userId,
+          name: this.accounts.user(entry.userId)?.name ?? entry.userId,
+          role: entry.role,
+        })),
+    }));
+  }
+
   homeHostId(userId: string): string | undefined {
     const hostId = this.state.homes[userId];
     if (!hostId) return undefined;

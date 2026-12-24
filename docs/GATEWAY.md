@@ -43,6 +43,19 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 | `HL_GATEWAY_HOST` | `127.0.0.1` | 监听地址 |
 | `HL_GATEWAY_PUBLIC_URL` | — | 对外地址（HTTPS 时为 cookie 追加 Secure） |
 
+## 网页控制台
+
+Gateway 自带轻量网页控制台（默认 `/`），无需构建前端：
+
+- 首次启动通过 bootstrap token 创建 owner
+- 登录后管理用户（创建、角色、重置密码、删除）
+- 注册/查看 Host、生成邀请、接受主机邀请、查看全部主机成员（管理员）
+- 好友请求、分组、备注、拉黑、隐私设置
+- 纯文字私聊、未读/已读、主 Bot 私聊授权（off/listen/draft/reply）
+
+Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUrl`），方便本地 Web UI 后续接入 Gateway；
+手机/桌面访问 Gateway 网页控制台直接走 Gateway 自身入口。
+
 ## API 概览
 
 认证：

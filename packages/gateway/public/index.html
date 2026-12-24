@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#fbfbfd" />
+<title>HL Gateway</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f5f5f7; --panel:#fff; --text:#18181b; --muted:#71717a; --line:#e4e4e7; --soft:#f4f4f5; --accent:#0f766e; --accent-text:#fff; --danger:#be123c; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f0f11; --panel:#17171a; --text:#ededed; --muted:#a1a1aa; --line:#2a2a2e; --soft:#222226; --accent:#14b8a6; --accent-text:#06110f; --danger:#fb7185; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  button, input, select, textarea { font: inherit; }
+  button { cursor:pointer; }
+  .hidden { display:none !important; }
+  .auth-wrap { min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:20px; }
+  .auth-card { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:24px; box-shadow:0 12px 40px rgba(0,0,0,.08); }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:16px; }
+  .brand-mark { width:32px; height:32px; border-radius:10px; background:var(--accent); color:var(--accent-text); display:flex; align-items:center; justify-content:center; font-size:13px; }
+  h1 { font-size:19px; margin:22px 0 4px; } h2 { font-size:15px; margin:0 0 10px; } h3 { font-size:13px; margin:0 0 8px; }
+  .muted { color:var(--muted); } .small { font-size:11.5px; }
+  .field { display:block; margin-top:12px; } .field > span { display:block; font-size:11.5px; color:var(--muted); margin-bottom:4px; }
+  input, select, textarea { width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:9px; padding:8px 10px; outline:none; }
+  input:focus, select:focus, textarea:focus { border-color:var(--accent); }
+  textarea { resize:vertical; min-height:72px; }
+  .btn { border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:9px; padding:7px 12px; }
+  .btn:hover { background:var(--soft); }
+  .btn.primary { background:var(--accent); color:var(--accent-text); border-color:transparent; font-weight:600; }
+  .btn.danger { color:var(--danger); border-color:color-mix(in srgb, var(--danger) 35%, var(--line)); }
+  .btn.small { padding:4px 8px; font-size:11.5px; }
+  .btn:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .grow { flex:1; min-width:0; }
+  .app { min-height:100dvh; display:flex; flex-direction:column; }
+  .topbar { position:sticky; top:0; z-index:10; background:color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter:blur(12px); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; align-items:center; gap:14px; }
+  .topbar .user { margin-left:auto; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
+  .tabs { display:flex; gap:4px; overflow-x:auto; }
+  .tab { border:0; background:transparent; color:var(--muted); border-radius:8px; padding:6px 11px; white-space:nowrap; }
+  .tab.active { background:var(--soft); color:var(--text); font-weight:600; }
+  .main { width:100%; max-width:1080px; margin:0 auto; padding:18px 16px 60px; flex:1; }
+  .grid { display:grid; gap:12px; } .cols-2 { grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px; }
+  .card + .card { margin-top:12px; }
+  .list { display:flex; flex-direction:column; gap:8px; }
+  .item { display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:11px; padding:9px 11px; background:var(--panel); }
+  .avatar { width:30px; height:30px; border-radius:50%; background:var(--soft); display:flex; align-items:center; justify-content:center; font-weight:600; flex:none; text-transform:uppercase; }
+  .pill { display:inline-flex; align-items:center; border-radius:999px; background:var(--soft); color:var(--muted); padding:1px 8px; font-size:11px; white-space:nowrap; }
+  .notice { border:1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); background:color-mix(in srgb, var(--accent) 8%, var(--panel)); color:var(--text); padding:8px 11px; border-radius:10px; margin-bottom:12px; font-size:12px; white-space:pre-wrap; word-break:break-word; }
+  .error { color:var(--danger); font-size:12px; margin-top:8px; white-space:pre-wrap; }
+  .ok { color:var(--accent); font-size:12px; margin-top:8px; }
+  table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); font-size:12px; vertical-align:middle; } th { color:var(--muted); font-weight:600; }
+  .dm-layout { display:grid; grid-template-columns:230px minmax(0,1fr); gap:12px; min-height:460px; }
+  .conv-list { display:flex; flex-direction:column; gap:6px; } .conv { text-align:left; border:1px solid transparent; background:transparent; color:var(--text); border-radius:10px; padding:8px 10px; display:flex; gap:8px; align-items:center; }
+  .conv:hover { background:var(--soft); } .conv.active { background:var(--soft); border-color:var(--line); }
+  .dm-box { display:flex; flex-direction:column; min-height:460px; max-height:70dvh; }
+  .messages { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:8px; padding:6px 2px 10px; }
+  .msg { max-width:82%; border-radius:12px; padding:7px 10px; white-space:pre-wrap; word-break:break-word; border:1px solid var(--line); background:var(--soft); align-self:flex-start; }
+  .msg.mine { align-self:flex-end; background:var(--accent); color:var(--accent-text); border-color:transparent; }
+  .msg .who { display:block; font-size:10.5px; opacity:.72; margin-bottom:2px; font-weight:600; }
+  .composer { display:flex; gap:8px; padding-top:10px; border-top:1px solid var(--line); }
+  .friend-group-title { display:flex; align-items:center; gap:8px; margin:12px 0 6px; color:var(--muted); font-size:11.5px; font-weight:600; }
+  .tabs-inline { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:10px; }
+  .empty { text-align:center; color:var(--muted); padding:26px 10px; }
+  @media (max-width: 720px) { .dm-layout { grid-template-columns:1fr; } .dm-box { max-height:none; } .topbar { flex-wrap:wrap; } .topbar .user { margin-left:0; width:100%; justify-content:space-between; } }
+</style>
+</head>
+<body>
+<section id="auth" class="auth-wrap">
+  <div class="auth-card">
+    <div class="brand"><span class="brand-mark">hl</span>HL Gateway</div>
+    <div id="auth-title"><h1>登录 Gateway</h1><p class="muted small">账号、好友、私聊与主机管理</p></div>
+    <div id="auth-body"></div>
+    <div id="auth-msg"></div>
+  </div>
+</section>
+<section id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">hl</span>Gateway</div>
+    <nav id="tabs" class="tabs"></nav>
+    <div class="user"><span id="me-label"></span><button class="btn small" data-action="logout">退出</button></div>
+  </header>
+  <main class="main"><div id="notice"></div><div id="view"></div></main>
+</section>
+<script>
+(() => {
+  const S = { me: null, privacy: null, users: [], hosts: [], adminHosts: [], friends: [], groups: [], incoming: [], outgoing: [], blocks: [], conversations: [], activeTab: "overview", activeConv: null, messages: [], dmFriendId: null, notice: "", busy: false, dmFilter: "", friendTab: "list" };
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+  const enc = (v) => encodeURIComponent(String(v ?? ""));
+  let es = null;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { credentials: "same-origin", ...opts, headers: { ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) }, ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}) });
+    const text = await res.text();
+    let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) { const e = new Error(data?.error?.message || "请求失败 " + res.status); e.status = res.status; e.code = data?.error?.code; throw e; }
+    return data;
+  }
+  function notice(text) { S.notice = text || ""; $("notice").innerHTML = text ? `<div class="notice">${esc(text)}</div>` : ""; }
+  async function withError(fn) { try { await fn(); } catch (e) { if (e.status === 401) return showAuth(); notice(e.message || String(e)); } }
+  function showAuth() {
+    stopEvents(); S.me = null; $("app").classList.add("hidden"); $("auth").classList.remove("hidden");
+  }
+  async function initAuth() {
+    const health = await api("/api/health").catch(() => null);
+    if (health?.needsBootstrap) return renderBootstrap();
+    renderLogin();
+    try { await loadMe(); } catch {}
+  }
+  function renderLogin() {
+    $("auth-title").innerHTML = `<h1>登录 Gateway</h1><p class="muted small">账号、好友、私聊与主机管理</p>`;
+    $("auth-body").innerHTML = `<form id="login-form"><label class="field"><span>用户名 / handle</span><input name="username" autocomplete="username" required></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">登录</button></form>`;
+    $("auth-msg").innerHTML = "";
+    $("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault(); const fd = new FormData(e.currentTarget);
+      try { await api("/api/auth/login", { method: "POST", body: { username: fd.get("username"), password: fd.get("password") } }); await loadMe(); }
+      catch (err) { $("auth-msg").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
+    });
+  }
+  function renderBootstrap() {
+    $("auth-title").innerHTML = `<h1>初始化 Gateway</h1><p class="muted small">输入服务器日志里的 bootstrap token，创建首个 owner 账号</p>`;
+    $("auth-body").innerHTML = `<form id="boot-form"><label class="field"><span>Bootstrap Token</span><input name="token" required autocomplete="off" /></label><label class="field"><span>管理员用户名</span><input name="username" value="admin" required /></label><label class="field"><span>管理员密码（至少 6 位）</span><input name="password" type="password" minlength="6" required /></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">创建管理员并登录</button></form>`;
+    $("auth-msg").innerHTML = "";
+    $("boot-form").addEventListener("submit", async (e) => {
+      e.preventDefault(); const fd = new FormData(e.currentTarget);
+      try { await api("/api/bootstrap", { method: "POST", body: { token: String(fd.get("token")).trim(), username: String(fd.get("username")).trim(), password: String(fd.get("password")) } }); await loadMe(); }
+      catch (err) { $("auth-msg").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
+    });
+  }
+  async function loadMe() {
+    const me = await api("/api/auth/me");
+    S.me = me.user; S.privacy = me.privacy;
+    $("auth").classList.add("hidden"); $("app").classList.remove("hidden");
+    await refreshAll(); startEvents(); render();
+  }
+  async function refreshAll() {
+    const [friends, reqs, convs] = await Promise.all([api("/api/friends"), api("/api/friends/requests"), api("/api/dm/conversations")]);
+    S.friends = friends.friends; S.groups = friends.groups; S.incoming = reqs.incoming; S.outgoing = reqs.outgoing; S.conversations = convs.conversations;
+    if (isAdmin()) {
+      const [users, hosts] = await Promise.all([api("/api/auth/users"), api("/api/admin/hosts")]);
+      S.users = users.users; S.adminHosts = hosts.hosts;
+    }
+    const hosts = await api("/api/hosts").catch(() => ({ hosts: [], homeHostId: null }));
+    S.hosts = S.adminHosts.length ? S.adminHosts : hosts.hosts; S.homeHostId = hosts.homeHostId;
+    const blocks = await api("/api/friends/blocks").catch(() => ({ blocks: [] }));
+    S.blocks = blocks.blocks;
+  }
+  function isAdmin() { return S.me && (S.me.role === "owner" || S.me.role === "admin"); }
+  function startEvents() {
+    stopEvents();
+    es = new EventSource("/api/events");
+    const reload = () => { if (!S.me) return; refreshAll().then(() => { render(); if (S.activeConv) refreshActiveDm(); }).catch(() => {}); };
+    for (const name of ["friend.request","friend.accepted","friend.removed","friend.blocked","dm.message","dm.read","dm.bot_draft","host.invited","host.member.changed"]) es.addEventListener(name, reload);
+  }
+  function stopEvents() { if (es) { es.close(); es = null; } }
+  const tabs = () => [["overview","概览"], ...(isAdmin() ? [["users","用户管理"]] : []), ["hosts","电脑"], ["friends","好友"], ["dm","私聊"], ["privacy","隐私"]];
+  function render() {
+    if (!S.me) return;
+    $("me-label").textContent = `${S.me.name} · ${S.me.role}`;
+    $("tabs").innerHTML = tabs().map(([k,label]) => `<button class="tab ${S.activeTab === k ? "active" : ""}" data-action="tab" data-tab="${k}">${label}</button>`).join("");
+    const view = $("view");
+    if (S.activeTab === "overview") view.innerHTML = renderOverview();
+    else if (S.activeTab === "users") view.innerHTML = isAdmin() ? renderUsers() : "";
+    else if (S.activeTab === "hosts") view.innerHTML = renderHosts();
+    else if (S.activeTab === "friends") view.innerHTML = renderFriends();
+    else if (S.activeTab === "dm") view.innerHTML = renderDm();
+    else if (S.activeTab === "privacy") view.innerHTML = renderPrivacy();
+    notice(S.notice);
+  }
+  function renderOverview() {
+    const unread = S.conversations.reduce((n, c) => n + (c.unread || 0), 0);
+    return `<div class="grid cols-2">
+      <div class="card"><h2>当前账号</h2><div class="row"><div class="avatar">${esc(S.me.name.slice(0,1))}</div><div class="grow"><b>${esc(S.me.name)}</b><div class="muted small">ID: ${esc(S.me.id)} · 角色: ${esc(S.me.role)}</div></div></div>
+      <p class="muted small" style="margin-top:10px">云端 Gateway 只保存账号、好友、文字私聊、主机注册与路由信息；Bot 运行与工作区仍在本地电脑。</p></div>
+      <div class="card"><h2>概览</h2><div class="list small">
+        <div class="row"><span class="grow">好友</span><b>${S.friends.length}</b></div>
+        <div class="row"><span class="grow">待处理好友请求</span><b>${S.incoming.length}</b></div>
+        <div class="row"><span class="grow">私聊未读</span><b>${unread}</b></div>
+        <div class="row"><span class="grow">我的电脑</span><b>${S.hosts.filter((h) => h.role).length || S.hosts.length}</b></div>
+        ${isAdmin() ? `<div class="row"><span class="grow">注册用户</span><b>${S.users.length}</b></div>` : ""}
+      </div></div></div>`;
+  }
+  function renderUsers() {
+    return `<div class="card"><h2>创建用户</h2><form id="user-create" class="row"><input name="username" placeholder="用户名 / handle" required style="max-width:200px"/><input name="password" type="password" placeholder="初始密码（≥6 位）" required style="max-width:200px"/><select name="role" style="max-width:120px"><option value="member">member</option><option value="admin">admin</option><option value="viewer">viewer</option><option value="owner">owner</option></select><button class="btn primary" type="submit">创建用户</button></form></div>
+    <div class="card"><h2>用户列表</h2><table><thead><tr><th>用户</th><th>角色</th><th>操作</th></tr></thead><tbody>${S.users.map((u) => `<tr><td><b>${esc(u.name)}</b><div class="muted small">${esc(u.id)}</div></td><td><select data-change="role" data-id="${esc(u.id)}" style="width:110px">${["owner","admin","member","viewer"].map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${r}</option>`).join("")}</select></td><td><div class="row"><button class="btn small" data-action="reset-password" data-id="${esc(u.id)}" data-name="${esc(u.name)}">重置密码</button><button class="btn small danger" data-action="delete-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}">删除</button></div></td></tr>`).join("")}</tbody></table></div>`;
+  }
+  function renderHosts() {
+    const hosts = isAdmin() && S.adminHosts.length ? S.adminHosts : S.hosts;
+    const registerForm = `<div class="card"><h2>注册这台电脑为 Host</h2><form id="host-register" class="row"><input name="name" placeholder="电脑名称，如 我的 Windows" required style="max-width:220px"/><select name="platform" style="max-width:120px"><option value="win32">Windows</option><option value="darwin">macOS</option><option value="linux">Linux</option></select><button class="btn primary" type="submit">注册 Host</button></form><p class="muted small" style="margin:8px 0 0">创建后请把生成的 hostId + hostSecret 填入本地桌面 Host 配置；hostSecret 只显示一次。</p></div>
+    <div class="card"><h2>接受主机邀请</h2><form id="invite-accept" class="row"><input name="token" placeholder="邀请 token" required class="grow"/><button class="btn" type="submit">加入主机</button></form></div>`;
+    const list = hosts.map((h) => `<div class="item"><div class="grow"><div class="row"><b>${esc(h.name)}</b><span class="pill">${esc(h.platform || "")}</span><span class="pill">${esc(h.status || "online")}</span>${h.isHome || S.homeHostId === h.id ? `<span class="pill">主电脑</span>` : ""}</div><div class="muted small">ID: ${esc(h.id)} · 所有者: ${esc(h.ownerUserId)} · 桌面控制: ${esc(h.desktopControlUserId)}</div>${h.members ? `<div class="muted small">成员：${h.members.map((m) => esc(m.name) + "(" + esc(m.role) + ")").join("、")}</div>` : ""}</div>${!isAdmin() && h.role === "owner" ? `<button class="btn small" data-action="host-invite" data-id="${esc(h.id)}">生成邀请</button>` : ""}</div>`).join("");
+    return registerForm + `<div class="card"><h2>${isAdmin() ? "全部主机" : "我的电脑"}</h2><div class="list">${list || `<div class="empty">还没有注册主机</div>`}</div></div>`;
+  }
+  function renderFriends() {
+    const tab = S.friendTab;
+    const nav = `<div class="tabs-inline">${[["list","好友"],["add","添加好友"],["requests",`请求${S.incoming.length ? " (" + S.incoming.length + ")" : ""}`],["blocks","黑名单"],["groups","分组"]].map(([k,l]) => `<button class="tab ${tab === k ? "active" : ""}" data-action="friend-tab" data-tab="${k}">${l}</button>`).join("")}</div>`;
+    let body = "";
+    if (tab === "list") {
+      const q = S.dmFilter.trim().toLowerCase();
+      const filtered = S.friends.filter((f) => !q || (f.remark || f.user.name).toLowerCase().includes(q) || f.user.name.toLowerCase().includes(q));
+      const byGroup = new Map();
+      for (const f of filtered) { const key = f.groupId ? (S.groups.find((g) => g.id === f.groupId)?.name || "未分组") : "未分组"; if (!byGroup.has(key)) byGroup.set(key, []); byGroup.get(key).push(f); }
+      body = `<div class="row" style="margin-bottom:10px"><input id="friend-filter" placeholder="搜索好友…" value="${esc(S.dmFilter)}" style="max-width:240px"/></div>` + ([...byGroup.entries()].map(([group, items]) => `<div class="friend-group-title">${esc(group)} · ${items.length}</div><div class="list">${items.map((f) => `<div class="item"><div class="avatar">${esc((f.remark || f.user.name).slice(0,1))}</div><div class="grow"><div class="row"><b>${esc(f.remark || f.user.name)}</b>${f.remark ? `<span class="muted small">@${esc(f.user.name)}</span>` : ""}${f.pinned ? `<span class="pill">置顶</span>` : ""}</div><div class="muted small">${esc(f.user.role)}</div></div><div class="row"><button class="btn small primary" data-action="open-dm" data-id="${esc(f.user.id)}">发消息</button><select data-change="friend-group" data-id="${esc(f.user.id)}" style="width:110px"><option value="">未分组</option>${S.groups.map((g) => `<option value="${esc(g.id)}" ${f.groupId === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select><button class="btn small" data-action="friend-remark" data-id="${esc(f.user.id)}" data-remark="${esc(f.remark || "")}">备注</button><button class="btn small" data-action="block-user" data-id="${esc(f.user.id)}" data-name="${esc(f.user.name)}">拉黑</button><button class="btn small danger" data-action="remove-friend" data-id="${esc(f.user.id)}" data-name="${esc(f.user.name)}">删除</button></div></div>`).join("")}</div>`).join("")) || `<div class="empty">还没有好友</div>`;
+    } else if (tab === "add") {
+      body = `<form id="friend-add" class="row"><input name="handle" placeholder="对方的 Gateway 用户名 / handle" required class="grow"/><input name="message" placeholder="验证消息（可选）" class="grow"/><button class="btn primary" type="submit">发送好友请求</button></form><p class="muted small" style="margin-top:8px">只能按精确用户名查找，对方隐私设置可能禁止被搜索。</p>`;
+    } else if (tab === "requests") {
+      body = `<h3>收到的请求</h3><div class="list">${S.incoming.map((r) => `<div class="item"><div class="grow"><b>${esc(r.from.name)}</b> ${r.message ? `<span class="muted">· ${esc(r.message)}</span>` : ""}<div class="muted small">${new Date(r.createdAt).toLocaleString()}</div></div><button class="btn small primary" data-action="accept-request" data-id="${esc(r.id)}">接受</button><button class="btn small" data-action="reject-request" data-id="${esc(r.id)}">拒绝</button></div>`).join("") || `<div class="empty">暂无请求</div>`}</div><h3 style="margin-top:16px">已发送</h3><div class="list">${S.outgoing.map((r) => `<div class="item"><div class="grow"><b>${esc(r.to.name)}</b><div class="muted small">${new Date(r.createdAt).toLocaleString()}</div></div><button class="btn small" data-action="cancel-request" data-id="${esc(r.id)}">撤回</button></div>`).join("") || `<div class="empty">暂无待处理发出请求</div>`}</div>`;
+    } else if (tab === "blocks") {
+      body = `<div class="list">${S.blocks.map((u) => `<div class="item"><div class="avatar">${esc(u.name.slice(0,1))}</div><div class="grow"><b>${esc(u.name)}</b><div class="muted small">${esc(u.id)}</div></div><button class="btn small" data-action="unblock-user" data-id="${esc(u.id)}">解除拉黑</button></div>`).join("") || `<div class="empty">黑名单为空</div>`}</div>`;
+    } else if (tab === "groups") {
+      body = `<form id="group-create" class="row"><input name="name" placeholder="新分组名称" required style="max-width:220px"/><button class="btn primary" type="submit">新建分组</button></form><div class="list" style="margin-top:12px">${S.groups.map((g) => `<div class="item"><div class="grow"><b>${esc(g.name)}</b><div class="muted small">${S.friends.filter((f) => f.groupId === g.id).length} 位好友</div></div><button class="btn small" data-action="group-rename" data-id="${esc(g.id)}" data-name="${esc(g.name)}">重命名</button><button class="btn small danger" data-action="group-delete" data-id="${esc(g.id)}" data-name="${esc(g.name)}">删除</button></div>`).join("") || `<div class="empty">还没有自定义分组</div>`}</div>`;
+    }
+    return `<div class="card">${nav}${body}</div>`;
+  }
+  function convTitle(c) {
+    const other = c.participants.find((p) => p.id !== S.me.id);
+    const friend = S.friends.find((f) => f.user.id === other?.id);
+    return friend?.remark || other?.name || "未知联系人";
+  }
+  function renderDm() {
+    if (!S.activeConv) {
+      const list = S.conversations.map((c) => `<button class="conv" data-action="open-conv" data-id="${esc(c.id)}"><span class="avatar">${esc(convTitle(c).slice(0,1))}</span><span class="grow"><b>${esc(convTitle(c))}</b><span class="muted small" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.lastMessage ? (c.lastMessage.senderType === "bot" ? "[AI 助手] " : "") + c.lastMessage.content : "还没有消息")}</span></span>${c.unread ? `<span class="pill">${c.unread}</span>` : ""}</button>`).join("") || `<div class="empty">还没有私聊会话</div>`;
+      return `<div class="card"><h2>私聊</h2><p class="muted small">从好友列表点「发消息」开始会话，或从左侧选择已有会话。</p><div class="conv-list">${list}</div></div>`;
+    }
+    const c = S.conversations.find((x) => x.id === S.activeConv) || null;
+    const friend = c ? c.participants.find((p) => p.id !== S.me.id) : null;
+    const policy = c?.botPolicy || { mode: "off", allowBotReplies: true, peerAllowsBotReplies: true };
+    const msgs = S.messages.map((m) => {
+      const mine = m.senderType === "user" ? m.senderUserId === S.me.id : m.onBehalfOfUserId === S.me.id;
+      const who = m.senderType === "bot" ? (mine ? "我的 AI 助手" : "对方 AI 助手") : mine ? "我" : (friend?.name || "对方");
+      return `<div class="msg ${mine ? "mine" : ""}"><span class="who">${esc(who)}</span>${esc(m.content)}</div>`;
+    }).join("") || `<div class="empty">还没有消息</div>`;
+    return `<div class="dm-layout">
+      <div class="card" style="min-width:0"><h3>会话</h3><div class="conv-list">${S.conversations.map((x) => `<button class="conv ${x.id === S.activeConv ? "active" : ""}" data-action="open-conv" data-id="${esc(x.id)}"><span class="avatar">${esc(convTitle(x).slice(0,1))}</span><span class="grow"><b>${esc(convTitle(x))}</b><span class="muted small" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.lastMessage?.content || "还没有消息")}</span></span>${x.unread ? `<span class="pill">${x.unread}</span>` : ""}</button>`).join("") || `<div class="empty">暂无会话</div>`}</div></div>
+      <div class="card dm-box"><div class="row" style="justify-content:space-between"><div><b>${esc(friend ? (S.friends.find((f) => f.user.id === friend.id)?.remark || friend.name) : "私聊")}</b><div class="muted small">${friend ? "@" + esc(friend.name) : ""}</div></div><button class="btn small" data-action="dm-back">返回会话列表</button></div>
+      <div class="row small" style="margin:8px 0;padding:8px 0;border-bottom:1px solid var(--line)"><span class="muted">主 Bot：</span><select data-change="bot-mode" style="width:120px">${[["off","关闭"],["listen","仅监听"],["draft","生成草稿"],["reply","自动回复"]].map(([m,l]) => `<option value="${m}" ${policy.mode === m ? "selected" : ""}>${l}</option>`).join("")}</select><label class="row" style="gap:4px"><input type="checkbox" data-change="allow-bot" ${policy.allowBotReplies ? "checked" : ""} style="width:auto"/> 允许对方 Bot 回复我</label><span class="pill">${policy.peerAllowsBotReplies ? "对方允许我方 Bot 回复" : "对方关闭了 Bot 回复"}</span></div>
+      <div id="messages" class="messages">${msgs}</div>
+      <form id="dm-send" class="composer"><input name="content" class="grow" placeholder="输入文字消息…" autocomplete="off" required/><button class="btn primary" type="submit">发送</button></form></div></div>`;
+  }
+  function renderPrivacy() {
+    const p = S.privacy || { searchableByHandle: true, requestPolicy: "everyone", showOnline: true };
+    return `<div class="card" style="max-width:560px"><h2>隐私设置</h2><form id="privacy-form"><label class="item"><input type="checkbox" name="searchableByHandle" ${p.searchableByHandle ? "checked" : ""} style="width:auto"/><span class="grow">允许别人通过精确用户名搜索到我</span></label><label class="item" style="margin-top:8px"><span class="grow">谁可以发好友请求</span><select name="requestPolicy" style="width:150px">${[["everyone","所有人"],["link-only","仅邀请链接"],["nobody","不允许"]].map(([v,l]) => `<option value="${v}" ${p.requestPolicy === v ? "selected" : ""}>${l}</option>`).join("")}</select></label><label class="item" style="margin-top:8px"><input type="checkbox" name="showOnline" ${p.showOnline ? "checked" : ""} style="width:auto"/><span class="grow">向好友展示在线状态</span></label><button class="btn primary" style="margin-top:14px" type="submit">保存隐私设置</button></form></div>`;
+  }
+  async function openFriendDm(friendId) {
+    S.activeTab = "dm";
+    const existing = S.conversations.find((c) => c.participants.some((p) => p.id === friendId));
+    if (existing) S.activeConv = existing.id;
+    else { const r = await api("/api/dm/conversations", { method: "POST", body: { userId: friendId } }); S.activeConv = r.conversation.id; await refreshAll(); }
+    await refreshActiveDm(); render();
+  }
+  async function refreshActiveDm() {
+    if (!S.activeConv) return;
+    try {
+      const [hist, convs] = await Promise.all([api(`/api/dm/conversations/${enc(S.activeConv)}/messages?limit=100`), api("/api/dm/conversations")]);
+      S.messages = hist.messages; S.conversations = convs.conversations;
+      const c = S.conversations.find((x) => x.id === S.activeConv);
+      if (c && c.unread) { await api(`/api/dm/conversations/${enc(S.activeConv)}/read`, { method: "POST", body: {} }); S.conversations = (await api("/api/dm/conversations")).conversations; }
+      render();
+      const box = $("messages"); if (box) box.scrollTop = box.scrollHeight;
+    } catch (e) { if (e.status === 401) showAuth(); else notice(e.message); }
+  }
+  // event delegation
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-action]");
+    if (!el) return;
+    const a = el.dataset.action;
+    if (a === "logout") return withError(async () => { await api("/api/auth/logout", { method: "POST" }); showAuth(); initAuth(); });
+    if (a === "tab") { S.activeTab = el.dataset.tab; S.notice = ""; render(); return; }
+    if (a === "friend-tab") { S.friendTab = el.dataset.tab; render(); return; }
+    if (a === "open-dm") return withError(() => openFriendDm(el.dataset.id));
+    if (a === "open-conv") { S.activeConv = el.dataset.id; S.activeTab = "dm"; return withError(refreshActiveDm); }
+    if (a === "dm-back") { S.activeConv = null; render(); return; }
+    if (a === "accept-request") return withError(async () => { await api(`/api/friends/requests/${enc(el.dataset.id)}/accept`, { method: "POST" }); await refreshAll(); render(); });
+    if (a === "reject-request") return withError(async () => { await api(`/api/friends/requests/${enc(el.dataset.id)}/reject`, { method: "POST" }); await refreshAll(); render(); });
+    if (a === "cancel-request") return withError(async () => { await api(`/api/friends/requests/${enc(el.dataset.id)}/cancel`, { method: "POST" }); await refreshAll(); render(); });
+    if (a === "remove-friend") { if (!confirm(`删除好友 ${el.dataset.name}？`)) return; return withError(async () => { await api(`/api/friends/${enc(el.dataset.id)}`, { method: "DELETE" }); await refreshAll(); render(); }); }
+    if (a === "block-user") { if (!confirm(`拉黑 ${el.dataset.name}？会同时解除好友关系。`)) return; return withError(async () => { await api("/api/friends/blocks", { method: "POST", body: { userId: el.dataset.id } }); await refreshAll(); render(); }); }
+    if (a === "unblock-user") return withError(async () => { await api(`/api/friends/blocks/${enc(el.dataset.id)}`, { method: "DELETE" }); await refreshAll(); render(); });
+    if (a === "friend-remark") { const v = prompt("好友备注（留空清除）", el.dataset.remark || ""); if (v === null) return; return withError(async () => { await api(`/api/friends/${enc(el.dataset.id)}`, { method: "PATCH", body: { remark: v.trim() || null } }); await refreshAll(); render(); }); }
+    if (a === "group-rename") { const v = prompt("分组名称", el.dataset.name || ""); if (!v || !v.trim()) return; return withError(async () => { await api(`/api/friend-groups/${enc(el.dataset.id)}`, { method: "PATCH", body: { name: v.trim() } }); await refreshAll(); render(); }); }
+    if (a === "group-delete") { if (!confirm(`删除分组 ${el.dataset.name}？好友会回到未分组。`)) return; return withError(async () => { await api(`/api/friend-groups/${enc(el.dataset.id)}`, { method: "DELETE" }); await refreshAll(); render(); }); }
+    if (a === "reset-password") { const v = prompt(`为 ${el.dataset.name} 设置新密码（至少 6 位）`); if (!v) return; return withError(async () => { await api(`/api/auth/users/${enc(el.dataset.id)}/reset-password`, { method: "POST", body: { password: v } }); notice(`已重置 ${el.dataset.name} 的密码，旧会话已失效`); }); }
+    if (a === "delete-user") { if (!confirm(`删除用户 ${el.dataset.name}？`)) return; return withError(async () => { await api(`/api/auth/users/${enc(el.dataset.id)}`, { method: "DELETE" }); await refreshAll(); render(); }); }
+    if (a === "host-invite") { const role = prompt("邀请角色：admin / member / viewer", "member"); if (!role) return; return withError(async () => { const r = await api(`/api/hosts/${enc(el.dataset.id)}/invites`, { method: "POST", body: { role: role.trim() } }); notice(`一次性邀请 token（请发给好友，接受端在「电脑 → 接受主机邀请」填入）：\\n${r.invite.token}`); }); }
+  });
+  document.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.id === "user-create") { e.preventDefault(); const fd = new FormData(form); return withError(async () => { await api("/api/auth/users", { method: "POST", body: { username: fd.get("username"), password: fd.get("password"), role: fd.get("role") } }); form.reset(); await refreshAll(); render(); notice("用户已创建"); }); }
+    if (form.id === "host-register") { e.preventDefault(); const fd = new FormData(form); return withError(async () => { const r = await api("/api/hosts", { method: "POST", body: { name: fd.get("name"), platform: fd.get("platform") } }); form.reset(); await refreshAll(); render(); notice(`Host 已注册，请保存到本地桌面 Host 配置：\\nHL_GATEWAY_HOST_ID=${r.host.id}\\nHL_GATEWAY_HOST_SECRET=${r.hostSecret}\\n（secret 只显示这一次）`); }); }
+    if (form.id === "invite-accept") { e.preventDefault(); const fd = new FormData(form); return withError(async () => { await api(`/api/host-invites/${enc(String(fd.get("token")).trim())}/accept`, { method: "POST" }); form.reset(); await refreshAll(); render(); notice("已加入主机"); }); }
+    if (form.id === "friend-add") { e.preventDefault(); const fd = new FormData(form); return withError(async () => { await api("/api/friends/requests", { method: "POST", body: { handle: String(fd.get("handle")).trim(), ...(String(fd.get("message")).trim() ? { message: String(fd.get("message")).trim() } : {}) } }); form.reset(); S.friendTab = "requests"; await refreshAll(); render(); notice("好友请求已发送"); }); }
+    if (form.id === "group-create") { e.preventDefault(); const fd = new FormData(form); return withError(async () => { await api("/api/friend-groups", { method: "POST", body: { name: String(fd.get("name")).trim() } }); form.reset(); await refreshAll(); render(); }); }
+    if (form.id === "privacy-form") { e.preventDefault(); const fd = new FormData(form); return withError(async () => { const r = await api("/api/me/privacy", { method: "PATCH", body: { searchableByHandle: form.searchableByHandle.checked, requestPolicy: fd.get("requestPolicy"), showOnline: form.showOnline.checked } }); S.privacy = r.privacy; notice("隐私设置已保存"); }); }
+    if (form.id === "dm-send") { e.preventDefault(); const fd = new FormData(form); const content = String(fd.get("content") || "").trim(); if (!content || !S.activeConv) return; return withError(async () => { await api(`/api/dm/conversations/${enc(S.activeConv)}/messages`, { method: "POST", body: { content, clientMessageId: "ui-" + Date.now() + "-" + Math.random().toString(36).slice(2,8) } }); form.reset(); await refreshActiveDm(); }); }
+  });
+  document.addEventListener("change", (e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLElement)) return;
+    if (el.dataset.change === "role") return withError(async () => { await api(`/api/auth/users/${enc(el.dataset.id)}`, { method: "PATCH", body: { role: el.value } }); await refreshAll(); render(); });
+    if (el.dataset.change === "friend-group") return withError(async () => { await api(`/api/friends/${enc(el.dataset.id)}`, { method: "PATCH", body: { groupId: el.value || null } }); await refreshAll(); render(); });
+    if (el.dataset.change === "bot-mode" && S.activeConv) return withError(async () => { await api(`/api/dm/conversations/${enc(S.activeConv)}/bot-policy`, { method: "PATCH", body: { mode: el.value } }); await refreshAll(); await refreshActiveDm(); });
+    if (el.dataset.change === "allow-bot" && S.activeConv) return withError(async () => { await api(`/api/dm/conversations/${enc(S.activeConv)}/bot-policy`, { method: "PATCH", body: { allowBotReplies: el.checked } }); await refreshAll(); await refreshActiveDm(); });
+  });
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (el instanceof HTMLInputElement && el.id === "friend-filter") { S.dmFilter = el.value; const pos = el.selectionStart; render(); const input = $("friend-filter"); if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch {} } }
+  });
+  initAuth().catch((e) => { $("auth-msg").innerHTML = `<div class="error">${esc(e.message || String(e))}</div>`; });
+})();
+</script>
+</body>
+</html>

@@ -3,8 +3,9 @@
  * 纯 Node http + JSON；不依赖 host 进程或任何外部数据库。
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { User, UserRole } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
@@ -13,8 +14,12 @@ import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { HostStore } from "./hosts.ts";
 import { SocialStore } from "./social.ts";
 
+const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
+
 export interface GatewayOptions {
   dataDir: string;
+  /** Gateway 网页控制台静态目录，默认 packages/gateway/public */
+  publicDir?: string;
   host?: string;
   port?: number;
   publicUrl?: string;
@@ -121,7 +126,30 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const method = req.method ?? "GET";
 
       if (method === "GET" && pathname === "/api/health") {
-        sendJson(res, 200, { ok: true, version: "0.0.10", service: "hl-gateway" });
+        sendJson(res, 200, {
+          ok: true,
+          version: "0.0.10",
+          service: "hl-gateway",
+          needsBootstrap: accounts.bootstrapTokenValue !== null,
+        });
+        return;
+      }
+
+      // Gateway 网页控制台（登录 / 用户管理 / 主机 / 好友 / 私聊）
+      if (method === "GET" && (pathname === "/" || pathname === "/index.html" || pathname === "/admin")) {
+        try {
+          const html = await readFile(path.join(options.publicDir ?? DEFAULT_PUBLIC_DIR, "index.html"));
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+          });
+          res.end(html);
+        } catch {
+          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end("Gateway web console not found\n");
+        }
         return;
       }
 
@@ -469,6 +497,11 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
 
       // ---- 主机与成员 ----
+      if (method === "GET" && pathname === "/api/admin/hosts") {
+        requireAdmin(req);
+        sendJson(res, 200, { hosts: hosts.adminList() });
+        return;
+      }
       if (method === "GET" && pathname === "/api/hosts") {
         const user = requireUser(req);
         sendJson(res, 200, { hosts: hosts.listHosts(user.id), homeHostId: hosts.homeHostId(user.id) });
