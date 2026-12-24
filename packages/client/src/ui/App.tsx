@@ -57,8 +57,8 @@ import { useSidebar } from "./app/use-sidebar.ts";
 import { PwaInstallBanner } from "./pwa-banner.tsx";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate, type RouteView } from "./app/router.tsx";
-const CheckpointDialog = lazy(() =>
-  import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointDialog })),
+const CheckpointPage = lazy(() =>
+  import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointPage })),
 );
 
 // 页面挂载后常驻：切换只切显隐，避免每次点开都重新挂载、重新拉数据。
@@ -1291,6 +1291,7 @@ export function App() {
     await preloadPage(page).catch(() => undefined);
     if (seq !== navSeqRef.current) return;
     setVisitedPages((current) => (current.has(page) ? current : new Set(current).add(page)));
+    setCheckpointOpen(false);
     setActivePage(page);
     // 写入 hash：[page] 深链；前进/后退由 route effect 反向同步 state。
     navigate({ page, dialog: null, panel: null });
@@ -1409,6 +1410,7 @@ export function App() {
     // 同步清掉旧 Bot 的历史分页，首帧不会混入上一个 Bot 更早的 Turn
     resetChatHistory();
     setPinned(true);
+    setCheckpointOpen(false);
     // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
     setActiveBotId(nextBotId);
     sidebar.closeDrawer();
@@ -1729,7 +1731,7 @@ export function App() {
             </div>
           </div>
         ) : null}
-        <div className={activePage !== null ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        <div className={activePage !== null || checkpointOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <header className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3 sm:px-5">
           <button
             type="button"
@@ -1887,7 +1889,11 @@ export function App() {
                     type="button"
                     role="menuitem"
                     data-testid="open-checkpoints"
-                    onClick={() => { setMoreOpen(false); setCheckpointOpen(true); }}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      closePages();
+                      setCheckpointOpen(true);
+                    }}
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
                   >
                     <ClockIcon size={14} className="text-zinc-400" />
@@ -2082,6 +2088,18 @@ export function App() {
         )}
         </div>
         <Suspense fallback={<PageLoading />}>
+        {checkpointOpen ? (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <CheckpointPage
+              botId={botId}
+              onClose={() => setCheckpointOpen(false)}
+              onRestored={() => {
+                setCheckpointOpen(false);
+                void refreshSnapshot();
+              }}
+            />
+          </div>
+        ) : null}
         {visitedPages.has("knowledge") ? (
           <div className={activePage === "knowledge" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <KnowledgePage
@@ -2357,18 +2375,6 @@ export function App() {
           setHistoryFocusId(null);
         }}
       />
-      <Suspense fallback={null}>
-        {checkpointOpen ? (
-          <CheckpointDialog
-            botId={botId}
-            onClose={() => setCheckpointOpen(false)}
-            onRestored={() => {
-              setCheckpointOpen(false);
-              void refreshSnapshot();
-            }}
-          />
-        ) : null}
-      </Suspense>
       <SearchDialog
         open={searchOpen}
         activeBotId={botId}

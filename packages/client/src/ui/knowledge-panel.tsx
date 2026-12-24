@@ -3,6 +3,7 @@ import type { KnowledgeCommitView, KnowledgeConfidence, KnowledgeDocView, Knowle
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { api } from "../core/index.ts";
 import { ChevronDownIcon, FileTextIcon, FolderIcon, LockIcon, PlusIcon, SearchIcon, SparkleIcon, XIcon } from "./icons.tsx";
+import { PageHeader } from "./app/primitives.tsx";
 import { CONFIDENCE_LABEL, MenuItem, STATUS_META, TYPES, TYPE_DIR, TYPE_META, docFolder, formatDate, formatWhen, headingId, inFolder, nodeText, slugify } from "./knowledge/shared.tsx";
 import { KnowledgeIndexTab, KnowledgeMaintenanceTab } from "./knowledge/tabs.tsx";
 import { KnowledgeDocPane } from "./knowledge/doc-pane.tsx";
@@ -924,157 +925,128 @@ export function KnowledgePage({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white" data-testid="knowledge-page">
-      <header className="shrink-0 border-b border-black/[0.06] px-3 pb-3 pt-3 sm:px-6 sm:pt-4">
-        <div className="mx-auto w-full max-w-6xl 2xl:max-w-[1400px]">
-          <div className="flex flex-wrap items-start gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
-            >
-              <ChevronDownIcon size={12} className="rotate-90" />
-              对话
-            </button>
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-600">
-              <FileTextIcon size={15} />
-            </span>
-            <div className="min-w-0 flex-1 basis-full sm:basis-auto">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[18px] font-semibold tracking-tight text-zinc-900">知识库</h1>
-                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[12px] text-zinc-600">
-                  {botName}
-                </span>
-                <div className="flex rounded-lg bg-black/[0.04] p-0.5 text-[12px]">
-                  <button
-                    type="button"
-                    onClick={() => setTab("docs")}
-                    className={
-                      "whitespace-nowrap rounded-md px-2 py-1 transition " +
-                      (tab === "docs" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-500 hover:text-zinc-800")
-                    }
-                  >
-                    知识文档
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab("index")}
-                    className={
-                      "whitespace-nowrap rounded-md px-2 py-1 transition " +
-                      (tab === "index" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-500 hover:text-zinc-800")
-                    }
-                  >
-                    注入索引
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab("maintenance")}
-                    className={
-                      "whitespace-nowrap rounded-md px-2 py-1 transition " +
-                      (tab === "maintenance"
-                        ? "bg-white text-zinc-900 shadow-sm"
-                        : "text-zinc-500 hover:text-zinc-800")
-                    }
-                  >
-                    整理建议
-                  </button>
-                </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-1)]" data-testid="knowledge-page">
+      <PageHeader
+        icon={<FileTextIcon size={16} />}
+        title="知识库"
+        subtitle="Bot 学到的经验、踩过的坑与验证过的做法 · 与长期记忆独立"
+        maxWidth="max-w-6xl 2xl:max-w-[1400px]"
+        badges={
+          <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] text-[var(--text-2)]">
+            {botName}
+          </span>
+        }
+        actions={
+          <>
+            <details className="relative">
+              <summary className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]">
+                导出
+                <ChevronDownIcon size={11} />
+              </summary>
+              <div className="menu-popover absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden py-1">
+                <a
+                  href={api.knowledgeExportUrl(botId, { format: "zip", scope: "bot" })}
+                  download
+                  className="block px-3 py-1.5 text-[12px] text-[var(--text-2)] hover:bg-[var(--surface-2)]"
+                >
+                  当前 Bot · Markdown 包
+                </a>
+                <a
+                  href={api.knowledgeExportUrl(botId, { format: "json", scope: "bot" })}
+                  download
+                  className="block px-3 py-1.5 text-[12px] text-[var(--text-2)] hover:bg-[var(--surface-2)]"
+                >
+                  JSON + Markdown 备份
+                </a>
+                <a
+                  href={api.knowledgeExportUrl(botId, { format: "zip", scope: "all" })}
+                  download
+                  className="block px-3 py-1.5 text-[12px] text-[var(--text-2)] hover:bg-[var(--surface-2)]"
+                >
+                  全部 Bot 汇总
+                </a>
               </div>
-              <p className="mt-0.5 text-[11.5px] text-zinc-500">
-                Bot 学到的经验、踩过的坑与验证过的做法 · 与长期记忆独立
-              </p>
-            </div>
-
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              <details className="relative">
-                <summary className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]">
-                  导出
-                  <ChevronDownIcon size={11} />
-                </summary>
-                <div className="menu-popover absolute right-0 top-full z-20 mt-1 w-44 overflow-hidden py-1">
-                  <a
-                    href={api.knowledgeExportUrl(botId, { format: "zip", scope: "bot" })}
-                    download
-                    className="block px-3 py-1.5 text-[12px] text-zinc-700 hover:bg-black/[0.04]"
-                  >
-                    当前 Bot · Markdown 包
-                  </a>
-                  <a
-                    href={api.knowledgeExportUrl(botId, { format: "json", scope: "bot" })}
-                    download
-                    className="block px-3 py-1.5 text-[12px] text-zinc-700 hover:bg-black/[0.04]"
-                  >
-                    JSON + Markdown 备份
-                  </a>
-                  <a
-                    href={api.knowledgeExportUrl(botId, { format: "zip", scope: "all" })}
-                    download
-                    className="block px-3 py-1.5 text-[12px] text-zinc-700 hover:bg-black/[0.04]"
-                  >
-                    全部 Bot 汇总
-                  </a>
-                </div>
-              </details>
-              <button
-                type="button"
-                onClick={() => void load()}
-                disabled={loading}
-                className="h-8 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-              >
-                {loading ? "刷新中" : "刷新"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTab("docs");
-                  startNew(newType());
-                }}
-                className="flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700"
-              >
-                <PlusIcon size={12} />
-                新建
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            </details>
             <button
               type="button"
-              onClick={() => setFilter("all")}
+              onClick={() => void load()}
+              disabled={loading}
+              className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] disabled:opacity-40"
+            >
+              {loading ? "刷新中" : "刷新"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab("docs");
+                startNew(newType());
+              }}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700"
+            >
+              <PlusIcon size={12} />
+              新建
+            </button>
+          </>
+        }
+        tabs={[
+          {
+            key: "docs",
+            label: "知识文档",
+            active: tab === "docs",
+            onClick: () => setTab("docs"),
+          },
+          {
+            key: "index",
+            label: "注入索引",
+            active: tab === "index",
+            onClick: () => setTab("index"),
+          },
+          {
+            key: "maintenance",
+            label: "整理建议",
+            active: tab === "maintenance",
+            onClick: () => setTab("maintenance"),
+          },
+        ]}
+        onClose={onClose}
+      >
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setFilter("all")}
+            className={
+              "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] transition " +
+              (filter === "all"
+                ? "border-black/15 bg-black/[0.07] font-medium text-zinc-900"
+                : "border-black/[0.07] text-zinc-600 hover:bg-black/[0.03]")
+            }
+          >
+            全部 <span className="tabular-nums opacity-60">{summary?.total ?? 0}</span>
+          </button>
+          {TYPES.map((type) => (
+            <button
+              key={type}
+              type="button"
+              title={TYPE_META[type].hint}
+              onClick={() => setFilter(type)}
               className={
                 "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] transition " +
-                (filter === "all"
+                (filter === type
                   ? "border-black/15 bg-black/[0.07] font-medium text-zinc-900"
                   : "border-black/[0.07] text-zinc-600 hover:bg-black/[0.03]")
               }
             >
-              全部 <span className="tabular-nums opacity-60">{summary?.total ?? 0}</span>
+              <span className={"h-1.5 w-1.5 rounded-full " + TYPE_META[type].dot} />
+              {TYPE_META[type].label}
+              <span className="tabular-nums opacity-60">{summary?.byType[type] ?? 0}</span>
             </button>
-            {TYPES.map((type) => (
-              <button
-                key={type}
-                type="button"
-                title={TYPE_META[type].hint}
-                onClick={() => setFilter(type)}
-                className={
-                  "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] transition " +
-                  (filter === type
-                    ? "border-black/15 bg-black/[0.07] font-medium text-zinc-900"
-                    : "border-black/[0.07] text-zinc-600 hover:bg-black/[0.03]")
-                }
-              >
-                <span className={"h-1.5 w-1.5 rounded-full " + TYPE_META[type].dot} />
-                {TYPE_META[type].label}
-                <span className="tabular-nums opacity-60">{summary?.byType[type] ?? 0}</span>
-              </button>
-            ))}
-            <span className="ml-auto text-[12px] text-zinc-500">
-              生效 {summary?.active ?? 0} · 草稿 {summary?.draft ?? 0} · 归档 {summary?.archived ?? 0}
-              {summary?.updatedAt ? " · 更新于 " + formatWhen(summary.updatedAt) : ""}
-            </span>
-          </div>
+          ))}
+          <span className="ml-auto text-[11.5px] text-zinc-500">
+            生效 {summary?.active ?? 0} · 草稿 {summary?.draft ?? 0} · 归档 {summary?.archived ?? 0}
+            {summary?.updatedAt ? " · 更新于 " + formatWhen(summary.updatedAt) : ""}
+          </span>
         </div>
-      </header>
+      </PageHeader>
 
       <div className="thin-scroll min-h-0 flex-1 overflow-y-auto lg:overflow-hidden">
         <div className="mx-auto flex h-full w-full max-w-6xl 2xl:max-w-[1400px] flex-col gap-3 px-3 py-3 sm:px-6 sm:py-4">

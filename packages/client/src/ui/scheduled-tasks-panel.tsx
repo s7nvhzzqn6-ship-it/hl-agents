@@ -11,6 +11,7 @@ import type {
 } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { ResizablePanel } from "./dialog-resize.tsx";
+import { PageHeader } from "./app/primitives.tsx";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
 import { ClockIcon, PencilIcon, PlayIcon, PlusIcon, SearchIcon, TrashIcon, XIcon } from "./icons.tsx";
 
@@ -698,76 +699,66 @@ export function ScheduledTasksPage({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#fbfbfa]" data-testid="scheduled-tasks-page">
-      <header className="flex shrink-0 items-center gap-3 border-b border-black/[0.06] px-5 py-3.5">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="关闭 定时任务"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05]"
-        >
-          <XIcon size={15} />
-        </button>
-        <div className="min-w-0 flex-1">
-          <h1 className="text-[15px] font-semibold text-zinc-900">定时任务</h1>
-          <p className="truncate text-[12px] text-zinc-500">到点自动交给主助手执行，支持 cron、文件变化与 webhook 触发</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="rounded-lg bg-black/[0.05] px-3 py-1.5 text-[12px] text-zinc-700 hover:bg-black/[0.09]"
-        >
-          刷新
-        </button>
-        <button
-          type="button"
-          data-testid="scheduled-task-create"
-          disabled={
-            busy ||
-            ((view?.bots.filter((bot) => bot.status === "active").length ?? 0) === 0 &&
-              workflows.length === 0)
-          }
-          onClick={() => setEditing("new")}
-          className="flex h-9 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12px] text-white hover:bg-zinc-700 disabled:opacity-40"
-        >
-          <PlusIcon size={13} />
-          新建任务
-        </button>
-        {onOpenWorkflows ? (
-          <button
-            type="button"
-            onClick={onOpenWorkflows}
-            className="h-9 rounded-lg bg-black/[0.05] px-3 text-[12px] text-zinc-700 hover:bg-black/[0.09]"
-          >
-            工作流
-          </button>
-        ) : null}
-      </header>
-
-      <div className="flex shrink-0 items-center gap-4 border-b border-black/[0.06] px-5">
-        {([
-          ["tasks", "定时任务"],
-          ["runs", "运行记录"],
-        ] as const).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            data-testid={key === "runs" ? "scheduled-task-runs-tab" : undefined}
-            onClick={() => setTab(key)}
-            className={
-              "border-b-2 py-2.5 text-[13px] transition " +
-              (tab === key
-                ? "border-zinc-900 font-medium text-zinc-900"
-                : "border-transparent text-zinc-500 hover:text-zinc-800")
-            }
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-1)]" data-testid="scheduled-tasks-page">
+      <PageHeader
+        icon={<ClockIcon size={16} />}
+        title="定时任务"
+        subtitle="到点自动交给主助手执行，支持 cron、文件变化与 webhook 触发"
+        maxWidth="max-w-4xl"
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+            >
+              刷新
+            </button>
+            {onOpenWorkflows ? (
+              <button
+                type="button"
+                onClick={onOpenWorkflows}
+                className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+              >
+                工作流
+              </button>
+            ) : null}
+            <button
+              type="button"
+              data-testid="scheduled-task-create"
+              disabled={
+                busy ||
+                ((view?.bots.filter((bot) => bot.status === "active").length ?? 0) === 0 &&
+                  workflows.length === 0)
+              }
+              onClick={() => setEditing("new")}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+            >
+              <PlusIcon size={12} />
+              新建任务
+            </button>
+          </>
+        }
+        tabs={[
+          {
+            key: "tasks",
+            label: "定时任务",
+            active: tab === "tasks",
+            onClick: () => setTab("tasks"),
+          },
+          {
+            key: "runs",
+            label: "运行记录",
+            active: tab === "runs",
+            onClick: () => setTab("runs"),
+            testId: "scheduled-task-runs-tab",
+          },
+        ]}
+        onClose={onClose}
+      />
 
       {webhookHint ? (
-        <div className="mx-5 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">
+        <div className="mx-auto mt-3 flex w-[calc(100%-2rem)] max-w-4xl flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 sm:w-[calc(100%-3rem)]">
           <span className="font-medium">Webhook 地址（token 仅显示一次，请立即复制）：</span>
           <code className="min-w-0 flex-1 truncate font-mono text-[12px]">
             {window.location.origin}/api/triggers/webhook/{webhookHint.id}?token={webhookHint.token}
@@ -789,7 +780,7 @@ export function ScheduledTasksPage({
         </div>
       ) : null}
 
-      <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 py-5">
+      <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-[max(20px,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
         {tab === "tasks" ? (
           <section className="mx-auto max-w-4xl space-y-4">
             <div className="flex flex-wrap items-center gap-2">

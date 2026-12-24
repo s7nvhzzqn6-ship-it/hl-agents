@@ -167,7 +167,7 @@ try {
   await page.getByRole("tab", { name: "MEMORY.md", exact: true }).click();
   memory.content = await page.getByText("渲染预览").isVisible();
   await page.screenshot({ path: "/tmp/hl-web-memory.png" });
-  await page.getByRole("button", { name: "对话", exact: true }).click();
+  await page.getByRole("button", { name: "关闭 长期记忆", exact: true }).click();
   await page.getByTestId("composer-input").waitFor({ timeout: 10_000 });
 
   // —— 路由：能力页导航写入 hash，前进/后退可还原（深链可分享）——
@@ -355,7 +355,7 @@ try {
   await page.getByRole("button", { name: "建", exact: true }).click();
   await page.getByText(/smoke-dir/).first().waitFor({ timeout: 10_000 });
   knowledge.folder = true;
-  await page.getByRole("button", { name: "对话", exact: true }).click();
+  await page.getByRole("button", { name: "关闭 知识库", exact: true }).click();
 
   // —— 保管库：全局设置入口、创建条目与默认打码 ——
   await page.getByText("全局设置", { exact: true }).click();

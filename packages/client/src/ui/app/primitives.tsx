@@ -5,38 +5,105 @@
  * 深浅主题自动适配，组件本身不含主题分支。
  */
 import type { ReactNode } from "react";
+import { XIcon } from "../icons.tsx";
 
-/** 整屏能力页 / 抽屉的标准页头：标题 + 副标题 + 右侧动作区。 */
+/** 整屏能力页标准页头：图标 + 标题/副标题 + 可选页签 + 动作区 + 右上角关闭 X。 */
 export function PageHeader({
+  icon,
   title,
   subtitle,
+  badges,
+  tabs,
   actions,
-  icon,
-  className = "",
+  onClose,
+  closeLabel,
+  maxWidth = "max-w-6xl",
+  children,
 }: {
+  icon?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
+  badges?: ReactNode;
+  tabs?: Array<{
+    key: string;
+    label: ReactNode;
+    active: boolean;
+    onClick: () => void;
+    /** 传 "tab" 时使用 ARIA tab；默认保持普通 button 语义 */
+    role?: "tab";
+    testId?: string;
+  }>;
   actions?: ReactNode;
-  icon?: ReactNode;
-  className?: string;
+  onClose?: () => void;
+  closeLabel?: string;
+  maxWidth?: string;
+  /** 页头内的附加行（例如筛选条） */
+  children?: ReactNode;
 }) {
   return (
-    <div className={"flex shrink-0 items-start gap-3 " + className}>
-      {icon ? (
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-[var(--surface-2)] text-[var(--accent)]">
-          {icon}
+    <header className="shrink-0 border-b border-[var(--hairline)] bg-[var(--surface-1)]">
+      <div className={`mx-auto flex w-full ${maxWidth} flex-col gap-2 px-3 py-3 sm:px-6 sm:py-4`}>
+        <div className="flex items-center gap-2.5">
+          {icon ? (
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[var(--surface-2)] text-[var(--text-2)]">
+              {icon}
+            </span>
+          ) : null}
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <h1 className="truncate text-[17px] font-semibold tracking-tight text-[var(--text-1)] sm:text-[18px]">
+                {title}
+              </h1>
+              {badges}
+            </div>
+            {subtitle ? (
+              <p className="mt-0.5 truncate text-[11.5px] text-[var(--text-3)] sm:text-[12px]">{subtitle}</p>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 items-center justify-end gap-1">
+            {actions}
+            {onClose ? (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={closeLabel ?? (typeof title === "string" ? `关闭 ${title}` : "关闭")}
+                title="关闭"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+              >
+                <XIcon size={15} />
+              </button>
+            ) : null}
+          </div>
         </div>
-      ) : null}
-      <div className="min-w-0 flex-1">
-        <h2 className="truncate text-[var(--type-lg)] font-semibold tracking-tight text-[var(--text-1)]">
-          {title}
-        </h2>
-        {subtitle ? (
-          <p className="mt-0.5 truncate text-[var(--type-sm)] text-[var(--text-3)]">{subtitle}</p>
+        {tabs && tabs.length > 0 ? (
+          <div
+            className="no-scrollbar flex max-w-full items-center gap-0.5 self-start overflow-x-auto rounded-lg bg-[var(--surface-2)] p-0.5"
+            role={tabs.some((tab) => tab.role === "tab") ? "tablist" : undefined}
+          >
+            {tabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                role={tab.role}
+                aria-selected={tab.role === "tab" ? tab.active : undefined}
+                aria-pressed={tab.role === "tab" ? undefined : tab.active}
+                data-testid={tab.testId}
+                onClick={tab.onClick}
+                className={
+                  "shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-[12px] transition " +
+                  (tab.active
+                    ? "bg-[var(--surface-1)] font-medium text-[var(--text-1)] shadow-sm"
+                    : "text-[var(--text-3)] hover:text-[var(--text-1)]")
+                }
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         ) : null}
+        {children}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
-    </div>
+    </header>
   );
 }
 

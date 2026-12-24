@@ -4,9 +4,9 @@ import remarkGfm from "remark-gfm";
 import type { EpisodeView, FactView } from "@hl/contracts";
 import { api, type MemoryCommit } from "../core/index.ts";
 import { readViewCache, writeViewCache } from "./app/view-cache.ts";
+import { PageHeader } from "./app/primitives.tsx";
 import {
   CheckIcon,
-  ChevronDownIcon,
   CopyIcon,
   SparkleIcon,
   TrashIcon,
@@ -206,108 +206,45 @@ export function MemoryPage({
     }
   }
 
-  const stats = [
-    { label: "生效事实", value: active.length },
-    { label: "待整合", value: pendingCount },
-    { label: "情景事件", value: episodes.length },
-    { label: "记忆提交", value: commits.length },
-  ];
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white" data-testid="memory-page">
-      <header className="shrink-0 border-b border-black/[0.06] px-3 pb-3 pt-3 sm:px-6 sm:pt-4">
-        <div className="mx-auto w-full max-w-5xl 2xl:max-w-[1280px]">
-          <div className="flex flex-wrap items-start gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-black/10 px-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
-            >
-              <ChevronDownIcon size={12} className="rotate-90" />
-              对话
-            </button>
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.04] text-zinc-600">
-              <SparkleIcon size={15} />
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-1)]" data-testid="memory-page">
+      <PageHeader
+        icon={<SparkleIcon size={16} />}
+        title="长期记忆"
+        subtitle="这个 Bot 记得什么：手写笔记、结构化事实与带时间戳的经历 · 与知识库独立"
+        maxWidth="max-w-5xl"
+        badges={
+          <>
+            <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] text-[var(--text-2)]">
+              {botName}
             </span>
-            <div className="min-w-0 flex-1 basis-full sm:basis-auto">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[18px] font-semibold tracking-tight text-zinc-900">记忆</h1>
-                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[12px] text-zinc-600">
-                  {botName}
-                </span>
-                <div className="segmented flex-wrap text-[12px]" role="tablist" aria-label="记忆分区">
-                  {SECTIONS.map((item) => (
-                    <button
-                      key={item.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={section === item.key}
-                      onClick={() => setSection(item.key)}
-                      className={
-                        "segmented-item whitespace-nowrap px-2 py-1 transition " +
-                        (section === item.key ? "segmented-item-active" : "")
-                      }
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <p className="mt-0.5 text-[11.5px] text-zinc-500">
-                这个 Bot 记得什么：手写笔记、结构化事实与带时间戳的经历 · 与知识库独立
-              </p>
-            </div>
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void load()}
-                disabled={loading}
-                className="h-8 rounded-lg border border-black/10 px-2.5 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40"
-              >
-                {loading ? "刷新中" : "刷新"}
-              </button>
-            </div>
-          </div>
-
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {stats.map((item) => (
-              <div key={item.label} className="rounded-xl bg-black/[0.03] px-3 py-2">
-                <div className="text-[12px] font-medium text-zinc-500">
-                  {item.label}
-                </div>
-                <div className="mt-1 text-[18px] font-semibold tabular-nums text-zinc-900">
-                  {item.value}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </header>
+            <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] text-[var(--text-3)]">
+              待整合 {pendingCount}
+            </span>
+          </>
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] disabled:opacity-40"
+          >
+            {loading ? "刷新中" : "刷新"}
+          </button>
+        }
+        tabs={SECTIONS.map((item) => ({
+          key: item.key,
+          label: item.label,
+          active: section === item.key,
+          onClick: () => setSection(item.key),
+          role: "tab" as const,
+        }))}
+        onClose={onClose}
+      />
 
       <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-5xl 2xl:max-w-[1280px] flex-col gap-3 px-3 py-3 sm:px-6 sm:py-4">
-          <section className="shrink-0 rounded-2xl border border-black/[0.06] bg-black/[0.02] px-3 py-2">
-            <div className="flex items-center gap-2">
-              <SparkleIcon size={13} className="shrink-0 text-zinc-500" />
-              <span className="text-[12px] font-medium text-zinc-700">记忆怎么工作</span>
-              <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
-                MEMORY.md 给人读，facts 注入上下文，episodes 回答“什么时候”，session-state 只管当前事务
-              </span>
-            </div>
-            <div className="mt-2 grid gap-2 border-t border-black/[0.05] pt-2 sm:grid-cols-2 xl:grid-cols-4">
-              {[
-                { title: "MEMORY.md", body: "手写笔记与结论；自动事实块由系统维护，不在手写视图里显示。" },
-                { title: "长期事实 facts", body: "按键保存的偏好与约定，直接进入 system prompt，可修改或遗忘。" },
-                { title: "情景 episodes", body: "带时间戳的经历，用于回答“什么时候”“先后顺序”。" },
-                { title: "会话状态", body: "当前事务与下一步，随会话结束；不会混进长期记忆。" },
-              ].map((step) => (
-                <div key={step.title} className="min-w-0">
-                  <div className="text-[12px] font-medium text-zinc-800">{step.title}</div>
-                  <div className="mt-0.5 text-[12px] leading-4 text-zinc-500">{step.body}</div>
-                </div>
-              ))}
-            </div>
-          </section>
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 px-4 py-4 pb-[max(20px,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
 
           {section === "facts" ? (
             <>
@@ -722,6 +659,25 @@ export function MemoryPage({
               )}
             </section>
           ) : null}
+          <details className="shrink-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/40 px-3.5 py-2.5 text-[12px] text-[var(--text-3)]">
+            <summary className="cursor-pointer list-none font-medium text-[var(--text-2)]">
+              记忆怎么工作
+              <span className="ml-2 font-normal text-[var(--text-3)]">MEMORY.md 给人读，facts 注入上下文，episodes 回答“什么时候”</span>
+            </summary>
+            <div className="mt-2.5 grid gap-2 border-t border-[var(--hairline)] pt-2.5 sm:grid-cols-2 xl:grid-cols-4">
+              {[
+                { title: "MEMORY.md", body: "手写笔记与结论；自动事实块由系统维护，不在手写视图里显示。" },
+                { title: "长期事实 facts", body: "按键保存的偏好与约定，直接进入 system prompt，可修改或遗忘。" },
+                { title: "情景 episodes", body: "带时间戳的经历，用于回答“什么时候”“先后顺序”。" },
+                { title: "会话状态", body: "当前事务与下一步，随会话结束；不会混进长期记忆。" },
+              ].map((step) => (
+                <div key={step.title} className="min-w-0">
+                  <div className="text-[11.5px] font-medium text-[var(--text-2)]">{step.title}</div>
+                  <div className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">{step.body}</div>
+                </div>
+              ))}
+            </div>
+          </details>
         </div>
       </div>
     </div>
