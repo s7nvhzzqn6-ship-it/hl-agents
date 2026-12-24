@@ -681,7 +681,7 @@ export const api = {
     type: "approval.requested"; id: string; botId: string; tool: string; risk: string;
     input: string; createdAt: number; source?: "tool" | "workflow"; title?: string;
     workflowRunId?: string; stepId?: string; context?: string;
-  }> }> => request("/api/approvals/pending"),
+  }> }> => request("/api/approvals"),
   resolveApproval: (id: string, approved: boolean): Promise<{ ok: boolean }> =>
     request("/api/approvals/" + encodeURIComponent(id), {
       method: "POST",

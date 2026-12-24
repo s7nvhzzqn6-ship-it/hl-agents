@@ -37,7 +37,7 @@ export const approvals = {
     risk: string,
     input: unknown,
   ): Promise<boolean> {
-    // 无 SSE 订阅不再立即拒绝：客户端可通过 /api/approvals/pending 补偿；超时仍会安全拒绝。
+    // 无 SSE 订阅不再立即拒绝：客户端可通过 /api/approvals 补偿；超时仍会安全拒绝。
     const id = "approval-" + randomUUID();
     const preview = JSON.stringify(input).slice(0, 4_000);
     const event: ApprovalRequestedEvent = {
