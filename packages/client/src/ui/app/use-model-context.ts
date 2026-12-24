@@ -24,15 +24,19 @@ export function useModelContext({
 }) {
   const [modelPanelOpen, setModelPanelOpen] = useState(false);
   const [modelPanelPos, setModelPanelPos] = useState<ReturnType<typeof popupPosition> | null>(null);
-  const [modelInfoOpen, setModelInfoOpen] = useState(false);
-  const [modelInfoPos, setModelInfoPos] = useState<ReturnType<typeof popupPosition> | null>(null);
-  const modelInfoRef = useRef<HTMLDivElement | null>(null);
-  const modelInfoTimer = useRef<number | null>(null);
+  const modelPanelRef = useRef<HTMLDivElement | null>(null);
   const modelChipRef = useRef<HTMLButtonElement | null>(null);
   const [modelCatalog, setModelCatalog] = useState<
     Record<string, { provider: string; model: string; baseUrl: string }>
   >({});
   const [modelSearch, setModelSearch] = useState("");
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [botModel, setBotModel] = useState("");
+  const [modelSaving, setModelSaving] = useState(false);
+  const [effort, setEffort] = useState<ReasoningEffortSetting>("auto");
+  const [effortSaving, setEffortSaving] = useState(false);
+  const savedEffortRef = useRef<ReasoningEffortSetting>("auto");
+
   const [contextChars, setContextChars] = useState(200_000);
   const savedContextRef = useRef(200_000);
   const pendingContextRef = useRef<number | null>(null);
@@ -42,19 +46,9 @@ export function useModelContext({
   const [contextPanelPos, setContextPanelPos] = useState<ReturnType<typeof popupPosition> | null>(null);
   const contextBtnRef = useRef<HTMLButtonElement | null>(null);
   const contextPanelRef = useRef<HTMLDivElement | null>(null);
-  const pointerTypeRef = useRef<string>("mouse");
-  const modelPanelRef = useRef<HTMLDivElement | null>(null);
-  const modelCloseTimer = useRef<number | null>(null);
-  const [modelOptions, setModelOptions] = useState<string[]>([]);
-  const [botModel, setBotModel] = useState("");
-  const [modelSaving, setModelSaving] = useState(false);
-  const [effort, setEffort] = useState<ReasoningEffortSetting>("auto");
-  const [effortSaving, setEffortSaving] = useState(false);
-  const savedEffortRef = useRef<ReasoningEffortSetting>("auto");
 
   async function changeModel(name: string): Promise<void> {
     setModelPanelOpen(false);
-    setModelInfoOpen(false);
     if (!botId || !name || name === botModel || modelSaving) return;
     const targetBotId = botId;
     const previous = botModel;
@@ -119,11 +113,10 @@ export function useModelContext({
     if (effortSaving || nextEffort === savedEffortRef.current || !botId) return;
     const targetBotId = botId;
     const previous = savedEffortRef.current;
-    const next = nextEffort;
-    setEffort(next);
+    setEffort(nextEffort);
     setEffortSaving(true);
     try {
-      const view = await api.updateBotSettings(targetBotId, { reasoningEffort: next });
+      const view = await api.updateBotSettings(targetBotId, { reasoningEffort: nextEffort });
       if (targetBotId !== botIdRef.current) return;
       setEffort(view.reasoningEffort);
       savedEffortRef.current = view.reasoningEffort;
@@ -138,7 +131,6 @@ export function useModelContext({
 
   function dismiss(): void {
     setModelPanelOpen(false);
-    setModelInfoOpen(false);
     setContextPanelOpen(false);
     setModelSearch("");
     flushContext();
@@ -165,56 +157,25 @@ export function useModelContext({
     };
   }, [authRequired, botId, settingsOpen, botSettingsId]);
 
-  const cancelModelPanelClose = useCallback((): void => {
-    for (const timer of [modelCloseTimer, modelInfoTimer]) {
-      if (timer.current !== null) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-      }
-    }
-  }, []);
-
-  // 鼠标从按钮移到面板会经过一点空隙，给 300ms 缓冲，避免面板瞬间消失
-  const scheduleModelPanelClose = useCallback((): void => {
-    cancelModelPanelClose();
-    modelCloseTimer.current = window.setTimeout(() => {
-      modelCloseTimer.current = null;
+  /** 点击触发按钮：打开或收起单一模型面板（不再拆成悬停详情 + 点击列表两层） */
+  const toggleModelPanel = useCallback((): void => {
+    if (modelPanelOpen) {
       setModelPanelOpen(false);
-      setModelInfoOpen(false);
-    }, 300);
-  }, [cancelModelPanelClose]);
-
-  // 点击按钮：打开模型列表
-  const openModelPanel = useCallback((): void => {
+      return;
+    }
     const rect = modelChipRef.current?.getBoundingClientRect();
     if (!rect) return;
     setContextPanelOpen(false);
-    setModelInfoOpen(false);
-    if (!modelPanelOpen) setModelSearch("");
-    cancelModelPanelClose();
-    setModelPanelPos(popupPosition(rect, 380, 560));
+    setModelSearch("");
+    setModelPanelPos(popupPosition(rect, 404, 620));
     setModelPanelOpen(true);
-  }, [cancelModelPanelClose, modelPanelOpen]);
-
-  // 悬停按钮：打开模型详情 / 强度设置
-  const openModelInfo = useCallback((): void => {
-    if (modelPanelOpen) return;
-    const rect = modelChipRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    setContextPanelOpen(false);
-    cancelModelPanelClose();
-    setModelInfoPos(popupPosition(rect, 320, 360));
-    setModelInfoOpen(true);
-  }, [cancelModelPanelClose, modelPanelOpen]);
-
-  useEffect(() => () => cancelModelPanelClose(), [cancelModelPanelClose]);
+  }, [modelPanelOpen]);
 
   const toggleContextPanel = useCallback((): void => {
     const rect = contextBtnRef.current?.getBoundingClientRect();
     if (!rect) return;
     setModelPanelOpen(false);
-    setModelInfoOpen(false);
-    setContextPanelPos(popupPosition(rect, 300, 470));
+    setContextPanelPos(popupPosition(rect, 300, 500));
     setContextPanelOpen((open) => !open);
   }, []);
 
@@ -262,47 +223,45 @@ export function useModelContext({
   }, [contextPanelOpen]);
 
   useEffect(() => {
-    if (!modelPanelOpen && !modelInfoOpen) return;
-    const closeBoth = (): void => {
-      setModelPanelOpen(false);
-      setModelInfoOpen(false);
-    };
-    const isInside = (target: EventTarget | null): boolean => {
-      if (!(target instanceof Node)) return false;
-      return Boolean(
-        modelPanelRef.current?.contains(target) ||
-          modelInfoRef.current?.contains(target) ||
-          modelChipRef.current?.contains(target),
-      );
-    };
+    if (!modelPanelOpen) return;
+    const close = (): void => setModelPanelOpen(false);
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
-      if (modelPanelOpen && modelSearch) {
+      if (modelSearch) {
         setModelSearch("");
         return;
       }
-      closeBoth();
+      close();
     };
     const onPointerDown = (event: PointerEvent): void => {
-      if (!isInside(event.target)) closeBoth();
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        close();
+        return;
+      }
+      if (modelPanelRef.current?.contains(target) || modelChipRef.current?.contains(target)) return;
+      close();
     };
     const onScroll = (event: Event): void => {
-      if (!isInside(event.target)) closeBoth();
+      const target = event.target;
+      if (target instanceof Node && modelPanelRef.current?.contains(target)) return;
+      close();
     };
+    const onResize = (): void => close();
     window.addEventListener("keydown", onKey);
-    window.addEventListener("resize", closeBoth);
+    window.addEventListener("resize", onResize);
     window.addEventListener("scroll", onScroll, true);
     document.addEventListener("pointerdown", onPointerDown);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", closeBoth);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onScroll, true);
       document.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [modelPanelOpen, modelInfoOpen, modelSearch]);
+  }, [modelPanelOpen, modelSearch]);
 
   useEffect(() => {
-    if (!modelPanelOpen && !modelInfoOpen) return;
+    if (!modelPanelOpen) return;
     let cancelled = false;
     api
       .settings()
@@ -322,20 +281,22 @@ export function useModelContext({
     return () => {
       cancelled = true;
     };
-  }, [modelPanelOpen, modelInfoOpen]);
+  }, [modelPanelOpen]);
 
   return {
     modelPanelOpen,
     setModelPanelOpen,
     modelPanelPos,
-    modelInfoOpen,
-    setModelInfoOpen,
-    modelInfoPos,
-    modelInfoRef,
+    modelPanelRef,
     modelChipRef,
     modelCatalog,
+    modelOptions,
     modelSearch,
     setModelSearch,
+    botModel,
+    modelSaving,
+    changeModel,
+    toggleModelPanel,
     contextChars,
     setContextChars,
     pendingContextRef,
@@ -347,21 +308,10 @@ export function useModelContext({
     contextPanelPos,
     contextBtnRef,
     contextPanelRef,
-    pointerTypeRef,
-    modelPanelRef,
-    modelOptions,
-    botModel,
-    modelSaving,
-    effort,
-    setEffort,
-    effortSaving,
-    cancelModelPanelClose,
-    scheduleModelPanelClose,
-    openModelPanel,
-    openModelInfo,
     toggleContextPanel,
-    changeModel,
+    effort,
     commitEffort,
+    effortSaving,
     flushContext,
     applyCustomContext,
     dismiss,

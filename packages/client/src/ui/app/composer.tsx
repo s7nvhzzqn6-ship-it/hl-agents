@@ -455,7 +455,6 @@ export function Composer({
                     <ModelContextPopups
                       model={panels}
                       meta={meta}
-                      active={active}
                       contextUsage={contextUsage}
                       onOpenSettings={openSettings}
                     />

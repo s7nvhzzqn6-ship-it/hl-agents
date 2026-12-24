@@ -25,12 +25,32 @@ export function prettyModel(name: string): string {
     .join("-");
 }
 
-// 界面四档：自适应 / Low / High / Max；自适应按步骤在 high/low 间切换
-export const EFFORT_LEVELS: Array<{ value: ReasoningEffortSetting; label: string }> = [
-  { value: "adaptive", label: "自适应" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "High" },
-  { value: "high", label: "Max" },
+// 界面四档：自适应 / Low / High / Max；自适应按整轮任务难度在 high/low 间选择
+export const EFFORT_LEVELS: Array<{
+  value: ReasoningEffortSetting;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "adaptive",
+    label: "自适应",
+    description: "按整轮任务自动选择强度：简单问题快速回复，复杂任务更深入思考。",
+  },
+  {
+    value: "low",
+    label: "Low",
+    description: "响应最快，适合闲聊、简单问答与轻量改写。",
+  },
+  {
+    value: "medium",
+    label: "High",
+    description: "兼顾速度与推理，适合日常编码和多步骤任务。",
+  },
+  {
+    value: "high",
+    label: "Max",
+    description: "最大推理强度，适合复杂排障、架构设计与方案权衡。",
+  },
 ];
 
 /** 上下文预算预设：到达 70% 触发自动摘要 */
