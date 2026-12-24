@@ -77,7 +77,19 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 - `GET /api/dm/conversations/:id/messages?limit=&before=`
 - `POST /api/dm/conversations/:id/messages` `{ content, clientMessageId? }`
 - `POST /api/dm/conversations/:id/read` `{ messageId? }`
-- `GET /api/events`（SSE：好友请求、接受、私聊消息、已读等用户级事件）
+- `PATCH /api/dm/conversations/:id/bot-policy` `{ mode?: "off"|"listen"|"draft"|"reply", allowBotReplies?: boolean }`
+- `GET /api/events`（SSE：好友请求、接受、私聊消息、已读、Bot 草稿等用户级事件）
+
+主电脑 Host 通道（出站 SSE/HTTP，Header 认证）：
+
+- `GET /api/host/events`（Header `x-host-id` / `x-host-secret`，SSE：`dm.message`）
+  - 只有接收方会话 `botMode` 不为 `off` 时才推送
+  - 只投递到该用户的 `homeHostId` 主电脑；其他工作 Host 不接收，主电脑离线时不补发旧消息自动回复
+- `POST /api/host/dm/messages` `{ ownerUserId, botId, conversationId, content, clientMessageId? }`
+  - 必须是用户的主电脑，且会话为 `reply`、对方未关闭接收 Bot 回复
+  - 以 `senderType: "bot"`、`senderBotId`、`onBehalfOfUserId` 落库并广播给双方
+- `POST /api/host/dm/drafts` `{ ownerUserId, botId, conversationId, content }`
+  - 会话为 `draft` 时仅向主人设备推送 `dm.bot_draft`，不写入会话消息
 
 主机与主电脑：
 
@@ -99,6 +111,7 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 - 好友/请求/拉黑/分组/备注/隐私
 - 纯文字私聊、未读/已读、幂等发送、多设备 SSE 同步
 - Host 注册、邀请、主电脑归属、唯一桌面控制用户校验
+- 私聊 Bot 授权策略（默认 `off`）、主电脑出站事件通道、Bot 代发与草稿权限校验
 
 后续阶段：
 

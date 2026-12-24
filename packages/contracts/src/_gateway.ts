@@ -81,6 +81,17 @@ export interface DmMessageView {
   createdAt: number;
 }
 
+export type BotDmMode = "off" | "listen" | "draft" | "reply";
+
+export interface DmBotPolicyView {
+  /** 当前请求者授予自己主 Bot 的会话级权限 */
+  mode: BotDmMode;
+  /** 当前请求者是否允许对方主 Bot 自动回复自己 */
+  allowBotReplies: boolean;
+  /** 对方是否允许我方主 Bot 自动回复 */
+  peerAllowsBotReplies: boolean;
+}
+
 export interface DmConversationView {
   id: string;
   participants: User[];
@@ -88,6 +99,8 @@ export interface DmConversationView {
   unread: number;
   createdAt: number;
   updatedAt: number;
+  /** 当前请求者视角的主 Bot 私聊授权状态 */
+  botPolicy?: DmBotPolicyView;
 }
 
 export type GatewayEvent =
@@ -98,4 +111,18 @@ export type GatewayEvent =
   | { type: "dm.message"; conversationId: string; message: DmMessageView }
   | { type: "dm.read"; conversationId: string; userId: string; readAt: number }
   | { type: "host.invited"; hostId: string; role: HostMemberRole }
+  | { type: "host.member.changed"; hostId: string }
+  | { type: "dm.bot_draft"; conversationId: string; message: DmMessageView; ownerUserId: string };
+
+/** Gateway → 主电脑 Host 的事件（Host 通过 /api/host/events SSE 订阅） */
+export type GatewayHostEvent =
+  | {
+      type: "dm.message";
+      conversationId: string;
+      ownerUserId: string;
+      peerUserId: string;
+      botMode: Exclude<BotDmMode, "off">;
+      message: DmMessageView;
+      conversation: DmConversationView;
+    }
   | { type: "host.member.changed"; hostId: string };

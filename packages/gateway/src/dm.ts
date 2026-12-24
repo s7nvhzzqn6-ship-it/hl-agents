@@ -5,11 +5,22 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { DmConversationView, DmMessageView, User } from "@hl/contracts";
+import type {
+  BotDmMode,
+  DmBotPolicyView,
+  DmConversationView,
+  DmMessageView,
+  User,
+} from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
 import type { SocialStore } from "./social.ts";
+
+interface DmUserPrefs {
+  botMode?: BotDmMode;
+  allowBotReplies?: boolean;
+}
 
 interface DmConversationRecord {
   id: string;
@@ -17,6 +28,8 @@ interface DmConversationRecord {
   userB: string;
   createdAt: number;
   updatedAt: number;
+  /** 每个参与者的私聊助手授权；默认 botMode=off、allowBotReplies=true */
+  prefs?: Record<string, DmUserPrefs>;
 }
 
 interface DmMessageRecord {
@@ -131,6 +144,25 @@ export class DmStore {
       .filter((message) => message.senderUserId !== userId).length;
   }
 
+  private prefsOf(conversation: DmConversationRecord, userId: string): Required<DmUserPrefs> {
+    const prefs = conversation.prefs?.[userId];
+    return {
+      botMode: prefs?.botMode ?? "off",
+      allowBotReplies: prefs?.allowBotReplies ?? true,
+    };
+  }
+
+  private policyView(conversation: DmConversationRecord, userId: string): DmBotPolicyView {
+    const own = this.prefsOf(conversation, userId);
+    const otherId = conversation.userA === userId ? conversation.userB : conversation.userA;
+    const peer = this.prefsOf(conversation, otherId);
+    return {
+      mode: own.botMode,
+      allowBotReplies: own.allowBotReplies,
+      peerAllowsBotReplies: peer.allowBotReplies,
+    };
+  }
+
   private view(conversation: DmConversationRecord, userId: string): DmConversationView {
     const messages = this.conversationMessages(conversation.id);
     const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
@@ -144,7 +176,34 @@ export class DmStore {
       unread: this.unreadCount(conversation, userId),
       createdAt: conversation.createdAt,
       updatedAt: conversation.updatedAt,
+      botPolicy: this.policyView(conversation, userId),
     };
+  }
+
+  getBotPolicy(userId: string, conversationId: string): DmBotPolicyView {
+    const conversation = this.requireParticipant(userId, conversationId);
+    return this.policyView(conversation, userId);
+  }
+
+  async updateBotPolicy(
+    userId: string,
+    conversationId: string,
+    input: { mode?: BotDmMode; allowBotReplies?: boolean },
+  ): Promise<DmConversationView> {
+    const conversation = this.requireParticipant(userId, conversationId);
+    const current = this.prefsOf(conversation, userId);
+    const nextMode = input.mode ?? current.botMode;
+    if (!["off", "listen", "draft", "reply"].includes(nextMode)) {
+      throw new HttpError(422, "INVALID_BOT_MODE", "主 Bot 授权模式无效");
+    }
+    const nextAllow =
+      typeof input.allowBotReplies === "boolean"
+        ? input.allowBotReplies
+        : current.allowBotReplies;
+    conversation.prefs = conversation.prefs ?? {};
+    conversation.prefs[userId] = { botMode: nextMode, allowBotReplies: nextAllow };
+    await this.persist();
+    return this.view(conversation, userId);
   }
 
   /** 获取或创建与好友的一对一会话；非好友或已拉黑拒绝 */
@@ -252,6 +311,65 @@ export class DmStore {
       message: messageView(record),
       conversation: this.view(conversation, userId),
     };
+  }
+
+  /** 主 Bot 在已授予 reply 权限的会话中代主人发送消息（必须由主电脑 Host 凭据调用） */
+  async sendBotMessage(
+    ownerUserId: string,
+    input: { botId: string; conversationId: string; content: string; clientMessageId?: string },
+  ): Promise<{ message: DmMessageView; conversation: DmConversationView }> {
+    const conversation = this.requireParticipant(ownerUserId, input.conversationId);
+    const otherId = conversation.userA === ownerUserId ? conversation.userB : conversation.userA;
+    if (this.social.isBlockedBetween(ownerUserId, otherId)) {
+      throw new HttpError(403, "BLOCKED", "已拉黑或已被对方拉黑");
+    }
+    if (!this.social.areFriends(ownerUserId, otherId)) {
+      throw new HttpError(403, "NOT_FRIENDS", "好友关系已解除，不能代发消息");
+    }
+    const own = this.prefsOf(conversation, ownerUserId);
+    if (own.botMode !== "reply") {
+      throw new HttpError(403, "BOT_REPLY_NOT_AUTHORIZED", "当前会话尚未授权主 Bot 自动回复");
+    }
+    const peer = this.prefsOf(conversation, otherId);
+    if (!peer.allowBotReplies) {
+      throw new HttpError(403, "PEER_BOT_REPLIES_DISABLED", "对方已关闭接收 Bot 自动回复");
+    }
+    if (typeof input.content !== "string") throw new HttpError(422, "INVALID_CONTENT", "消息内容无效");
+    if (!input.content.trim()) throw new HttpError(422, "EMPTY_MESSAGE", "消息不能为空");
+    if (input.content.length > 4000) throw new HttpError(422, "MESSAGE_TOO_LONG", "单条消息不能超过 4000 字符");
+    const clientMessageId = input.clientMessageId?.trim().slice(0, 128);
+    if (clientMessageId) {
+      const existing = this.state.messages.find(
+        (message) =>
+          message.conversationId === input.conversationId &&
+          message.senderType === "bot" &&
+          message.senderBotId === input.botId &&
+          message.clientMessageId === clientMessageId,
+      );
+      if (existing) {
+        return { message: messageView(existing), conversation: this.view(conversation, ownerUserId) };
+      }
+    }
+    const now = this.nextTimestamp();
+    const record: DmMessageRecord = {
+      id: randomUUID(),
+      conversationId: input.conversationId,
+      senderType: "bot",
+      senderBotId: input.botId,
+      onBehalfOfUserId: ownerUserId,
+      content: input.content,
+      ...(clientMessageId ? { clientMessageId } : {}),
+      createdAt: now,
+    };
+    this.state.messages.push(record);
+    conversation.updatedAt = now;
+    this.state.reads[input.conversationId] = this.state.reads[input.conversationId] ?? {};
+    this.state.reads[input.conversationId]![ownerUserId] = {
+      lastReadMessageId: record.id,
+      readAt: now,
+    };
+    await this.persist();
+    return { message: messageView(record), conversation: this.view(conversation, ownerUserId) };
   }
 
   async markRead(

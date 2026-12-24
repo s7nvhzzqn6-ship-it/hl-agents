@@ -9,7 +9,7 @@ import type { User, UserRole } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
 import { DmStore } from "./dm.ts";
-import { GatewayEvents } from "./events.ts";
+import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { HostStore } from "./hosts.ts";
 import { SocialStore } from "./social.ts";
 
@@ -34,6 +34,7 @@ export interface RunningGateway {
   dm: DmStore;
   hosts: HostStore;
   events: GatewayEvents;
+  hostEvents: GatewayHostEvents;
   close: () => Promise<void>;
 }
 
@@ -104,6 +105,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const hosts = new HostStore(options.dataDir, accounts);
   await hosts.load();
   const events = new GatewayEvents();
+  const hostEvents = new GatewayHostEvents();
 
   const requireUser = (req: IncomingMessage): User => accounts.requireUser(req.headers.cookie);
   const requireAdmin = (req: IncomingMessage): User => accounts.requireAdmin(req.headers.cookie);
@@ -421,6 +423,20 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
               conversationId,
               message: result.message,
             });
+            // 主 Bot 监听通道：只投递到接收方的主电脑，且仅当该会话已授予非 off 权限
+            const policy = dm.getBotPolicy(recipientId, conversationId);
+            const homeHostId = hosts.homeHostId(recipientId);
+            if (policy.mode !== "off" && homeHostId) {
+              hostEvents.publish(homeHostId, {
+                type: "dm.message",
+                conversationId,
+                ownerUserId: recipientId,
+                peerUserId: user.id,
+                botMode: policy.mode,
+                message: result.message,
+                conversation: dm.getConversation(recipientId, conversationId),
+              });
+            }
           }
           events.publish(user.id, {
             type: "dm.message",
@@ -546,6 +562,107 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
+      const dmBotPolicy = /^\/api\/dm\/conversations\/([^/]+)\/bot-policy$/.exec(pathname);
+      if (method === "PATCH" && dmBotPolicy) {
+        const user = requireUser(req);
+        const conversationId = decodeURIComponent(dmBotPolicy[1]!);
+        const body = await readJson(req);
+        const conversation = await dm.updateBotPolicy(user.id, conversationId, {
+          ...(typeof body.mode === "string" ? { mode: body.mode as never } : {}),
+          ...(typeof body.allowBotReplies === "boolean"
+            ? { allowBotReplies: body.allowBotReplies }
+            : {}),
+        });
+        sendJson(res, 200, { conversation });
+        return;
+      }
+
+      // ---- 主电脑 Host 出站事件通道（私聊监听 / Bot 回复） ----
+      if (method === "GET" && pathname === "/api/host/events") {
+        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
+        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
+        const host = hosts.verifyHostSecret(hostId, secret);
+        await hosts.heartbeat(host.id, secret, "online");
+        hostEvents.subscribe(host.id, res);
+        return;
+      }
+      if (method === "POST" && pathname === "/api/host/dm/messages") {
+        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
+        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
+        const host = hosts.verifyHostSecret(hostId, secret);
+        const body = await readJson(req);
+        const ownerUserId = requireString(body.ownerUserId, "ownerUserId", 128);
+        if (!hosts.isHomeHost(ownerUserId, host.id)) {
+          throw new HttpError(403, "NOT_HOME_HOST", "只有用户的主电脑可以代主 Bot 回复私聊");
+        }
+        accounts.requireUserById(ownerUserId);
+        const result = await dm.sendBotMessage(ownerUserId, {
+          botId: requireString(body.botId, "botId", 128),
+          conversationId: requireString(body.conversationId, "conversationId", 128),
+          content: requireString(body.content, "content", 4000),
+          ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
+        });
+        const conversation = dm.getConversation(ownerUserId, result.conversation.id);
+        const recipientIds = conversation.participants.map((p) => p.id);
+        events.publishMany(recipientIds, {
+          type: "dm.message",
+          conversationId: conversation.id,
+          message: result.message,
+        });
+        // 对方也在监听时，把新的 bot 消息同样转发给其主电脑（如对方也授予了权限）
+        for (const participant of conversation.participants) {
+          if (participant.id === ownerUserId) continue;
+          const peerPolicy = dm.getBotPolicy(participant.id, conversation.id);
+          const peerHome = hosts.homeHostId(participant.id);
+          if (peerPolicy.mode !== "off" && peerHome) {
+            hostEvents.publish(peerHome, {
+              type: "dm.message",
+              conversationId: conversation.id,
+              ownerUserId: participant.id,
+              peerUserId: ownerUserId,
+              botMode: peerPolicy.mode,
+              message: result.message,
+              conversation: dm.getConversation(participant.id, conversation.id),
+            });
+          }
+        }
+        sendJson(res, 201, result);
+        return;
+      }
+      if (method === "POST" && pathname === "/api/host/dm/drafts") {
+        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
+        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
+        const host = hosts.verifyHostSecret(hostId, secret);
+        const body = await readJson(req);
+        const ownerUserId = requireString(body.ownerUserId, "ownerUserId", 128);
+        if (!hosts.isHomeHost(ownerUserId, host.id)) {
+          throw new HttpError(403, "NOT_HOME_HOST", "只有用户的主电脑可以生成主 Bot 私聊草稿");
+        }
+        const conversationId = requireString(body.conversationId, "conversationId", 128);
+        const policy = dm.getBotPolicy(ownerUserId, conversationId);
+        if (policy.mode !== "draft") {
+          throw new HttpError(403, "BOT_DRAFT_NOT_AUTHORIZED", "当前会话未开启主 Bot 草稿模式");
+        }
+        const content = requireString(body.content, "content", 4000);
+        const botId = requireString(body.botId, "botId", 128);
+        events.publish(ownerUserId, {
+          type: "dm.bot_draft",
+          conversationId,
+          ownerUserId,
+          message: {
+            id: "draft-" + Math.random().toString(36).slice(2) + Date.now().toString(36),
+            conversationId,
+            senderType: "bot",
+            senderBotId: botId,
+            onBehalfOfUserId: ownerUserId,
+            content,
+            createdAt: Date.now(),
+          },
+        });
+        sendJson(res, 201, { ok: true });
+        return;
+      }
+
       // ---- 用户事件 SSE ----
       if (method === "GET" && pathname === "/api/events") {
         const user = requireUser(req);
@@ -587,8 +704,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     dm,
     hosts,
     events,
+    hostEvents,
     close: async () => {
       events.closeAll();
+      hostEvents.closeAll();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

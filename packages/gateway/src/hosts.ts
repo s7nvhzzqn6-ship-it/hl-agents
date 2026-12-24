@@ -328,12 +328,23 @@ export class HostStore {
     return this.view(host, actorUserId, actor.role);
   }
 
-  /** 由 Host 隧道使用 hostSecret 更新在线状态（后续接入真实 frp/Gateway 时复用） */
-  async heartbeat(hostId: string, hostSecret: string, status: "online" | "offline" = "online"): Promise<void> {
+  verifyHostSecret(hostId: string, hostSecret: string): { id: string; ownerUserId: string } {
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host || host.secretHash !== hashSecret(hostSecret)) {
       throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
     }
+    return { id: host.id, ownerUserId: host.ownerUserId };
+  }
+
+  /** Host 是否就是该用户的主电脑 */
+  isHomeHost(userId: string, hostId: string): boolean {
+    return this.homeHostId(userId) === hostId;
+  }
+
+  /** 由 Host 隧道使用 hostSecret 更新在线状态（后续接入真实 frp/Gateway 时复用） */
+  async heartbeat(hostId: string, hostSecret: string, status: "online" | "offline" = "online"): Promise<void> {
+    const host = this.verifyHostSecret(hostId, hostSecret) && this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
     host.status = status;
     host.lastSeenAt = Date.now();
     await this.persist();
