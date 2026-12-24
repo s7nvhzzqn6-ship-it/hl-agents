@@ -998,7 +998,7 @@ export function GatewayPanel({
       className={
         embedded
           ? "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)]"
-          : "fixed inset-0 z-[85] flex flex-col overflow-hidden bg-[var(--surface-1)]"
+          : "absolute inset-0 z-[85] flex flex-col overflow-hidden bg-[var(--surface-1)]"
       }
       data-testid={embedded ? "connections-hub" : undefined}
     >

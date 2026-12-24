@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import os from "node:os";
@@ -83,6 +84,13 @@ function parseGatewayUrl(raw: unknown): { ok: true; url: string } | { ok: false;
   return { ok: true, url: url.origin + basePath };
 }
 
+const DEFAULT_GATEWAY_URL = "https://111.228.50.55:2025";
+
+function gatewayCaCertFile(): string {
+  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
+  return path.join(home, "gateway-ca.crt");
+}
+
 async function saveGatewayConfig(input: { url?: unknown; caCertPath?: unknown }): Promise<{ ok: boolean; message?: string; changedUrl?: boolean }> {
   const parsed = parseGatewayUrl(input.url);
   if (!parsed.ok) return { ok: false, message: parsed.message };
@@ -93,8 +101,12 @@ async function saveGatewayConfig(input: { url?: unknown; caCertPath?: unknown })
   }
   const current = (await readClientConfig()).gateway;
   const changedUrl = Boolean(current?.url && current.url !== parsed.url);
+  // 未手工指定证书时，尝试从 Gateway 下载根证书（纯 IP 自签 HTTPS 免手工配置）
+  if (!caCertPath && (!current?.caCertPath || changedUrl)) {
+    caCertPath = await ensureGatewayCaCert(parsed.url);
+  }
   const gateway: DesktopGatewayConfig = { url: parsed.url };
-  const nextCa = caCertPath ?? current?.caCertPath;
+  const nextCa = caCertPath ?? (changedUrl ? undefined : current?.caCertPath);
   if (nextCa) gateway.caCertPath = nextCa;
   if (!changedUrl) {
     if (current?.hostId) gateway.hostId = current.hostId;
@@ -110,13 +122,6 @@ async function saveGatewayConfig(input: { url?: unknown; caCertPath?: unknown })
   delete process.env.HL_GATEWAY_HOST_ENDPOINT;
   delete process.env.NODE_EXTRA_CA_CERTS;
   return { ok: true, changedUrl };
-}
-
-const DEFAULT_GATEWAY_URL = "https://111.228.50.55:2025";
-
-function gatewayCaCertFile(): string {
-  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
-  return path.join(home, "gateway-ca.crt");
 }
 
 interface GatewayJsonResponse {
@@ -223,6 +228,99 @@ async function captureGatewayCertificate(baseUrl: string): Promise<string> {
   return file;
 }
 
+function httpsGetText(target: URL, requestPath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: target.hostname,
+        port: target.port || 443,
+        path: requestPath,
+        method: "GET",
+        rejectUnauthorized: false,
+        timeout: 10_000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          if (res.statusCode && res.statusCode >= 400) {
+            reject(new Error("HTTP " + res.statusCode));
+            return;
+          }
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("下载 Gateway 证书超时")));
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+/** 从 Gateway 下载 CA 根证书；校验其确实签发当前服务器证书后保存到 ~/.hl/gateway-ca.crt。 */
+async function ensureGatewayCaCert(baseUrl: string): Promise<string | undefined> {
+  try {
+    return await tryDownloadGatewayCaCert(baseUrl);
+  } catch {
+    // 网络不可用或证书异常时静默失败，由调用方回退（不影响启动与登录）
+    return undefined;
+  }
+}
+
+async function tryDownloadGatewayCaCert(baseUrl: string): Promise<string | undefined> {
+  const target = new URL(baseUrl);
+  if (target.protocol !== "https:") return undefined;
+  const prefix = target.pathname.replace(/\/+$/, "");
+  const leafPem = await new Promise<Buffer>((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: target.hostname,
+        port: target.port || 443,
+        path: prefix + "/api/health",
+        method: "GET",
+        rejectUnauthorized: false,
+        timeout: 8_000,
+      },
+      (res) => {
+        const socket = res.socket as import("node:tls").TLSSocket;
+        const cert = socket.getPeerCertificate?.(true);
+        res.resume();
+        if (!cert?.raw) {
+          reject(new Error("无法读取 Gateway 服务器证书"));
+          return;
+        }
+        resolve(cert.raw);
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("读取 Gateway 证书超时")));
+    req.on("error", reject);
+    req.end();
+  });
+  const leaf = new X509Certificate(leafPem);
+  for (const certPath of ["/api/ca.crt", "/ca.crt"]) {
+    let text: string;
+    try {
+      text = await httpsGetText(target, prefix + certPath);
+    } catch {
+      continue;
+    }
+    const match = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/);
+    if (!match) continue;
+    try {
+      const ca = new X509Certificate(match[0]);
+      // 必须是 CA 证书且签名验证当前服务器证书，避免下载到不可信内容
+      if (!ca.ca || !leaf.checkIssued(ca) || !leaf.verify(ca.publicKey)) continue;
+      const file = gatewayCaCertFile();
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await writeFile(file, match[0] + "\n", { mode: 0o600 });
+      return file;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
 function gatewayErrorText(error: unknown): string {
   const code =
     error && typeof error === "object" && "code" in error
@@ -267,7 +365,8 @@ async function verifyGatewayAccount(input: {
       code + " " + String(error),
     );
     if (url.startsWith("https:") && !caPem && certIssue) {
-      caFile = await captureGatewayCertificate(url);
+      // 优先下载 Gateway 提供的 CA 根证书；老版本未提供下载接口时回退到 TOFU 抓证书
+      caFile = (await ensureGatewayCaCert(url)) || (await captureGatewayCertificate(url));
       caPem = await readFile(caFile, "utf8");
       res = await loginOnce();
     } else {
@@ -310,7 +409,18 @@ async function loadGatewayConfig(): Promise<void> {
     };
     if (JSON.stringify(saved) !== JSON.stringify(next)) await writeClientConfig({ gateway: next });
   }
-  const config = (await readClientConfig()).gateway;
+  // 未配置 Gateway 时默认连接内置 Gateway，无需首次手工填写地址和证书
+  if (!saved?.url && !env.url) {
+    await saveGatewayConfig({ url: DEFAULT_GATEWAY_URL });
+  }
+  let config = (await readClientConfig()).gateway;
+  if (config?.url && !config.caCertPath) {
+    const ca = await ensureGatewayCaCert(config.url);
+    if (ca) {
+      await writeClientConfig({ gateway: { ...config, caCertPath: ca } });
+      config = (await readClientConfig()).gateway;
+    }
+  }
   if (!config?.url) return;
   if (!process.env.HL_GATEWAY_URL) process.env.HL_GATEWAY_URL = config.url;
   if (!process.env.HL_GATEWAY_HOST_ID && config.hostId) process.env.HL_GATEWAY_HOST_ID = config.hostId;

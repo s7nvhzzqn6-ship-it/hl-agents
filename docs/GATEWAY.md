@@ -156,7 +156,7 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 - Host 使用 `GatewayLink` 主动连接 `/api/host/events`（SSE）并定时心跳 `/api/host/heartbeat`
 - 不要求云端入站连接 Host；Host 不暴露新端口
 - 断线自动指数退避重连；手机/其他电脑通过 Gateway 的用户级 SSE 实时同步
-- 纯 IP + 自签 CA 时，桌面端 Node/Electron 需要信任该根证书（`NODE_EXTRA_CA_CERTS` 或后续桌面 CA 配置）
+- 纯 IP + 自签 CA 时，桌面端 Node/Electron 需要信任该根证书（`NODE_EXTRA_CA_CERTS` 或后续桌面 CA 配置）；Gateway 入口提供 `GET /ca.crt`（及 `/api/ca.crt`）下载 CA 根证书（Caddy 直接提供 `/etc/caddy/certs/root.crt`，或 Gateway 读 `HL_GATEWAY_CA_CERT`）。桌面端未配置 Gateway 地址时默认连接 `https://111.228.50.55:2025`，自动下载并校验该 CA 确实签发当前服务器证书后保存到 `~/.hl/gateway-ca.crt`，写入 `desktop.json` 的 `caCertPath`，因此退出登录/切换账号后重新登录无需手工配置证书。
 - Gateway 数据目录需持久化并备份（账号、好友、私聊、Host 注册表）
 
 ## 当前状态与后续阶段

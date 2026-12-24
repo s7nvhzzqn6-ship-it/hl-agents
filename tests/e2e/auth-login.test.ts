@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { startGateway, type RunningGateway } from "@hl/gateway";
 import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
-async function start(dir: string): Promise<RunningWebServer> {
+async function start(dir: string, gatewayUrl?: string): Promise<RunningWebServer> {
   return startWebServer({
     config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "workspace"), maxSteps: 4, maxToolCalls: 4, configPath: null },
     provider: new FakeProvider([]),
@@ -16,6 +17,7 @@ async function start(dir: string): Promise<RunningWebServer> {
     skillsDir: path.join(dir, "skills"),
     port: 0,
     remoteBaseUrl: "https://203.0.113.10:2026",
+    ...(gatewayUrl ? { gatewayUrl } : {}),
   });
 }
 
@@ -56,6 +58,61 @@ test("旧本地认证已移除：本地设备模式 loopback 自动为 owner，�
     assert.equal("expiresAt" in remoteBody, false);
   } finally {
     await server?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Gateway 同源代理：归一本机/Vite Origin，仍拦截跨站 Origin", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gateway-proxy-"));
+  let gateway: RunningGateway | undefined;
+  let server: RunningWebServer | undefined;
+  try {
+    gateway = await startGateway({
+      dataDir: path.join(dir, "gateway"),
+      port: 0,
+      admin: { username: "root", password: "rootpass" },
+    });
+    const gwBase = gateway.url.replace(/\/$/, "");
+    server = await start(dir, gwBase);
+    const base = server.url.replace(/\/$/, "");
+    const viteOrigin = "http://127.0.0.1:5173";
+
+    // 登录经同源代理，Vite 开发态 Origin 归一后应通过 Gateway CSRF 校验
+    const login = await fetch(base + "/gateway-api/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: viteOrigin },
+      body: JSON.stringify({ username: "root", password: "rootpass" }),
+    });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    assert.match(cookie, /^hl_gw_session=/);
+
+    // 好友请求等非 GET 接口同样不应出现 CSRF_REJECTED
+    const friendReq = await fetch(base + "/gateway-api/api/friends/requests", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: viteOrigin },
+      body: JSON.stringify({ handle: "@nobody" }),
+    });
+    assert.notEqual(friendReq.status, 403);
+    const friendBody = await friendReq.json() as { error?: { code?: string } };
+    assert.notEqual(friendBody.error?.code, "CSRF_REJECTED");
+
+    // GET 同源查询正常
+    const me = await fetch(base + "/gateway-api/api/auth/me", { headers: { cookie } });
+    assert.equal(me.status, 200);
+
+    // 跨站 Origin 仍由 Host 代理层拒绝
+    const cross = await fetch(base + "/gateway-api/api/friends/requests", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: "https://evil.example" },
+      body: JSON.stringify({ handle: "@nobody" }),
+    });
+    assert.equal(cross.status, 403);
+    const crossBody = await cross.json() as { error?: { code?: string } };
+    assert.equal(crossBody.error?.code, "FORBIDDEN");
+  } finally {
+    await server?.close();
+    await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }
 });

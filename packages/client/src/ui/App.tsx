@@ -288,7 +288,11 @@ export function App() {
   const switchBotRef = useRef<(botId: string) => void>(() => undefined);
   const openBotSettingsRef = useRef<(botId: string) => void>(() => undefined);
   const openSettingsRef = useRef<() => void>(() => undefined);
-  const onSwitchBot = useCallback((id: string) => switchBotRef.current(id), []);
+  const onSwitchBot = useCallback((id: string) => {
+    // 从好友/私聊面板切回 Bot 聊天时先收起面板，避免盖住聊天界面
+    setGatewayPanel(null);
+    switchBotRef.current(id);
+  }, []);
   const onOpenBotSettings = useCallback((id: string) => openBotSettingsRef.current(id), []);
   const onOpenSettings = useCallback(() => openSettingsRef.current(), []);
   const onPrefetchBot = useCallback((id: string) => prefetchConversation(id), []);
@@ -1979,7 +1983,10 @@ export function App() {
         onOpenBotSettings={onOpenBotSettings}
         onPrefetchBot={onPrefetchBot}
         onOpenSettings={onOpenSettings}
-        onCreateBot={() => setCreatingBot(true)}
+        onCreateBot={() => {
+          setGatewayPanel(null);
+          setCreatingBot(true);
+        }}
         warmSettings={warmDialog("settings")}
         social={social}
         onOpenGatewayFriends={() => {
@@ -2497,7 +2504,10 @@ export function App() {
               onOpenAgent={openAgentOverview}
               onOpenChat={openBotChat}
               onOpenAgentSettings={(targetId) => void openBotSettings(targetId)}
-              onCreateBot={() => setCreatingBot(true)}
+              onCreateBot={() => {
+                setGatewayPanel(null);
+                setCreatingBot(true);
+              }}
             />
           </div>
         ) : null}
@@ -2669,6 +2679,15 @@ export function App() {
         ) : null}
         </Suspense>
         </div>
+        {gatewayPanel ? (
+          <GatewayPanel
+            social={social}
+            view={gatewayPanel}
+            onClose={() => setGatewayPanel(null)}
+            onOpenFriends={() => setGatewayPanel({ kind: "friends" })}
+            onOpenDm={(friend) => setGatewayPanel({ kind: "dm", friend })}
+          />
+        ) : null}
       </main>
 
       {botPanelOpen ? (
@@ -2907,15 +2926,6 @@ export function App() {
           />
         ) : null}
       </Suspense>
-      {gatewayPanel ? (
-        <GatewayPanel
-          social={social}
-          view={gatewayPanel}
-          onClose={() => setGatewayPanel(null)}
-          onOpenFriends={() => setGatewayPanel({ kind: "friends" })}
-          onOpenDm={(friend) => setGatewayPanel({ kind: "dm", friend })}
-        />
-      ) : null}
     </div>
   );
 }

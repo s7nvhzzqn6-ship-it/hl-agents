@@ -1119,7 +1119,15 @@ function proxyGatewayRequest(
   return new Promise<void>((resolve) => {
     const transport = target.protocol === "https:" ? https : http;
     const basePath = target.pathname.replace(/\/$/, "");
-    const headers: http.OutgoingHttpHeaders = { ...req.headers, host: target.host };
+    // 同源代理：Gateway 的 CSRF 校验只认它自己的 origin，浏览器侧 Origin（含 Vite 开发态端口）由 Host 校验后在此归一
+    const headers: http.OutgoingHttpHeaders = {
+      ...req.headers,
+      host: target.host,
+      origin: target.origin,
+    };
+    // 防止客户端伪造的转发头影响 Gateway 的 Origin 判定
+    delete headers["x-forwarded-host"];
+    delete headers["x-forwarded-proto"];
     const upstream = transport.request(
       {
         protocol: target.protocol,
@@ -1185,6 +1193,10 @@ async function handleRequest(
   // Gateway 同源代理：前端（桌面/手机 PWA）通过 /gateway-api/api/* 访问云端 Gateway，
   // 浏览器只需保存一个同源 Gateway Cookie，后续 Gateway 作为主入口时改为直连。
   if (pathname === "/gateway-api" || pathname.startsWith("/gateway-api/")) {
+    if (req.method && !["GET", "HEAD", "OPTIONS"].includes(req.method) && !ctx.auth.originAllowed(req.headers.origin)) {
+      sendError(res, new HttpError(403, "FORBIDDEN", "origin not allowed"));
+      return;
+    }
     const suffix = pathname.slice("/gateway-api".length) || "/";
     await proxyGatewayRequest(req, res, ctx.gatewayUrl, suffix + url.search);
     return;

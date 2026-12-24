@@ -304,6 +304,24 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
+      // CA 根证书下载：桌面端首次连接自签 HTTPS Gateway 时自动获取并校验（只返回公钥证书）
+      if (method === "GET" && (pathname === "/api/ca.crt" || pathname === "/ca.crt")) {
+        const caFile = process.env.HL_GATEWAY_CA_CERT || "/etc/caddy/certs/root.crt";
+        try {
+          const pem = await readFile(caFile, "utf8");
+          if (!pem.includes("BEGIN CERTIFICATE")) throw new Error("invalid pem");
+          res.writeHead(200, {
+            "Content-Type": "application/x-pem-file",
+            "Cache-Control": "public, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(pem);
+        } catch {
+          plainResponse(res, 404, "CA certificate not configured\n");
+        }
+        return;
+      }
+
       // Gateway 网页控制台（登录 / 用户管理 / 主机 / 好友 / 私聊）
       if (method === "GET" && (pathname === "/" || pathname === "/index.html" || pathname === "/admin")) {
         try {
