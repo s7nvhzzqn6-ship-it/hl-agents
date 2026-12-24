@@ -27,6 +27,8 @@ export interface AccountAuthOptions {
   sessions: SessionStore;
   /** 会话有效期（毫秒），默认 30 天 */
   sessionTtlMs?: number;
+  /** HTTPS 公网访问时为会话 cookie 增加 Secure（布尔或动态判定） */
+  secure?: boolean | (() => boolean);
 }
 
 export class AccountAuthService implements AuthService {
@@ -34,12 +36,18 @@ export class AccountAuthService implements AuthService {
   readonly users: UserStore;
   readonly sessions: SessionStore;
   private readonly sessionTtlMs: number;
+  private readonly secure: boolean | (() => boolean);
 
   constructor(options: AccountAuthOptions) {
     this.token = options.token;
     this.users = options.users;
     this.sessions = options.sessions;
     this.sessionTtlMs = options.sessionTtlMs ?? 30 * 24 * 60 * 60 * 1000;
+    this.secure = options.secure ?? false;
+  }
+
+  private isSecure(): boolean {
+    return typeof this.secure === "function" ? this.secure() : this.secure;
   }
 
   async init(): Promise<void> {
@@ -55,7 +63,11 @@ export class AccountAuthService implements AuthService {
   cookieHeader(): string { return this.token.cookieHeader(); }
   logoutCookie(): string {
     // 同时清除 token cookie 与 session cookie
-    return this.token.logoutCookie() + "; " + `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+    return (
+      this.token.logoutCookie() +
+      "; " +
+      `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${this.isSecure() ? "; Secure" : ""}`
+    );
   }
   hostAllowed(hostHeader: string | undefined): boolean { return this.token.hostAllowed(hostHeader); }
   originAllowed(origin: string | undefined): boolean { return this.token.originAllowed(origin); }
@@ -81,6 +93,7 @@ export class AccountAuthService implements AuthService {
       "SameSite=Strict",
       "Path=/",
       `Max-Age=${Math.floor(this.sessionTtlMs / 1000)}`,
+      ...(this.isSecure() ? ["Secure"] : []),
     ].join("; ");
   }
 

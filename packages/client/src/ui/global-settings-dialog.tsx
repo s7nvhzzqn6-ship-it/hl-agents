@@ -33,6 +33,7 @@ import { t } from "./i18n/index.ts";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { LogsSection } from "./global-settings/logs-section.tsx";
 import { WechatSection } from "./global-settings/wechat-section.tsx";
+import { PwaSection } from "./global-settings/pwa-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
   CheckIcon,
@@ -76,6 +77,7 @@ export type SettingsSection =
   | "computer"
   | "voice"
   | "wechat"
+  | "pwa"
   | "inbox"
   | "archived"
   | "templates"
@@ -641,6 +643,7 @@ export function GlobalSettingsDialog({
         { key: "computer", label: "电脑操作" },
         { key: "voice", label: "语音通话" },
         { key: "wechat", label: "个人微信" },
+        { key: "pwa", label: "手机端 / 通知" },
         { key: "inbox", label: "收件箱" },
         { key: "archived", label: "已归档 Bot" },
         { key: "templates", label: "模板" },
@@ -1014,6 +1017,9 @@ export function GlobalSettingsDialog({
 
           {/* 个人微信（iLink）通道 */}
           {section === "wechat" ? <WechatSection active={section === "wechat"} /> : null}
+
+          {/* 手机端 PWA 安装与通知 */}
+          {section === "pwa" ? <PwaSection active={section === "pwa"} /> : null}
 
           {/* 数据备份 */}
           {section === "data" ? (

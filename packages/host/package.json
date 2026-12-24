@@ -8,26 +8,27 @@
     "hl-web": "./bin/hl-web.mjs"
   },
   "dependencies": {
-    "@hl/wechat-ilink": "workspace:*",
-    "@hl/code-agents": "workspace:*",
     "@hl/agent-core": "workspace:*",
     "@hl/ai": "workspace:*",
-    "@hl/harness": "workspace:*",
-    "@hl/domain-memory": "workspace:*",
+    "@hl/capabilities": "workspace:*",
+    "@hl/code-agents": "workspace:*",
+    "@hl/contracts": "workspace:*",
+    "@hl/domain-auth": "workspace:*",
     "@hl/domain-automation": "workspace:*",
-    "@hl/domain-observability": "workspace:*",
     "@hl/domain-bots": "workspace:*",
     "@hl/domain-intelligence": "workspace:*",
-    "@hl/capabilities": "workspace:*",
-    "@hl/orchestration": "workspace:*",
+    "@hl/domain-memory": "workspace:*",
+    "@hl/domain-observability": "workspace:*",
     "@hl/domain-security": "workspace:*",
-    "@hl/domain-auth": "workspace:*",
-    "@hl/contracts": "workspace:*",
+    "@hl/harness": "workspace:*",
+    "@hl/orchestration": "workspace:*",
+    "@hl/wechat-ilink": "workspace:*",
     "@openuidev/lang-core": "^1.3.0",
     "croner": "^11.0.1",
     "fflate": "^0.8.2",
     "node-pty": "1.1.0",
     "playwright": "^1.65.1",
+    "web-push": "^4.0.0",
     "ws": "^8.23.2"
   },
   "exports": {
@@ -37,6 +38,7 @@
     }
   },
   "devDependencies": {
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2"
   }
 }

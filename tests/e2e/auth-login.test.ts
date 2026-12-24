@@ -127,6 +127,48 @@ test("角色权限：owner 可创建用户，viewer 管理端点被拒", async (
   }
 });
 
+test("HTTPS 云端地址：Session cookie 带 Secure", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-login-secure-"));
+  const prevUser = process.env.HL_ADMIN_USER;
+  const prevPass = process.env.HL_ADMIN_PASSWORD;
+  process.env.HL_ADMIN_USER = "admin";
+  process.env.HL_ADMIN_PASSWORD = "s3cret-pass";
+  let server: RunningWebServer | undefined;
+  try {
+    server = await startWebServer({
+      config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "workspace"), maxSteps: 4, maxToolCalls: 4, configPath: null },
+      provider: new FakeProvider([]),
+      allowBash: false,
+      dataDir: path.join(dir, "data"),
+      botsDir: path.join(dir, "bots"),
+      skillsDir: path.join(dir, "skills"),
+      port: 0,
+      remoteBaseUrl: "https://203.0.113.10:2026",
+    });
+    const base = server.url.replace(/\/$/, "");
+    const res = await fetch(base + "/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "s3cret-pass" }),
+    });
+    assert.equal(res.status, 200);
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /hl_session=/);
+    assert.match(setCookie, /; Secure/);
+    // 清理 cookie 也带 Secure，避免 HTTPS 浏览器残留旧会话
+    const logout = await fetch(base + "/api/auth/logout", {
+      method: "POST",
+      headers: { cookie: setCookie.split(";")[0] ?? "" },
+    });
+    assert.match(logout.headers.get("set-cookie") ?? "", /Max-Age=0; Secure/);
+  } finally {
+    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
+    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
+    await server?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("bootstrap 兼容：无环境变量时原 bootstrap URL 仍能设置 cookie", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-login-boot-"));
   const prevUser = process.env.HL_ADMIN_USER;

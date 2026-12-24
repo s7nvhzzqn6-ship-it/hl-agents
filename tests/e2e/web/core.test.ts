@@ -122,6 +122,65 @@ describe("web e2e", { concurrency: 4 }, () => {
   }
 });
 
+test("web: push subscription endpoints bind to current account", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-push-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    server = await start(workspace, dataDir, new FakeProvider([]));
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    assert.equal((await fetch(server.url + "/api/push/status")).status, 401);
+    let res = await fetch(server.url + "/api/push/status", { headers });
+    assert.equal(res.status, 200);
+    const initial = (await res.json()) as { publicKey: string; subscriptionCount: number };
+    assert.ok(initial.publicKey.length > 40);
+    assert.equal(initial.subscriptionCount, 0);
+
+    const endpoint = "https://push.example.test/iphone-1";
+    res = await fetch(server.url + "/api/push/subscribe", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        subscription: {
+          endpoint,
+          keys: {
+            p256dh: "BOr6fS3l9Rk8m6V8n9Q7w5T2y1U4iO0pA3sD5fG7hJ9kL2mN4pQ6rS8tU0vW2xY4z",
+            auth: "5fG7hJ9kL2mN4pQ6rS8tU0",
+          },
+        },
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { subscriptionCount: number }).subscriptionCount, 1);
+
+    res = await fetch(server.url + "/api/push/subscribe", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ endpoint: "bad" }),
+    });
+    assert.equal(res.status, 422);
+    res = await fetch(server.url + "/api/push/subscribe", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ subscription: { endpoint: "http://insecure.test/x", keys: {} } }),
+    });
+    assert.equal(res.status, 422);
+
+    res = await fetch(server.url + "/api/push/unsubscribe", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ endpoint }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as { subscriptionCount: number }).subscriptionCount, 0);
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: turn.end and snapshot carry per-turn cost from model pricing", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-cost-"));
   const dataDir = path.join(workspace, "web");

@@ -99,6 +99,18 @@ import type {
   WebMeta,
 } from "@hl/contracts";
 
+export interface PushStatusView {
+  ok?: boolean;
+  publicKey: string;
+  subscriptionCount: number;
+}
+
+export interface PushSendResult {
+  ok?: boolean;
+  sent: number;
+  failed: number;
+}
+
 /** 插件视图（工具级插件，v1）；与 host plugin-api 的 PluginView 对齐 */
 export interface PluginView {
   id: string;
@@ -1312,6 +1324,21 @@ export const api = {
     request("/api/auth/users/" + encodeURIComponent(id), { method: "DELETE" }),
   changePassword: (oldPassword: string, newPassword: string): Promise<{ ok: boolean }> =>
     request("/api/auth/change-password", { method: "POST", body: JSON.stringify({ oldPassword, newPassword }) }),
+  pushStatus: (): Promise<PushStatusView> => request<PushStatusView>("/api/push/status"),
+  pushSubscribe: (subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }): Promise<PushStatusView> =>
+    request<PushStatusView>("/api/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify({ subscription }),
+    }),
+  pushUnsubscribe: (endpoint: string): Promise<PushStatusView> =>
+    request<PushStatusView>("/api/push/unsubscribe", {
+      method: "POST",
+      body: JSON.stringify({ endpoint }),
+    }),
+  pushTest: (): Promise<PushSendResult> => request<PushSendResult>("/api/push/test", { method: "POST" }),
   connectors: (): Promise<{ connectors: ConnectorView[]; localDirs: string[] }> =>
     request<{ connectors: ConnectorView[]; localDirs: string[] }>("/api/connectors"),
   connectorInstall: (input: {

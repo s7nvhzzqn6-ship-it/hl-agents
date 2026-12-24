@@ -50,6 +50,7 @@ import { useComposer } from "./app/use-composer.ts";
 import { useHostSession } from "./app/use-host-session.ts";
 import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
+import { PwaInstallBanner } from "./pwa-banner.tsx";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate, type RouteView } from "./app/router.tsx";
 const CheckpointDialog = lazy(() =>
@@ -117,7 +118,13 @@ export function App() {
   /** 非错误提示（例如 /computer 命令结果），几秒后自动消失 */
   const [notice, setNotice] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
-  const [activeBotId, setActiveBotId] = useState<string>("main");
+  const [activeBotId, setActiveBotId] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get("bot") || "main";
+    } catch {
+      return "main";
+    }
+  });
   const [creatingBot, setCreatingBot] = useState(false);
   const [pinned, setPinned] = useState(true);
   const [pageVisible, setPageVisible] = useState(
@@ -1615,6 +1622,7 @@ export function App() {
       />
 
       <main className="relative flex min-w-0 flex-1 flex-col">
+        <PwaInstallBanner />
         {error ? (
           <div className="pointer-events-none absolute inset-x-0 top-2 z-[90] flex justify-center px-3 sm:px-6">
             <div

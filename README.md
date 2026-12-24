@@ -7,7 +7,7 @@
 - Web：`pnpm web` 启动 host + 前端。
 - Electron 桌面端：`pnpm desktop`；首次启动显示配置向导，已有配置时内嵌 host，也可连接远程 host。
 - 桌面安装包：Windows（`Setup.exe` / `Portable.exe`）与 macOS（`.dmg` / `.zip`，x64 与 arm64），见 Releases；支持应用内检查更新。
-- 移动端 App（iOS / Android）：后续新增，复用 host 的 HTTP/SSE API；当前不提供终端交互入口。
+- 移动端 PWA（iOS / Android）：Web UI 可“添加到主屏幕”全屏运行，复用账号登录与 SSE 实时同步；iPhone 支持 Web Push 锁屏通知（通用文案），详见 [docs/PWA.md](docs/PWA.md)。
 
 ## 当前能力
 

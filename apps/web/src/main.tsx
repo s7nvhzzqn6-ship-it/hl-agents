@@ -44,3 +44,12 @@ const isOverlay = new URLSearchParams(window.location.search).get("overlay") ===
 createRoot(root).render(
   <AppErrorBoundary>{isOverlay ? <DesktopOverlay /> : <App />}</AppErrorBoundary>,
 );
+
+// PWA 只走生产构建：Vite 开发环境不注册 SW，避免热更新被缓存。
+if (!isOverlay && import.meta.env.PROD && "serviceWorker" in navigator && !navigator.userAgent.includes("Electron")) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/sw.js").catch((error) => {
+      console.warn("service worker registration failed", error);
+    });
+  });
+}

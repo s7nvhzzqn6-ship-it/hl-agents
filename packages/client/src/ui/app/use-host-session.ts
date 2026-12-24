@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BotSummary, ConversationSnapshot, ServerEvent, TurnView, WebMeta } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../../core/index.ts";
 import { applyRun, isMobileClient, type PendingSend } from "./helpers.ts";
+import { showWebNotification } from "./pwa.ts";
 
 /** 桌面端逐字输出按约 30fps 合并；手机端放宽到约 12fps，避免整篇 Markdown 反复解析拖慢渲染 */
 const RUN_FLUSH_MS = 32;
@@ -310,13 +311,11 @@ export function useHostSession({
           } else if (event.type === "proactive.changed") {
             setProactiveVersion((value) => value + 1);
           } else if (event.type === "proactive.notification") {
-            if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-              try {
-                new Notification(event.title, { body: event.message });
-              } catch {
-                // 浏览器拒绝时静默忽略；桌面端另有原生通知
-              }
-            }
+            void showWebNotification(
+              event.title,
+              event.message,
+              event.botId ? "/?bot=" + encodeURIComponent(event.botId) : "/",
+            );
           } else if (event.type === "vault.changed") {
             setVaultVersion((value) => value + 1);
           } else if (event.type === "mcp.changed") {
@@ -359,13 +358,7 @@ export function useHostSession({
             setApprovalQueue((current) => current.filter((entry) => entry.id !== event.id));
           } else if (event.type === "connector.notify") {
             const isWindows = /Windows/i.test(navigator.userAgent);
-            if (isWindows && typeof Notification !== "undefined" && Notification.permission === "granted") {
-              try {
-                new Notification(event.title, { body: event.message });
-              } catch {
-                // 浏览器拒绝或页面无权限时静默忽略
-              }
-            }
+            if (isWindows) void showWebNotification(event.title, event.message);
           }
         },
         onError: () => {
@@ -644,6 +637,19 @@ export function useHostSession({
       void resync();
     };
     document.addEventListener("visibilitychange", onVisible);
+    // iOS 从 bfcache 恢复 / 网络切换后，SSE 可能已断但没触发 visibilitychange
+    const onPageShow = (event: PageTransitionEvent): void => {
+      if (!event.persisted && document.visibilityState !== "visible") return;
+      lastEventAt = Date.now();
+      void resync();
+    };
+    const onOnline = (): void => {
+      if (document.visibilityState !== "visible") return;
+      lastEventAt = Date.now();
+      void resync();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("online", onOnline);
     const watchdog = window.setInterval(() => {
       if (cancelled || document.visibilityState !== "visible") return;
       if (Date.now() - lastEventAt > 35_000) {
@@ -680,6 +686,8 @@ export function useHostSession({
       window.clearInterval(watchdog);
       window.clearInterval(botsHeartbeat);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("online", onOnline);
     };
   }, [botId, authRequired, applySnapshot, refreshSnapshot, flushRunBatch, runFlushDelay]);
 

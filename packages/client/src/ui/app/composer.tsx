@@ -99,6 +99,10 @@ export function Composer({
           )
           .slice(0, 6);
   const canListen = Boolean(speechRecognitionCtor());
+  // iOS Safari/PWA 没有 getDisplayMedia：不展示截图按钮，避免点击报错
+  const canScreenCapture =
+    typeof navigator !== "undefined" &&
+    typeof navigator.mediaDevices?.getDisplayMedia === "function";
 
   return (
             <div
@@ -409,16 +413,18 @@ export function Composer({
                   >
                     <PlusIcon size={18} />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void capture.start()}
-                    disabled={capture.busy}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900 disabled:opacity-50"
-                    aria-label="截图"
-                    title="截图（框选、标注后作为图片发送）"
-                  >
-                    <ScreenshotIcon size={18} />
-                  </button>
+                  {canScreenCapture ? (
+                    <button
+                      type="button"
+                      onClick={() => void capture.start()}
+                      disabled={capture.busy}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900 disabled:opacity-50"
+                      aria-label="截图"
+                      title="截图（框选、标注后作为图片发送）"
+                    >
+                      <ScreenshotIcon size={18} />
+                    </button>
+                  ) : null}
                   {onVoiceCall ? (
                     <button
                       type="button"

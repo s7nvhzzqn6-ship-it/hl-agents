@@ -56,6 +56,7 @@ import { FactProposalStore } from "./fact-proposals.ts";
 import { CredentialVault } from "./vault.ts";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "./backup.ts";
 import { WechatGateway } from "./wechat-gateway.ts";
+import { PushService, type RawPushSubscription } from "./push.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -202,7 +203,13 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   }
   // 已有真实 owner 时，启动引导码永久失效（配对码仍可用于已登录用户加设备）
   if (userStore.hasOwner()) tokenAuth.disableBootstrapCode();
-  const auth = new AccountAuthService({ token: tokenAuth, users: userStore, sessions: sessionStore });
+  const auth = new AccountAuthService({
+    token: tokenAuth,
+    users: userStore,
+    sessions: sessionStore,
+    secure: () =>
+      (options.publicUrl ?? remoteBaseUrl ?? options.remoteBaseUrl ?? "").startsWith("https://"),
+  });
   await auth.init();
   const nodeRegistry = new NodeRegistry(dataDir);
   await nodeRegistry.load();
@@ -392,6 +399,69 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   // 委派回填的 Turn 不发 run/turn.end 事件，网关靠这个钩子把结果投回微信
   manager.setBackfillDeliveryHook((botId, text, status) => wechat.deliverBackfill(botId, text, status));
 
+  // Web Push：PWA 锁屏/后台通知；只发通用文案，不含对话、命令或文件路径。
+  const push = new PushService({ dataDir, logger: options.logger });
+  await push.init();
+  const pushSeen = new Set<string>();
+  const pushSeenOrder: string[] = [];
+  const pushOnce = (key: string): boolean => {
+    if (pushSeen.has(key)) return false;
+    pushSeen.add(key);
+    pushSeenOrder.push(key);
+    if (pushSeenOrder.length > 500) {
+      const oldest = pushSeenOrder.shift();
+      if (oldest) pushSeen.delete(oldest);
+    }
+    return true;
+  };
+  const pushRecipientsFor = async (botId: string): Promise<string[]> => {
+    const owner = await manager.getBotOwner(botId);
+    if (owner) return [owner];
+    // 单用户时代创建的旧 Bot 没有 ownerUserId，归 owner 角色账号
+    return userStore.list().filter((user) => user.role === "owner").map((user) => user.id);
+  };
+  const unsubscribePushEvents = manager.subscribeHostEvents((event) => {
+    if (event.type === "approval.requested") {
+      if (!pushOnce("approval:" + event.id)) return;
+      void (async () => {
+        const recipients = await pushRecipientsFor(event.botId);
+        await push.notifyUsers(recipients, {
+          title: "hl · 需要审批",
+          body: "点击查看并处理",
+          url: "/?bot=" + encodeURIComponent(event.botId),
+          tag: "approval-" + event.id,
+        });
+      })().catch(() => undefined);
+      return;
+    }
+    if (event.type === "bot.changed" && event.action === "turn.ended") {
+      const botId = event.id;
+      void (async () => {
+        const snap = await manager.snapshot(botId, 2);
+        const turn = [...snap.turns]
+          .reverse()
+          .find((entry) => entry.status !== "running" && !entry.silent && !entry.internal);
+        if (!turn) return;
+        if (!pushOnce("turn:" + botId + ":" + turn.id)) return;
+        if (turn.status !== "done" && turn.status !== "failed") return;
+        const recipients = await pushRecipientsFor(botId);
+        await push.notifyUsers(recipients, {
+          title: turn.status === "done" ? "hl · 任务完成" : "hl · 任务失败",
+          body: turn.status === "done" ? "点击查看结果" : "点击查看详情",
+          url: "/?bot=" + encodeURIComponent(botId),
+          tag: "turn-" + turn.id,
+        });
+      })().catch((error) => {
+        options.logger?.({
+          channel: "push",
+          event: "push.turn_failed",
+          botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+  });
+
   const staticDir =
     options.staticDir ??
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/web/dist");
@@ -418,6 +488,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       connectors,
       manager,
       wechat,
+      push,
       staticDir,
       publicUrl: options.publicUrl,
       remote: remoteInfo,
@@ -499,6 +570,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     close: async () => {
       connectors.stopBridgeHelper();
       manager.setBackfillDeliveryHook(null);
+      unsubscribePushEvents();
       await wechat.close().catch(() => undefined);
       for (const client of shellWss.clients) client.terminate();
       shellWss.close();
@@ -594,6 +666,7 @@ interface HandlerContext {
   connectors: ConnectorLibrary;
   manager: BotManager;
   wechat: WechatGateway;
+  push: PushService;
   staticDir: string;
   publicUrl?: string;
   remote: () => { enabled: boolean; urls: string[] };
@@ -1411,6 +1484,10 @@ const ROUTE_DEFINITIONS: readonly RouteDefinition[] = [
   { id: "codeagent_55", domain: "codeagent", handler: routeHandler_codeagent_55 },
   { id: "checkpoint_56", domain: "checkpoint", handler: routeHandler_checkpoint_56 },
   { id: "tasks_57", domain: "tasks", handler: routeHandler_tasks_57 },
+  { id: "push_58", domain: "push", path: "/api/push/status", handler: routeHandler_push_58 },
+  { id: "push_59", domain: "push", path: "/api/push/subscribe", handler: routeHandler_push_59 },
+  { id: "push_60", domain: "push", path: "/api/push/unsubscribe", handler: routeHandler_push_60 },
+  { id: "push_61", domain: "push", path: "/api/push/test", handler: routeHandler_push_61 },
 ];
 
 // 冲突检测：id 唯一 + (method,path) 唯一，防止登记重复路由
@@ -3843,6 +3920,60 @@ async function routeHandler_tasks_57(req: http.IncomingMessage, res: http.Server
 }
 
 
+/** Web Push 订阅：状态、订阅、退订、测试通知；仅当前登录账号可见。 */
+async function pushApiUser(ctx: HandlerContext, req: http.IncomingMessage): Promise<string> {
+  const principal = requirePrincipal(ctx, req);
+  return principal.userId || "owner";
+}
+
+async function routeHandler_push_58(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+  if (method !== "GET" || url.pathname !== "/api/push/status") return false;
+  const userId = await pushApiUser(ctx, req);
+  sendJson(res, 200, { ok: true, ...ctx.push.status(userId) });
+  return true;
+}
+
+async function routeHandler_push_59(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+  if (method !== "POST" || url.pathname !== "/api/push/subscribe") return false;
+  const userId = await pushApiUser(ctx, req);
+  const body = await readJson(req);
+  if (!body.subscription || typeof body.subscription !== "object") {
+    throw new HttpError(422, "INVALID_PUSH_SUBSCRIPTION", "subscription object is required");
+  }
+  try {
+    const status = await ctx.push.subscribe(
+      userId,
+      body.subscription as RawPushSubscription,
+      typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
+    );
+    sendJson(res, 200, { ok: true, ...status });
+  } catch (error) {
+    if (error instanceof Error && error.message === "INVALID_PUSH_SUBSCRIPTION") {
+      throw new HttpError(422, "INVALID_PUSH_SUBSCRIPTION", "invalid push subscription");
+    }
+    throw error;
+  }
+  return true;
+}
+
+async function routeHandler_push_60(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+  if (method !== "POST" || url.pathname !== "/api/push/unsubscribe") return false;
+  const userId = await pushApiUser(ctx, req);
+  const body = await readJson(req);
+  const endpoint = typeof body.endpoint === "string" ? body.endpoint.trim() : "";
+  if (!endpoint) throw new HttpError(422, "INVALID_INPUT", "endpoint is required");
+  sendJson(res, 200, { ok: true, ...(await ctx.push.unsubscribe(userId, endpoint)) });
+  return true;
+}
+
+async function routeHandler_push_61(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
+  if (method !== "POST" || url.pathname !== "/api/push/test") return false;
+  const userId = await pushApiUser(ctx, req);
+  const result = await ctx.push.test(userId);
+  sendJson(res, 200, { ok: true, ...result });
+  return true;
+}
+
 /** 全局端点：要求已认证主体；未认证一律 401。 */
 function requirePrincipal(ctx: HandlerContext, req: http.IncomingMessage): import("@hl/contracts").Principal {
   const principal = ctx.auth.authenticate(req.headers.cookie);
@@ -4582,9 +4713,15 @@ async function sendFile(
 ): Promise<void> {
   const info = await stat(file);
   const contentType = mimeType(file);
-  const cacheControl = file.endsWith("index.html")
-    ? "no-store"
-    : "public, max-age=31536000, immutable";
+  const baseName = path.basename(file).toLowerCase();
+  const cacheControl =
+    file.endsWith("index.html") ||
+    baseName === "sw.js" ||
+    baseName === "manifest.webmanifest"
+      ? "no-cache"
+      : baseName === "apple-touch-icon.png" || baseName === "favicon.png"
+        ? "public, max-age=3600"
+        : "public, max-age=31536000, immutable";
   const contentSecurityPolicy =
     "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob:; worker-src 'self' blob:";
   // 前端产物是几 MB 的文本资源：压缩后再发给手机，否则局域网/隧道下首屏会被拖得很慢
