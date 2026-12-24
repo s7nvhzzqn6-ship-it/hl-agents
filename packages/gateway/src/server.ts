@@ -526,7 +526,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
         const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
         const body: Record<string, unknown> = await readJson(req).catch(() => ({}));
-        await hosts.heartbeat(hostId, secret, "online", body.bots);
+        await hosts.heartbeat(hostId, secret, "online", body.bots, body.endpoint);
         sendJson(res, 200, { ok: true });
         return;
       }

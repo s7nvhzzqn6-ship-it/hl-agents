@@ -438,6 +438,7 @@ export class HostStore {
     hostSecret: string,
     status: "online" | "offline" = "online",
     bots?: unknown,
+    endpoint?: unknown,
   ): Promise<void> {
     const host = this.verifyHostSecret(hostId, hostSecret) && this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
@@ -445,6 +446,11 @@ export class HostStore {
     host.lastSeenAt = Date.now();
     const sanitized = sanitizeBots(bots);
     if (sanitized !== undefined) host.bots = sanitized;
+    if (typeof endpoint === "string") {
+      const value = endpoint.trim().replace(/\/$/, "");
+      if (!value) delete host.endpoint;
+      else if (/^https?:\/\//i.test(value) && value.length <= 500) host.endpoint = value;
+    }
     await this.persist();
   }
 

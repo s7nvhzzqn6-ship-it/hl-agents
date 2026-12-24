@@ -600,6 +600,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         heartbeatBody:
           gatewayConfig.heartbeatBody ??
           (() => ({
+            ...(process.env.HL_GATEWAY_HOST_ENDPOINT?.trim()
+              ? { endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT.trim() }
+              : {}),
             bots: manager.botSummaries().map((bot) => ({
               id: bot.id,
               name: bot.name,
