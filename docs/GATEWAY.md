@@ -138,3 +138,17 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 3. 主 Bot 私聊监听（`listen / draft / reply`）、独立 DM assistant 会话、租约与安全隔离
 4. 纯 IP 单入口路径路由 `/h/<hostId>/`、Host 出站隧道、Push Hub 与 PWA 深链
 5. 远端 Bot / placement 统一、主电脑迁移复制与只读归档
+
+
+## 部署容量约束（2C2G / 300GB 月流量）
+
+- Gateway 只做轻量控制面：Node 内置模块 + JSON 持久化，不引入 Chromium/Playwright、向量模型或外部数据库；systemd 限制内存（如 `MemoryMax=256M`，`NODE_OPTIONS=--max-old-space-size=192`）。
+- 模型调用、Bot 运行、工作区、浏览器、远程桌面、语音和终端全部留在本地 Host，不经过 Gateway。
+- 公网入口只使用 `2026`：Caddy TLS → Gateway `127.0.0.1:2077`；`2077` 不暴露公网。1996-2025 保留给兼容/后续直连 Host，不默认全开。
+- 300GB/月约等于 10GB/天，不能承载远程桌面画面、语音音频、大附件或频繁大文件下载。默认限制：
+  - 私聊第一阶段只传文字（单条 ≤ 4000 字符），不做图片/文件/语音。
+  - Gateway 不代理 Host 的重资源（`/api/computer/*`、远程桌面 WebSocket、终端、浏览器、附件/产物下载、语音音频）；需要完整远程桌面时走本地桌面或专用直连入口。
+  - 如果后续实现 `/h/<hostId>/`，只允许轻量 API/SSE/静态壳，并对上传下载与并发设上限。
+  - SSE 用心跳保活，避免轮询；静态资源由 Service Worker/Caddy 缓存（`immutable`/长缓存）。
+- 2000 端口范围的剩余端口作为备用/临时调试，不作为多租户默认入口。
+- 所有私聊/好友元数据需设置保留上限与定期备份，避免 JSON 状态无限增长。
