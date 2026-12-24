@@ -16,6 +16,7 @@ import {
   displayPhaseOf,
   presenceDotClass,
   presenceLabel,
+  shouldAnimateSidebarAvatar,
   statusLabel,
   type Connection,
 } from "./helpers.ts";
@@ -29,6 +30,7 @@ export function Sidebar({
   connection,
   onSwitchBot,
   onOpenBotSettings,
+  onPrefetchBot,
   onOpenSettings,
   onCreateBot,
   warmSettings,
@@ -39,6 +41,7 @@ export function Sidebar({
   connection: Connection;
   onSwitchBot: (botId: string) => void;
   onOpenBotSettings: (botId: string) => void;
+  onPrefetchBot: (botId: string) => void;
   onOpenSettings: () => void;
   onCreateBot: () => void;
   warmSettings: { onPointerEnter: () => void; onFocus: () => void };
@@ -148,6 +151,9 @@ export function Sidebar({
                 type="button"
                 title={"主 Bot · " + mainBotEntry.name + " · " + statusLabel(mainPhase)}
                 onClick={() => onSwitchBot(mainBotEntry.id)}
+                onPointerEnter={() => onPrefetchBot(mainBotEntry.id)}
+                onPointerDown={() => onPrefetchBot(mainBotEntry.id)}
+                onFocus={() => onPrefetchBot(mainBotEntry.id)}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   onOpenBotSettings(mainBotEntry.id);
@@ -164,7 +170,7 @@ export function Sidebar({
                     avatar={mainBotEntry.avatar}
                     phase={mainPhase}
                     size={32}
-                    animated
+                    animated={shouldAnimateSidebarAvatar(mainBotEntry.id === botId, mainPhase)}
                   />
                 </span>
                 <span
@@ -181,6 +187,9 @@ export function Sidebar({
                 role="button"
                 tabIndex={0}
                 onClick={() => onSwitchBot(mainBotEntry.id)}
+                onPointerEnter={() => onPrefetchBot(mainBotEntry.id)}
+                onPointerDown={() => onPrefetchBot(mainBotEntry.id)}
+                onFocus={() => onPrefetchBot(mainBotEntry.id)}
                 onKeyDown={(event) => {
                   if (event.target !== event.currentTarget) return;
                   if (event.key === "Enter" || event.key === " ") {
@@ -206,7 +215,7 @@ export function Sidebar({
                         avatar={mainBotEntry.avatar}
                         phase={mainPhase}
                         size={36}
-                        animated
+                        animated={shouldAnimateSidebarAvatar(mainBotEntry.id === botId, mainPhase)}
                       />
                     </div>
                   </div>
@@ -339,6 +348,7 @@ export function Sidebar({
                   rail
                   onSwitchBot={onSwitchBot}
                   onOpenBotSettings={onOpenBotSettings}
+                  onPrefetchBot={onPrefetchBot}
                 />
               ))
             : !otherCollapsed
@@ -387,6 +397,7 @@ export function Sidebar({
                                   presence={botPresence(item, connection)}
                                   onSwitchBot={onSwitchBot}
                                   onOpenBotSettings={onOpenBotSettings}
+                                  onPrefetchBot={onPrefetchBot}
                                 />
                               ))
                             : null}
@@ -408,6 +419,7 @@ export function Sidebar({
                         presence={botPresence(item, connection)}
                         onSwitchBot={onSwitchBot}
                         onOpenBotSettings={onOpenBotSettings}
+                        onPrefetchBot={onPrefetchBot}
                       />
                     ))
               : null}

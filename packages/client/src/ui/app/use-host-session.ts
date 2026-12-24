@@ -8,6 +8,7 @@ import {
   reconcileConversationSnapshot,
   writeConversationCache,
 } from "./conversation-cache.ts";
+import { fetchConversationSnapshot } from "./conversation-sync.ts";
 
 /** 桌面端逐字输出按约 30fps 合并；手机端放宽到约 12fps，避免整篇 Markdown 反复解析拖慢渲染 */
 const RUN_FLUSH_MS = 32;
@@ -194,7 +195,7 @@ export function useHostSession({
   const runSnapshotRefresh = useCallback(async () => {
     const targetBotId = botId;
     try {
-      const snap = await api.conversation(targetBotId, 50);
+      const snap = await fetchConversationSnapshot(targetBotId);
       applySnapshot(snap, targetBotId);
     } catch (caught) {
       if (caught instanceof ApiError && caught.status === 401) {
@@ -402,7 +403,7 @@ export function useHostSession({
     async function resync(): Promise<void> {
       if (cancelled) return;
       try {
-        const snap = await api.conversation(botId, 50);
+        const snap = await fetchConversationSnapshot(botId);
         if (cancelled) return;
         httpOk = true;
         // 显式传入目标 Bot：botIdRef 可能还没在本轮 effect 中同步到新 Bot

@@ -288,6 +288,20 @@ export function markCompletionSeen(bot: BotSummary | undefined): void {
   }
 }
 
+/**
+ * 侧栏头像是否播放持续动画：当前 Bot 或正在执行/等待确认的 Bot。
+ * 仅“刚完成”状态不再长期播放循环动画，避免多个 Bot 同时消耗手机端主线程。
+ */
+export function shouldAnimateSidebarAvatar(active: boolean, phase: GrokPhase): boolean {
+  return (
+    active ||
+    phase === "thinking" ||
+    phase === "working" ||
+    phase === "waiting" ||
+    phase === "blocked"
+  );
+}
+
 /** 把宿主的活动态 + 最近终态折叠成侧栏头像要显示的六态。 */
 export function displayPhaseOf(bot: BotSummary): GrokPhase {
   const active = bot.phase ?? (bot.runtime === "running" ? "thinking" : "idle");

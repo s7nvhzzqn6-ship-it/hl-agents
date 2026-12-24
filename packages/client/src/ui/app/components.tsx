@@ -49,6 +49,7 @@ import {
   presenceDotClass,
   presenceLabel,
   preview,
+  shouldAnimateSidebarAvatar,
   statusLabel,
   workspaceEnvHint,
   workspaceEnvLabel,
@@ -3038,6 +3039,7 @@ export const OtherBotRow = memo(function OtherBotRow({
   rail = false,
   onSwitchBot,
   onOpenBotSettings,
+  onPrefetchBot,
 }: {
   item: BotSummary;
   active: boolean;
@@ -3046,13 +3048,42 @@ export const OtherBotRow = memo(function OtherBotRow({
   rail?: boolean;
   onSwitchBot: (botId: string) => void;
   onOpenBotSettings: (botId: string) => void;
+  onPrefetchBot: (botId: string) => void;
 }) {
+  const prefetchTimerRef = useRef<number | null>(null);
+  const cancelPrefetch = (): void => {
+    if (prefetchTimerRef.current === null) return;
+    window.clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = null;
+  };
+  useEffect(() => cancelPrefetch, []);
+  // 悬停稍等片刻再预取，鼠标扫过侧栏时不会连续打出一串请求
+  const prefetchSoon = (): void => {
+    if (prefetchTimerRef.current !== null) return;
+    prefetchTimerRef.current = window.setTimeout(() => {
+      prefetchTimerRef.current = null;
+      onPrefetchBot(item.id);
+    }, 90);
+  };
+  const prefetchNow = (): void => {
+    cancelPrefetch();
+    onPrefetchBot(item.id);
+  };
+  const prefetchHandlers = {
+    onPointerEnter: prefetchSoon,
+    onPointerDown: prefetchNow,
+    onFocus: prefetchSoon,
+    onBlur: cancelPrefetch,
+  };
+  // 侧栏只在当前 Bot 或正在执行/等待确认时播放动画，其余保持静态帧
+  const avatarAnimated = shouldAnimateSidebarAvatar(active, phase);
   if (rail) {
     return (
       <button
         type="button"
         title={item.name + " · " + presenceLabel(presence)}
         onClick={() => onSwitchBot(item.id)}
+        {...prefetchHandlers}
         onContextMenu={(event) => {
           event.preventDefault();
           onOpenBotSettings(item.id);
@@ -3072,7 +3103,7 @@ export const OtherBotRow = memo(function OtherBotRow({
             colorOverride={item.ui?.color}
             phase={phase}
             size={36}
-            animated
+            animated={avatarAnimated}
           />
         </span>
         <span
@@ -3089,6 +3120,7 @@ export const OtherBotRow = memo(function OtherBotRow({
 
   return (
     <div
+      {...prefetchHandlers}
       onContextMenu={(event) => {
         event.preventDefault();
         onOpenBotSettings(item.id);
@@ -3116,7 +3148,7 @@ export const OtherBotRow = memo(function OtherBotRow({
               colorOverride={item.ui?.color}
               phase={phase}
               size={32}
-              animated
+              animated={avatarAnimated}
             />
           </div>
         </div>

@@ -46,6 +46,7 @@ import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 import { INITIAL_WORKSPACE_TABS, type TabKind, type WorkspaceTab } from "./app/workspace-tabs.ts";
 import { clearViewCache } from "./app/view-cache.ts";
 import { clearConversationCache } from "./app/conversation-cache.ts";
+import { clearConversationSync, prefetchConversation } from "./app/conversation-sync.ts";
 import { artifactKey, botIdFromArtifactUrl, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
@@ -183,6 +184,7 @@ export function App() {
   const onSwitchBot = useCallback((id: string) => switchBotRef.current(id), []);
   const onOpenBotSettings = useCallback((id: string) => openBotSettingsRef.current(id), []);
   const onOpenSettings = useCallback(() => openSettingsRef.current(), []);
+  const onPrefetchBot = useCallback((id: string) => prefetchConversation(id), []);
   workspaceTabsRef.current = workspaceTabs;
   activeWorkspaceTabRef.current = activeWorkspaceTabId;
   workspaceOpenRef.current = workspaceOpen;
@@ -267,7 +269,9 @@ export function App() {
 
   // 登录失效 / 登出后清空会话内存缓存，避免下一个账号看到上一个账号的对话
   useEffect(() => {
-    if (authRequired) clearConversationCache();
+    if (!authRequired) return;
+    clearConversationCache();
+    clearConversationSync();
   }, [authRequired]);
 
   useEffect(() => {
@@ -1475,6 +1479,7 @@ export function App() {
     await api.logout().catch(() => undefined);
     clearViewCache();
     clearConversationCache();
+    clearConversationSync();
     setAuthRequired(true);
     setSettingsOpen(false);
     setBotSettingsId(null);
@@ -1654,6 +1659,7 @@ export function App() {
         connection={connection}
         onSwitchBot={onSwitchBot}
         onOpenBotSettings={onOpenBotSettings}
+        onPrefetchBot={onPrefetchBot}
         onOpenSettings={onOpenSettings}
         onCreateBot={() => setCreatingBot(true)}
         warmSettings={warmDialog("settings")}
