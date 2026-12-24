@@ -160,7 +160,11 @@ test("Gateway 私聊 Bot 授权：默认 off、listen/draft/reply、Host 通道�
     assert.equal(hostEvent.peerUserId, s.bobMe.id);
     assert.equal(hostEvent.botMode, "listen");
     assert.equal(hostEvent.message.content, "第二条：请监听");
-    assert.ok(!hostBuffer.includes("第一条：默认不监听"));
+    // recentMessages 携带该会话最近历史供私聊助手参考，包含未开启监听前的第一条用户消息；
+    // 默认 off 时不投递事件由上面的 botMode/message 断言保证。
+    assert.ok(Array.isArray(hostEvent.recentMessages));
+    assert.equal(hostEvent.recentMessages.at(-1)?.content, "第二条：请监听");
+    assert.ok(hostEvent.recentMessages.some((message: any) => message.content === "第一条：默认不监听"));
 
     // listen 模式不允许直接代发
     const deniedReply = await api(base, "POST", "/api/host/dm/messages", {

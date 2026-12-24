@@ -67,6 +67,8 @@ class RecordingProvider implements Provider {
 
 async function setup(provider: Provider): Promise<{ server: RunningWebServer; dir: string }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-computer-e2e-"));
+  // 隔离测试的急停/提示条状态目录，避免复用系统临时目录里残留的 stop.flag
+  process.env.HL_COMPUTER_STATE_DIR = path.join(dir, "computer-state");
   const workspace = path.join(dir, "workspace");
   const server = await startWebServer({
     config: {
@@ -170,6 +172,7 @@ test("computer runtime: 禁用时不注入工具，启用后只暴露 computer_t
       { type: "done", stopReason: "end" },
     ],
   ]);
+  const prevComputerStateDir = process.env.HL_COMPUTER_STATE_DIR;
   const { server, dir } = await setup(provider);
   try {
     const cookie = await authCookie(server);
@@ -303,6 +306,8 @@ test("computer runtime: 禁用时不注入工具，启用后只暴露 computer_t
   } finally {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    if (prevComputerStateDir === undefined) delete process.env.HL_COMPUTER_STATE_DIR;
+    else process.env.HL_COMPUTER_STATE_DIR = prevComputerStateDir;
   }
 });
 
