@@ -1,4 +1,6 @@
-import type { BotSummary } from "@hl/contracts";
+import { useEffect, useState } from "react";
+import type { BotSummary, FriendContactView } from "@hl/contracts";
+import type { GatewaySocialController } from "./use-gateway-social.ts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import { BrandMark } from "../brand.tsx";
 import {
@@ -34,6 +36,9 @@ export function Sidebar({
   onOpenSettings,
   onCreateBot,
   warmSettings,
+  social,
+  onOpenGatewayFriends,
+  onOpenGatewayDm,
 }: {
   sidebar: SidebarController;
   bots: BotSummary[];
@@ -45,7 +50,40 @@ export function Sidebar({
   onOpenSettings: () => void;
   onCreateBot: () => void;
   warmSettings: { onPointerEnter: () => void; onFocus: () => void };
+  social: GatewaySocialController;
+  onOpenGatewayFriends: () => void;
+  onOpenGatewayDm: (friend: FriendContactView) => void;
 }) {
+  const [friendsCollapsed, setFriendsCollapsed] = useState(false);
+  const [collapsedFriendGroups, setCollapsedFriendGroups] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      setFriendsCollapsed(localStorage.getItem("hl.sidebar.friendsCollapsed") === "1");
+      const raw = localStorage.getItem("hl.sidebar.collapsedFriendGroups");
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          setCollapsedFriendGroups(parsed.filter((item): item is string => typeof item === "string"));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+  function toggleFriendsCollapsed(): void {
+    setFriendsCollapsed((current) => {
+      const next = !current;
+      try { localStorage.setItem("hl.sidebar.friendsCollapsed", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  }
+  function toggleFriendGroup(name: string): void {
+    setCollapsedFriendGroups((current) => {
+      const next = current.includes(name) ? current.filter((item) => item !== name) : [...current, name];
+      try { localStorage.setItem("hl.sidebar.collapsedFriendGroups", JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }
   const {
     drawerOpen,
     closeDrawer,
@@ -277,6 +315,145 @@ export function Sidebar({
               </div>
             )
           ) : null}
+
+          {!rail ? (() => {
+            const friendGroups = (() => {
+              const map = new Map<string, FriendContactView[]>();
+              for (const friend of social.friends) {
+                const groupName = friend.groupId
+                  ? social.groups.find((group) => group.id === friend.groupId)?.name ?? "未分组"
+                  : "未分组";
+                const label = friend.remark || friend.user.name;
+                if (search && ![label, friend.user.name, groupName].some((value) => value.toLowerCase().includes(search))) {
+                  continue;
+                }
+                map.set(groupName, [...(map.get(groupName) ?? []), friend]);
+              }
+              const order = [...social.groups.map((group) => group.name), "未分组"];
+              return [...map.entries()].sort(([a], [b]) => {
+                if (a === "未分组") return 1;
+                if (b === "未分组") return -1;
+                return order.indexOf(a) - order.indexOf(b);
+              });
+            })();
+            const pending = social.incoming.length;
+            return (
+              <div className="mb-2">
+                <div className="mb-1 flex items-center gap-1 px-1">
+                  <button
+                    type="button"
+                    onClick={toggleFriendsCollapsed}
+                    aria-expanded={!friendsCollapsed}
+                    className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-1 text-left transition hover:bg-black/[0.04]"
+                  >
+                    <ChevronDownIcon size={10} className={"shrink-0 text-zinc-500 transition " + (friendsCollapsed ? "-rotate-90" : "")} />
+                    <span className="truncate text-[12px] font-medium text-zinc-500">
+                      好友{social.status === "ready" ? ` · ${social.friends.length}` : ""}
+                    </span>
+                    {pending > 0 ? (
+                      <span className="rounded-full bg-rose-500 px-1.5 py-px text-[10px] font-semibold text-white">{pending}</span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenGatewayFriends}
+                    aria-label="好友管理与添加好友"
+                    title="好友管理 / 添加好友"
+                    className="flex h-7 w-7 items-center justify-center rounded-md bg-black/[0.03] text-zinc-500 transition hover:bg-black/[0.07] hover:text-zinc-800"
+                  >
+                    <PlusIcon size={12} />
+                  </button>
+                </div>
+                {!friendsCollapsed ? (
+                  social.status === "ready" ? (
+                    <div className="pl-1">
+                      {pending > 0 ? (
+                        <button
+                          type="button"
+                          onClick={onOpenGatewayFriends}
+                          className="source-row relative mb-0.5 flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+                        >
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
+                          <span className="min-w-0 flex-1 truncate text-[12.5px] text-zinc-700">好友请求</span>
+                          <span className="rounded-full bg-rose-500/10 px-1.5 py-px text-[10.5px] font-medium text-rose-600">{pending}</span>
+                        </button>
+                      ) : null}
+                      {social.friends.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={onOpenGatewayFriends}
+                          className="w-full rounded-lg px-2.5 py-2 text-left text-[12px] text-zinc-500 transition hover:bg-black/[0.04]"
+                        >
+                          还没有好友 · 点击添加
+                        </button>
+                      ) : null}
+                      {friendGroups.map(([groupName, items]) => {
+                        const groupCollapsed = !search && collapsedFriendGroups.includes(groupName);
+                        return (
+                          <div key={groupName} className="mb-0.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleFriendGroup(groupName)}
+                              aria-expanded={!groupCollapsed}
+                              className="flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-left transition hover:bg-black/[0.04]"
+                            >
+                              <ChevronDownIcon size={9} className={"shrink-0 text-zinc-500 transition " + (groupCollapsed ? "-rotate-90" : "")} />
+                              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-zinc-500">{groupName}</span>
+                              <span className="text-[10.5px] text-zinc-400">{items.length}</span>
+                            </button>
+                            {!groupCollapsed ? (
+                              <div className="space-y-0.5">
+                                {items.map((friend) => {
+                                  const label = friend.remark || friend.user.name;
+                                  const unread =
+                                    social.conversations.find((conversation) =>
+                                      conversation.participants.some((participant) => participant.id === friend.user.id),
+                                    )?.unread ?? 0;
+                                  return (
+                                    <button
+                                      key={friend.user.id}
+                                      type="button"
+                                      onClick={() => onOpenGatewayDm(friend)}
+                                      aria-label={`打开私聊 ${label}`}
+                                      className="source-row group relative flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+                                    >
+                                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/[0.05] text-[10.5px] font-semibold text-zinc-600">
+                                        {(label.trim()[0] || "?").toUpperCase()}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span className="block truncate text-[13px] font-medium text-zinc-800">{label}</span>
+                                      </span>
+                                      {unread > 0 ? <UnreadBadge count={unread} /> : null}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : social.status === "unconfigured" ? (
+                    <button
+                      type="button"
+                      onClick={onOpenGatewayFriends}
+                      className="w-full rounded-lg px-2.5 py-2 text-left text-[11.5px] text-zinc-500 transition hover:bg-black/[0.04]"
+                    >
+                      未配置 Gateway
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onOpenGatewayFriends}
+                      className="w-full rounded-lg px-2.5 py-2 text-left text-[12px] text-zinc-500 transition hover:bg-black/[0.04]"
+                    >
+                      {social.status === "loading" ? "好友加载中…" : "登录 Gateway 使用好友/私聊"}
+                    </button>
+                  )
+                ) : null}
+              </div>
+            );
+          })() : null}
 
           {!rail ? (
             <div className="mb-2 flex items-center gap-1 px-1">

@@ -1,0 +1,674 @@
+import { useEffect, useRef, useState } from "react";
+import type { BotDmMode, DmConversationView, DmMessageView, FriendContactView, FriendPrivacyView } from "@hl/contracts";
+import { PageHeader } from "./app/primitives.tsx";
+import type { GatewaySocialController } from "./app/use-gateway-social.ts";
+import { CheckIcon, MessageSquareIcon, SparkleIcon, TrashIcon } from "./icons.tsx";
+
+export type GatewayPanelView =
+  | { kind: "friends" }
+  | { kind: "dm"; friend: FriendContactView };
+
+const MODE_LABEL: Record<BotDmMode, string> = {
+  off: "关闭",
+  listen: "仅监听",
+  draft: "生成草稿",
+  reply: "自动回复",
+};
+
+function initials(name: string): string {
+  return (name.trim().slice(0, 1) || "?").toUpperCase();
+}
+
+const inputCls =
+  "h-8 min-w-0 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-1)] outline-none focus:border-[var(--focus)]";
+const btnCls =
+  "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] disabled:opacity-40";
+const primaryBtn =
+  "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40";
+
+function GatewayLogin({ social }: { social: GatewaySocialController }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function submit(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    if (busy || !username.trim() || !password) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await social.login(username.trim(), password);
+      setPassword("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="mx-auto w-full max-w-sm px-4 py-10">
+      <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-5">
+        <div className="flex items-center gap-2">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--text-2)]">
+            <MessageSquareIcon size={16} />
+          </span>
+          <div>
+            <h2 className="text-[15px] font-semibold text-[var(--text-1)]">登录 Gateway</h2>
+            <p className="text-[11.5px] text-[var(--text-3)]">好友、私聊和跨设备同步需要 Gateway 账号</p>
+          </div>
+        </div>
+        <form onSubmit={(event) => void submit(event)} className="mt-4 space-y-3">
+          <label className="block">
+            <span className="text-[11.5px] text-[var(--text-3)]">用户名 / handle</span>
+            <input
+              value={username}
+              onChange={(event) => setUsername(event.target.value)}
+              autoComplete="username"
+              className="mt-1 h-9 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--focus)]"
+            />
+          </label>
+          <label className="block">
+            <span className="text-[11.5px] text-[var(--text-3)]">密码</span>
+            <input
+              type="password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              autoComplete="current-password"
+              className="mt-1 h-9 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[13px] text-[var(--text-1)] outline-none focus:border-[var(--focus)]"
+            />
+          </label>
+          {error ? <div className="rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-[12px] text-rose-600">{error}</div> : null}
+          <button type="submit" disabled={busy || !username.trim() || !password} className={primaryBtn + " h-9 w-full justify-center"}>
+            {busy ? "登录中…" : "登录 Gateway"}
+          </button>
+        </form>
+        <p className="mt-3 text-[11.5px] leading-4 text-[var(--text-3)]">
+          还没有账号？请在 Gateway 网页控制台由管理员创建（当前 Gateway 不开放公开注册）。
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function FriendRow({
+  friend,
+  groups,
+  social,
+  onOpenDm,
+}: {
+  friend: FriendContactView;
+  groups: GatewaySocialController["groups"];
+  social: GatewaySocialController;
+  onOpenDm: (friend: FriendContactView) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const name = friend.remark || friend.user.name;
+  async function act(fn: () => Promise<void>): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex items-center gap-2.5 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--text-2)]">
+        {initials(name)}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-[13px] font-medium text-[var(--text-1)]">{name}</span>
+          {friend.remark ? <span className="truncate text-[11px] text-[var(--text-3)]">@{friend.user.name}</span> : null}
+          {friend.pinned ? <span className="rounded-full bg-[var(--surface-2)] px-1.5 text-[10.5px] text-[var(--text-3)]">置顶</span> : null}
+        </div>
+        <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-3)]">
+          好友 · {friend.user.role}
+        </div>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+        <button type="button" className={primaryBtn} onClick={() => onOpenDm(friend)} disabled={busy}>
+          <MessageSquareIcon size={12} />
+          发消息
+        </button>
+        <select
+          aria-label={`${name} 的分组`}
+          value={friend.groupId ?? ""}
+          disabled={busy}
+          className={inputCls + " w-[92px]"}
+          onChange={(event) => void act(() => social.updateFriend(friend.user.id, { groupId: event.target.value || null }))}
+        >
+          <option value="">未分组</option>
+          {groups.map((group) => (
+            <option key={group.id} value={group.id}>{group.name}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className={btnCls}
+          disabled={busy}
+          onClick={() => {
+            const next = window.prompt("好友备注（留空清除）", friend.remark ?? "");
+            if (next === null) return;
+            void act(() => social.updateFriend(friend.user.id, { remark: next.trim() || null }));
+          }}
+        >
+          备注
+        </button>
+        <button
+          type="button"
+          className={btnCls}
+          disabled={busy}
+          onClick={() => {
+            if (!window.confirm(`拉黑 ${name}？会同时解除好友关系。`)) return;
+            void act(() => social.blockUser(friend.user.id));
+          }}
+        >
+          拉黑
+        </button>
+        <button
+          type="button"
+          className={btnCls + " hover:border-rose-400/30 hover:text-rose-600"}
+          disabled={busy}
+          aria-label={`删除好友 ${name}`}
+          title="删除好友"
+          onClick={() => {
+            if (!window.confirm(`删除好友 ${name}？`)) return;
+            void act(() => social.removeFriend(friend.user.id));
+          }}
+        >
+          <TrashIcon size={12} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function FriendsView({
+  social,
+  onOpenDm,
+}: {
+  social: GatewaySocialController;
+  onOpenDm: (friend: FriendContactView) => void;
+}) {
+  const [tab, setTab] = useState<"friends" | "requests" | "add" | "privacy" | "blocks">("friends");
+  const [query, setQuery] = useState("");
+  const [newGroup, setNewGroup] = useState("");
+  const [addHandle, setAddHandle] = useState("");
+  const [addMessage, setAddMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [privacy, setPrivacy] = useState<FriendPrivacyView | null>(social.privacy);
+  useEffect(() => { setPrivacy(social.privacy); }, [social.privacy]);
+  void setNewGroup;
+  async function run(fn: () => Promise<void>): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const q = query.trim().toLowerCase();
+  const filtered = social.friends.filter((friend) => {
+    if (!q) return true;
+    return [friend.remark ?? "", friend.user.name].some((value) => value.toLowerCase().includes(q));
+  });
+  const grouped = new Map<string, FriendContactView[]>();
+  for (const friend of filtered) {
+    const key = friend.groupId ? social.groups.find((group) => group.id === friend.groupId)?.name ?? "未分组" : "未分组";
+    grouped.set(key, [...(grouped.get(key) ?? []), friend]);
+  }
+  const tabs: Array<[typeof tab, string]> = [
+    ["friends", `好友 (${social.friends.length})`],
+    ["requests", `请求 (${social.incoming.length})`],
+    ["add", "添加好友"],
+    ["privacy", "隐私设置"],
+    ["blocks", `黑名单 (${social.blocks?.length ?? 0})`],
+  ];
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 px-4 py-4 pb-[max(20px,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-[var(--surface-2)] p-1">
+        {tabs.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setTab(key)}
+            className={
+              "rounded-lg px-2.5 py-1.5 text-[12px] transition " +
+              (tab === key ? "bg-[var(--surface-1)] font-medium text-[var(--text-1)] shadow-sm" : "text-[var(--text-3)] hover:text-[var(--text-1)]")
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {error ? <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-600">{error}</div> : null}
+      {tab === "friends" ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索好友备注或用户名…" className={inputCls + " flex-1"} />
+            <input value={newGroup} onChange={(event) => setNewGroup(event.target.value)} placeholder="新建分组名…" className={inputCls + " w-36"} />
+            <button
+              type="button"
+              className={btnCls}
+              disabled={busy || !newGroup.trim()}
+              onClick={() => void run(async () => { await social.createGroup(newGroup.trim()); setNewGroup(""); })}
+            >
+              新建分组
+            </button>
+          </div>
+          {social.groups.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {social.groups.map((group) => (
+                <span key={group.id} className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2 py-1 text-[11.5px] text-[var(--text-2)]">
+                  {group.name}
+                  <button
+                    type="button"
+                    className="text-[var(--text-3)] hover:text-[var(--text-1)]"
+                    title="重命名分组"
+                    onClick={() => {
+                      const next = window.prompt("分组名称", group.name);
+                      if (!next || !next.trim()) return;
+                      void run(() => social.renameGroup(group.id, next.trim()));
+                    }}
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    className="text-[var(--text-3)] hover:text-rose-600"
+                    title="删除分组（好友回未分组）"
+                    onClick={() => {
+                      if (!window.confirm(`删除分组「${group.name}」？`)) return;
+                      void run(() => social.deleteGroup(group.id));
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {filtered.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[var(--hairline)] px-4 py-12 text-center text-[12px] text-[var(--text-3)]">
+              {social.friends.length === 0 ? "还没有好友，点「添加好友」通过用户名添加。" : "没有匹配的好友"}
+            </div>
+          ) : (
+            [...grouped.entries()].map(([groupName, items]) => (
+              <section key={groupName} className="space-y-2">
+                <div className="text-[11.5px] font-semibold text-[var(--text-3)]">{groupName} · {items.length}</div>
+                {items.map((friend) => (
+                  <FriendRow key={friend.user.id} friend={friend} groups={social.groups} social={social} onOpenDm={onOpenDm} />
+                ))}
+              </section>
+            ))
+          )}
+        </>
+      ) : null}
+      {tab === "requests" ? (
+        <div className="space-y-4">
+          <section>
+            <h3 className="mb-2 text-[12px] font-semibold text-[var(--text-2)]">收到的请求</h3>
+            {social.incoming.length === 0 ? <p className="rounded-xl border border-dashed border-[var(--hairline)] px-4 py-6 text-center text-[12px] text-[var(--text-3)]">暂无好友请求</p> : (
+              <div className="space-y-2">
+                {social.incoming.map((request) => (
+                  <div key={request.id} className="flex items-center gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--text-2)]">{initials(request.from.name)}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-[var(--text-1)]">{request.from.name}</div>
+                      {request.message ? <div className="truncate text-[11.5px] text-[var(--text-3)]">{request.message}</div> : null}
+                    </div>
+                    <button type="button" className={primaryBtn} disabled={busy} onClick={() => void run(() => social.acceptRequest(request.id))}>
+                      <CheckIcon size={12} />
+                      接受
+                    </button>
+                    <button type="button" className={btnCls} disabled={busy} onClick={() => void run(() => social.rejectRequest(request.id))}>
+                      拒绝
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+          <section>
+            <h3 className="mb-2 text-[12px] font-semibold text-[var(--text-2)]">已发送</h3>
+            {social.outgoing.length === 0 ? <p className="text-[12px] text-[var(--text-3)]">暂无待处理请求</p> : (
+              <div className="space-y-2">
+                {social.outgoing.map((request) => (
+                  <div key={request.id} className="flex items-center gap-3 rounded-xl border border-[var(--hairline)] px-3 py-2.5">
+                    <div className="min-w-0 flex-1 truncate text-[13px] text-[var(--text-1)]">{request.to.name}</div>
+                    <button type="button" className={btnCls} disabled={busy} onClick={() => void run(() => social.cancelRequest(request.id))}>
+                      撤回
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : null}
+      {tab === "add" ? (
+        <form
+          className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!addHandle.trim()) return;
+            void run(async () => {
+              await social.sendFriendRequest({ handle: addHandle.trim(), ...(addMessage.trim() ? { message: addMessage.trim() } : {}) });
+              setAddHandle("");
+              setAddMessage("");
+              setTab("requests");
+            });
+          }}
+        >
+          <label className="block">
+            <span className="text-[11.5px] text-[var(--text-3)]">对方的 Gateway 用户名 / handle</span>
+            <input value={addHandle} onChange={(event) => setAddHandle(event.target.value)} placeholder="例如 bob" className={inputCls + " mt-1 w-full"} />
+          </label>
+          <label className="block">
+            <span className="text-[11.5px] text-[var(--text-3)]">验证消息（可选）</span>
+            <input value={addMessage} onChange={(event) => setAddMessage(event.target.value)} placeholder="我是…" className={inputCls + " mt-1 w-full"} />
+          </label>
+          <button type="submit" className={primaryBtn} disabled={busy || !addHandle.trim()}>发送好友请求</button>
+          <p className="text-[11.5px] leading-4 text-[var(--text-3)]">只能按精确用户名查找；对方隐私设置可能禁止被搜索。</p>
+        </form>
+      ) : null}
+      {tab === "privacy" && privacy ? (
+        <form
+          className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(() => social.updatePrivacy(privacy));
+          }}
+        >
+          <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-2)]">
+            <input type="checkbox" checked={privacy.searchableByHandle} onChange={(event) => setPrivacy({ ...privacy, searchableByHandle: event.target.checked })} />
+            允许别人通过精确用户名搜索到我
+          </label>
+          <label className="block">
+            <span className="text-[11.5px] text-[var(--text-3)]">谁可以加我好友</span>
+            <select
+              value={privacy.requestPolicy}
+              onChange={(event) => setPrivacy({ ...privacy, requestPolicy: event.target.value as FriendPrivacyView["requestPolicy"] })}
+              className={inputCls + " mt-1 w-full"}
+            >
+              <option value="everyone">所有人</option>
+              <option value="link-only">仅邀请链接</option>
+              <option value="nobody">不允许</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-2)]">
+            <input type="checkbox" checked={privacy.showOnline} onChange={(event) => setPrivacy({ ...privacy, showOnline: event.target.checked })} />
+            向好友展示在线状态
+          </label>
+          <button type="submit" className={primaryBtn} disabled={busy}>保存隐私设置</button>
+        </form>
+      ) : null}
+      {tab === "blocks" ? (
+        <div className="space-y-2">
+          {(social.blocks ?? []).length === 0 ? <p className="rounded-xl border border-dashed border-[var(--hairline)] px-4 py-8 text-center text-[12px] text-[var(--text-3)]">黑名单为空</p> : (
+            (social.blocks ?? []).map((user) => (
+              <div key={user.id} className="flex items-center gap-3 rounded-xl border border-[var(--hairline)] px-3 py-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--text-2)]">{initials(user.name)}</span>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--text-1)]">{user.name}</span>
+                <button type="button" className={btnCls} disabled={busy} onClick={() => void run(() => social.unblockUser(user.id))}>解除拉黑</button>
+              </div>
+            ))
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DmView({
+  social,
+  friend,
+  onCloseDm,
+}: {
+  social: GatewaySocialController;
+  friend: FriendContactView;
+  onCloseDm: () => void;
+}) {
+  const [conversation, setConversation] = useState<DmConversationView | null>(null);
+  const [messages, setMessages] = useState<DmMessageView[]>([]);
+  const [draft, setDraft] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const friendId = friend.user.id;
+  const displayName = friend.remark || friend.user.name;
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setOpenError(null);
+    async function open(): Promise<void> {
+      try {
+        const existing = social.conversations.find((entry) => entry.participants.some((p) => p.id === friendId));
+        const conv = existing ?? (await social.openConversation(friendId));
+        if (cancelled) return;
+        setConversation(conv);
+        const data = await social.refreshConversation(conv.id);
+        if (cancelled) return;
+        setMessages(data.messages);
+        setConversation(data.conversation ?? conv);
+        if (data.conversation?.unread) {
+          await social.markRead(conv.id).catch(() => undefined);
+        }
+      } catch (caught) {
+        if (!cancelled) setOpenError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void open();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [friendId]);
+
+  useEffect(() => {
+    if (!conversation) return;
+    let cancelled = false;
+    void social.refreshConversation(conversation.id).then(async (data) => {
+      if (cancelled) return;
+      setMessages(data.messages);
+      if (data.conversation) setConversation(data.conversation);
+      if (data.conversation?.unread) await social.markRead(conversation.id).catch(() => undefined);
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [social.eventVersion, conversation?.id]);
+
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [messages.length]);
+
+  async function send(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    const content = draft.trim();
+    if (!content || !conversation || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      const clientMessageId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2);
+      await social.sendMessage(conversation.id, content, clientMessageId);
+      setDraft("");
+      const data = await social.refreshConversation(conversation.id);
+      setMessages(data.messages);
+      if (data.conversation) setConversation(data.conversation);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function setPolicy(input: { mode?: BotDmMode; allowBotReplies?: boolean }): Promise<void> {
+    if (!conversation) return;
+    setError(null);
+    try {
+      await social.updateBotPolicy(conversation.id, input);
+      const data = await social.refreshConversation(conversation.id);
+      if (data.conversation) setConversation(data.conversation);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  const policy = conversation?.botPolicy ?? { mode: "off" as BotDmMode, allowBotReplies: true, peerAllowsBotReplies: true };
+
+  return (
+    <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 sm:px-6">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--hairline)] pb-3">
+        <button type="button" onClick={onCloseDm} className={btnCls}>← 好友</button>
+        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--text-2)]">{initials(displayName)}</span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14px] font-semibold text-[var(--text-1)]">{displayName}</div>
+          <div className="truncate text-[11.5px] text-[var(--text-3)]">@{friend.user.name}{friend.remark ? "" : ""}</div>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <span className="text-[11.5px] text-[var(--text-3)]">主 Bot</span>
+          <select
+            value={policy.mode}
+            aria-label="主 Bot 私聊权限"
+            className={inputCls + " w-[104px]"}
+            onChange={(event) => void setPolicy({ mode: event.target.value as BotDmMode })}
+          >
+            {(Object.keys(MODE_LABEL) as BotDmMode[]).map((mode) => (
+              <option key={mode} value={mode}>{MODE_LABEL[mode]}</option>
+            ))}
+          </select>
+          <label className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-2)]" title="对方是否允许我方主 Bot 自动回复">
+            <input type="checkbox" checked={policy.allowBotReplies} onChange={(event) => void setPolicy({ allowBotReplies: event.target.checked })} />
+            允许对方 Bot 回复
+          </label>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2 py-2 text-[11.5px] text-[var(--text-3)]">
+        <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5">当前模式：{MODE_LABEL[policy.mode]}</span>
+        <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5">{policy.peerAllowsBotReplies ? "对方允许我方 Bot 回复" : "对方关闭了 Bot 回复"}</span>
+        <span className="min-w-0 flex-1 truncate">主 Bot 私聊内容默认只在新消息上处理；自动回复由对方主电脑执行。</span>
+      </div>
+      {openError ? <div className="mb-2 rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-600">{openError}</div> : null}
+      {error ? <div className="mb-2 rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-600">{error}</div> : null}
+      <div ref={scrollRef} className="thin-scroll min-h-0 flex-1 overflow-y-auto py-2">
+        {loading ? (
+          <div className="py-10 text-center text-[12px] text-[var(--text-3)]">正在打开私聊…</div>
+        ) : messages.length === 0 ? (
+          <div className="py-10 text-center text-[12px] text-[var(--text-3)]">还没有消息，发一条打个招呼。</div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {messages.map((message) => {
+              const mine = message.senderType === "user" ? message.senderUserId === social.user?.id : message.onBehalfOfUserId === social.user?.id;
+              return (
+                <div key={message.id} className={"max-w-[85%] rounded-2xl px-3 py-2 text-[13px] leading-5 whitespace-pre-wrap break-words " + (mine ? "self-end bg-zinc-900 text-white" : "self-start border border-[var(--hairline)] bg-[var(--surface-2)] text-[var(--text-1)]")}>
+                  {message.senderType === "bot" ? (
+                    <div className="mb-0.5 text-[10.5px] font-semibold opacity-70">{mine ? "我的 AI 助手" : `${displayName} 的 AI 助手`}</div>
+                  ) : null}
+                  {message.content}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      <form onSubmit={(event) => void send(event)} className="flex shrink-0 items-center gap-2 border-t border-[var(--hairline)] pt-3">
+        <input
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder="输入文字消息…"
+          className={inputCls + " h-9 flex-1"}
+          disabled={!conversation || loading}
+          autoComplete="off"
+        />
+        <button type="submit" className={primaryBtn + " h-9"} disabled={!conversation || !draft.trim() || sending}>
+          {sending ? "发送中…" : "发送"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function GatewayPanel({
+  social,
+  view,
+  onClose,
+  onOpenFriends,
+  onOpenDm,
+}: {
+  social: GatewaySocialController;
+  view: GatewayPanelView;
+  onClose: () => void;
+  onOpenFriends: () => void;
+  onOpenDm: (friend: FriendContactView) => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-[85] flex flex-col overflow-hidden bg-[var(--surface-1)]">
+      <PageHeader
+        icon={<SparkleIcon size={16} />}
+        title={view.kind === "dm" ? (view.friend.remark || view.friend.user.name) : "好友与私聊"}
+        subtitle={view.kind === "dm" ? "纯文字私聊 · 默认不监听，可按会话授权主 Bot" : "Gateway 账号、好友、分组与私聊"}
+        badges={
+          social.user ? (
+            <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] text-[var(--text-2)]">
+              {social.user.name}
+            </span>
+          ) : null
+        }
+        actions={
+          social.user ? (
+            <>
+              <button type="button" className={btnCls} onClick={onOpenFriends}>好友管理</button>
+              <button
+                type="button"
+                className={btnCls}
+                onClick={() => {
+                  void social.logout();
+                  onClose();
+                }}
+              >
+                退出 Gateway
+              </button>
+            </>
+          ) : null
+        }
+        onClose={onClose}
+        maxWidth="max-w-4xl"
+      />
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {social.status === "loading" ? (
+          <div className="flex flex-1 items-center justify-center text-[13px] text-[var(--text-3)]">正在读取 Gateway 账号…</div>
+        ) : social.status === "unconfigured" ? (
+          <div className="mx-auto max-w-md px-4 py-12 text-center">
+            <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-2)]/40 p-5 text-[12px] leading-5 text-[var(--text-2)]">
+              还没有配置 Gateway。请在本地 Host 环境变量或启动配置中设置
+              <code className="mx-1 rounded bg-black/[0.05] px-1 py-0.5 font-mono text-[11px]">HL_GATEWAY_URL</code>
+              ，然后重启。
+              {social.error ? <div className="mt-2 text-[var(--text-3)]">{social.error}</div> : null}
+            </div>
+          </div>
+        ) : social.status === "signed-out" || !social.user ? (
+          <div className="thin-scroll flex-1 overflow-y-auto">
+            <GatewayLogin social={social} />
+          </div>
+        ) : view.kind === "dm" ? (
+          <DmView social={social} friend={view.friend} onCloseDm={onOpenFriends} />
+        ) : (
+          <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
+            <FriendsView social={social} onOpenDm={onOpenDm} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

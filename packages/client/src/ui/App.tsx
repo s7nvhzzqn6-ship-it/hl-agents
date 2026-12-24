@@ -1,5 +1,5 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, SearchHit, TurnView, VoiceSettingsView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
+import type { BotSummary, ConversationSnapshot, FriendContactView, SearchHit, TurnView, VoiceSettingsView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
 import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
@@ -55,6 +55,8 @@ import { useHostSession } from "./app/use-host-session.ts";
 import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
 import { PwaInstallBanner } from "./pwa-banner.tsx";
+import { GatewayPanel, type GatewayPanelView } from "./gateway-panel.tsx";
+import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate, type RouteView } from "./app/router.tsx";
 const CheckpointPage = lazy(() =>
@@ -136,6 +138,8 @@ export function App() {
   );
   const autoReadPendingRef = useRef(false);
   const sidebar = useSidebar();
+  const social = useGatewaySocial();
+  const [gatewayPanel, setGatewayPanel] = useState<GatewayPanelView | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors" | "inbox" | "voice">("general");
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);
@@ -1665,6 +1669,15 @@ export function App() {
         onOpenSettings={onOpenSettings}
         onCreateBot={() => setCreatingBot(true)}
         warmSettings={warmDialog("settings")}
+        social={social}
+        onOpenGatewayFriends={() => {
+          sidebar.closeDrawer();
+          setGatewayPanel({ kind: "friends" });
+        }}
+        onOpenGatewayDm={(friend: FriendContactView) => {
+          sidebar.closeDrawer();
+          setGatewayPanel({ kind: "dm", friend });
+        }}
       />
 
       <main className="relative flex min-w-0 flex-1 flex-col">
@@ -2464,6 +2477,15 @@ export function App() {
           />
         ) : null}
       </Suspense>
+      {gatewayPanel ? (
+        <GatewayPanel
+          social={social}
+          view={gatewayPanel}
+          onClose={() => setGatewayPanel(null)}
+          onOpenFriends={() => setGatewayPanel({ kind: "friends" })}
+          onOpenDm={(friend) => setGatewayPanel({ kind: "dm", friend })}
+        />
+      ) : null}
     </div>
   );
 }

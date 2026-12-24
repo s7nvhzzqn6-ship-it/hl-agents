@@ -22,6 +22,7 @@ export interface GatewaySocialController {
   incoming: FriendRequestView[];
   outgoing: FriendRequestView[];
   conversations: DmConversationView[];
+  blocks: User[];
   error: string | null;
   /** SSE 每次事件递增，DM 页面据此重新拉消息 */
   eventVersion: number;
@@ -61,6 +62,7 @@ export function useGatewaySocial(): GatewaySocialController {
   const [incoming, setIncoming] = useState<FriendRequestView[]>([]);
   const [outgoing, setOutgoing] = useState<FriendRequestView[]>([]);
   const [conversations, setConversations] = useState<DmConversationView[]>([]);
+  const [blocks, setBlocks] = useState<User[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [eventVersion, setEventVersion] = useState(0);
   const aliveRef = useRef(true);
@@ -69,11 +71,12 @@ export function useGatewaySocial(): GatewaySocialController {
 
   const refresh = useCallback(async () => {
     try {
-      const [me, friendData, requests, conversationsData] = await Promise.all([
+      const [me, friendData, requests, conversationsData, blockData] = await Promise.all([
         gatewayApi.me(),
         gatewayApi.friends(),
         gatewayApi.requests(),
         gatewayApi.conversations(),
+        gatewayApi.blocks(),
       ]);
       if (!aliveRef.current) return;
       setUser(me.user);
@@ -83,6 +86,7 @@ export function useGatewaySocial(): GatewaySocialController {
       setIncoming(requests.incoming);
       setOutgoing(requests.outgoing);
       setConversations(conversationsData.conversations);
+      setBlocks(blockData.blocks);
       setError(null);
       setStatus("ready");
     } catch (caught) {
@@ -95,6 +99,7 @@ export function useGatewaySocial(): GatewaySocialController {
           setIncoming([]);
           setOutgoing([]);
           setConversations([]);
+          setBlocks([]);
           setPrivacy(null);
           setStatus("signed-out");
           setError(null);
@@ -165,6 +170,7 @@ export function useGatewaySocial(): GatewaySocialController {
     setIncoming([]);
     setOutgoing([]);
     setConversations([]);
+    setBlocks([]);
     setPrivacy(null);
     setStatus("signed-out");
   }, []);
@@ -193,6 +199,7 @@ export function useGatewaySocial(): GatewaySocialController {
     incoming,
     outgoing,
     conversations,
+    blocks,
     error,
     eventVersion,
     refresh,
