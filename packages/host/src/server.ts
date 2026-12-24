@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import http from "node:http";
+import https from "node:https";
 import os from "node:os";
 import { brotliCompress, gzip, gzipSync, constants as zlibConstants } from "node:zlib";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -123,6 +124,8 @@ export interface WebServerOptions {
   staticDir?: string;
   /** 出站连接 Gateway：登录账号/好友/私聊/主机隧道（也支持 HL_GATEWAY_* 环境变量） */
   gateway?: GatewayLinkOptions;
+  /** 同源 /gateway-api 代理目标；缺省取 gateway.url 或 HL_GATEWAY_URL */
+  gatewayUrl?: string;
   logger?: (event: Record<string, unknown>) => void;
   /** 启动时自动拉起已信任启用的 Windows 通知助手 */
   autoStartBridge?: boolean;
@@ -498,6 +501,11 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       publicUrl: options.publicUrl,
       remote: remoteInfo,
       backupRoots: { dataDir, botsDir, skillsDir },
+      gatewayUrl:
+        options.gatewayUrl?.trim() ||
+        options.gateway?.url?.trim() ||
+        process.env.HL_GATEWAY_URL?.trim() ||
+        undefined,
       browserRuntime,
       version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
       updater: options.updater,
@@ -692,6 +700,8 @@ interface HandlerContext {
   publicUrl?: string;
   remote: () => { enabled: boolean; urls: string[] };
   backupRoots: BackupRoots;
+  /** 同源 /gateway-api 代理目标（可选） */
+  gatewayUrl?: string;
   browserRuntime?: BrowserRuntime;
   version: string;
   updater?: WebServerOptions["updater"];
@@ -700,6 +710,65 @@ interface HandlerContext {
   logger?: WebServerOptions["logger"];
   /** 部署/撤回后同步节点 Bot 工作区映射（阶段 2b） */
   refreshNodeBots?: () => Promise<void>;
+}
+
+function proxyGatewayRequest(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  gatewayUrl: string | undefined,
+  pathAndQuery: string,
+): Promise<void> {
+  if (!gatewayUrl) {
+    sendJson(res, 503, {
+      error: { code: "GATEWAY_NOT_CONFIGURED", message: "未配置 Gateway 地址" },
+    });
+    return Promise.resolve();
+  }
+  let target: URL;
+  try {
+    target = new URL(gatewayUrl);
+  } catch {
+    sendJson(res, 503, {
+      error: { code: "GATEWAY_NOT_CONFIGURED", message: "Gateway 地址无效" },
+    });
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const transport = target.protocol === "https:" ? https : http;
+    const basePath = target.pathname.replace(/\/$/, "");
+    const headers: http.OutgoingHttpHeaders = { ...req.headers, host: target.host };
+    const upstream = transport.request(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === "https:" ? 443 : 80),
+        path: basePath + pathAndQuery,
+        method: req.method,
+        headers,
+      },
+      (upstreamRes) => {
+        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+        upstreamRes.pipe(res);
+        upstreamRes.on("end", resolve);
+        upstreamRes.on("error", resolve);
+      },
+    );
+    upstream.on("error", () => {
+      if (!res.headersSent) {
+        sendJson(res, 502, {
+          error: { code: "GATEWAY_UNREACHABLE", message: "Gateway 不可达" },
+        });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+      resolve();
+    });
+    req.on("error", () => {
+      upstream.destroy();
+      resolve();
+    });
+    req.pipe(upstream);
+  });
 }
 
 async function handleRequest(
@@ -719,6 +788,14 @@ async function handleRequest(
   const url = new URL(req.url ?? "/", "http://" + (req.headers.host ?? "localhost"));
   const pathname = url.pathname;
   const method = req.method ?? "GET";
+
+  // Gateway 同源代理：前端（桌面/手机 PWA）通过 /gateway-api/api/* 访问云端 Gateway，
+  // 浏览器只需保存一个同源 Gateway Cookie，后续 Gateway 作为主入口时改为直连。
+  if (pathname === "/gateway-api" || pathname.startsWith("/gateway-api/")) {
+    const suffix = pathname.slice("/gateway-api".length) || "/";
+    await proxyGatewayRequest(req, res, ctx.gatewayUrl, suffix + url.search);
+    return;
+  }
 
   if (pathname === "/api/health") {
     const snapshot = ctx.manager.healthSnapshot();

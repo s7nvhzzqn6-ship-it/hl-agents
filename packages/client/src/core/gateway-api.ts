@@ -1,0 +1,154 @@
+/** 客户端调用 Gateway 的 API（Host 同源 /gateway-api 代理）。纯文字 IM/好友第一阶段。 */
+import type {
+  BotDmMode,
+  DmConversationView,
+  DmMessageView,
+  FriendContactView,
+  FriendGroupView,
+  FriendPrivacyView,
+  FriendRequestView,
+  GatewayHostView,
+  User,
+} from "@hl/contracts";
+
+const BASE = "/gateway-api";
+
+export class GatewayApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "GatewayApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function gw<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(BASE + path, {
+    credentials: "same-origin",
+    ...init,
+    headers: {
+      ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    },
+    ...(typeof init.body === "string" ? { body: init.body } : {}),
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    const error = (data as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new GatewayApiError(res.status, error?.code ?? "HTTP_" + res.status, error?.message ?? "Gateway 请求失败");
+  }
+  return data as T;
+}
+
+function jsonBody(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+export const gatewayApi = {
+  me: () => gw<{ user: User; privacy: FriendPrivacyView }>("/api/auth/me"),
+  login: (username: string, password: string) =>
+    gw<{ user: User; expiresAt: number }>("/api/auth/login", {
+      method: "POST",
+      body: jsonBody({ username, password }),
+    }),
+  logout: () => gw<{ ok: true }>("/api/auth/logout", { method: "POST" }),
+
+  searchUser: (handle: string) =>
+    gw<{ user: User }>("/api/users/search?handle=" + encodeURIComponent(handle)),
+  friends: () => gw<{ friends: FriendContactView[]; groups: FriendGroupView[] }>("/api/friends"),
+  requests: () =>
+    gw<{ incoming: FriendRequestView[]; outgoing: FriendRequestView[] }>("/api/friends/requests"),
+  sendFriendRequest: (input: { handle?: string; userId?: string; message?: string }) =>
+    gw<{ request: FriendRequestView; autoAccepted?: FriendContactView }>("/api/friends/requests", {
+      method: "POST",
+      body: jsonBody(input),
+    }),
+  acceptFriendRequest: (id: string) =>
+    gw<{ friend: FriendContactView }>(`/api/friends/requests/${encodeURIComponent(id)}/accept`, {
+      method: "POST",
+    }),
+  rejectFriendRequest: (id: string) =>
+    gw<{ request: FriendRequestView }>(`/api/friends/requests/${encodeURIComponent(id)}/reject`, {
+      method: "POST",
+    }),
+  cancelFriendRequest: (id: string) =>
+    gw<{ request: FriendRequestView }>(`/api/friends/requests/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+    }),
+  updateFriend: (
+    friendId: string,
+    input: { remark?: string | null; groupId?: string | null; pinned?: boolean; order?: number | null },
+  ) =>
+    gw<{ friend: FriendContactView }>(`/api/friends/${encodeURIComponent(friendId)}`, {
+      method: "PATCH",
+      body: jsonBody(input),
+    }),
+  removeFriend: (friendId: string) =>
+    gw<{ ok: true }>(`/api/friends/${encodeURIComponent(friendId)}`, { method: "DELETE" }),
+  blocks: () => gw<{ blocks: User[] }>("/api/friends/blocks"),
+  blockUser: (userId: string) =>
+    gw<{ ok: true }>("/api/friends/blocks", { method: "POST", body: jsonBody({ userId }) }),
+  unblockUser: (userId: string) =>
+    gw<{ ok: true }>(`/api/friends/blocks/${encodeURIComponent(userId)}`, { method: "DELETE" }),
+  createGroup: (name: string) =>
+    gw<{ group: FriendGroupView }>("/api/friend-groups", { method: "POST", body: jsonBody({ name }) }),
+  renameGroup: (id: string, name: string) =>
+    gw<{ group: FriendGroupView }>(`/api/friend-groups/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: jsonBody({ name }),
+    }),
+  deleteGroup: (id: string) =>
+    gw<{ ok: true }>(`/api/friend-groups/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  reorderGroups: (groupIds: string[]) =>
+    gw<{ groups: FriendGroupView[] }>("/api/friend-groups/reorder", {
+      method: "POST",
+      body: jsonBody({ groupIds }),
+    }),
+  privacy: () => gw<{ privacy: FriendPrivacyView }>("/api/me/privacy"),
+  updatePrivacy: (patch: Partial<FriendPrivacyView>) =>
+    gw<{ privacy: FriendPrivacyView }>("/api/me/privacy", {
+      method: "PATCH",
+      body: jsonBody(patch),
+    }),
+
+  conversations: () => gw<{ conversations: DmConversationView[] }>("/api/dm/conversations"),
+  openConversation: (userId: string) =>
+    gw<{ conversation: DmConversationView }>("/api/dm/conversations", {
+      method: "POST",
+      body: jsonBody({ userId }),
+    }),
+  messages: (conversationId: string, limit = 50) =>
+    gw<{ messages: DmMessageView[]; hasMore: boolean }>(
+      `/api/dm/conversations/${encodeURIComponent(conversationId)}/messages?limit=${limit}`,
+    ),
+  sendMessage: (conversationId: string, content: string, clientMessageId?: string) =>
+    gw<{ message: DmMessageView; conversation: DmConversationView }>(
+      `/api/dm/conversations/${encodeURIComponent(conversationId)}/messages`,
+      { method: "POST", body: jsonBody({ content, ...(clientMessageId ? { clientMessageId } : {}) }) },
+    ),
+  markRead: (conversationId: string, messageId?: string) =>
+    gw<{ conversation: DmConversationView }>(
+      `/api/dm/conversations/${encodeURIComponent(conversationId)}/read`,
+      { method: "POST", body: jsonBody(messageId ? { messageId } : {}) },
+    ),
+  updateBotPolicy: (
+    conversationId: string,
+    input: { mode?: BotDmMode; allowBotReplies?: boolean },
+  ) =>
+    gw<{ conversation: DmConversationView }>(
+      `/api/dm/conversations/${encodeURIComponent(conversationId)}/bot-policy`,
+      { method: "PATCH", body: jsonBody(input) },
+    ),
+
+  hosts: () => gw<{ hosts: GatewayHostView[]; homeHostId?: string }>("/api/hosts"),
+};
