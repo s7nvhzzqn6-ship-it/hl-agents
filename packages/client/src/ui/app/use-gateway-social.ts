@@ -79,14 +79,16 @@ export function useGatewaySocial(): GatewaySocialController {
         gatewayApi.blocks(),
       ]);
       if (!aliveRef.current) return;
-      setUser(me.user);
-      setPrivacy(me.privacy);
-      setFriends(friendData.friends);
-      setGroups(friendData.groups);
-      setIncoming(requests.incoming);
-      setOutgoing(requests.outgoing);
-      setConversations(conversationsData.conversations);
-      setBlocks(blockData.blocks);
+      setUser(me.user ?? null);
+      setPrivacy(me.privacy ?? null);
+      setFriends(Array.isArray(friendData.friends) ? friendData.friends : []);
+      setGroups(Array.isArray(friendData.groups) ? friendData.groups : []);
+      setIncoming(Array.isArray(requests.incoming) ? requests.incoming : []);
+      setOutgoing(Array.isArray(requests.outgoing) ? requests.outgoing : []);
+      setConversations(
+        Array.isArray(conversationsData.conversations) ? conversationsData.conversations : [],
+      );
+      setBlocks(Array.isArray(blockData.blocks) ? blockData.blocks : []);
       setError(null);
       setStatus("ready");
     } catch (caught) {

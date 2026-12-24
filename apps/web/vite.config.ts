@@ -29,6 +29,8 @@ export default defineConfig({
       // 终端 WebSocket 走同源 /api/shell/ws，需开启 ws 升级转发到内嵌 host
       "/api": { target, changeOrigin: true, ws: true },
       "/auth": { target, changeOrigin: true },
+      // Gateway 同源代理由 host 提供；开发态页面在 Vite，必须一并转发 /gateway-api
+      "/gateway-api": { target, changeOrigin: true },
     },
   },
   build: {

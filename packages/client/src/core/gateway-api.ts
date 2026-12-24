@@ -47,6 +47,10 @@ async function gw<T>(path: string, init: RequestInit = {}): Promise<T> {
     const error = (data as { error?: { code?: string; message?: string } } | null)?.error;
     throw new GatewayApiError(res.status, error?.code ?? "HTTP_" + res.status, error?.message ?? "Gateway 请求失败");
   }
+  if (data === null || typeof data !== "object") {
+    // 开发代理缺失/错误页兜底时可能返回 200 HTML，不能当成功响应交给页面解构
+    throw new GatewayApiError(502, "INVALID_RESPONSE", "Gateway 返回了无效响应");
+  }
   return data as T;
 }
 
