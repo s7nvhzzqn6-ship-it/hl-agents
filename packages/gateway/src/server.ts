@@ -463,6 +463,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
                 botMode: policy.mode,
                 message: result.message,
                 conversation: dm.getConversation(recipientId, conversationId),
+                recentMessages: dm.listMessages(recipientId, conversationId, { limit: 20 }).messages,
               });
             }
           }
@@ -662,6 +663,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
               botMode: peerPolicy.mode,
               message: result.message,
               conversation: dm.getConversation(participant.id, conversation.id),
+              recentMessages: dm.listMessages(participant.id, conversation.id, { limit: 20 }).messages,
             });
           }
         }

@@ -124,5 +124,7 @@ export type GatewayHostEvent =
       botMode: Exclude<BotDmMode, "off">;
       message: DmMessageView;
       conversation: DmConversationView;
+      /** 最近最多 20 条会话消息，供主 Bot 私聊助手理解上下文 */
+      recentMessages?: DmMessageView[];
     }
   | { type: "host.member.changed"; hostId: string };

@@ -7,6 +7,7 @@ import os from "node:os";
 import { brotliCompress, gzip, gzipSync, constants as zlibConstants } from "node:zlib";
 import { WebSocketServer, type WebSocket } from "ws";
 import { GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
+import { createDmAssistant } from "./dm-assistant.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
@@ -576,10 +577,26 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       if (!url || !hostId || !hostSecret) return undefined;
       return { url, hostId, hostSecret };
     })();
+  const gatewayOnEvent = gatewayConfig?.onEvent;
+  const dmAssistant = gatewayConfig
+    ? createDmAssistant({
+        url: gatewayConfig.url,
+        hostId: gatewayConfig.hostId,
+        hostSecret: gatewayConfig.hostSecret,
+        provider: options.provider,
+        model: options.config.model || "default",
+        getBotId: () => manager.botSummaries().find((bot) => bot.primary)?.id ?? "main",
+        logger: gatewayConfig.logger ?? options.logger,
+      })
+    : undefined;
   const gatewayLink = gatewayConfig
     ? new GatewayLink({
         ...gatewayConfig,
         logger: gatewayConfig.logger ?? options.logger,
+        onEvent: (event) => {
+          gatewayOnEvent?.(event);
+          dmAssistant?.(event);
+        },
         heartbeatBody:
           gatewayConfig.heartbeatBody ??
           (() => ({

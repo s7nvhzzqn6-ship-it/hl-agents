@@ -45,6 +45,8 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 
 ## 网页控制台
 
+入口提供两个登录选项：**日常登录**（我的 Bot / 好友 / 私聊 / 隐私）与 **后台登录**（仅 owner/admin；用户管理、全部主机成员、好友/私聊等管理信息）。Host 心跳会上报 Bot 摘要，供日常登录页展示 `
+
 Gateway 自带轻量网页控制台（默认 `/`），无需构建前端：
 
 - 首次启动通过 bootstrap token 创建 owner
@@ -165,3 +167,12 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
   - SSE 用心跳保活，避免轮询；静态资源由 Service Worker/Caddy 缓存（`immutable`/长缓存）。
 - 2000 端口范围的剩余端口作为备用/临时调试，不作为多租户默认入口。
 - 所有私聊/好友元数据需设置保留上限与定期备份，避免 JSON 状态无限增长。
+
+## 私聊助手执行
+
+主电脑的 `createDmAssistant` 消费 Gateway 下发的 `dm.message`：
+- `off`：不处理
+- `listen`：仅表示已授权读取，不自动回复
+- `draft`：独立无工具模型调用生成草稿，通过 `/api/host/dm/drafts` 只推给主人设备
+- `reply`：生成内容后通过 `/api/host/dm/messages` 由 Gateway 校验授权并以 AI 助手身份发送
+- 助手上文只包含该私聊最近 20 条用户消息，不读取主人记忆/知识库/工作区/保管库，也不执行工具

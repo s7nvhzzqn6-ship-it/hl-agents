@@ -63,6 +63,7 @@ export * from "./settings.ts";
 export * from "./secrets.ts";
 export * from "./push.ts";
 export * from "./gateway-link.ts";
+export * from "./dm-assistant.ts";
 export * from "./bots.ts";
 export { WechatGateway, splitReplyIntoMessages } from "./wechat-gateway.ts";
 export type { WechatManager, WechatSettings } from "./wechat-gateway.ts";
