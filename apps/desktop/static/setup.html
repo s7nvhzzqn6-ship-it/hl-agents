@@ -105,11 +105,11 @@
   </head>
   <body>
     <h1>开始使用 HL Agents</h1>
-    <p class="sub">只需登录账号，服务器、电脑绑定等配置会自动完成；模型密钥可稍后在设置里补充。</p>
+    <p class="sub">登录 Gateway 可同步好友/手机连接；不登录也能直接本地使用桌面端。</p>
 
     <div class="steps">
       <span id="dot1" class="step-dot active">1</span>
-      <span>登录账号</span>
+      <span>登录 Gateway（可选）</span>
       <span class="step-sep"></span>
       <span id="dot2" class="step-dot">2</span>
       <span>模型设置</span>
@@ -139,7 +139,9 @@
       </details>
       <div id="gatewayNote" class="note" hidden></div>
       <button id="verifyBtn" type="submit">验证并继续</button>
+      <button id="skipGateway" class="secondary" type="button">暂不连接 Gateway，本地使用</button>
       <button id="connectExisting" class="secondary" type="button">连接已有 Host</button>
+      <div class="hint">不登录 Gateway 也能正常聊天和操作本机文件；只是无法使用好友、私聊和通过手机端连接，之后可在「全局设置 → Gateway 账号」里随时配置。</div>
     </form>
 
     <form id="modelStep" hidden>
@@ -194,6 +196,7 @@
       const gatewayUrl = document.getElementById("gatewayUrl");
       const caCertPath = document.getElementById("caCertPath");
       const verifyBtn = document.getElementById("verifyBtn");
+      const skipGateway = document.getElementById("skipGateway");
       const connectExisting = document.getElementById("connectExisting");
       const gatewayNote = document.getElementById("gatewayNote");
       const accountPill = document.getElementById("accountPill");
@@ -224,6 +227,7 @@
       applyPreset();
 
       let verifiedCaCertPath = "";
+      let gatewayEnabled = false;
       function showNote(el, message, ok) {
         el.textContent = message;
         el.className = ok ? "note ok" : "note";
@@ -232,6 +236,7 @@
       function setBusy(busy) {
         verifyBtn.disabled = busy;
         finishBtn.disabled = busy;
+        skipGateway.disabled = busy;
         connectExisting.disabled = busy;
         backBtn.disabled = busy;
         verifyBtn.textContent = busy ? "验证中…" : "验证并继续";
@@ -253,6 +258,7 @@
             showNote(gatewayNote, result.message || "Gateway 登录失败", false);
             return;
           }
+          gatewayEnabled = true;
           gatewayUrl.value = result.url || gatewayUrl.value.trim();
           verifiedCaCertPath = result.caCertPath || caCertPath.value.trim();
           const displayName = result.user?.name || username.value.trim();
@@ -267,6 +273,18 @@
           setBusy(false);
         }
       });
+
+      function openLocalModelStep() {
+        gatewayEnabled = false;
+        verifiedCaCertPath = "";
+        gatewayNote.hidden = true;
+        accountPill.textContent = "本地模式 · 未连接 Gateway（好友与手机连接暂不可用）";
+        gatewayStep.hidden = true;
+        modelStep.hidden = false;
+        dot1.classList.remove("active");
+        dot2.classList.add("active");
+      }
+      skipGateway.addEventListener("click", openLocalModelStep);
 
       backBtn.addEventListener("click", () => {
         modelStep.hidden = true;
@@ -286,10 +304,10 @@
             baseUrl: baseUrl.value,
             apiKey: skipModel ? "" : apiKey.value,
             workspace: workspace.value,
-            gatewayUrl: gatewayUrl.value.trim(),
-            caCertPath: verifiedCaCertPath || caCertPath.value.trim(),
-            gatewayUsername: username.value.trim(),
-            gatewayPassword: password.value,
+            gatewayUrl: gatewayEnabled ? gatewayUrl.value.trim() : "",
+            caCertPath: gatewayEnabled ? verifiedCaCertPath || caCertPath.value.trim() : "",
+            gatewayUsername: gatewayEnabled ? username.value.trim() : "",
+            gatewayPassword: gatewayEnabled ? password.value : "",
           });
           if (!result.ok) {
             showNote(modelNote, result.message || "配置失败", false);
