@@ -103,8 +103,7 @@ test("workflow: agent → condition → approval → notify with definition snap
       botsDir,
       port: 0,
     });
-    const bootstrap = await fetch(server.bootstrapUrl, { redirect: "manual" });
-    const cookie = (bootstrap.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const cookie = "";
 
     const created = await call(server, cookie, "/api/workflows", "POST", {
       name: "日报发布",
@@ -181,9 +180,7 @@ test("workflow: cyclic conditions fail at step budget", async () => {
       botsDir: path.join(dataDir, "bots-registry"),
       port: 0,
     });
-    const cookie = (await fetch(server.bootstrapUrl, { redirect: "manual" })).headers
-      .get("set-cookie")!
-      .split(";")[0]!;
+    const cookie = "";
     const created = await call(server, cookie, "/api/workflows", "POST", {
       name: "循环",
       draft: false,
@@ -227,9 +224,7 @@ test("workflow: scheduled trigger run follows workflow terminal status", async (
       botsDir,
       port: 0,
     });
-    const cookie = (await fetch(server.bootstrapUrl, { redirect: "manual" })).headers
-      .get("set-cookie")!
-      .split(";")[0]!;
+    const cookie = "";
     const workflow = await call(server, cookie, "/api/workflows", "POST", {
       name: "触发流程",
       draft: false,
@@ -290,9 +285,7 @@ test("workflow: approval can be resolved after host restart", async () => {
         port: 0,
       });
     server = await start();
-    let cookie = (await fetch(server.bootstrapUrl, { redirect: "manual" })).headers
-      .get("set-cookie")!
-      .split(";")[0]!;
+    let cookie = "";
     const created = await call(server, cookie, "/api/workflows", "POST", {
       name: "重启审批",
       draft: false,
@@ -306,9 +299,7 @@ test("workflow: approval can be resolved after host restart", async () => {
 
     await server.close();
     server = await start();
-    cookie = (await fetch(server.bootstrapUrl, { redirect: "manual" })).headers
-      .get("set-cookie")!
-      .split(";")[0]!;
+    cookie = "";
     const resumed = await waitRun(server, cookie, runId, "waiting_approval");
     assert.equal(resumed.pendingApprovalId, approvalId);
 

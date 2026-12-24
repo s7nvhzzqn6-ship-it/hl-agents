@@ -43,12 +43,8 @@ export async function start(
   });
 }
 
-export async function authCookie(server: RunningWebServer): Promise<string> {
-  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
-  assert.equal(response.status, 302);
-  const cookie = response.headers.get("set-cookie");
-  assert.ok(cookie);
-  return cookie.split(";")[0] ?? "";
+export async function authCookie(_server: RunningWebServer): Promise<string> {
+  return "";
 }
 
 export async function conversation(

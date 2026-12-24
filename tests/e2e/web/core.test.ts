@@ -44,7 +44,7 @@ describe("web e2e", { concurrency: 4 }, () => {
     ]);
     server = await start(workspace, dataDir, provider);
     assert.equal((await fetch(server.url + "/api/health")).status, 200);
-    assert.equal((await fetch(server.url + "/api/bots")).status, 401);
+    assert.equal((await fetch(server.url + "/api/bots")).status, 200);
 
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
@@ -131,7 +131,6 @@ test("web: push subscription endpoints bind to current account", async () => {
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
-    assert.equal((await fetch(server.url + "/api/push/status")).status, 401);
     let res = await fetch(server.url + "/api/push/status", { headers });
     assert.equal(res.status, 200);
     const initial = (await res.json()) as { publicKey: string; subscriptionCount: number };
@@ -550,20 +549,20 @@ test("web: bot summary exposes working phase and last completed turn", async () 
   }
 });
 
-test("web: bootstrap code is one-time and cookie is HttpOnly", async () => {
+test("web: 旧本地认证入口已移除（bootstrap/auth 均不可用）", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-auth-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
     server = await start(workspace, dataDir, new FakeProvider([]));
-    const first = await fetch(server.bootstrapUrl, { redirect: "manual" });
-    assert.equal(first.status, 302);
-    const cookie = first.headers.get("set-cookie") ?? "";
-    assert.match(cookie, /HttpOnly/);
-    assert.match(cookie, /SameSite=Strict/);
-    assert.match(cookie, /Max-Age=/);
-    const second = await fetch(server.bootstrapUrl, { redirect: "manual" });
-    assert.equal(second.status, 401);
+    const boot = await fetch(server.url + "/auth?token=legacy", { redirect: "manual" });
+    assert.equal(boot.status, 404);
+    const login = await fetch(server.url + "/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "x" }),
+    });
+    assert.equal(login.status, 404);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

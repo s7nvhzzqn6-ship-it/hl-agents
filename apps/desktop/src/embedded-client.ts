@@ -18,7 +18,7 @@ import type {
 type RpcRequest = { type: "rpcRequest"; id: string; method: string; args?: unknown[] };
 type RpcResult = { type: "rpcResult"; id: string; ok: boolean; value?: unknown; error?: string };
 type HostMessage =
-  | { type: "ready"; port: number; bootstrapUrl: string }
+  | { type: "ready"; port: number }
   | { type: "event"; event: HostEvent }
   | { type: "error"; message: string }
   | RpcRequest
@@ -26,7 +26,6 @@ type HostMessage =
 
 export interface EmbeddedHostClient {
   port: number;
-  bootstrapUrl: string;
   close(): Promise<void>;
   subscribeHostEvents(listener: (event: HostEvent) => void): () => void;
   inboxView(): Promise<InboxView>;
@@ -63,10 +62,10 @@ export function startEmbeddedHostProcess(options: {
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
   const listeners = new Set<(event: HostEvent) => void>();
-  let resolveReady: ((value: { port: number; bootstrapUrl: string }) => void) | null = null;
+  let resolveReady: ((value: { port: number }) => void) | null = null;
   let rejectReady: ((error: Error) => void) | null = null;
   let ready = false;
-  const readyPromise = new Promise<{ port: number; bootstrapUrl: string }>((resolve, reject) => {
+  const readyPromise = new Promise<{ port: number }>((resolve, reject) => {
     resolveReady = resolve;
     rejectReady = reject;
   });
@@ -100,7 +99,7 @@ export function startEmbeddedHostProcess(options: {
     ) as HostMessage;
     if (message.type === "ready") {
       ready = true;
-      resolveReady?.({ port: message.port, bootstrapUrl: message.bootstrapUrl });
+      resolveReady?.({ port: message.port });
       return;
     }
     if (message.type === "event") {
@@ -176,9 +175,8 @@ export function startEmbeddedHostProcess(options: {
     process.stderr.write("[desktop] " + message + "\n");
   });
 
-  return readyPromise.then(({ port, bootstrapUrl }) => ({
+  return readyPromise.then(({ port }) => ({
     port,
-    bootstrapUrl,
     close: async () => {
       try {
         await rpc("close");

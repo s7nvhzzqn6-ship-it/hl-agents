@@ -98,9 +98,7 @@ async function setup(t: test.TestContext): Promise<Harness> {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
-  assert.equal(response.status, 302);
-  const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const cookie = "";
   const call = async (route: string, method = "GET", body?: unknown) => {
     const res = await fetch(server.url + route, {
       method,

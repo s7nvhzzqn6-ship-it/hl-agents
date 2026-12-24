@@ -6,6 +6,7 @@ import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
 import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createGatewayUser, gatewayLogin } from "../fixtures/gateway-auth.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -89,8 +90,8 @@ test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 
       (await api(base, "GET", "/api/bots", { cookie: "hl_session=forged" })).status,
       401,
     );
-    const boot = await fetch(host.bootstrapUrl, { redirect: "manual" });
-    assert.equal(boot.status, 400);
+    const boot = await fetch(base + "/auth?token=legacy", { redirect: "manual" });
+    assert.equal(boot.status, 404);
 
     // Gateway 账号可登录 Host，Host 签发同名 Gateway 会话 cookie
     const adminLogin = await api(base, "POST", "/api/auth/login", {
@@ -116,8 +117,7 @@ test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 
         cookie: adminCookie,
         ...(method === "GET" ? {} : { body: {} }),
       });
-      assert.equal(res.status, 403, `${method} ${pathname}`);
-      assert.equal(res.body.error.code, "GATEWAY_MANAGED");
+      assert.equal(res.status, 404, `${method} ${pathname}`);
     }
 
     // 错误密码被 Gateway 拒绝
@@ -167,38 +167,31 @@ test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 
   }
 });
 
-test("Gateway 统一账号：旧本地同名账号的 Bot 在首次登录时迁移到 Gateway userId", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-unified-migrate-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
+test("本地设备模式无需登录；切换 Gateway 后只接受 Gateway 账号，旧本地认证不再可用", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-unified-local-device-"));
   let localHost: RunningWebServer | undefined;
   let gateway: RunningGateway | undefined;
   let host: RunningWebServer | undefined;
   try {
-    // 1) 独立模式：创建旧本地 admin 及其 Bot
-    process.env.HL_ADMIN_USER = "admin";
-    process.env.HL_ADMIN_PASSWORD = "local-pass";
+    // 1) 本地设备模式：loopback 自动作为本机 owner，没有本地账号/登录
     localHost = await startHost(dir);
     const localBase = localHost.url.replace(/\/$/, "");
-    const localLogin = await api(localBase, "POST", "/api/auth/login", {
-      body: { username: "admin", password: "local-pass" },
-    });
-    assert.equal(localLogin.status, 200);
-    const localUserId = localLogin.body.user.id as string;
-    const localCookie = cookieOf(localLogin.res);
-    assert.ok(localCookie.startsWith("hl_session="));
-    const legacyBot = await api(localBase, "POST", "/api/bots", {
-      cookie: localCookie,
-      body: { name: "LegacyBot" },
-    });
+    const localMe = await api(localBase, "GET", "/api/auth/me");
+    assert.equal(localMe.status, 200);
+    assert.equal(localMe.body.principal.userId, "local-owner");
+    assert.equal(localMe.body.principal.role, "owner");
+    assert.equal(
+      (await api(localBase, "POST", "/api/auth/login", { body: { username: "admin", password: "x" } })).status,
+      404,
+    );
+    assert.equal((await api(localBase, "GET", "/api/auth/users")).status, 404);
+    const legacyBot = await api(localBase, "POST", "/api/bots", { body: { name: "LocalOnlyBot" } });
     assert.equal(legacyBot.status, 201);
     const legacyBotId = legacyBot.body.id as string;
     await localHost.close();
     localHost = undefined;
 
-    // 2) Gateway 统一账号模式：同一数据目录，连接 Gateway
-    process.env.HL_ADMIN_USER = "unused-env-admin";
-    process.env.HL_ADMIN_PASSWORD = "unused-pass";
+    // 2) 同一数据目录改用 Gateway 统一账号：只接受 Gateway 登录
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
       port: 0,
@@ -207,33 +200,25 @@ test("Gateway 统一账号：旧本地同名账号的 Bot 在首次登录时迁�
     const gwBase = gateway.url.replace(/\/$/, "");
     host = await startHost(dir, { gatewayUrl: gwBase });
     const base = host.url.replace(/\/$/, "");
-
-    // 旧本地密码/旧本地 cookie 不再可用
-    const oldPass = await api(base, "POST", "/api/auth/login", {
-      body: { username: "admin", password: "local-pass" },
-    });
-    assert.equal(oldPass.status, 401);
-    assert.equal(
-      (await api(base, "GET", "/api/bots", { cookie: localCookie })).status,
-      401,
-    );
-
-    // 用同名 Gateway 账号登录：自动接管旧本地账号名下的 Bot
+    assert.equal((await api(base, "GET", "/api/auth/me")).status, 401);
     const gwLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "admin", password: "gateway-pass" },
     });
     assert.equal(gwLogin.status, 200);
-    const gatewayUserId = gwLogin.body.user.id as string;
-    assert.notEqual(gatewayUserId, localUserId);
     const cookie = cookieOf(gwLogin.res);
     const bots = await api(base, "GET", "/api/bots", { cookie });
     assert.equal(bots.status, 200);
-    assert.ok(bots.body.some((bot: { id: string }) => bot.id === legacyBotId));
+    // 旧本地设备模式的无主 Bot 属于 Host owner 的历史数据；Gateway 普通成员看不到
+    const gwAdminCookie = await gatewayLogin(gwBase, "admin", "gateway-pass");
+    await createGatewayUser(gwBase, gwAdminCookie, "member1", "member-pass", "member");
+    const memberLogin = await api(base, "POST", "/api/auth/login", {
+      body: { username: "member1", password: "member-pass" },
+    });
+    assert.equal(memberLogin.status, 200);
+    const memberBots = await api(base, "GET", "/api/bots", { cookie: cookieOf(memberLogin.res) });
+    assert.equal(memberBots.status, 200);
+    assert.ok(!memberBots.body.some((bot: { id: string }) => bot.id === legacyBotId));
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER;
-    else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD;
-    else process.env.HL_ADMIN_PASSWORD = prevPass;
     await host?.close();
     await localHost?.close();
     await gateway?.close();

@@ -42,22 +42,13 @@ function healthWorker(): http.Server {
   });
 }
 
-async function login(base: string): Promise<string> {
-  const res = await fetch(base + "/api/auth/login", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "root", password: "rootpass" }),
-  });
-  assert.equal(res.status, 200);
-  return res.headers.get("set-cookie")?.split(";")[0] ?? "";
+async function login(_base: string): Promise<string> {
+  return "";
 }
 
 /** 阶段 2b：远端 Bot 的回合由控制面 AgentRuntime 执行，输出写入会话记录（不再走 worker /invoke）。 */
 test("远端 Bot：本地 runtime 执行并写入会话记录", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-turn-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   let worker: http.Server | undefined;
   try {
@@ -104,8 +95,6 @@ test("远端 Bot：本地 runtime 执行并写入会话记录", async () => {
     assert.ok(saved!.assistant?.content.includes("local runtime answer"));
     assert.notEqual(saved!.status, "running");
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     if (worker) await new Promise<void>((resolve) => worker!.close(() => resolve()));
     await server?.close();
     await rm(dir, { recursive: true, force: true });
@@ -115,10 +104,6 @@ test("远端 Bot：本地 runtime 执行并写入会话记录", async () => {
 /** 阶段 2b：工具调用路由到节点执行器；worker 收到 /tools/exec，结果回填到会话。 */
 test("远端 Bot：工具调用路由到节点执行器", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-tools-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   let worker: http.Server | undefined;
   const toolCalls: string[] = [];
@@ -185,8 +170,6 @@ test("远端 Bot：工具调用路由到节点执行器", async () => {
       "read 工具应经 /fs 路由到节点执行器: " + JSON.stringify(toolCalls),
     );
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     if (worker) await new Promise<void>((resolve) => worker!.close(() => resolve()));
     await server?.close();
     await rm(dir, { recursive: true, force: true });
@@ -196,10 +179,6 @@ test("远端 Bot：工具调用路由到节点执行器", async () => {
 /** 节点离线：消息落盘为失败 turn 并显示离线信息，不吞消息、不返回 502。 */
 test("远端超时：节点离线时对话里保留消息并显示失败", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-timeout-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   try {
     server = await start(dir, "http://127.0.0.1:19999", new FakeProvider([]));
@@ -231,8 +210,6 @@ test("远端超时：节点离线时对话里保留消息并显示失败", async
     assert.equal(saved!.user.content, "这条消息不能丢", "用户消息不能丢");
     assert.equal(saved!.status, "failed");
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
     await rm(dir, { recursive: true, force: true });
   }

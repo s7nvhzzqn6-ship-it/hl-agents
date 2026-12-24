@@ -80,18 +80,12 @@ async function startFakeNode(): Promise<FakeNode> {
 
 test("远端部署 Bot：workspace API 与 git 状态经节点执行器访问远端目录", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-ws-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   const node = await startFakeNode();
   let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
   t.after(async () => {
     await server?.close();
     await new Promise<void>((resolve) => node.server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
   });
   const fakeDeployer = {
     deploy: async (target: { botId: string; instanceId: string; port: number }) => ({
@@ -111,12 +105,7 @@ test("远端部署 Bot：workspace API 与 git 状态经节点执行器访问远
     nodeDeployer: fakeDeployer,
   });
   const base = server.url.replace(/\/$/, "");
-  const login = await fetch(base + "/api/auth/login", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "root", password: "rootpass" }),
-  });
-  assert.equal(login.status, 200);
-  const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const cookie = "";
   const headers = { cookie, "content-type": "application/json", origin: base };
   const created = await fetch(base + "/api/bots", {
     method: "POST", headers,

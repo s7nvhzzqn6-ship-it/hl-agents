@@ -204,7 +204,7 @@ export function GatewaySection() {
             <div className="text-[11px] text-zinc-400">Gateway / 隧道</div>
             <div className="mt-0.5 truncate text-[12px] text-zinc-700">{host?.url || desktop?.url || "未配置"}</div>
             <div className="mt-1 text-[11px] text-zinc-400">
-              账号模式：{host?.mode === "gateway" ? "Gateway 统一账号" : host?.mode === "local" ? "独立单机模式" : "—"} · 事件连接：{host?.link ?? "—"} · 隧道：{host?.tunnel ?? "—"}
+              账号模式：{host?.mode === "gateway" ? "Gateway 统一账号" : host?.mode === "local" ? "本地设备模式" : "—"} · 事件连接：{host?.link ?? "—"} · 隧道：{host?.tunnel ?? "—"}
             </div>
           </div>
         </div>

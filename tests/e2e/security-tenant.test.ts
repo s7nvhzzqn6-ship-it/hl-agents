@@ -6,8 +6,9 @@ import path from "node:path";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createGatewayUser, gatewayLogin, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
-async function start(dir: string) {
+async function start(dir: string, gatewayUrl: string): Promise<RunningWebServer> {
   return startWebServer({
     config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
     provider: new FakeProvider([]),
@@ -16,62 +17,55 @@ async function start(dir: string) {
     botsDir: path.join(dir, "bots"),
     skillsDir: path.join(dir, "skills"),
     port: 0,
+    gatewayUrl,
   });
 }
 
-test("伪造/已撤销 cookie 不能访问全局端点", async () => {
+async function loginHost(base: string, username: string, password: string): Promise<string> {
+  const res = await fetch(base + "/api/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  assert.equal(res.status, 200);
+  return res.headers.get("set-cookie")?.split(";")[0] ?? "";
+}
+
+test("伪造/未登录 cookie 在 Gateway 模式下不能访问全局端点", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-security-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
+  let gateway: TestGateway | undefined;
   let server: RunningWebServer | undefined;
   try {
-    server = await start(dir);
+    gateway = await startTestGateway(dir);
+    server = await start(dir, gateway.gwBase);
     const base = server.url.replace(/\/$/, "");
     const endpoints = ["/api/settings", "/api/inbox", "/api/search?q=x", "/api/usage", "/api/diagnostics", "/api/remote-connections"];
     for (const endpoint of endpoints) {
-      const res = await fetch(base + endpoint, { headers: { cookie: "hl_session=forged-token" } });
-      assert.equal(res.status, 401, endpoint + " must reject forged session");
-    }
-    // 无 cookie 同样拒绝
-    for (const endpoint of endpoints) {
-      const res = await fetch(base + endpoint);
-      assert.equal(res.status, 401, endpoint + " must reject anonymous");
+      const forged = await fetch(base + endpoint, { headers: { cookie: "hl_session=forged-token" } });
+      assert.equal(forged.status, 401, endpoint + " must reject forged session");
+      const anon = await fetch(base + endpoint);
+      assert.equal(anon.status, 401, endpoint + " must reject anonymous");
     }
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
+    await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("多租户隔离：搜索/收件箱/委派目标都限定在当前用户", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-security-tenant-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
+  let gateway: TestGateway | undefined;
   let server: RunningWebServer | undefined;
   try {
-    server = await start(dir);
+    gateway = await startTestGateway(dir);
+    const gwBase = gateway.gwBase;
+    const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
+    await createGatewayUser(gwBase, adminGatewayCookie, "member1", "member1-pass", "member");
+    server = await start(dir, gwBase);
     const base = server.url.replace(/\/$/, "");
-    const login = async (username: string, password: string) => {
-      const res = await fetch(base + "/api/auth/login", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ username, password }),
-      });
-      assert.equal(res.status, 200);
-      return res.headers.get("set-cookie")?.split(";")[0] ?? "";
-    };
-    const owner = await login("root", "rootpass");
-    const created = await fetch(base + "/api/auth/users", {
-      method: "POST", headers: { cookie: owner, "content-type": "application/json" },
-      body: JSON.stringify({ name: "member1", password: "mp", role: "member" }),
-    });
-    assert.equal(created.status, 201);
-    const member = await login("member1", "mp");
+    const owner = await loginHost(base, "root", "rootpass");
+    const member = await loginHost(base, "member1", "member1-pass");
 
     const createBot = async (cookie: string, name: string) => {
       const res = await fetch(base + "/api/bots", {
@@ -108,9 +102,8 @@ test("多租户隔离：搜索/收件箱/委派目标都限定在当前用户", 
       assert.equal(res.status, 403, endpoint);
     }
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
+    await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

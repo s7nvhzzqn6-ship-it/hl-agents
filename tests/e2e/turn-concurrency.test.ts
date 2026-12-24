@@ -21,19 +21,11 @@ async function start(dir: string) {
 
 test("同一 Bot 并发提交相同 clientTurnId 只执行一次", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-turn-concurrency-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   try {
     server = await start(dir);
     const base = server.url.replace(/\/$/, "");
-    const login = await fetch(base + "/api/auth/login", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "root", password: "rootpass" }),
-    });
-    const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const cookie = "";
     const bots = await fetch(base + "/api/bots", { headers: { cookie } });
     const list = await bots.json() as Array<{ id: string }>;
     const botId = list[0].id;
@@ -54,8 +46,6 @@ test("同一 Bot 并发提交相同 clientTurnId 只执行一次", async () => {
     const matching = view.turns.filter((t) => t.clientTurnId === "concurrent-1" && t.user?.content === "hello");
     assert.equal(matching.length, 1);
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
     await rm(dir, { recursive: true, force: true });
   }

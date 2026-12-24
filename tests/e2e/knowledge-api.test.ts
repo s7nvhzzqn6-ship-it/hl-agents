@@ -50,9 +50,7 @@ test("knowledge api: 文档与目录的增删改移、提交 diff 和密钥拦�
       skillsDir: path.join(dir, "skills"),
       port: 0,
     });
-    const bootstrap = await fetch(server.bootstrapUrl, { redirect: "manual" });
-    const cookie = bootstrap.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.ok(cookie);
+    const cookie = "";
 
     const empty = await call(server, cookie, KB);
     assert.equal(empty.status, 200);

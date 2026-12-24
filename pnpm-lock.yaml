@@ -462,9 +462,6 @@ importers:
       '@hl/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@hl/domain-auth':
-        specifier: workspace:*
-        version: link:../domain-auth
       '@hl/domain-automation':
         specifier: workspace:*
         version: link:../domain-automation

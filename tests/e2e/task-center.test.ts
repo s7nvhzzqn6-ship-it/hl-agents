@@ -8,35 +8,25 @@ import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 import type { ProviderEvent } from "@hl/ai";
 
-async function start(dir: string, provider: FakeProvider) {
+async function start(dir: string, provider: FakeProvider, gatewayUrl?: string) {
   return startWebServer({
     config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
     provider, allowBash: false,
     dataDir: path.join(dir, "data"), botsDir: path.join(dir, "bots"), skillsDir: path.join(dir, "skills"), port: 0,
+    ...(gatewayUrl ? { gatewayUrl } : {}),
   });
 }
 
-async function login(base: string): Promise<string> {
-  const res = await fetch(base + "/api/auth/login", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "root", password: "rootpass" }),
-  });
-  assert.equal(res.status, 200);
-  return res.headers.get("set-cookie")?.split(";")[0] ?? "";
+async function login(_base: string): Promise<string> {
+  return "";
 }
 
 test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-tasks-active-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   t.after(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
   });
   // 用一个可持续产出的 provider（脚本先给一个长任务，后续任务给 done）
   const script: ProviderEvent[][] = [
@@ -86,18 +76,13 @@ test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async (t)
 
 test("阶段 4：任务中心需认证", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-tasks-auth-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   t.after(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
   });
-  server = await start(dir, new FakeProvider([]));
+  // Gateway 模式下未登录（无会话 cookie）应返回 401；本地设备模式 loopback 自动为本机 owner
+  server = await start(dir, new FakeProvider([]), "http://127.0.0.1:1");
   const res = await fetch(server.url + "/api/tasks/active");
   assert.equal(res.status, 401);
 });

@@ -6,8 +6,9 @@ import path from "node:path";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createGatewayUser, gatewayLogin, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
-async function start(dir: string) {
+async function start(dir: string, gatewayUrl: string) {
   return startWebServer({
     config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
     provider: new FakeProvider([]),
@@ -16,18 +17,20 @@ async function start(dir: string) {
     botsDir: path.join(dir, "bots"),
     skillsDir: path.join(dir, "skills"),
     port: 0,
+    gatewayUrl,
   });
 }
 
 test("两类模板：CRUD / 隔离 / 创建 Bot 套用 / 导入导出闭环", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-templates-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
+  let gateway: TestGateway | undefined;
   try {
-    server = await start(dir);
+    gateway = await startTestGateway(dir);
+    const gwBase = gateway.gwBase;
+    const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
+    await createGatewayUser(gwBase, adminGatewayCookie, "member1", "member1-pass", "member");
+    server = await start(dir, gwBase);
     const base = server.url.replace(/\/$/, "");
     const login = async (username: string, password: string) => {
       const res = await fetch(base + "/api/auth/login", {
@@ -83,12 +86,7 @@ test("两类模板：CRUD / 隔离 / 创建 Bot 套用 / 导入导出闭环", as
     assert.equal(fromTpl.botTemplateId, saved.template.id);
 
     // 用户隔离：member 看不到 owner 的 Bot 模板
-    const createMember = await fetch(base + "/api/auth/users", {
-      method: "POST", headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ name: "member1", password: "mp", role: "member" }),
-    });
-    assert.equal(createMember.status, 201);
-    const memberCookie = await login("member1", "mp");
+    const memberCookie = await login("member1", "member1-pass");
     const memberList = await fetch(base + "/api/bot-templates", { headers: { cookie: memberCookie } });
     const memberData = await memberList.json() as { templates: Array<{ id: string }> };
     assert.ok(!memberData.templates.some((t) => t.id === saved.template.id));
@@ -115,9 +113,8 @@ test("两类模板：CRUD / 隔离 / 创建 Bot 套用 / 导入导出闭环", as
     assert.equal(importData.ok, true);
     assert.ok(importData.templateId);
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
+    await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

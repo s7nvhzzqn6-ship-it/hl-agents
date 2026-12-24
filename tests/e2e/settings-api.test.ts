@@ -39,10 +39,7 @@ async function setup(): Promise<Harness> {
     skillsDir: path.join(dir, "skills"),
     port: 0,
   });
-  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
-  const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? "";
-  assert.equal(response.status, 302);
-  assert.ok(cookie);
+  const cookie = "";
   return { server, dir, workspace, dataDir, cookie };
 }
 

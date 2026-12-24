@@ -58,8 +58,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   for (const url of server.lanUrls) {
     process.stdout.write("lan: " + url + "\n");
   }
-  process.stdout.write("bootstrap: " + server.bootstrapUrl + "\n");
-  process.stdout.write("Open the bootstrap URL once to set the session cookie.\n");
 
   const shutdown = async (): Promise<void> => {
     await server.close();
@@ -124,7 +122,7 @@ function printHelp(): void {
       "  --lan               listen on 0.0.0.0 (phone access on same network)",
       "  --host <addr>       listen address (default 127.0.0.1)",
       "  --port <n>          listen port (default 8787)",
-      "  --public-url <url>  phone/remote base URL for the bootstrap link",
+      "  --public-url <url>  public base URL (reverse proxy / tunnel)",
       "  --config <path>     config file",
       "  --no-bash           disable the bash tool",
       "  --no-bridge         do not auto-start the Windows notify bridge",

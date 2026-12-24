@@ -72,19 +72,19 @@ export async function writeClientConfig(patch: ClientConfig): Promise<void> {
   }
 }
 
-/** 只接受本机 http 或任意 https；返回 baseUrl，bootstrap 链接额外返回原始地址 */
+/** 只接受本机 http 或任意 https；返回 baseUrl */
 export function parseHostInput(
   raw: string,
-): { ok: true; baseUrl: string; bootstrapUrl?: string } | { ok: false; message: string } {
+): { ok: true; baseUrl: string } | { ok: false; message: string } {
   const value = raw.trim();
-  if (!value) return { ok: false, message: "请粘贴 host 地址或 bootstrap 链接" };
+  if (!value) return { ok: false, message: "请填写 Host 地址" };
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return {
       ok: false,
-      message: "地址格式不对，需要类似 http://127.0.0.1:8787/auth?token=… 的链接",
+      message: "地址格式不对，需要类似 http://127.0.0.1:8787 的地址",
     };
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
@@ -93,12 +93,7 @@ export function parseHostInput(
   if (url.protocol === "http:" && !LOOPBACK_HOSTS.has(url.hostname)) {
     return { ok: false, message: "非本机地址必须用 https" };
   }
-  const isBootstrap = url.pathname === "/auth" || url.searchParams.has("token");
-  return {
-    ok: true,
-    baseUrl: url.origin,
-    ...(isBootstrap ? { bootstrapUrl: url.toString() } : {}),
-  };
+  return { ok: true, baseUrl: url.origin };
 }
 
 async function fetchWithSession(url: string): Promise<Response> {
@@ -117,43 +112,14 @@ export async function probeHost(baseUrl: string): Promise<ProbeResult> {
   }
 }
 
-/** 一次性 bootstrap 链接换取会话 cookie（跟随 302 走完 /auth） */
-export async function attachBootstrap(bootstrapUrl: string): Promise<boolean> {
-  try {
-    const res = await fetchWithSession(bootstrapUrl);
-    await res.text();
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-/** 有已有 cookie 就直接用；否则用 bootstrap 链接建立会话 */
-export async function ensureSession(baseUrl: string, bootstrapUrl?: string): Promise<ProbeResult> {
-  const current = await probeHost(baseUrl);
-  if (current === "ok" || !bootstrapUrl) return current;
-  if (!(await attachBootstrap(bootstrapUrl))) return current;
-  return probeHost(baseUrl);
-}
-
 export async function connectToHost(raw: string): Promise<ConnectResult> {
   const parsed = parseHostInput(raw);
   if (!parsed.ok) return parsed;
 
-  let status = await probeHost(parsed.baseUrl);
-  if (status !== "ok" && parsed.bootstrapUrl) {
-    if (!(await attachBootstrap(parsed.bootstrapUrl))) {
-      return {
-        ok: false,
-        message: "bootstrap 链接无效或已经用过。请重新启动 pnpm web，复制新的链接再试。",
-      };
-    }
-    status = await probeHost(parsed.baseUrl);
-  }
-
+  const status = await probeHost(parsed.baseUrl);
   if (status === "ok") return { ok: true, baseUrl: parsed.baseUrl };
   if (status === "unauthorized") {
-    // 已连上 Host 但没有会话：打开主窗口，在页面内用 Gateway 账号登录（或独立模式首次 bootstrap）。
+    // 已连上 Host 但尚未登录：打开主窗口，在页面内用 Gateway 账号登录。
     return { ok: true, baseUrl: parsed.baseUrl };
   }
   return {

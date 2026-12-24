@@ -7,8 +7,9 @@ import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 import type { NodeDeployer } from "../../packages/host/src/node-deployer.ts";
+import { createGatewayUser, gatewayLogin, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
-async function start(dir: string, deployer: NodeDeployer) {
+async function start(dir: string, deployer: NodeDeployer, gatewayUrl: string) {
   return startWebServer({
     config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
     provider: new FakeProvider([]),
@@ -18,16 +19,14 @@ async function start(dir: string, deployer: NodeDeployer) {
     skillsDir: path.join(dir, "skills"),
     port: 0,
     nodeDeployer: deployer,
+    gatewayUrl,
   });
 }
 
 test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-deploy-api-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
+  let gateway: TestGateway | undefined;
   try {
     const calls: Array<{ botId: string; connectionId: string; instanceId: string; credential: string }> = [];
     const fakeDeployer = {
@@ -36,14 +35,17 @@ test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async (
         return { ok: true, botId: t.botId, instanceId: t.instanceId, remoteHome: "/home/root/.hl/node", endpoint: "http://127.0.0.1:18789", started: true };
       },
     } as unknown as NodeDeployer;
-    server = await start(dir, fakeDeployer);
+    gateway = await startTestGateway(dir);
+    const gwBase = gateway.gwBase;
+    await gatewayLogin(gwBase, "root", "rootpass");
+    server = await start(dir, fakeDeployer, gwBase);
     const base = server.url.replace(/\/$/, "");
-    const login = await fetch(base + "/api/auth/login", {
+    const loginRes = await fetch(base + "/api/auth/login", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ username: "root", password: "rootpass" }),
     });
-    const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.equal(login.status, 200);
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get("set-cookie")?.split(";")[0] ?? "";
     // 建 bot
     const cr = await fetch(base + "/api/bots", {
       method: "POST", headers: { cookie, "content-type": "application/json" },
@@ -71,23 +73,23 @@ test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async (
     assert.equal(view.deployment.connectionId, "conn-1");
     assert.equal(view.nodeOnline, false);
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
+    await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权限", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-deploy-bind-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
+  let gateway: TestGateway | undefined;
   try {
     const fakeDeployer = { deploy: async () => { throw new Error("should not deploy via SSH"); } } as unknown as NodeDeployer;
-    server = await start(dir, fakeDeployer);
+    gateway = await startTestGateway(dir);
+    const gwBase = gateway.gwBase;
+    const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
+    await createGatewayUser(gwBase, adminGatewayCookie, "member1", "member1-pass", "member");
+    server = await start(dir, fakeDeployer, gwBase);
     const base = server.url.replace(/\/$/, "");
     const login = async (username: string, password: string) => {
       const res = await fetch(base + "/api/auth/login", {
@@ -147,12 +149,7 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     assert.equal(afterView.deployment.workspace, undefined);
     assert.equal(afterView.nodeOnline, false);
     // 普通 member 无 node:manage 权限
-    const createMember = await fetch(base + "/api/auth/users", {
-      method: "POST", headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ name: "member1", password: "mp", role: "member" }),
-    });
-    assert.equal(createMember.status, 201);
-    const memberCookie = await login("member1", "mp");
+    const memberCookie = await login("member1", "member1-pass");
     const memberNodes = await fetch(base + "/api/nodes", { headers: { cookie: memberCookie } });
     assert.equal(memberNodes.status, 403);
     const memberBind = await fetch(base + "/api/bots/" + bot.id + "/deployment", {
@@ -163,20 +160,16 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     const memberUndeploy = await fetch(base + "/api/bots/" + bot.id + "/undeploy", { method: "POST", headers: { cookie: memberCookie } });
     assert.equal(memberUndeploy.status, 403);
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
+    await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败清理与权限", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-deploy-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
+  let gateway: TestGateway | undefined;
   try {
     const calls: Array<{ connectionId: string; instanceId: string; port: number; credential: string }> = [];
     let fail = false;
@@ -195,7 +188,11 @@ test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败�
         };
       },
     } as unknown as NodeDeployer;
-    server = await start(dir, fakeDeployer);
+    gateway = await startTestGateway(dir);
+    const gwBase = gateway.gwBase;
+    const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
+    await createGatewayUser(gwBase, adminGatewayCookie, "member2", "member2-pass", "member");
+    server = await start(dir, fakeDeployer, gwBase);
     const base = server.url.replace(/\/$/, "");
     const login = async (username: string, password: string) => {
       const res = await fetch(base + "/api/auth/login", {
@@ -270,21 +267,15 @@ test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败�
     const list2Data = await list2.json() as { instances: Array<{ instanceId: string }> };
     assert.ok(!list2Data.instances.some((i) => i.instanceId === "node-failed"));
 
-    const createMember = await fetch(base + "/api/auth/users", {
-      method: "POST", headers: { cookie, "content-type": "application/json" },
-      body: JSON.stringify({ name: "member2", password: "mp", role: "member" }),
-    });
-    assert.equal(createMember.status, 201);
-    const memberCookie = await login("member2", "mp");
+    const memberCookie = await login("member2", "member2-pass");
     const memberDeploy = await fetch(base + "/api/nodes/deploy", {
       method: "POST", headers: { cookie: memberCookie, "content-type": "application/json" },
       body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-member" }),
     });
     assert.equal(memberDeploy.status, 403);
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
+    await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

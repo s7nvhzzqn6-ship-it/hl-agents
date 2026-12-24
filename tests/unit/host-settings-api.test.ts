@@ -40,11 +40,8 @@ async function start(options: {
   return { server, dir };
 }
 
-async function authHeaders(server: RunningWebServer): Promise<Record<string, string>> {
-  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
-  const cookie = response.headers.get("set-cookie");
-  assert.ok(cookie);
-  return { cookie: cookie.split(";")[0] ?? "" };
+async function authHeaders(_server: RunningWebServer): Promise<Record<string, string>> {
+  return {};
 }
 
 test("host api: 版本号来自启动参数而不是硬编码", async () => {

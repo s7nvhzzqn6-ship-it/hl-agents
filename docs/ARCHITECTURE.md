@@ -39,7 +39,7 @@
 ### Web / 桌面
 
 1. `pnpm web` 启动 host，监听 `127.0.0.1:8787`；`--lan` 或 `HL_DESKTOP_LAN=1` 监听局域网。桌面端首次启动先写本地配置，再启动内嵌 host。
-2. 首次访问一次性 bootstrap URL 设置 HttpOnly cookie；之后 REST 与 SSE 都依赖 cookie。
+2. 连接 Gateway 后 REST 与 SSE 使用 Gateway 会话 cookie `hl_gw_session`；未连接 Gateway 的本地设备模式仅接受本机 loopback 并自动作为本机 owner。
 3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
 4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。同一批 `tool_calls` 中只读/幂等工具与显式 `parallelSafe` 的 `bash` 由 `AgentRuntime` 并发执行，写操作与需审批工具仍串行，结果消息按调用顺序写回；`parallel` 工具提供 PTC 风格的多子调用并发入口（最多 8 个）。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除。主模型失败且尚未输出内容时自动降级到备用模型；模型条目可引用保管库备用 Key，401 时自动切换重试。上游内容审核/网关拦截（HTTP 400）时按改写规则做同义改写并重试一次。
 5. 语音通话通过第三个 WebSocket 升级路由 `/api/voice/call/ws?botId=...` 接入（`host/src/voice/call-ws.ts`，复用 cookie + Origin + `canAccessBot`）。`call-session.ts` 管理单次通话状态机并选择 `cascade-engine.ts`（VAD/utterance → STT → 普通 `startTurn({channel:"voice"})` → 流式分句 TTS）或 `realtime-engine.ts`（上游 OpenAI 兼容 Realtime WS 双向桥接，工具调用 `delegate_to_bot` 经 `delegation.ts` 启动 `silent+background` 回合）。打断走 `manager.interruptTurn` 的干净中断路径，被打断 Turn 保留部分文本且不写失败摘要；相关协议与设置见 [VOICE.md](VOICE.md)。

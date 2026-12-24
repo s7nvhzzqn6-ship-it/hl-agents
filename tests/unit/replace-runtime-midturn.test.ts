@@ -84,11 +84,8 @@ function containsToken(messages: Array<{ content: string }>, token: string): boo
   return messages.some((message) => message.content.includes(token));
 }
 
-async function authCookie(server: RunningWebServer): Promise<string> {
-  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
-  const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? "";
-  assert.ok(cookie);
-  return cookie;
+async function authCookie(_server: RunningWebServer): Promise<string> {
+  return "";
 }
 
 async function waitForTurn(

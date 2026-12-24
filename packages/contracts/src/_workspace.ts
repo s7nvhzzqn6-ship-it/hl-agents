@@ -108,8 +108,6 @@ export interface RemoteConnectionTestResult {
 export interface RemoteInfo {
   enabled: boolean;
   urls: string[];
-  pairingUrls: string[];
-  expiresAt: number | null;
 }
 
 /** 桌面端自动更新的检查结果；Web 版返回 unsupported */
@@ -151,7 +149,7 @@ export interface FrpConfig {
   /** 映射到云端的远程端口 */
   remotePort: number;
   /**
-   * 云端对外访问地址，用于生成手机扫码的配对链接并加入 host 的 Host 白名单。
+   * 云端对外访问地址（加入 host 的 Host 白名单）。
    * 例如 http://111.228.50.55:1996 或 https://hl.example.com
    */
   publicUrl: string;

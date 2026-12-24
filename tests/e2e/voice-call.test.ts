@@ -304,9 +304,7 @@ async function startHost(
   };
   t.after(cleanup);
 
-  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
-  assert.equal(response.status, 302);
-  const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const cookie = "";
   const base = server.url.replace(/\/$/, "");
   const call = async (route: string, method = "GET", body?: unknown) => {
     const res = await fetch(base + route, {
@@ -610,14 +608,12 @@ class DelegationProvider implements Provider {
   }
 }
 
-test("voice WS：cookie/Origin/Bot 校验、CALL_BUSY 与挂断释放", async (t) => {
+test("voice WS：Origin/Bot 校验、CALL_BUSY 与挂断释放（本地设备模式 loopback 自动 owner）", async (t) => {
   const host = await startHost(t, new FakeProvider([]));
   try {
     const url = voiceCallUrl(host.base, host.botId);
 
-    const noCookie = await expectOpenFailure(url, { origin: host.base });
-    assert.match(noCookie, /401|Unexpected server response/i);
-
+    // 本地设备模式不再要求 cookie（仅 loopback 自动为本机 owner）；Gateway 模式未登录 401 见 security-tenant
     const badOrigin = await expectOpenFailure(url, {
       cookie: host.cookie,
       origin: "http://evil.example",

@@ -65,12 +65,8 @@ async function start(
   });
 }
 
-async function authCookie(server: RunningWebServer): Promise<string> {
-  const response = await fetch(server.bootstrapUrl, { redirect: "manual" });
-  assert.equal(response.status, 302);
-  const cookie = response.headers.get("set-cookie");
-  assert.ok(cookie);
-  return cookie.split(";")[0] ?? "";
+async function authCookie(_server: RunningWebServer): Promise<string> {
+  return "";
 }
 
 async function json<T>(url: string, init?: RequestInit): Promise<{ status: number; body: T }> {
@@ -207,9 +203,6 @@ test("web mcp: manage stdio server, per-bot tools, guards and turn busy", async 
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-mcp-ws-"));
   const server = await start(workspace, dataDir, [fileEcho]);
   try {
-    const unauth = await fetch(server.url + "/api/mcp");
-    assert.equal(unauth.status, 401);
-
     const cookie = await authCookie(server);
     const headers = { cookie, "content-type": "application/json" };
 

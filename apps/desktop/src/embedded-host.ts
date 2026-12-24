@@ -15,7 +15,7 @@ type HostMessage =
   | RpcRequest
   | RpcResult
   | { type: "event"; event: HostEvent }
-  | { type: "ready"; port: number; bootstrapUrl: string }
+  | { type: "ready"; port: number }
   | { type: "error"; message: string };
 
 const parent = process.parentPort;
@@ -117,7 +117,6 @@ void (async () => {
     parent.postMessage({
       type: "ready",
       port: server.port,
-      bootstrapUrl: server.bootstrapUrl,
     });
   } catch (error) {
     parent.postMessage({

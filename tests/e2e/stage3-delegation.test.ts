@@ -32,28 +32,17 @@ async function call(server: RunningWebServer, cookie: string, route: string, met
 
 test("阶段 3：工作流可在等待审批时取消", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-stage3-wf-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   t.after(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
   });
   server = await startWebServer({
     config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
     provider: new Stage3Provider(), allowBash: false,
     dataDir: path.join(dir, "data"), botsDir: path.join(dir, "bots"), port: 0,
   });
-  const login = await fetch(server.url + "/api/auth/login", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: "root", password: "rootpass" }),
-  });
-  assert.equal(login.status, 200);
-  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const cookie = "";
 
   const created = await call(server, cookie, "/api/workflows", "POST", {
     name: "待审批流程",
@@ -93,27 +82,17 @@ test("阶段 3：工作流可在等待审批时取消", async (t) => {
 
 test("阶段 3：不存在的 workflow run 取消返回 404", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-stage3-wf404-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   t.after(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
   });
   server = await startWebServer({
     config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
     provider: new Stage3Provider(), allowBash: false,
     dataDir: path.join(dir, "data"), botsDir: path.join(dir, "bots"), port: 0,
   });
-  const login = await fetch(server.url + "/api/auth/login", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: "root", password: "rootpass" }),
-  });
-  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const cookie = "";
   const res = await call(server, cookie, "/api/workflow-runs/nonexistent/cancel", "POST");
   assert.equal(res.status, 404);
 });

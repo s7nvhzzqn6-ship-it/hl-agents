@@ -63,7 +63,7 @@ max_context_chars: 200000        # 默认 200000
 - `hostName`：host 显示名；`uiFontSize`：界面字号（`sm` / `md` / `lg`）；`uiTheme`：界面主题（`light` / `dark` / `system`）。
 - `remoteConnections`：远端 SSH 连接列表（凭证只存保管库引用，见 README「远端工作区（SSH）」）。
 - `computer`：电脑操作设置（`mode` / `aiCanChangeMode` / `toolMode` / `defaultScale` / `typingIntervalMs` / `scrollUnits` / `stopHotkey` / `takeoverMinutes` / `takeoverMessage` / `approveObserve` / `cdpPort`），字段与默认值见 [COMPUTER.md](COMPUTER.md)；`PATCH /api/settings` 对其采用部分更新与严格校验。
-- 「远程连接」：显示局域网地址、一次性配对链接与二维码；桌面端另有「云端映射 (frp)」配置（本地桌面配置由桌面端保存到 userData）。
+- 「远程连接」：显示局域网地址（不再生成一次性配对链接/二维码，手机请使用 Gateway 用户入口）；桌面端另有「云端映射 (frp)」配置（本地桌面配置由桌面端保存到 userData）。
 
 ## 3. 每 Bot 设置
 

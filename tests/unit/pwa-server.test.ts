@@ -3,8 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { SessionStore, UserStore } from "@hl/domain-auth";
-import { Auth } from "../../packages/host/src/auth.ts";
 import { AccountAuthService } from "../../packages/host/src/account-auth.ts";
 import { PushService } from "../../packages/host/src/push.ts";
 
@@ -50,27 +48,11 @@ test("push service: 生成 VAPID、校验并持久化订阅、按用户退订", 
   }
 });
 
-test("account auth: HTTPS publicUrl 下 Session cookie 带 Secure，登出清除同样带 Secure", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-secure-cookie-"));
-  try {
-    const token = new Auth({ dataDir: dir });
-    await token.init();
-    const users = new UserStore(dir);
-    const sessions = new SessionStore(dir);
-    const auth = new AccountAuthService({
-      token,
-      users,
-      sessions,
-      secure: () => true,
-    });
-    await auth.init();
-    await auth.users.createUser("admin", "s3cret-pass", "owner");
-    const result = await auth.login("admin", "s3cret-pass");
-    assert.ok(!("reason" in result));
-    assert.match(result.cookie, /; Secure/);
-    assert.match(result.cookie, /HttpOnly/);
-    assert.match(auth.logoutCookie(), /Max-Age=0; Secure/);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+test("account auth: HTTPS publicUrl 下清除 cookie 带 Secure", async () => {
+  const auth = new AccountAuthService({ secure: () => true });
+  await auth.init();
+  assert.match(auth.logoutCookie(), /hl_gw_session=;/);
+  assert.match(auth.logoutCookie(), /Max-Age=0; Secure/);
+  const local = new AccountAuthService({ secure: false });
+  assert.match(local.logoutCookie(), /Max-Age=0$/);
 });

@@ -107,7 +107,7 @@ export class FrpManager {
     if (this.config?.enabled) void this.start();
   }
 
-  /** 当前生效的云端访问地址（用于注入 host 的 Host 白名单和配对链接） */
+  /** 当前生效的云端访问地址（用于注入 host 的 Host 白名单） */
   publicUrl(): string {
     return this.config?.enabled ? this.config.publicUrl : "";
   }

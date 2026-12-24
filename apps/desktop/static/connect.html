@@ -117,16 +117,16 @@
   </head>
   <body>
     <h1>连接到 Host</h1>
-    <p class="sub">桌面壳可以内嵌 host，也可以连接已运行的本机 / 远程 host；账号使用 Gateway 统一账号。</p>
+    <p class="sub">桌面壳可以内嵌 host，也可以连接已运行的本机 / 远程 host；远程访问使用 Gateway 统一账号。</p>
 
     <form id="form">
-      <label for="host">Host 地址（或独立模式 Bootstrap 链接）</label>
+      <label for="host">Host 地址</label>
       <input
         id="host"
         type="text"
         spellcheck="false"
         autocomplete="off"
-        placeholder="http://127.0.0.1:8787/auth?token=…"
+        placeholder="http://127.0.0.1:8787"
       />
       <button id="submit" type="submit">连接</button>
     </form>
@@ -135,7 +135,6 @@
 
     <div class="hint">
       填写 Host 地址（如 <code>http://127.0.0.1:8787</code>），连接后在页面内使用 Gateway 账号登录。
-      未连接 Gateway 的单机模式，粘贴终端输出的 <b>bootstrap</b> 整行（含 token）即可完成首次登录。
     </div>
 
     <script>

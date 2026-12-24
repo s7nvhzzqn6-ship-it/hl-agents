@@ -27,8 +27,8 @@ import type { NsisUpdater } from "electron-updater";
 import type { HostEvent } from "@hl/contracts";
 import {
   connectToHost,
-  ensureSession,
   parseHostInput,
+  probeHost,
   readClientConfig,
   writeClientConfig,
   type DesktopGatewayConfig,
@@ -319,7 +319,7 @@ async function loadGatewayConfig(): Promise<void> {
   if (!process.env.NODE_EXTRA_CA_CERTS && config.caCertPath) process.env.NODE_EXTRA_CA_CERTS = config.caCertPath;
 }
 
-/** 把 frp 配置注入管理器；云端地址写入环境变量，供内嵌 host 加入 Host 白名单/配对链接 */
+/** 把 frp 配置注入管理器；云端地址写入环境变量，供内嵌 host 加入 Host 白名单 */
 async function loadFrpConfig(): Promise<void> {
   const saved = await readClientConfig();
   frpManager.configure(saved.frp ?? null);
@@ -928,8 +928,6 @@ async function runEmbedded(autoLogin?: { username: string; password: string }): 
   // 桌面内部一律走 loopback，手机可访问的地址由 /api/remote 单独提供。
   const localUrl = "http://127.0.0.1:" + host.port;
   embeddedUrl = localUrl;
-  const status = await ensureSession(localUrl, host.bootstrapUrl);
-  if (status === "offline") throw new Error("本地 Host 服务启动失败");
   // 首次初始化向导已拿到账号密码：直接通过本机 Host 登录并写入会话 cookie，主窗口打开即已登录
   if (autoLogin) {
     try {
@@ -944,7 +942,7 @@ async function runEmbedded(autoLogin?: { username: string; password: string }): 
       // 自动登录失败时仍打开主窗口，由登录页兜底
     }
   }
-  // status === "unauthorized"：Gateway 统一账号模式下进入页面后用 Gateway 账号登录
+  // Gateway 统一账号模式下进入页面后用 Gateway 账号登录；本地设备模式自动为本机 owner
   unsubscribeNotifications?.();
   unsubscribeNotifications = host.subscribeHostEvents((event) => {
     if (event.type === "inbox.changed") void notifyNewInbox(host);
@@ -957,7 +955,6 @@ async function runEmbedded(autoLogin?: { username: string; password: string }): 
 async function runClient(): Promise<void> {
   const saved = await readClientConfig();
   const target = process.env.HL_DESKTOP_HOST_URL ?? saved.hostUrl ?? "";
-  const bootstrapUrl = process.env.HL_DESKTOP_BOOTSTRAP;
 
   if (!target) {
     openConnect("");
@@ -970,7 +967,7 @@ async function runClient(): Promise<void> {
     return;
   }
 
-  const status = await ensureSession(parsed.baseUrl, bootstrapUrl ?? parsed.bootstrapUrl);
+  const status = await probeHost(parsed.baseUrl);
   if (status === "ok" || status === "unauthorized") {
     // 未登录时直接打开主窗口，由页面内的登录页完成 Gateway 账号登录
     await finishConnect(parsed.baseUrl);
@@ -1397,7 +1394,7 @@ ipcMain.handle("hl:frp-save", async (event, input: unknown) => {
   try {
     await writeClientConfig({ frp: normalized });
     frpManager.configure(normalized);
-    // 运行期同步 Host 白名单与配对地址，无需重启应用
+    // 运行期同步 Host 白名单，无需重启应用
     if (embeddedHost) {
       await embeddedHost
         .setRemoteBaseUrl(normalized.enabled ? normalized.publicUrl : "")

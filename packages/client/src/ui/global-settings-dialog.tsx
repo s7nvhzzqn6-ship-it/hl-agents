@@ -1,5 +1,4 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
-import QRCode from "qrcode";
 import type {
   BotSummary,
   HomeInfo,
@@ -310,7 +309,6 @@ export function GlobalSettingsDialog({
   const [lanBusy, setLanBusy] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateStatusView | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
-  const [qr, setQr] = useState<string | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
@@ -400,18 +398,6 @@ export function GlobalSettingsDialog({
       const [info, lan] = await Promise.all([api.remote(), api.lan().catch(() => null)]);
       setRemote(info);
       setLanInfo(lan);
-      // 优先用云端地址做二维码（任意网络可达）；没有云端映射时退回局域网地址
-      const pairingUrl = info.pairingUrls[info.pairingUrls.length - 1] ?? info.pairingUrls[0];
-      if (pairingUrl) {
-        const data = await QRCode.toDataURL(pairingUrl, {
-          margin: 1,
-          width: 220,
-          color: { dark: "#141414", light: "#ffffff" },
-        });
-        setQr(data);
-      } else {
-        setQr(null);
-      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -1384,7 +1370,7 @@ export function GlobalSettingsDialog({
                         <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[12px] leading-5 text-amber-900/80">
                           <li>用 pnpm web --lan 重启服务，监听局域网地址</li>
                           <li>手机与电脑连接同一个 Wi-Fi</li>
-                          <li>回到这里刷新二维码或复制链接</li>
+                          <li>回到这里刷新状态或复制链接</li>
                         </ol>
                       )}
                     </div>
@@ -1413,8 +1399,8 @@ export function GlobalSettingsDialog({
                     <div className="flex items-center gap-2 text-[12px] text-zinc-600">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                       {lanInfo?.enabled
-                        ? "已开启局域网访问 · 同一网络可扫码"
-                        : "云端映射已开启 · 任意网络可扫码"}
+                        ? "已开启局域网监听 · 远程请通过 Gateway 用户入口登录"
+                        : "已配置远程访问地址 · 手机请通过 Gateway 用户入口登录"}
                     </div>
                     <div className="flex items-center gap-2">
                       {lanInfo?.enabled ? (
@@ -1432,61 +1418,19 @@ export function GlobalSettingsDialog({
                         onClick={() => void loadRemote()}
                         className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
                       >
-                        刷新二维码
+                        刷新状态
                       </button>
                     </div>
                   </div>
 
                   <section className="rounded-xl bg-black/[0.03] p-4">
                     <div className="text-[11.5px] font-medium text-zinc-500">
-                      扫码连接
-                    </div>
-                    <div className="mt-3 flex flex-col gap-4 sm:flex-row sm:items-start">
-                      {qr ? (
-                        <img
-                          src={qr}
-                          alt="配对二维码"
-                          className="h-[148px] w-[148px] shrink-0 rounded-xl bg-white p-2 ring-1 ring-black/10 sm:h-[168px] sm:w-[168px]"
-                        />
-                      ) : (
-                        <div className="h-[148px] w-[148px] shrink-0 animate-pulse rounded-xl bg-black/[0.05] sm:h-[168px] sm:w-[168px]" />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[12px] leading-5 text-zinc-600">
-                          手机扫码后自动完成一次性登录，链接 10 分钟内有效。
-                        </p>
-                        <p className="mt-1.5 text-[12px] leading-5 text-zinc-500">
-                          也可以直接在手机浏览器打开下面的「配对链接」。
-                        </p>
-                        {remote.expiresAt ? (
-                          <p className="mt-2 text-[12px] text-zinc-500">
-                            过期时间 {new Date(remote.expiresAt).toLocaleTimeString()}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-                  </section>
-
-                  <section className="rounded-xl bg-black/[0.03] p-4">
-                    <div className="text-[11.5px] font-medium text-zinc-500">
-                      访问地址
-                    </div>
-                    <div className="mt-2 space-y-1.5">{remote.urls.map((url) => urlRow(url))}</div>
-                    <div className="mt-3 text-[11.5px] font-medium text-zinc-500">
-                      配对链接（一次性）
-                    </div>
-                    <div className="mt-2 space-y-1.5">
-                      {remote.pairingUrls.map((url) => urlRow(url))}
-                    </div>
-                  </section>
-
-                  <section className="rounded-xl bg-black/[0.03] p-4">
-                    <div className="text-[11.5px] font-medium text-zinc-500">
-                      配对说明
+                      访问方式
                     </div>
                     <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
-                      链接只能用一次；如果已被使用或超过 10 分钟，点「刷新二维码」重新生成。手机端登录后保持 cookie，无需重复配对。
+                      手机或其它浏览器请打开 Gateway 用户入口（2026 端口），使用 Gateway 账号登录后进入你的电脑；旧的本地一次性配对链接/二维码已移除。
                     </p>
+                    <div className="mt-2 space-y-1.5">{remote.urls.map((url) => urlRow(url))}</div>
                   </section>
                 </>
               ) : null}
@@ -1566,7 +1510,7 @@ export function GlobalSettingsDialog({
               <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
                 <div>
                   <div className="text-[12px] text-zinc-700">本机认证</div>
-                  <p className="mt-0.5 text-[12px] text-zinc-500">退出后需要重新打开 bootstrap URL</p>
+                  <p className="mt-0.5 text-[12px] text-zinc-500">退出后需要重新使用 Gateway 账号登录</p>
                 </div>
                 <button
                   type="button"

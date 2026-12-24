@@ -71,11 +71,10 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - Host 配置了 `HL_GATEWAY_URL`（或 `gatewayUrl`）后进入 Gateway 统一账号模式：
   - `POST /api/auth/login` 代理到 Gateway 校验用户名密码，成功后在 Host 所在源设置 `hl_gw_session` 会话 cookie；
   - Host 的每个 API / SSE / WebSocket 请求在路由前用该 cookie 向 Gateway `/api/auth/me` 校验（20 秒本地缓存、并发合并；Gateway 短暂不可达有 10 分钟离线宽限），身份与 Bot 归属使用 Gateway 的 `userId` / `role`；
-  - Host 不再接受本地账号、`hl_session`、bootstrap/配对匿名 cookie，`/auth?token=` 返回 400；
-  - Host 的 `/api/auth/users` 与修改密码接口返回 `403 GATEWAY_MANAGED`；密码由 Gateway 后台重置；
+  - Host 不再接受本地账号、`hl_session`、bootstrap/配对匿名 cookie，`/auth?token=`、`/api/auth/users`、旧修改密码接口均已移除（404）；密码由 Gateway 后台重置；
   - `POST /api/auth/logout` 同步撤销 Gateway 会话并清除 cookie；
-  - 旧本地账号数据：首次用同名 Gateway 账号登录 Host 时，会自动把该本地用户名下的 Bot 与 Bot 模板迁移到 Gateway `userId`。
-- 未配置 Gateway 时 Host 仍为独立单机模式（bootstrap / 本地账号仅用于测试与离线单机），界面同样不提供用户管理。
+  - 旧本地账号数据（users.json / sessions.json）不再参与认证，也不自动迁移。
+- 未配置 Gateway 时 Host 为本地设备模式：仅接受本机 loopback 访问并自动作为本机 owner（`local-owner`），没有本地账号/密码/登录/Session/bootstrap/配对码；非 loopback 访问返回 `403 GATEWAY_REQUIRED`，接口不再提供任何本地账号入口。
 - 2025 后台与 2026 Host 同主机名时共享 `hl_gw_session`：在 2026 用 Gateway 账号登录后访问 2025，若为普通账号只显示后台登录页且不会撤销其会话；admin 登录 2025 后访问 2026 也会以同一 Gateway 账号自动通过 Host 校验。
 
 ## API 概览
@@ -164,13 +163,13 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 
 当前代码完成了**阶段 0 + 阶段 1 的 Gateway 后端基础 + 2026 用户入口/出站隧道/账号统一**：
 
-- 全局账号、管理员重置密码、bootstrap
+- 全局账号、管理员重置密码、Gateway owner 初始化 bootstrap
 - 好友/请求/拉黑/分组/备注/隐私
 - 纯文字私聊、未读/已读、幂等发送、多设备 SSE 同步
 - Host 注册、邀请、主电脑归属、唯一桌面控制用户校验
 - 私聊 Bot 授权策略（默认 `off`）、主电脑出站事件通道、Bot 代发与草稿权限校验
 - Host 运行时出站连接 Gateway：`GatewayLink` SSE + 心跳 + 自动重连（`startWebServer({ gateway })` 或 `HL_GATEWAY_*` 环境变量）
-- Gateway 与 Host 账号统一：Gateway 为唯一账号源，Host 用 `hl_gw_session` 校验身份并迁移旧同名本地账号的 Bot/模板；桌面端用户管理已移除；登录页只保留账号密码登录
+- Gateway 与 Host 账号统一：Gateway 为唯一账号源，Host 用 `hl_gw_session` 校验身份；未配置 Gateway 时 Host 仅本机 loopback 自动 owner；桌面端用户管理已移除；登录页只保留账号密码登录
 - 2026 用户入口：Gateway 账号登录、在线 Host 校验、`需要电脑登录才能连接` 等待页、Host 出站 WebSocket HTTP/SSE 隧道、首次登录自动绑定 Host
 
 后续阶段：
@@ -239,7 +238,7 @@ https://:2025 {
   - `HL_GATEWAY_URL=https://111.228.50.55:2025`（Host UI `/gateway-api` 代理、账号校验、出站事件/隧道目标）
   - 已有 `HL_GATEWAY_HOST_ID` / `HL_GATEWAY_HOST_SECRET` 时直接使用；没有时首次用 Gateway 账号登录 Host 会自动调用 `POST /api/hosts` 注册并绑定当前 Host，保存到 `<dataDir>/gateway-host.json`（0600）后自动建立出站隧道
 - 两个端口共用同一 IP SAN 根证书；iPhone 只需信任一次
-- 统一账号模式 Cookie：Gateway 与 Host 共用 `hl_gw_session`；独立单机模式仍使用 `hl_session`/`hl_web`
+- 统一账号模式 Cookie：Gateway 与 Host 共用 `hl_gw_session`；本地设备模式无需 Cookie（仅 loopback 自动 owner）
 - Host 转发 `/gateway-api` 时会按当前入口协议修正 Set-Cookie：本地 http 下剥离 `Secure`，公网 https 保持 `Secure`
 - 桌面端会把本次启动的 Gateway 环境变量（URL、Host 凭据、CA 路径）持久化到 `desktop.json`，下次未设置环境变量也可恢复
 

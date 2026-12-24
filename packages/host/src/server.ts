@@ -17,7 +17,7 @@ import { setGuardRewriteRules, synthesizeStream, transcribeAudio, type GuardRewr
 import { createBrowserRuntime, encodeLiveFrameBinary, normalizeLiveConfig } from "@hl/harness";
 import { remoteFsFromResolver, getRemoteConnections } from "@hl/harness";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
-import { Auth, type AuthService } from "./auth.ts";
+import type { AuthService } from "./auth.ts";
 import { loadOrCreateInstanceId } from "./instance-id.ts";
 import { NodeRegistry } from "./node-registry.ts";
 import { NodeDeployer } from "./node-deployer.ts";
@@ -27,7 +27,6 @@ import { BotTemplateStore } from "./bot-template-store.ts";
 import { buildArchive, previewArchive, importArchive, type ImportDeps as TemplateImportDeps } from "./template-archive.ts";
 import { AccountAuthService } from "./account-auth.ts";
 import { canAccessBot, canReceiveHostEvent } from "./visibility.ts";
-import { UserStore, SessionStore } from "@hl/domain-auth";
 import { BotRegistry, DEFAULT_BOT_ID } from "./bots.ts";
 import { createHeadlessBrowserControl } from "./browser-runtime-headless.ts";
 import { MemoryStore } from "./memory.ts";
@@ -66,6 +65,11 @@ import { WechatGateway } from "./wechat-gateway.ts";
 import { PushService, type PushPayload, type RawPushSubscription } from "./push.ts";
 
 const DEFAULT_PORT = 8787;
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  const value = (address ?? "").replace(/^::ffff:/i, "").toLowerCase();
+  return value === "127.0.0.1" || value === "::1" || value === "localhost";
+}
 
 function headlessBrowserEnabled(): boolean {
   const raw = (process.env.HL_HEADLESS_BROWSER ?? "").toLowerCase();
@@ -122,8 +126,8 @@ export interface WebServerOptions {
   host?: string;
   publicUrl?: string;
   /**
-   * 云端映射（frp）对外地址。加入 Host 白名单，并出现在 /api/remote 的配对链接里。
-   * 与 publicUrl 不同：不改变 bootstrapUrl，桌面内部会话仍走 loopback。
+   * 云端映射（frp）对外地址。加入 Host 白名单。
+   * 与 publicUrl 不同：不影响桌面内部 loopback 访问。
    */
   remoteBaseUrl?: string;
   staticDir?: string;
@@ -139,12 +143,11 @@ export interface WebServerOptions {
 export interface RunningWebServer {
   port: number;
   url: string;
-  bootstrapUrl: string;
   /** 开启局域网监听时的手机可访问地址 */
   lanUrls: string[];
   /** 宿主管理器；测试可调用 runSchedulerTick 等确定性接口 */
   manager: BotManager;
-  /** 运行时更新云端映射地址（加入 Host 白名单并用于配对链接） */
+  /** 运行时更新云端映射地址（加入 Host 白名单） */
   setRemoteBaseUrl: (url: string) => void;
   /** 出站 Gateway 连接（配置了 gateway 或 HL_GATEWAY_* / 自动绑定后存在） */
   gatewayLink?: GatewayLink;
@@ -200,44 +203,23 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     : host === "0.0.0.0" || host === "::"
       ? lanAddresses()
       : [host];
-  const tokenAuth = new Auth({
-    dataDir,
-    publicUrl: options.publicUrl,
-    secure: options.publicUrl?.startsWith("https://") ?? false,
-    extraHosts: lanIps,
-  });
-  await tokenAuth.init();
-  const userStore = new UserStore(dataDir);
-  const sessionStore = new SessionStore(dataDir);
-  // Gateway 统一账号：配置了 Gateway 地址后，Host 不再使用本地账号体系
+  // 旧的本地账号/密码/Session/bootstrap 认证已移除：
+  // - 配置 Gateway 时只接受 Gateway 会话；
+  // - 未配置 Gateway 时仅允许本机 loopback 设备访问并自动作为本机 owner。
   const gatewayBaseUrl =
     options.gatewayUrl?.trim() ||
     options.gateway?.url?.trim() ||
     process.env.HL_GATEWAY_URL?.trim() ||
     undefined;
   const gatewayAuthEnabled = Boolean(gatewayBaseUrl);
-  // 首次 owner 初始化：优先环境变量；否则保留 bootstrap 引导码由本机设置（仅独立模式）
-  const envUser = process.env.HL_ADMIN_USER?.trim();
-  const envPass = process.env.HL_ADMIN_PASSWORD;
-  await userStore.load();
-  if (!gatewayAuthEnabled && !userStore.hasOwner() && envUser && envPass) {
-    try { await userStore.createUser(envUser, envPass, "owner"); } catch { /* 已存在则忽略 */ }
-  }
-  // 已有真实 owner 或启用 Gateway 统一账号时，启动引导码永久失效
-  if (userStore.hasOwner() || gatewayAuthEnabled) tokenAuth.disableBootstrapCode();
-  // Gateway 入口（2025/2026 同域名或不同端口）转发到 Host 时允许其 Host/Origin
-  if (gatewayBaseUrl) {
-    try {
-      tokenAuth.addAllowedHost(new URL(gatewayBaseUrl).hostname);
-    } catch {
-      // 忽略非法 Gateway 地址
-    }
-  }
   const auth = new AccountAuthService({
-    token: tokenAuth,
-    users: userStore,
-    sessions: sessionStore,
-    ...(gatewayBaseUrl ? { gateway: { url: gatewayBaseUrl } } : {}),
+    ...(gatewayBaseUrl ? { gatewayUrl: gatewayBaseUrl } : {}),
+    allowedHosts: [
+      ...lanIps,
+      ...(gatewayBaseUrl ? [gatewayBaseUrl] : []),
+      ...(options.publicUrl ? [options.publicUrl] : []),
+    ],
+    publicUrl: options.publicUrl,
     secure: () =>
       (options.publicUrl ?? remoteBaseUrl ?? options.remoteBaseUrl ?? "").startsWith("https://"),
   });
@@ -344,7 +326,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   // 云端映射地址加入 Host 白名单（配好后运行时可再更新）
   let remoteBaseUrl = options.remoteBaseUrl?.trim().replace(/\/$/, "") ?? "";
   if (remoteBaseUrl) {
-    auth.addAllowedHost(remoteBaseUrl.replace(/^https?:\/\//i, ""));
+    auth.addAllowedHost(remoteBaseUrl);
   }
   const store = new ConversationStore(dataDir);
   const settings = new SettingsStore(dataDir);
@@ -456,51 +438,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     throw error;
   }
 
-  // Gateway 统一账号：用户首次在 Host 登录时，把旧本地同名账号名下的 Bot/模板迁移到 Gateway userId
-  if (auth.gatewayMode) {
-    auth.setGatewayUserHook(async (gatewayUser, context) => {
-      const localMatches = userStore
-        .list()
-        .filter(
-          (local) =>
-            local.id !== gatewayUser.id &&
-            local.name.trim().toLowerCase() === gatewayUser.name.trim().toLowerCase(),
-        );
-      if (localMatches.length > 0) {
-        let movedBots = 0;
-        let movedTemplates = 0;
-        for (const local of localMatches) {
-          for (const bot of await registry.list()) {
-            if (bot.ownerUserId !== local.id) continue;
-            await registry.upsert({
-              id: bot.id,
-              name: bot.name,
-              alias: bot.alias,
-              purpose: bot.purpose,
-              group: bot.group,
-              status: bot.status,
-              deployment: bot.deployment,
-              ui: bot.ui,
-              ownerUserId: gatewayUser.id,
-            });
-            movedBots += 1;
-          }
-          movedTemplates += await botTemplates.migrateOwner(local.id, gatewayUser.id);
-        }
-        if (movedBots > 0 || movedTemplates > 0) {
-          options.logger?.({
-            event: "auth.gateway.ownership_migrated",
-            userId: gatewayUser.id,
-            fromUserIds: localMatches.map((local) => local.id),
-            bots: movedBots,
-            templates: movedTemplates,
-          });
-        }
-      }
-      // 新电脑/新用户首次登录 Host：自动在 Gateway 注册并绑定当前 Host
-      await ensureHostBinding(gatewayUser, context.cookie);
-    });
-  }
 
   // 阶段 2b：装配节点执行器。AgentRuntime 留在控制面，工具/FS 路由到节点 Bot 子进程。
   const resolveNodeBaseUrl = async (nodeId: string): Promise<string | undefined> => {
@@ -576,14 +513,11 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const pushRecipientsFor = async (botId: string): Promise<string[]> => {
     const owner = await manager.getBotOwner(botId);
     if (owner) return [owner];
-    // 单用户时代创建的旧 Bot 没有 ownerUserId，归 owner 角色账号；Gateway 模式下同时归属 Gateway Host owner
-    const recipients = userStore.list().filter((user) => user.role === "owner").map((user) => user.id);
-    if (gatewayAuthEnabled) {
-      await refreshGatewayHostMeta().catch(() => undefined);
-      const gatewayOwner = gatewayHostMeta?.ownerUserId;
-      if (gatewayOwner && !recipients.includes(gatewayOwner)) recipients.push(gatewayOwner);
-    }
-    return recipients;
+    // 旧的无 owner Bot 归属 Host owner（Gateway 账号）；本地设备模式无远程推送
+    if (!gatewayAuthEnabled) return [];
+    await refreshGatewayHostMeta().catch(() => undefined);
+    const gatewayOwner = gatewayHostMeta?.ownerUserId;
+    return gatewayOwner ? [gatewayOwner] : [];
   };
   const notifyPushUsers = async (userIds: readonly string[], payload: PushPayload): Promise<void> => {
     await push.notifyUsers(userIds, payload).catch(() => undefined);
@@ -709,6 +643,13 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       return;
     }
     void (async () => {
+      if (!auth.gatewayMode && !isLoopbackAddress(req.socket.remoteAddress)) {
+        try {
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        } catch { /* ignore */ }
+        socket.destroy();
+        return;
+      }
       // Gateway 账号模式：WebSocket 握手前同样先异步校验会话
       await auth.prepare?.(req.headers.cookie).catch(() => undefined);
       const principal = auth.authenticate(req.headers.cookie);
@@ -1002,14 +943,13 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const running: RunningWebServer = {
     port: actualPort,
     url,
-    bootstrapUrl: auth.bootstrapUrl(actualPort),
     lanUrls: remoteInfo().urls,
     manager,
     setRemoteBaseUrl: (url: string) => {
       const next = url.trim().replace(/\/$/, "");
       if (remoteBaseUrl === next) return;
       // 从白名单移除旧地址、加入新地址：简单做法是只增不删（旧地址留在白名单无害）
-      if (next) auth.addAllowedHost(next.replace(/^https?:\/\//i, ""));
+      if (next) auth.addAllowedHost(next);
       remoteBaseUrl = next;
     },
     get gatewayLink() {
@@ -1233,6 +1173,10 @@ async function handleRequest(
     sendError(res, new HttpError(403, "FORBIDDEN", "host not allowed"));
     return;
   }
+  if (!ctx.auth.gatewayMode && !isLoopbackAddress(req.socket.remoteAddress)) {
+    sendError(res, new HttpError(403, "GATEWAY_REQUIRED", "本地设备模式仅允许本机访问；远程访问请配置 Gateway 账号"));
+    return;
+  }
 
   const url = new URL(req.url ?? "/", "http://" + (req.headers.host ?? "localhost"));
   const pathname = url.pathname;
@@ -1277,27 +1221,10 @@ async function handleRequest(
     await ctx.auth.prepare?.(req.headers.cookie).catch(() => undefined);
   }
 
+  // 旧的 /auth?token= 引导登录入口已移除
   if (pathname === "/auth") {
-    if (req.method !== "GET") {
-      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
-      return;
-    }
-    if ((ctx.auth as AccountAuthService).gatewayMode) {
-      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-      res.end("gateway account mode: use /api/auth/login with your Gateway account\n");
-      return;
-    }
-    if (!ctx.auth.verifyBootstrap(url.searchParams.get("token"))) {
-      res.writeHead(401, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-      res.end("invalid or expired bootstrap link\n");
-      return;
-    }
-    res.writeHead(302, {
-      "Set-Cookie": ctx.auth.cookieHeader(),
-      Location: "/",
-      "Cache-Control": "no-store",
-    });
-    res.end();
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    res.end("not found\n");
     return;
   }
 
@@ -1347,107 +1274,6 @@ async function handleRequest(
     }
     sendJson(res, 200, { principal });
     return;
-  }
-
-  if (pathname === "/api/auth/change-password") {
-    if (req.method !== "POST") {
-      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
-      return;
-    }
-    if (accountAuth.gatewayMode) {
-      sendError(res, new HttpError(403, "GATEWAY_MANAGED", "密码由 Gateway 统一管理，请在 Gateway 后台重置"));
-      return;
-    }
-    const principal = accountAuth.principal(req.headers.cookie);
-    if (!principal?.userId) {
-      sendError(res, new HttpError(401, "UNAUTHENTICATED", "authentication required"));
-      return;
-    }
-    const body = await readJson(req);
-    const ok = await accountAuth.users.changePassword(principal.userId, String(body.oldPassword ?? ""), String(body.newPassword ?? ""));
-    if (!ok) {
-      sendError(res, new HttpError(400, "INVALID_CREDENTIALS", "old password mismatch"));
-      return;
-    }
-    await accountAuth.sessions.revokeAllForUser(principal.userId);
-    sendJson(res, 200, { ok: true });
-    return;
-  }
-
-  if (accountAuth.gatewayMode && /^\/api\/auth\/users(?:\/|$)/.test(pathname)) {
-    sendError(res, new HttpError(403, "GATEWAY_MANAGED", "账号由 Gateway 统一管理，请在 Gateway 后台管理"));
-    return;
-  }
-
-  if (pathname === "/api/auth/users") {
-    const principal = accountAuth.principal(req.headers.cookie);
-    if (!accountAuth.authorize(principal, "user:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
-    if (req.method === "GET") {
-      sendJson(res, 200, { users: accountAuth.users.list() });
-      return;
-    }
-    if (req.method === "POST") {
-      const body = await readJson(req);
-      const name = String(body.name ?? "").trim();
-      const password = String(body.password ?? "");
-      const role = String(body.role ?? "viewer") as import("@hl/contracts").UserRole;
-      if (!name || !password || !["owner", "admin", "member", "viewer"].includes(role)) {
-        sendError(res, new HttpError(400, "INVALID_ARGS", "name/password/role required"));
-        return;
-      }
-      try {
-        const user = await accountAuth.users.createUser(name, password, role);
-        sendJson(res, 201, { user });
-      } catch (e) {
-        sendError(res, new HttpError(409, "USER_EXISTS", e instanceof Error ? e.message : "user exists"));
-      }
-      return;
-    }
-    // PATCH/DELETE 针对具体用户：/api/auth/users/:id
-  }
-
-  const userMatch = pathname.match(/^\/api\/auth\/users\/([a-z0-9-]+)$/i);
-  if (userMatch) {
-    const principal = accountAuth.principal(req.headers.cookie);
-    if (!accountAuth.authorize(principal, "user:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
-    const userId = userMatch[1];
-    if (req.method === "PATCH") {
-      const body = await readJson(req);
-      if (typeof body.role === "string") {
-        // 禁止降级最后一个 owner
-        const target = accountAuth.users.list().find((u) => u.id === userId);
-        const owners = accountAuth.users.list().filter((u) => u.role === "owner");
-        if (target?.role === "owner" && body.role !== "owner" && owners.length <= 1) {
-          sendError(res, new HttpError(409, "LAST_OWNER", "cannot demote the last owner"));
-          return;
-        }
-        if (!await accountAuth.users.setRole(userId, body.role as import("@hl/contracts").UserRole)) {
-          sendError(res, new HttpError(400, "INVALID_ARGS", "invalid role"));
-          return;
-        }
-      }
-      if (typeof body.password === "string") {
-        await accountAuth.users.resetPassword(userId, body.password);
-        await accountAuth.sessions.revokeAllForUser(userId);
-      }
-      sendJson(res, 200, { ok: true });
-      return;
-    }
-    if (req.method === "DELETE") {
-      if (!await accountAuth.users.deleteUser(userId)) {
-        sendError(res, new HttpError(409, "CANNOT_DELETE", "user not found or is owner"));
-        return;
-      }
-      await accountAuth.sessions.revokeAllForUser(userId);
-      sendJson(res, 200, { ok: true });
-      return;
-    }
   }
 
   if (pathname === "/api/auth/logout") {
@@ -2396,15 +2222,13 @@ if (url.pathname === "/api/remote") {
   if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   const info = ctx.remote();
   if (!info.enabled) {
-    sendJson(res, 200, { enabled: false, urls: [], pairingUrls: [], expiresAt: null });
+    sendJson(res, 200, { enabled: false, urls: [] });
     return true;
   }
-  const pairing = ctx.auth.issuePairing();
+  // 旧的本地配对链接已移除：远程访问统一走 Gateway 用户入口
   sendJson(res, 200, {
     enabled: true,
     urls: info.urls,
-    pairingUrls: info.urls.map((base) => base + "/auth?token=" + pairing.token),
-    expiresAt: pairing.expiresAt,
   });
   return true;
 }

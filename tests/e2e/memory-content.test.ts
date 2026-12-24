@@ -57,9 +57,7 @@ test("memory api: MEMORY.md 读写保留事实投影并暴露提交历史", asyn
       botsDir,
       port: 0,
     });
-    const bootstrap = await fetch(server.bootstrapUrl, { redirect: "manual" });
-    const cookie = bootstrap.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.ok(cookie);
+    const cookie = "";
 
     const initial = await call(server, cookie, BOT + "/memory/content");
     assert.equal(initial.status, 200);
@@ -158,9 +156,7 @@ test("memory api: 保存 MEMORY.md 只重建对应 Bot 的 runtime", async () =>
       botsDir,
       port: 0,
     });
-    const bootstrap = await fetch(server.bootstrapUrl, { redirect: "manual" });
-    const cookie = bootstrap.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.ok(cookie);
+    const cookie = "";
 
     const manager = server.manager as unknown as {
       states: Map<string, { runtime: unknown }>;
@@ -219,9 +215,7 @@ test("memory api: 运行时重建失败不影响 MEMORY.md 保存", async () => 
       botsDir,
       port: 0,
     });
-    const bootstrap = await fetch(server.bootstrapUrl, { redirect: "manual" });
-    const cookie = bootstrap.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.ok(cookie);
+    const cookie = "";
 
     const manager = server.manager as unknown as {
       rebuildRuntimesFor: (botIds: Iterable<string>) => Promise<void>;

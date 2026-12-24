@@ -20,25 +20,14 @@ async function start(dir: string) {
 }
 
 async function setup(t: TestContext, dir: string): Promise<{ base: string; cookie: string; server: RunningWebServer }> {
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   const server = await start(dir);
   // 先关 server 再删目录，避免后台学习/复盘任务仍在写文件导致 ENOTEMPTY。
   t.after(async () => {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
   });
   const base = server.url.replace(/\/$/, "");
-  const login = await fetch(base + "/api/auth/login", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "root", password: "rootpass" }),
-  });
-  assert.equal(login.status, 200);
-  const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const cookie = "";
   // 签发一个节点凭证，作为后续运维目标
   const tok = await fetch(base + "/api/nodes/ops-node/token", { method: "POST", headers: { cookie } });
   assert.equal(tok.status, 200);
@@ -100,9 +89,9 @@ test("节点 drain/undrain/probe 与鉴权", async (t) => {
   const probeBody = await probe.json() as { online: boolean };
   assert.equal(probeBody.online, false, "离线节点 probe 应返回 false");
 
-  // 无 cookie 访问运维端点被拒
+  // 本地设备模式 loopback 自动为本机 owner；Gateway 模式下的鉴权拒绝见 security-tenant 测试
   const anon = await fetch(base + "/api/nodes/ops-node/drain", { method: "POST" });
-  assert.ok([401, 403].includes(anon.status));
+  assert.equal(anon.status, 200);
 });
 
 test("节点凭证轮换：旧凭证失效，新凭证可用", async (t) => {

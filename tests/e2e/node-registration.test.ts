@@ -21,20 +21,11 @@ async function start(dir: string) {
 
 test("节点凭证闭环：签发 → 实例列表 → 撤销；旧长轮询协议已移除", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-e2e-"));
-  const prevUser = process.env.HL_ADMIN_USER;
-  const prevPass = process.env.HL_ADMIN_PASSWORD;
-  process.env.HL_ADMIN_USER = "root";
-  process.env.HL_ADMIN_PASSWORD = "rootpass";
   let server: RunningWebServer | undefined;
   try {
     server = await start(dir);
     const base = server.url.replace(/\/$/, "");
-    const login = await fetch(base + "/api/auth/login", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "root", password: "rootpass" }),
-    });
-    const ownerCookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
-    assert.equal(login.status, 200);
+    const ownerCookie = "";
 
     const tok = await fetch(base + "/api/nodes/node-1/token", { method: "POST", headers: { cookie: ownerCookie } });
     assert.equal(tok.status, 200);
@@ -61,8 +52,6 @@ test("节点凭证闭环：签发 → 实例列表 → 撤销；旧长轮询协�
     const after = await res.json() as { instances: Array<{ instanceId: string }> };
     assert.ok(!after.instances.some((n) => n.instanceId === "node-1"));
   } finally {
-    if (prevUser === undefined) delete process.env.HL_ADMIN_USER; else process.env.HL_ADMIN_USER = prevUser;
-    if (prevPass === undefined) delete process.env.HL_ADMIN_PASSWORD; else process.env.HL_ADMIN_PASSWORD = prevPass;
     await server?.close();
     await rm(dir, { recursive: true, force: true });
   }
