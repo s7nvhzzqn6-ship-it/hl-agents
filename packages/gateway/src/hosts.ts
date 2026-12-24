@@ -10,6 +10,35 @@ import { HttpError } from "@hl/contracts";
 import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
 
+export interface HostBotSummary {
+  id: string;
+  name: string;
+  primary?: boolean;
+  group?: string;
+  phase?: string;
+}
+
+function sanitizeBots(value: unknown): HostBotSummary[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: HostBotSummary[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || !record.id.trim() || typeof record.name !== "string") continue;
+    out.push({
+      id: record.id.trim().slice(0, 128),
+      name: record.name.trim().slice(0, 80),
+      ...(record.primary === true ? { primary: true } : {}),
+      ...(typeof record.group === "string" && record.group.trim()
+        ? { group: record.group.trim().slice(0, 60) }
+        : {}),
+      ...(typeof record.phase === "string" ? { phase: record.phase.slice(0, 32) } : {}),
+    });
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
 interface HostRecord {
   id: string;
   ownerUserId: string;
@@ -20,6 +49,8 @@ interface HostRecord {
   status: "online" | "offline";
   desktopControlUserId: string;
   secretHash: string;
+  /** 最近心跳上报的 Bot 摘要（只用于 Gateway 概览/日常门户展示） */
+  bots?: HostBotSummary[];
   createdAt: number;
   lastSeenAt?: number;
 }
@@ -143,6 +174,29 @@ export class HostStore {
     return this.view(host, userId, member.role);
   }
 
+  /** 用户日常登录：查看自己作为 owner 的 Host 及其上报的 Bot 摘要 */
+  botsForUser(userId: string): Array<{
+    id: string;
+    name: string;
+    platform: string;
+    status: "online" | "offline";
+    isHome: boolean;
+    endpoint?: string;
+    bots: HostBotSummary[];
+  }> {
+    return this.state.hosts
+      .filter((host) => host.ownerUserId === userId)
+      .map((host) => ({
+        id: host.id,
+        name: host.name,
+        platform: host.platform,
+        status: host.status,
+        isHome: this.state.homes[userId] === host.id,
+        ...(host.endpoint ? { endpoint: host.endpoint } : {}),
+        bots: host.bots ?? [],
+      }));
+  }
+
   /** 管理员控制台：查看所有主机与成员（不暴露 secretHash） */
   adminList(): Array<{
     id: string;
@@ -155,6 +209,7 @@ export class HostStore {
     desktopControlUserId: string;
     createdAt: number;
     lastSeenAt?: number;
+    bots: HostBotSummary[];
     members: Array<{ userId: string; name: string; role: HostMemberRole }>;
   }> {
     return this.state.hosts.map((host) => ({
@@ -168,6 +223,7 @@ export class HostStore {
       desktopControlUserId: host.desktopControlUserId,
       createdAt: host.createdAt,
       ...(typeof host.lastSeenAt === "number" ? { lastSeenAt: host.lastSeenAt } : {}),
+      bots: host.bots ?? [],
       members: this.state.members
         .filter((entry) => entry.hostId === host.id)
         .map((entry) => ({
@@ -377,11 +433,18 @@ export class HostStore {
   }
 
   /** 由 Host 隧道使用 hostSecret 更新在线状态（后续接入真实 frp/Gateway 时复用） */
-  async heartbeat(hostId: string, hostSecret: string, status: "online" | "offline" = "online"): Promise<void> {
+  async heartbeat(
+    hostId: string,
+    hostSecret: string,
+    status: "online" | "offline" = "online",
+    bots?: unknown,
+  ): Promise<void> {
     const host = this.verifyHostSecret(hostId, hostSecret) && this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
     host.status = status;
     host.lastSeenAt = Date.now();
+    const sanitized = sanitizeBots(bots);
+    if (sanitized !== undefined) host.bots = sanitized;
     await this.persist();
   }
 

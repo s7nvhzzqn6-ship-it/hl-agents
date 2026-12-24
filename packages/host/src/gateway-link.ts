@@ -19,6 +19,8 @@ export interface GatewayLinkOptions {
   maxReconnectMs?: number;
   onEvent?: (event: GatewayHostEvent) => void;
   onStatus?: (status: GatewayLinkStatus) => void;
+  /** 每次心跳附带的数据（如本机 Bot 摘要，供 Gateway 日常门户展示） */
+  heartbeatBody?: () => Record<string, unknown>;
   logger?: (event: Record<string, unknown>) => void;
   fetchImpl?: typeof fetch;
 }
@@ -32,6 +34,7 @@ export class GatewayLink {
   private readonly maxReconnectMs: number;
   private readonly onEvent?: (event: GatewayHostEvent) => void;
   private readonly onStatus?: (status: GatewayLinkStatus) => void;
+  private readonly heartbeatBody?: () => Record<string, unknown>;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly fetchImpl: typeof fetch;
 
@@ -52,6 +55,7 @@ export class GatewayLink {
     this.maxReconnectMs = Math.max(this.reconnectMs, options.maxReconnectMs ?? 30_000);
     this.onEvent = options.onEvent;
     this.onStatus = options.onStatus;
+    this.heartbeatBody = options.heartbeatBody;
     this.logger = options.logger;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -107,9 +111,16 @@ export class GatewayLink {
 
   private async sendHeartbeat(): Promise<void> {
     try {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = this.heartbeatBody?.() ?? {};
+      } catch {
+        payload = {};
+      }
       const res = await this.fetchImpl(this.baseUrl + "/api/host/heartbeat", {
         method: "POST",
-        headers: this.headers(),
+        headers: this.headers({ "content-type": "application/json" }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(10_000),
       });
       await res.text().catch(() => undefined);

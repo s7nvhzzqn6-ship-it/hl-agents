@@ -83,7 +83,7 @@
 </section>
 <script>
 (() => {
-  const S = { me: null, privacy: null, users: [], hosts: [], adminHosts: [], friends: [], groups: [], incoming: [], outgoing: [], blocks: [], conversations: [], activeTab: "overview", activeConv: null, messages: [], dmFriendId: null, notice: "", busy: false, dmFilter: "", friendTab: "list" };
+  const S = { me: null, privacy: null, users: [], hosts: [], adminHosts: [], dailyBots: [], friends: [], groups: [], incoming: [], outgoing: [], blocks: [], conversations: [], activeTab: "bots", activeConv: null, messages: [], dmFriendId: null, notice: "", busy: false, dmFilter: "", friendTab: "list", entryMode: "daily", loggedMode: "daily" };
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
   const enc = (v) => encodeURIComponent(String(v ?? ""));
@@ -98,23 +98,47 @@
   }
   function notice(text) { S.notice = text || ""; $("notice").innerHTML = text ? `<div class="notice">${esc(text)}</div>` : ""; }
   async function withError(fn) { try { await fn(); } catch (e) { if (e.status === 401) return showAuth(); notice(e.message || String(e)); } }
+  function isAdminUser(user) { return Boolean(user && (user.role === "owner" || user.role === "admin")); }
   function showAuth() {
-    stopEvents(); S.me = null; $("app").classList.add("hidden"); $("auth").classList.remove("hidden");
+    stopEvents(); S.me = null; $("app").classList.add("hidden"); $("auth").classList.remove("hidden"); renderLanding();
   }
   async function initAuth() {
     const health = await api("/api/health").catch(() => null);
     if (health?.needsBootstrap) return renderBootstrap();
-    renderLogin();
-    try { await loadMe(); } catch {}
+    try {
+      const me = await api("/api/auth/me");
+      const saved = sessionStorage.getItem("hl_gw_mode");
+      const mode = saved === "admin" && isAdminUser(me.user) ? "admin" : "daily";
+      S.entryMode = mode; await loadMe(mode);
+    } catch {
+      renderLanding();
+    }
   }
-  function renderLogin() {
-    $("auth-title").innerHTML = `<h1>登录 Gateway</h1><p class="muted small">账号、好友、私聊与主机管理</p>`;
-    $("auth-body").innerHTML = `<form id="login-form"><label class="field"><span>用户名 / handle</span><input name="username" autocomplete="username" required></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">登录</button></form>`;
+  function renderLanding() {
+    $("auth-title").innerHTML = `<h1>进入 Gateway</h1><p class="muted small">请选择日常使用或后台管理</p>`;
+    $("auth-body").innerHTML = `
+      <div class="grid" style="gap:10px;margin-top:18px">
+        <button class="card" style="text-align:left;cursor:pointer" data-action="entry-mode" data-mode="daily"><div class="row"><span class="brand-mark">用</span><span class="grow"><b>日常登录</b><div class="muted small">登录我的账号，查看我的 Bot、好友和私聊</div></span><span class="muted">›</span></div></button>
+        <button class="card" style="text-align:left;cursor:pointer" data-action="entry-mode" data-mode="admin"><div class="row"><span class="brand-mark">管</span><span class="grow"><b>后台登录</b><div class="muted small">管理员进入 Gateway 管理界面：用户、主机与全部信息</div></span><span class="muted">›</span></div></button>
+      </div>`;
+    $("auth-msg").innerHTML = "";
+  }
+  function renderLogin(mode = "daily") {
+    S.entryMode = mode;
+    const admin = mode === "admin";
+    $("auth-title").innerHTML = `<h1>${admin ? "后台登录" : "日常登录"}</h1><p class="muted small">${admin ? "仅 owner / admin 可进入 Gateway 管理后台" : "查看我的 Bot、好友与私聊"}</p>`;
+    $("auth-body").innerHTML = `<form id="login-form"><label class="field"><span>用户名 / handle</span><input name="username" autocomplete="username" required></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">${admin ? "登录后台" : "登录"}</button><button class="btn" style="width:100%;margin-top:8px" type="button" data-action="back-landing">返回选择</button></form>`;
     $("auth-msg").innerHTML = "";
     $("login-form").addEventListener("submit", async (e) => {
       e.preventDefault(); const fd = new FormData(e.currentTarget);
-      try { await api("/api/auth/login", { method: "POST", body: { username: fd.get("username"), password: fd.get("password") } }); await loadMe(); }
-      catch (err) { $("auth-msg").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
+      try {
+        const result = await api("/api/auth/login", { method: "POST", body: { username: fd.get("username"), password: fd.get("password") } });
+        if (admin && !isAdminUser(result.user)) {
+          await api("/api/auth/logout", { method: "POST" });
+          throw new Error("该账号没有后台管理权限，请使用日常登录");
+        }
+        await loadMe(mode);
+      } catch (err) { $("auth-msg").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
     });
   }
   function renderBootstrap() {
@@ -123,29 +147,33 @@
     $("auth-msg").innerHTML = "";
     $("boot-form").addEventListener("submit", async (e) => {
       e.preventDefault(); const fd = new FormData(e.currentTarget);
-      try { await api("/api/bootstrap", { method: "POST", body: { token: String(fd.get("token")).trim(), username: String(fd.get("username")).trim(), password: String(fd.get("password")) } }); await loadMe(); }
+      try { await api("/api/bootstrap", { method: "POST", body: { token: String(fd.get("token")).trim(), username: String(fd.get("username")).trim(), password: String(fd.get("password")) } }); await loadMe("admin"); }
       catch (err) { $("auth-msg").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
     });
   }
-  async function loadMe() {
+  async function loadMe(mode = S.entryMode) {
     const me = await api("/api/auth/me");
     S.me = me.user; S.privacy = me.privacy;
+    S.loggedMode = mode === "admin" && isAdminUser(me.user) ? "admin" : "daily";
+    sessionStorage.setItem("hl_gw_mode", S.loggedMode);
+    S.activeTab = S.loggedMode === "admin" ? "overview" : "bots";
     $("auth").classList.add("hidden"); $("app").classList.remove("hidden");
     await refreshAll(); startEvents(); render();
   }
   async function refreshAll() {
-    const [friends, reqs, convs] = await Promise.all([api("/api/friends"), api("/api/friends/requests"), api("/api/dm/conversations")]);
-    S.friends = friends.friends; S.groups = friends.groups; S.incoming = reqs.incoming; S.outgoing = reqs.outgoing; S.conversations = convs.conversations;
-    if (isAdmin()) {
-      const [users, hosts] = await Promise.all([api("/api/auth/users"), api("/api/admin/hosts")]);
-      S.users = users.users; S.adminHosts = hosts.hosts;
+    const [friends, reqs, convs, blocks] = await Promise.all([api("/api/friends"), api("/api/friends/requests"), api("/api/dm/conversations"), api("/api/friends/blocks").catch(() => ({ blocks: [] }))]);
+    S.friends = friends.friends; S.groups = friends.groups; S.incoming = reqs.incoming; S.outgoing = reqs.outgoing; S.conversations = convs.conversations; S.blocks = blocks.blocks;
+    if (S.loggedMode === "admin" && isAdmin()) {
+      const [users, hosts, allBots] = await Promise.all([api("/api/auth/users"), api("/api/admin/hosts"), api("/api/me/bots").catch(() => ({ hosts: [] }))]);
+      S.users = users.users; S.adminHosts = hosts.hosts; S.dailyBots = allBots.hosts;
+    } else {
+      const bots = await api("/api/me/bots").catch(() => ({ hosts: [] }));
+      S.dailyBots = bots.hosts;
     }
     const hosts = await api("/api/hosts").catch(() => ({ hosts: [], homeHostId: null }));
     S.hosts = S.adminHosts.length ? S.adminHosts : hosts.hosts; S.homeHostId = hosts.homeHostId;
-    const blocks = await api("/api/friends/blocks").catch(() => ({ blocks: [] }));
-    S.blocks = blocks.blocks;
   }
-  function isAdmin() { return S.me && (S.me.role === "owner" || S.me.role === "admin"); }
+  function isAdmin() { return isAdminUser(S.me); }
   function startEvents() {
     stopEvents();
     es = new EventSource("/api/events");
@@ -153,19 +181,30 @@
     for (const name of ["friend.request","friend.accepted","friend.removed","friend.blocked","dm.message","dm.read","dm.bot_draft","host.invited","host.member.changed"]) es.addEventListener(name, reload);
   }
   function stopEvents() { if (es) { es.close(); es = null; } }
-  const tabs = () => [["overview","概览"], ...(isAdmin() ? [["users","用户管理"]] : []), ["hosts","电脑"], ["friends","好友"], ["dm","私聊"], ["privacy","隐私"]];
+  const tabs = () => S.loggedMode === "daily"
+    ? [["bots","我的 Bot"], ["friends","好友"], ["dm","私聊"], ["privacy","隐私"]]
+    : [["overview","概览"], ...(isAdmin() ? [["users","用户管理"]] : []), ["hosts","电脑"], ["friends","好友"], ["dm","私聊"], ["privacy","隐私"]];
   function render() {
     if (!S.me) return;
     $("me-label").textContent = `${S.me.name} · ${S.me.role}`;
     $("tabs").innerHTML = tabs().map(([k,label]) => `<button class="tab ${S.activeTab === k ? "active" : ""}" data-action="tab" data-tab="${k}">${label}</button>`).join("");
     const view = $("view");
-    if (S.activeTab === "overview") view.innerHTML = renderOverview();
+    if (S.activeTab === "bots") view.innerHTML = renderMyBots();
+    else if (S.activeTab === "overview") view.innerHTML = renderOverview();
     else if (S.activeTab === "users") view.innerHTML = isAdmin() ? renderUsers() : "";
     else if (S.activeTab === "hosts") view.innerHTML = renderHosts();
     else if (S.activeTab === "friends") view.innerHTML = renderFriends();
     else if (S.activeTab === "dm") view.innerHTML = renderDm();
     else if (S.activeTab === "privacy") view.innerHTML = renderPrivacy();
     notice(S.notice);
+  }
+  function renderMyBots() {
+    const hosts = S.dailyBots || [];
+    if (!hosts.length) return `<div class="card"><h2>我的 Bot</h2><div class="empty">还没有绑定电脑或还没有上报 Bot。<div class="small" style="margin-top:6px">在本地桌面 Host 配置 Gateway 地址并启动后，Bot 会通过心跳出现在这里。</div></div></div>`;
+    return hosts.map((host) => {
+      const bots = Array.isArray(host.bots) ? host.bots : [];
+      return `<div class="card"><div class="row" style="margin-bottom:10px"><div class="grow"><div class="row"><b>${esc(host.name)}</b>${host.isHome ? `<span class="pill">主电脑</span>` : ""}<span class="pill">${host.status === "online" ? "在线" : "离线"}</span><span class="pill">${esc(host.platform || "")}</span></div><div class="muted small">Host ID: ${esc(host.id)}</div></div>${host.endpoint ? `<a class="btn small" href="${esc(host.endpoint)}" target="_blank" rel="noreferrer">打开电脑界面</a>` : ""}</div>${bots.length ? `<div class="grid cols-2">${bots.map((bot) => `<div class="item"><div class="avatar">${esc((bot.name || "?").slice(0,1))}</div><div class="grow"><div class="row"><b>${esc(bot.name)}</b>${bot.primary ? `<span class="pill">主 Bot</span>` : ""}<span class="pill">${esc(bot.phase || "idle")}</span></div><div class="muted small">${bot.group ? esc(bot.group) + " · " : ""}${esc(bot.id)}</div></div></div>`).join("")}</div>` : `<div class="empty">这台电脑还没有上报 Bot，请确认本地桌面 Host 已启动并连接 Gateway。</div>`}</div>`;
+    }).join("");
   }
   function renderOverview() {
     const unread = S.conversations.reduce((n, c) => n + (c.unread || 0), 0);
@@ -264,7 +303,9 @@
     const el = e.target.closest("[data-action]");
     if (!el) return;
     const a = el.dataset.action;
-    if (a === "logout") return withError(async () => { await api("/api/auth/logout", { method: "POST" }); showAuth(); initAuth(); });
+    if (a === "entry-mode") { renderLogin(el.dataset.mode); return; }
+    if (a === "back-landing") { renderLanding(); return; }
+    if (a === "logout") return withError(async () => { await api("/api/auth/logout", { method: "POST" }); sessionStorage.removeItem("hl_gw_mode"); showAuth(); });
     if (a === "tab") { S.activeTab = el.dataset.tab; S.notice = ""; render(); return; }
     if (a === "friend-tab") { S.friendTab = el.dataset.tab; render(); return; }
     if (a === "open-dm") return withError(() => openFriendDm(el.dataset.id));

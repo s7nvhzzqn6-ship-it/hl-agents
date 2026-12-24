@@ -524,8 +524,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (method === "POST" && pathname === "/api/host/heartbeat") {
         const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
         const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
-        await hosts.heartbeat(hostId, secret, "online");
+        const body: Record<string, unknown> = await readJson(req).catch(() => ({}));
+        await hosts.heartbeat(hostId, secret, "online", body.bots);
         sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/me/bots") {
+        const user = requireUser(req);
+        sendJson(res, 200, { hosts: hosts.botsForUser(user.id) });
         return;
       }
       const hostInviteAccept = /^\/api\/host-invites\/([^/]+)\/accept$/.exec(pathname);

@@ -577,7 +577,21 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       return { url, hostId, hostSecret };
     })();
   const gatewayLink = gatewayConfig
-    ? new GatewayLink({ ...gatewayConfig, logger: gatewayConfig.logger ?? options.logger })
+    ? new GatewayLink({
+        ...gatewayConfig,
+        logger: gatewayConfig.logger ?? options.logger,
+        heartbeatBody:
+          gatewayConfig.heartbeatBody ??
+          (() => ({
+            bots: manager.botSummaries().map((bot) => ({
+              id: bot.id,
+              name: bot.name,
+              ...(bot.primary ? { primary: true } : {}),
+              ...(bot.group ? { group: bot.group } : {}),
+              ...(bot.phase ? { phase: bot.phase } : {}),
+            })),
+          })),
+      })
     : undefined;
   gatewayLink?.start();
 
