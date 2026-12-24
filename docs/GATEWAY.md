@@ -283,3 +283,10 @@ https://:2025 {
 - 离线/未打开 SSE 时推送：用户私聊消息、主 Bot 草稿、主 Bot 对话回复；Host 的审批/任务完成通过 Host 认证的 `POST /api/host/notify` 交给 Gateway 统一投递
 - 通知深链使用 `/?dm=<peerUserId>`，Bot 界面加载后自动打开对应好友私聊
 - 主 Bot 私聊助手按事件 `ownerUserId` 解析该用户自己的主 Bot（优先 `main-<userId前8位>`；旧 ownerless `main` 只归 Host owner），不再把所有用户的回复都挂到 `main`
+
+## 云端运维清理（2026-12 已执行）
+
+- 2026/2025 均由 Caddy 直连本机 Gateway（2078/2077），不再依赖 frp；旧 `frps` 服务（1995/1996）已停止并禁用，桌面端 frp 配置已关闭（`desktop.json.frp.enabled=false`）
+- Gateway 数据备份：`/var/lib/hl-gateway/backups/<时间戳>/`（启动自动快照 + 每 24 小时定时 + 保留最近 7 份；管理员 `POST /api/admin/backup` 可手动触发）
+- 健康监控：`hl-gateway-healthcheck.timer` 每 60 秒检查 `http://127.0.0.1:2077/api/health`，失败时自动重启 `hl-gateway`
+- 日志轮转：journald drop-in `/etc/systemd/journald.conf.d/hl-retention.conf` 限制 `SystemMaxUse=200M`、`MaxRetentionSec=14day`
