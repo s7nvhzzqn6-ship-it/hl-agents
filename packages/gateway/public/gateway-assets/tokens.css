@@ -1,0 +1,177 @@
+/**
+ * 设计令牌（单一事实来源）。
+ *
+ * 三层结构：
+ *  1. primitive（原始色板）—— 不直接用于组件，只作为 semantic 的取值来源。
+ *  2. semantic（语义变量）—— 组件唯一应引用的层，如 --accent / --surface-1。
+ *  3. component（组件级）—— 少数跨组件共享的组合值。
+ *
+ * 视觉方向：Hermes 式工作台。中性暖灰骨架 + 低饱和暖色强调，1px hairline
+ * 定义层级，阴影只用于浮层；界面用无衬线字体，代码/终端用 JetBrains Mono。
+ * 浅/深主题只覆盖 semantic 层，primitive 保持不变。强调色通过 data-accent 覆盖。
+ */
+
+:root {
+  /* ---------- primitive：品牌色阶（低饱和暖铜色，默认强调色） ---------- */
+  --brand-50: #fbf5ef;
+  --brand-100: #f4e4d5;
+  --brand-200: #e8c7aa;
+  --brand-300: #d9a57c;
+  --brand-400: #c98555;
+  --brand-500: #b56b36;
+  --brand-600: #9a5b2e; /* 白字约 5.0:1 */
+  --brand-700: #7e4821;
+  --brand-800: #65391a;
+  --brand-900: #4d2c15;
+
+  /* ---------- primitive：中性灰阶（微暖，避免纯灰的生硬） ---------- */
+  --gray-0: #ffffff;
+  --gray-50: #faf9f7;
+  --gray-100: #f4f3ef;
+  --gray-200: #e8e6e0;
+  --gray-300: #d4d1c9;
+  --gray-400: #a6a299;
+  --gray-500: #807c74;
+  --gray-600: #5c5a55;
+  --gray-700: #403e3a;
+  --gray-800: #2a2926;
+  --gray-900: #1f1e1c;
+  --gray-950: #141413;
+
+  /* ---------- primitive：间距（4px 基准） ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* ---------- primitive：圆角（克制，不超过 4 档） ---------- */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  /* ---------- primitive：阴影（只给浮层） ---------- */
+  --shadow-1: 0 1px 2px rgba(20, 18, 16, 0.06);
+  --shadow-2: 0 6px 20px rgba(20, 18, 16, 0.1);
+  --shadow-3: 0 18px 48px rgba(20, 18, 16, 0.16);
+
+  /* ---------- primitive：字号与动效 ---------- */
+  --type-xs: 11px;
+  --type-sm: 12px;
+  --type-base: 13px;
+  --type-md: 14px;
+  --type-lg: 16px;
+  --type-xl: 20px;
+  --type-2xl: 24px;
+  --type-3xl: 32px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-base: 180ms;
+
+  /* UI 用可读性更好的无衬线；代码、日志、终端才用等宽字体。 */
+  --font-ui: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-chat: var(--font-ui);
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Fira Code",
+    "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* ---------- semantic：浅色主题 ---------- */
+:root {
+  color-scheme: light;
+  --canvas: #f9f8f6;
+  --bg: var(--canvas);
+  --sidebar: #f2f1ed;
+  --surface-1: #ffffff;
+  --surface-2: #f4f3ef;
+  --surface-3: #e8e6e0;
+  --elevated: #ffffff;
+  --hairline: #e4e2dc;
+  --hairline-strong: #d1cec6;
+  --text-1: #1f1e1c;
+  --text-2: #5c5a55;
+  --text-3: #817d75;
+  --accent: var(--brand-600);
+  --accent-hover: var(--brand-700);
+  --accent-text: var(--gray-0);
+  --focus: var(--brand-500);
+  --fill-strong: var(--gray-900);
+  --link: var(--brand-700);
+  --success: #2f7d4f;
+  --warning: #a16207;
+  --danger: #b4233c;
+}
+
+/* ---------- semantic：深色主题（只覆盖语义层） ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #141413;
+  --bg: var(--canvas);
+  --sidebar: #10100f;
+  --surface-1: #181817;
+  --surface-2: #222220;
+  --surface-3: #2d2c29;
+  --elevated: #201f1d;
+  --hairline: #2b2a27;
+  --hairline-strong: #3b3935;
+  --text-1: #f0eee8;
+  --text-2: #b4b0a6;
+  --text-3: #8a867d;
+  --accent: #d39a6b;
+  --accent-hover: #e3ae83;
+  --accent-text: #1b120b;
+  --focus: #d39a6b;
+  --fill-strong: #f0eee8;
+  --link: #e0b38c;
+  --success: #6bbf8a;
+  --warning: #e5b05c;
+  --danger: #f08a95;
+}
+
+/* ---------- 强调色预设（只覆盖强调相关 token） ---------- */
+:root[data-accent="teal"] {
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-text: #ffffff;
+  --focus: #0d9488;
+  --link: #115e59;
+}
+:root[data-theme="dark"][data-accent="teal"] {
+  --accent: #5eead4;
+  --accent-hover: #99f6e4;
+  --accent-text: #082f2b;
+  --focus: #5eead4;
+  --link: #99f6e4;
+}
+:root[data-accent="indigo"] {
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-text: #ffffff;
+  --focus: #6366f1;
+  --link: #4338ca;
+}
+:root[data-theme="dark"][data-accent="indigo"] {
+  --accent: #a5b4fc;
+  --accent-hover: #c7d2fe;
+  --accent-text: #1e1b4b;
+  --focus: #a5b4fc;
+  --link: #c7d2fe;
+}
+:root[data-accent="rose"] {
+  --accent: #be123c;
+  --accent-hover: #9f1239;
+  --accent-text: #ffffff;
+  --focus: #e11d48;
+  --link: #9f1239;
+}
+:root[data-theme="dark"][data-accent="rose"] {
+  --accent: #fda4af;
+  --accent-hover: #fecdd3;
+  --accent-text: #4c0519;
+  --focus: #fda4af;
+  --link: #fecdd3;
+}

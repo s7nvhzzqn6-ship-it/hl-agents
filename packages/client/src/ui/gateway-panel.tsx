@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import type { BotDmMode, DmConversationView, DmMessageView, FriendContactView, FriendPrivacyView } from "@hl/contracts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  BotDmMode,
+  DmConversationView,
+  DmMessageView,
+  FriendContactView,
+  FriendPrivacyView,
+  GatewayHostView,
+  HostInviteSummary,
+} from "@hl/contracts";
+import { gatewayApi } from "../core/gateway-api.ts";
 import { PageHeader } from "./app/primitives.tsx";
 import type { GatewaySocialController } from "./app/use-gateway-social.ts";
 import { CheckIcon, MessageSquareIcon, SparkleIcon, TrashIcon } from "./icons.tsx";
@@ -185,6 +194,373 @@ function FriendRow({
   );
 }
 
+const HOST_ROLE_LABEL: Record<string, string> = {
+  owner: "我的电脑",
+  admin: "共享管理员",
+  member: "共享成员",
+  viewer: "只读共享",
+};
+
+const HOST_ROLE_RANK: Record<string, number> = { owner: 0, admin: 1, member: 2, viewer: 3 };
+
+function HostsView({ social }: { social: GatewaySocialController }) {
+  const [hosts, setHosts] = useState<GatewayHostView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [inviteToken, setInviteToken] = useState<string | null>(null);
+  const [secretResult, setSecretResult] = useState<{ hostId: string; secret: string } | null>(null);
+  const [invites, setInvites] = useState<Record<string, HostInviteSummary[]>>({});
+  const [inviteInput, setInviteInput] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const res = await gatewayApi.hosts();
+      setHosts(Array.isArray(res.hosts) ? res.hosts : []);
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, social.eventVersion]);
+
+  async function run(key: string, fn: () => Promise<void>): Promise<void> {
+    if (busy) return;
+    setBusy(key);
+    setError(null);
+    setNotice(null);
+    try {
+      await fn();
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function copy(value: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice("已复制到剪贴板");
+    } catch {
+      setNotice("复制失败，请手动选择文本复制");
+    }
+  }
+
+  async function loadInvites(hostId: string): Promise<void> {
+    try {
+      const res = await gatewayApi.hostInvites(hostId);
+      setInvites((current) => ({ ...current, [hostId]: res.invites }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      {error ? <div className="rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-600">{error}</div> : null}
+      {notice ? <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-[12px] text-[var(--text-2)]">{notice}</div> : null}
+      {inviteToken ? (
+        <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-3 text-[12px]">
+          <div className="font-medium text-[var(--text-1)]">一次性邀请 token（只显示这一次）</div>
+          <code className="mt-2 block break-all rounded-lg bg-[var(--surface-2)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-1)] select-all">{inviteToken}</code>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className={btnCls} onClick={() => void copy(inviteToken)}>复制 token</button>
+            <button type="button" className={btnCls} onClick={() => setInviteToken(null)}>关闭</button>
+          </div>
+        </div>
+      ) : null}
+      {secretResult ? (
+        <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-3 text-[12px]">
+          <div className="font-medium text-[var(--text-1)]">新的 Host 凭证（只显示这一次）</div>
+          <div className="mt-1 text-[11.5px] text-[var(--text-3)]">Host ID：{secretResult.hostId}</div>
+          <code className="mt-2 block break-all rounded-lg bg-[var(--surface-2)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-1)] select-all">{secretResult.secret}</code>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className={btnCls} onClick={() => void copy(secretResult.secret)}>复制 hostSecret</button>
+            <button type="button" className={btnCls} onClick={() => setSecretResult(null)}>关闭</button>
+          </div>
+        </div>
+      ) : null}
+
+      <form
+        className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const token = inviteInput.trim();
+          if (!token) return;
+          void run("accept", async () => {
+            const res = await gatewayApi.acceptHostInvite(token);
+            setInviteInput("");
+            setNotice(`已加入主机「${res.host.name}」`);
+          });
+        }}
+      >
+        <div className="text-[13px] font-medium text-[var(--text-1)]">接受主机邀请</div>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--text-3)]">输入主机所有者或管理员生成的一次性邀请 token，加入共享电脑。</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <input
+            value={inviteInput}
+            onChange={(event) => setInviteInput(event.target.value)}
+            placeholder="粘贴邀请 token"
+            className={inputCls + " min-w-[200px] flex-1 font-mono"}
+            spellCheck={false}
+            aria-label="主机邀请 token"
+          />
+          <button type="submit" className={primaryBtn} disabled={busy !== null || !inviteInput.trim()}>
+            {busy === "accept" ? "加入中…" : "加入主机"}
+          </button>
+        </div>
+      </form>
+
+      {loading ? (
+        <div className="py-8 text-center text-[12px] text-[var(--text-3)]">正在读取电脑列表…</div>
+      ) : hosts.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[var(--hairline)] px-4 py-10 text-center text-[12px] text-[var(--text-3)]">
+          还没有可访问的电脑。桌面端登录 Gateway 后会自动绑定当前主机。
+        </div>
+      ) : (
+        hosts.map((host) => {
+          const role = host.role;
+          const canAdmin = role === "owner" || role === "admin";
+          const isOwner = role === "owner";
+          const members = host.members ?? [];
+          const bots = host.bots ?? [];
+          const hostInvites = invites[host.id];
+          return (
+            <section key={host.id} className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[13.5px] font-semibold text-[var(--text-1)]">{host.name}</span>
+                    {host.status === "online" ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--success)_28%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-2 py-0.5 text-[10.5px] text-[var(--success)]">在线</span>
+                    ) : (
+                      <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[10.5px] text-[var(--text-3)]">离线</span>
+                    )}
+                    {host.isHome ? <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[10.5px] text-[var(--text-2)]">主电脑</span> : null}
+                    <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[10.5px] text-[var(--text-2)]">{HOST_ROLE_LABEL[role] ?? role}</span>
+                  </div>
+                  <div className="mt-1 truncate text-[11.5px] text-[var(--text-3)]">
+                    {host.platform} {host.version ? `· v${host.version}` : ""} · Host ID：{host.id}
+                    {host.endpoint ? ` · ${host.endpoint}` : ""}
+                  </div>
+                </div>
+                {canAdmin ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      className={btnCls}
+                      disabled={busy !== null}
+                      onClick={() => {
+                        const value = window.prompt("邀请角色：admin / member / viewer", "member");
+                        if (!value) return;
+                        const invitedRole = value.trim();
+                        if (!["admin", "member", "viewer"].includes(invitedRole)) {
+                          setError("邀请角色只能是 admin / member / viewer");
+                          return;
+                        }
+                        void run("invite:" + host.id, async () => {
+                          const res = await gatewayApi.createHostInvite(host.id, { role: invitedRole });
+                          setInviteToken(res.invite.token);
+                          setNotice(`已为「${host.name}」生成一次性邀请 token`);
+                          await loadInvites(host.id);
+                        });
+                      }}
+                    >
+                      生成邀请
+                    </button>
+                    <button type="button" className={btnCls} disabled={busy !== null} onClick={() => void loadInvites(host.id)}>
+                      查看邀请
+                    </button>
+                    <button
+                      type="button"
+                      className={btnCls}
+                      disabled={busy !== null}
+                      onClick={() => {
+                        const nextName = window.prompt("主机名称", host.name);
+                        if (nextName === null || !nextName.trim()) return;
+                        const nextEndpoint = window.prompt("访问地址（可留空）", host.endpoint ?? "");
+                        if (nextEndpoint === null) return;
+                        void run("edit:" + host.id, async () => {
+                          await gatewayApi.updateHost(host.id, { name: nextName.trim(), endpoint: nextEndpoint.trim() });
+                          setNotice("主机信息已更新");
+                        });
+                      }}
+                    >
+                      编辑
+                    </button>
+                    {isOwner ? (
+                      <>
+                        <button
+                          type="button"
+                          className={btnCls}
+                          disabled={busy !== null}
+                          onClick={() => {
+                            if (!window.confirm(`重新生成「${host.name}」的 hostSecret？旧凭证会立即失效。`)) return;
+                            void run("rotate:" + host.id, async () => {
+                              const res = await gatewayApi.rotateHostSecret(host.id);
+                              setSecretResult({ hostId: host.id, secret: res.hostSecret });
+                              setNotice("Host 凭证已轮换，请更新本地 Host");
+                            });
+                          }}
+                        >
+                          轮换密钥
+                        </button>
+                        <button
+                          type="button"
+                          className={btnCls + " text-rose-600"}
+                          disabled={busy !== null}
+                          onClick={() => {
+                            if (!window.confirm(`移除主机「${host.name}」？成员、邀请与主电脑映射会一起清理。`)) return;
+                            void run("remove:" + host.id, async () => {
+                              await gatewayApi.removeHost(host.id);
+                              setNotice(`已移除主机「${host.name}」`);
+                            });
+                          }}
+                        >
+                          移除主机
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              {bots.length > 0 ? (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {bots.map((bot) => (
+                    <span key={bot.id} className="inline-flex items-center gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text-2)]" title={bot.id}>
+                      <span className="font-medium text-[var(--text-1)]">{bot.name}</span>
+                      {bot.primary ? <span className="text-[10px] text-[var(--accent)]">主</span> : bot.phase ? <span className="text-[10px] text-[var(--text-3)]">{bot.phase}</span> : null}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+
+              {canAdmin ? (
+                <div className="mt-3 border-t border-[var(--hairline)] pt-3">
+                  <div className="text-[11.5px] font-medium text-[var(--text-2)]">成员（{members.length}）</div>
+                  <div className="mt-2 space-y-1.5">
+                    {members.map((member) => {
+                      const editable =
+                        member.role !== "owner" &&
+                        (isOwner || (HOST_ROLE_RANK[member.role] ?? 9) > (HOST_ROLE_RANK[role] ?? 9));
+                      return (
+                        <div key={member.userId} className="flex flex-wrap items-center gap-2 text-[12px]">
+                          <span className="min-w-0 flex-1 truncate text-[var(--text-1)]">{member.name}</span>
+                          {editable ? (
+                            <>
+                              <select
+                                value={member.role}
+                                aria-label={`${member.name} 的主机角色`}
+                                className={inputCls + " h-7 w-[108px] text-[11.5px]"}
+                                disabled={busy !== null}
+                                onChange={(event) => {
+                                  const nextRole = event.target.value as "admin" | "member" | "viewer";
+                                  void run("member:" + member.userId, async () => {
+                                    await gatewayApi.updateHostMember(host.id, member.userId, nextRole);
+                                    setNotice(`已更新 ${member.name} 的角色`);
+                                  });
+                                }}
+                              >
+                                <option value="admin">管理员</option>
+                                <option value="member">成员</option>
+                                <option value="viewer">只读</option>
+                              </select>
+                              <button
+                                type="button"
+                                className={btnCls + " h-7 text-[11.5px] text-rose-600"}
+                                disabled={busy !== null}
+                                onClick={() => {
+                                  if (!window.confirm(`移除成员 ${member.name}？`)) return;
+                                  void run("rm-member:" + member.userId, async () => {
+                                    await gatewayApi.removeHostMember(host.id, member.userId);
+                                    setNotice(`已移除成员 ${member.name}`);
+                                  });
+                                }}
+                              >
+                                移除
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-[11.5px] text-[var(--text-3)]">{member.role === "owner" ? "所有者" : ROLE_LABEL_FALLBACK[member.role] ?? member.role}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {isOwner && members.length > 0 ? (
+                    <label className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-2)]">
+                      桌面控制用户
+                      <select
+                        value={host.desktopControlUserId}
+                        aria-label="桌面控制用户"
+                        className={inputCls + " h-7 min-w-[140px] flex-1 text-[11.5px]"}
+                        disabled={busy !== null}
+                        onChange={(event) => {
+                          const userId = event.target.value;
+                          void run("desktop:" + host.id, async () => {
+                            await gatewayApi.setHostDesktopControl(host.id, userId);
+                            setNotice("桌面控制用户已更新");
+                          });
+                        }}
+                      >
+                        {members.map((member) => (
+                          <option key={member.userId} value={member.userId}>{member.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {hostInvites ? (
+                <div className="mt-3 border-t border-[var(--hairline)] pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11.5px] font-medium text-[var(--text-2)]">邀请记录（{hostInvites.length}）</span>
+                    <button type="button" className={btnCls + " h-7 text-[11.5px]"} onClick={() => void loadInvites(host.id)} disabled={busy !== null}>刷新</button>
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {hostInvites.length === 0 ? <div className="text-[11.5px] text-[var(--text-3)]">暂无邀请记录</div> : hostInvites.map((invite) => (
+                      <div key={invite.id} className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                        <span className="text-[var(--text-2)]">{invite.status === "pending" ? "待使用" : invite.status === "used" ? "已使用" : invite.status === "revoked" ? "已撤销" : "已过期"}</span>
+                        <span className="text-[var(--text-3)]">{invite.role} · 过期 {new Date(invite.expiresAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                        {invite.status === "pending" ? (
+                          <button
+                            type="button"
+                            className={btnCls + " h-7 text-[11.5px]"}
+                            disabled={busy !== null}
+                            onClick={() => void run("revoke:" + invite.id, async () => {
+                              await gatewayApi.revokeHostInvite(invite.id);
+                              await loadInvites(host.id);
+                              setNotice("邀请已撤销");
+                            })}
+                          >
+                            撤销
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
+const ROLE_LABEL_FALLBACK: Record<string, string> = { admin: "管理员", member: "成员", viewer: "只读" };
+
 function FriendsView({
   social,
   onOpenDm,
@@ -192,7 +568,7 @@ function FriendsView({
   social: GatewaySocialController;
   onOpenDm: (friend: FriendContactView) => void;
 }) {
-  const [tab, setTab] = useState<"friends" | "requests" | "add" | "privacy" | "blocks">("friends");
+  const [tab, setTab] = useState<"friends" | "requests" | "add" | "privacy" | "blocks" | "hosts">("friends");
   const [query, setQuery] = useState("");
   const [newGroup, setNewGroup] = useState("");
   const [addHandle, setAddHandle] = useState("");
@@ -229,6 +605,7 @@ function FriendsView({
     ["requests", `请求 (${social.incoming.length})`],
     ["add", "添加好友"],
     ["privacy", "隐私设置"],
+    ["hosts", "电脑"],
     ["blocks", `黑名单 (${social.blocks?.length ?? 0})`],
   ];
   return (
@@ -410,6 +787,7 @@ function FriendsView({
           <button type="submit" className={primaryBtn} disabled={busy}>保存隐私设置</button>
         </form>
       ) : null}
+      {tab === "hosts" ? <HostsView social={social} /> : null}
       {tab === "blocks" ? (
         <div className="space-y-2">
           {(social.blocks ?? []).length === 0 ? <p className="rounded-xl border border-dashed border-[var(--hairline)] px-4 py-8 text-center text-[12px] text-[var(--text-3)]">黑名单为空</p> : (

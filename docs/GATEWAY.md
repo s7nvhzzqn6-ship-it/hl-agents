@@ -242,6 +242,14 @@ https://:2025 {
 - Host 转发 `/gateway-api` 时会按当前入口协议修正 Set-Cookie：本地 http 下剥离 `Secure`，公网 https 保持 `Secure`
 - 桌面端会把本次启动的 Gateway 环境变量（URL、Host 凭据、CA 路径）持久化到 `desktop.json`，下次未设置环境变量也可恢复
 
+### Gateway 控制台与 2026 入口界面
+
+- 2025 管理后台与 2026 用户入口统一使用桌面端同一套设计 token（暖中性灰 + 低饱和暖铜，支持跟随系统/浅色/深色），共享 `gateway-assets/tokens.css` 由 `pnpm tokens:sync` 从 `packages/client/src/ui/design/tokens.css` 同步，`pnpm arch:check` 会校验两者一致
+- 静态资源统一走独立命名空间 `/gateway-assets/*`，由 Gateway 主服务与 2026 入口在鉴权/隧道转发之前提供，避免与 Host 自身的 `/assets/*` 冲突；页面开启 `script-src 'self'` CSP
+- 2025 控制台页面：概览（用户/电脑/流量/未读统计、电脑在线、最近私聊、最近备份、快捷操作）、用户管理（创建/角色/重置密码/删除，全部弹窗确认）、电脑与 Bot（全部主机只读列表 + 自己拥有/管理的 Host 可编辑、成员角色、邀请生成/列表/撤销、唯一桌面控制用户、轮换 hostSecret、移除主机、注册 Host、接受邀请）、好友（搜索用户后发请求、分组、置顶、备注、拉黑、请求处理）、私聊（会话搜索、消息历史/加载更早、主 Bot 授权说明、Bot 草稿使用/发送/忽略）、隐私与账号（隐私开关、自助改密、Push 订阅状态）、运维（今日流量与上限进度、备份列表、手动备份）
+- 桌面端「连接 → 好友与私聊」增加「电脑」页签：普通用户可接受主机邀请、查看自己/共享电脑的成员与 Bot、生成/查看/撤销邀请、调整成员角色、指定桌面控制用户、轮换 hostSecret、移除自己的主机（仍复用同一套主机权限校验）
+- 2026 入口页使用同一品牌视觉：登录、等待电脑上线 / 流量上限保护、选择电脑；轮询时只局部更新状态
+
 ### 2026 用户入口与「需要电脑登录才能连接」
 
 - 2026 始终由 Gateway 提供登录页（账号由管理员在 2025 后台创建）；页面只支持账号密码登录
@@ -272,6 +280,7 @@ https://:2025 {
 - CSRF：Gateway 主服务与 2026 入口对所有非 GET 请求校验 `Origin`（与 Host / X-Forwarded-Host / publicUrl 匹配）；跨站来源返回 `403 CSRF_REJECTED`
 - 登录限流：同一客户端 IP 5 分钟内失败过多返回 `429 LOGIN_RATE_LIMITED`（同时保留用户级锁定）
 - 数据备份：启动时若没有备份会创建 `startup` 快照，之后按 `HL_GATEWAY_BACKUP_INTERVAL_HOURS` 定时把 dataDir 下 JSON 文件复制到 `dataDir/backups/<时间戳>/`（含 manifest，0700），自动只保留最近 `HL_GATEWAY_BACKUP_KEEP` 份；管理员可 `POST /api/admin/backup` 手动触发、`GET /api/admin/backups` 查看
+- 主机邀请管理：`GET /api/hosts/:id/invites` 查看该主机的邀请记录（只返回角色、创建人、过期/使用/撤销状态，不返回 token/hash），`DELETE /api/host-invites/:id` 撤销未使用且未过期的邀请；旧数据缺少稳定 ID 时按 tokenHash 派生兼容，不丢失已有邀请
 - 私聊保留上限：单会话默认保留最近 2000 条消息，避免 JSON 状态无限增长
 - 流量看板与保护：管理员 `GET /api/admin/traffic` 查看当日入站/出站/总字节与上限；超过日上限后 2026 入口新请求返回 `429 TRAFFIC_LIMIT_REACHED`，页面显示「今日流量已达上限」，WebSocket 升级返回 429
 - 旧 PWA 缓存：Host `sw.js` 版本升到 `hl-pwa-v2`，激活时清理旧 `hl-pwa-*` 缓存

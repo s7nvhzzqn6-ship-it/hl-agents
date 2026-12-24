@@ -5,18 +5,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { GatewayHostView, HostInviteView, HostMemberRole, User } from "@hl/contracts";
+import type { GatewayHostView, HostBotSummary, HostInviteSummary, HostInviteView, HostMemberRole, User } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
 
-export interface HostBotSummary {
-  id: string;
-  name: string;
-  primary?: boolean;
-  group?: string;
-  phase?: string;
-}
+export type { HostBotSummary };
 
 function sanitizeBots(value: unknown): HostBotSummary[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -63,6 +57,7 @@ interface HostMemberRecord {
 }
 
 interface HostInviteRecord {
+  id: string;
   tokenHash: string;
   hostId: string;
   role: Exclude<HostMemberRole, "owner">;
@@ -109,12 +104,27 @@ export class HostStore {
   async load(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<HostState>;
+      const rawInvites = Array.isArray(raw.invites) ? (raw.invites as Partial<HostInviteRecord>[]) : [];
+      let migrated = false;
+      const invites: HostInviteRecord[] = [];
+      for (const entry of rawInvites) {
+        if (!entry || typeof entry.tokenHash !== "string" || !entry.tokenHash) continue;
+        const id = typeof entry.id === "string" && entry.id
+          ? entry.id
+          : "inv-" + entry.tokenHash.slice(0, 16);
+        if (typeof entry.id !== "string" || !entry.id) migrated = true;
+        invites.push({
+          ...(entry as HostInviteRecord),
+          id,
+        });
+      }
       this.state = {
         hosts: Array.isArray(raw.hosts) ? raw.hosts : [],
         members: Array.isArray(raw.members) ? raw.members : [],
-        invites: Array.isArray(raw.invites) ? raw.invites : [],
+        invites,
         homes: raw.homes && typeof raw.homes === "object" ? raw.homes : {},
       };
+      if (migrated) await this.persist();
     } catch {
       this.state = { hosts: [], members: [], invites: [], homes: {} };
     }
@@ -153,6 +163,14 @@ export class HostStore {
       ...(typeof host.lastSeenAt === "number" ? { lastSeenAt: host.lastSeenAt } : {}),
       role,
       isHome: this.state.homes[userId] === host.id,
+      members: this.state.members
+        .filter((entry) => entry.hostId === host.id)
+        .map((entry) => ({
+          userId: entry.userId,
+          name: this.accounts.user(entry.userId)?.name ?? entry.userId,
+          role: entry.role,
+        })),
+      bots: host.bots ?? [],
     };
   }
 
@@ -302,6 +320,7 @@ export class HostStore {
     const token = randomBytes(24).toString("hex");
     const now = Date.now();
     const record: HostInviteRecord = {
+      id: "inv-" + randomUUID(),
       tokenHash: hashSecret(token),
       hostId,
       role,
@@ -311,7 +330,60 @@ export class HostStore {
     };
     this.state.invites.push(record);
     await this.persist();
-    return { token, hostId, role, expiresAt: record.expiresAt, createdAt: record.createdAt };
+    return {
+      id: record.id,
+      token,
+      hostId,
+      role,
+      expiresAt: record.expiresAt,
+      createdAt: record.createdAt,
+    };
+  }
+
+  private inviteSummary(record: HostInviteRecord): HostInviteSummary {
+    const now = Date.now();
+    const status: HostInviteSummary["status"] = record.usedAt
+      ? "used"
+      : record.revokedAt
+        ? "revoked"
+        : record.expiresAt <= now
+          ? "expired"
+          : "pending";
+    const createdByName = this.accounts.user(record.createdBy)?.name;
+    return {
+      id: record.id,
+      hostId: record.hostId,
+      role: record.role,
+      createdBy: record.createdBy,
+      ...(createdByName ? { createdByName } : {}),
+      createdAt: record.createdAt,
+      expiresAt: record.expiresAt,
+      status,
+      ...(record.usedAt ? { usedAt: record.usedAt } : {}),
+      ...(record.revokedAt ? { revokedAt: record.revokedAt } : {}),
+    };
+  }
+
+  /** 查看主机邀请记录（不返回一次性 token / hash） */
+  async listInvites(actorUserId: string, hostId: string): Promise<HostInviteSummary[]> {
+    this.requireMember(hostId, actorUserId, "admin");
+    return this.state.invites
+      .filter((entry) => entry.hostId === hostId)
+      .map((entry) => this.inviteSummary(entry))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /** 撤销尚未使用的邀请 */
+  async revokeInvite(actorUserId: string, inviteId: string): Promise<HostInviteSummary> {
+    const invite = this.state.invites.find((entry) => entry.id === inviteId);
+    if (!invite) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请不存在");
+    this.requireMember(invite.hostId, actorUserId, "admin");
+    if (invite.usedAt) throw new HttpError(409, "INVITE_USED", "邀请已使用，无法撤销");
+    if (invite.revokedAt) throw new HttpError(409, "INVITE_REVOKED", "邀请已撤销");
+    if (invite.expiresAt <= Date.now()) throw new HttpError(409, "INVITE_EXPIRED", "邀请已过期");
+    invite.revokedAt = Date.now();
+    await this.persist();
+    return this.inviteSummary(invite);
   }
 
   /** 接受邀请加入共享 Host；只有用户还没有主电脑时才把该 Host 设为主电脑 */

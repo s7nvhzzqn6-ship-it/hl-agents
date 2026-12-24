@@ -15,7 +15,7 @@
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",
     "bootstrap": "node scripts/setup-workspace.mjs",
     "check": "tsc --noEmit",
-    "arch:check": "node scripts/check-architecture.mjs",
+    "arch:check": "node scripts/check-architecture.mjs && node scripts/check-gateway-tokens.mjs",
     "check:web": "tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "eval:memory": "node --import ./scripts/workspace-ts-loader.mjs scripts/memory-eval.mjs",
     "eval:self-improve": "node --import ./scripts/workspace-ts-loader.mjs scripts/eval-self-improve.ts",
@@ -30,7 +30,9 @@
     "desktop:smoke": "node scripts/desktop-smoke.mjs",
     "desktop:dist": "pnpm web:build && pnpm --dir apps/desktop dist",
     "version:set": "node scripts/set-version.mjs",
-    "helper:sync": "node scripts/sync-linux-helper.mjs"
+    "helper:sync": "node scripts/sync-linux-helper.mjs",
+    "tokens:sync": "node scripts/check-gateway-tokens.mjs --write",
+    "tokens:check": "node scripts/check-gateway-tokens.mjs"
   },
   "devDependencies": {
     "@hl/agent-core": "workspace:*",

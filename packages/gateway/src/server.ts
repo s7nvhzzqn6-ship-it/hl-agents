@@ -3,7 +3,7 @@
  * 纯 Node http + JSON；不依赖 host 进程或任何外部数据库。
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { User, UserRole } from "@hl/contracts";
@@ -18,6 +18,95 @@ import { GatewayPushHub } from "./push.ts";
 import { clientAddress, GatewayBackupManager, LoginRateLimiter } from "./maintenance.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
+const GATEWAY_ASSET_PREFIX = "/gateway-assets/";
+const GATEWAY_ASSET_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".json": "application/json; charset=utf-8",
+};
+const PAGE_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+function plainResponse(res: ServerResponse, status: number, body: string, extra: Record<string, string> = {}): void {
+  res.writeHead(status, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...extra,
+  });
+  res.end(body);
+}
+
+/** 提供 Gateway 自有静态资源（独立 /gateway-assets/ 命名空间，避免与 Host /assets/* 冲突）。 */
+async function serveGatewayAsset(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+  publicDir: string,
+): Promise<boolean> {
+  if (!pathname.startsWith(GATEWAY_ASSET_PREFIX)) return false;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    plainResponse(res, 405, "method not allowed\n", { Allow: "GET, HEAD" });
+    return true;
+  }
+  let relative = "";
+  try {
+    relative = decodeURIComponent(pathname.slice(GATEWAY_ASSET_PREFIX.length));
+  } catch {
+    relative = "";
+  }
+  const segments = relative.split("/");
+  if (
+    !relative ||
+    relative.includes("\\") ||
+    relative.includes("\0") ||
+    segments.some((segment) => !segment || segment === "." || segment === "..")
+  ) {
+    plainResponse(res, 404, "not found\n");
+    return true;
+  }
+  const root = path.resolve(publicDir, "gateway-assets");
+  const file = path.resolve(root, relative);
+  if (!file.startsWith(root + path.sep)) {
+    plainResponse(res, 404, "not found\n");
+    return true;
+  }
+  const contentType = GATEWAY_ASSET_TYPES[path.extname(file).toLowerCase()];
+  if (!contentType) {
+    plainResponse(res, 404, "not found\n");
+    return true;
+  }
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) {
+      plainResponse(res, 404, "not found\n");
+      return true;
+    }
+    const etag = `W/"${info.size}-${Math.floor(info.mtimeMs)}"`;
+    if (req.headers["if-none-match"] === etag) {
+      res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+      res.end();
+      return true;
+    }
+    const body = await readFile(file);
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Content-Length": body.length,
+      "Cache-Control": "no-cache",
+      "ETag": etag,
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (req.method === "HEAD") res.end();
+    else res.end(body);
+  } catch {
+    plainResponse(res, 404, "not found\n");
+  }
+  return true;
+}
 
 export interface GatewayOptions {
   dataDir: string;
@@ -203,6 +292,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const method = req.method ?? "GET";
       if (!["GET", "HEAD", "OPTIONS"].includes(method)) assertSameOrigin(req);
 
+      if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
+
       if (method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, {
           ok: true,
@@ -220,7 +311,9 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           res.writeHead(200, {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-cache",
+            "Content-Security-Policy": PAGE_CSP,
             "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
           });
           res.end(html);
@@ -348,6 +441,11 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (method === "GET" && pathname === "/api/me/privacy") {
         const user = requireUser(req);
         sendJson(res, 200, { privacy: social.privacyOf(user.id) });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/push/status") {
+        const user = requireUser(req);
+        sendJson(res, 200, { ok: true, ...push.status(user.id) });
         return;
       }
       if (method === "PATCH" && pathname === "/api/me/privacy") {
@@ -702,6 +800,13 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { hosts: hosts.botsForUser(user.id) });
         return;
       }
+      const hostInviteRevoke = /^\/api\/host-invites\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && hostInviteRevoke) {
+        const user = requireUser(req);
+        const invite = await hosts.revokeInvite(user.id, decodeURIComponent(hostInviteRevoke[1]!));
+        sendJson(res, 200, { invite });
+        return;
+      }
       const hostInviteAccept = /^\/api\/host-invites\/([^/]+)\/accept$/.exec(pathname);
       if (method === "POST" && hostInviteAccept) {
         const user = requireUser(req);
@@ -745,9 +850,13 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         }
       }
       const hostInvites = /^\/api\/hosts\/([^/]+)\/invites$/.exec(pathname);
-      if (method === "POST" && hostInvites) {
+      if (hostInvites && (method === "GET" || method === "POST")) {
         const user = requireUser(req);
         const hostId = decodeURIComponent(hostInvites[1]!);
+        if (method === "GET") {
+          sendJson(res, 200, { invites: await hosts.listInvites(user.id, hostId) });
+          return;
+        }
         const body = await readJson(req);
         const invite = await hosts.invite(user.id, hostId, {
           ...(body.role !== undefined ? { role: body.role } : {}),
@@ -1012,10 +1121,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         if (!["GET", "HEAD", "OPTIONS"].includes(method)) assertSameOrigin(req);
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Referrer-Policy", "no-referrer");
+        if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
         const serveEntry = (): void => {
           res.writeHead(200, {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-cache",
+            "Content-Security-Policy": PAGE_CSP,
             "X-Frame-Options": "DENY",
           });
           res.end(entryHtml);

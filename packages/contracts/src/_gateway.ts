@@ -6,6 +6,20 @@ import type { User } from "./identity.ts";
 
 export type HostMemberRole = "owner" | "admin" | "member" | "viewer";
 
+export interface HostBotSummary {
+  id: string;
+  name: string;
+  primary?: boolean;
+  group?: string;
+  phase?: string;
+}
+
+export interface HostMemberSummary {
+  userId: string;
+  name: string;
+  role: HostMemberRole;
+}
+
 export interface GatewayHostView {
   id: string;
   ownerUserId: string;
@@ -21,14 +35,32 @@ export interface GatewayHostView {
   /** 当前请求者在该 Host 的角色 */
   role: HostMemberRole;
   isHome: boolean;
+  /** 成员列表（供主机管理界面展示；不暴露任何凭证） */
+  members?: HostMemberSummary[];
+  /** 最近心跳上报的 Bot 摘要 */
+  bots?: HostBotSummary[];
 }
 
 export interface HostInviteView {
+  id: string;
   token: string;
   hostId: string;
   role: Exclude<HostMemberRole, "owner">;
   expiresAt: number;
   createdAt: number;
+}
+
+export interface HostInviteSummary {
+  id: string;
+  hostId: string;
+  role: Exclude<HostMemberRole, "owner">;
+  createdBy: string;
+  createdByName?: string;
+  createdAt: number;
+  expiresAt: number;
+  status: "pending" | "used" | "revoked" | "expired";
+  usedAt?: number;
+  revokedAt?: number;
 }
 
 export interface FriendGroupView {

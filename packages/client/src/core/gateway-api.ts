@@ -8,6 +8,8 @@ import type {
   FriendPrivacyView,
   FriendRequestView,
   GatewayHostView,
+  HostInviteSummary,
+  HostInviteView,
   User,
 } from "@hl/contracts";
 
@@ -160,4 +162,58 @@ export const gatewayApi = {
     ),
 
   hosts: () => gw<{ hosts: GatewayHostView[]; homeHostId?: string }>("/api/hosts"),
+  myBots: () =>
+    gw<{
+      hosts: Array<{
+        id: string;
+        name: string;
+        platform: string;
+        status: "online" | "offline";
+        isHome: boolean;
+        endpoint?: string;
+        bots: Array<{ id: string; name: string; primary?: boolean; group?: string; phase?: string }>;
+      }>;
+    }>("/api/me/bots"),
+  acceptHostInvite: (token: string) =>
+    gw<{ host: GatewayHostView }>(`/api/host-invites/${encodeURIComponent(token)}/accept`, {
+      method: "POST",
+    }),
+  hostInvites: (hostId: string) =>
+    gw<{ invites: HostInviteSummary[] }>(`/api/hosts/${encodeURIComponent(hostId)}/invites`),
+  createHostInvite: (hostId: string, input: { role?: string; expiresInMs?: number } = {}) =>
+    gw<{ invite: HostInviteView }>(`/api/hosts/${encodeURIComponent(hostId)}/invites`, {
+      method: "POST",
+      body: jsonBody(input),
+    }),
+  revokeHostInvite: (inviteId: string) =>
+    gw<{ invite: HostInviteSummary }>(`/api/host-invites/${encodeURIComponent(inviteId)}`, {
+      method: "DELETE",
+    }),
+  updateHost: (hostId: string, input: { name?: string; endpoint?: string }) =>
+    gw<{ host: GatewayHostView }>(`/api/hosts/${encodeURIComponent(hostId)}`, {
+      method: "PATCH",
+      body: jsonBody(input),
+    }),
+  removeHost: (hostId: string) =>
+    gw<{ ok: true }>(`/api/hosts/${encodeURIComponent(hostId)}`, { method: "DELETE" }),
+  updateHostMember: (hostId: string, userId: string, role: "admin" | "member" | "viewer") =>
+    gw<{ host: GatewayHostView }>(
+      `/api/hosts/${encodeURIComponent(hostId)}/members/${encodeURIComponent(userId)}`,
+      { method: "PATCH", body: jsonBody({ role }) },
+    ),
+  removeHostMember: (hostId: string, userId: string) =>
+    gw<{ ok: true }>(
+      `/api/hosts/${encodeURIComponent(hostId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  setHostDesktopControl: (hostId: string, userId: string) =>
+    gw<{ host: GatewayHostView }>(`/api/hosts/${encodeURIComponent(hostId)}/desktop-control`, {
+      method: "POST",
+      body: jsonBody({ userId }),
+    }),
+  rotateHostSecret: (hostId: string) =>
+    gw<{ host: GatewayHostView; hostSecret: string }>(
+      `/api/hosts/${encodeURIComponent(hostId)}/rotate-secret`,
+      { method: "POST" },
+    ),
 };
