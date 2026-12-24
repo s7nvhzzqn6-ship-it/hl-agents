@@ -3,10 +3,24 @@ import path from "node:path";
 import { app, session } from "electron";
 import type { FrpConfig } from "@hl/contracts";
 
+export interface DesktopGatewayConfig {
+  /** Gateway 根地址，如 https://111.228.50.55:2025 */
+  url: string;
+  /** Host 注册信息（GatewayLink 使用） */
+  hostId?: string;
+  hostSecret?: string;
+  /** Host 上报给自己的公网直连地址（2026 Bot 界面） */
+  endpoint?: string;
+  /** 纯 IP 自签证书的根 CA 路径（作为 NODE_EXTRA_CA_CERTS 注入 host 进程） */
+  caCertPath?: string;
+}
+
 export interface ClientConfig {
   hostUrl?: string;
   /** 云端映射（frp）配置，用户在界面填写，由主进程持久化 */
   frp?: FrpConfig;
+  /** Gateway 统一账号 / 主机连接配置，由主进程持久化 */
+  gateway?: DesktopGatewayConfig;
 }
 
 export type ProbeResult = "ok" | "unauthorized" | "offline";
@@ -28,6 +42,17 @@ export async function readClientConfig(): Promise<ClientConfig> {
     const out: ClientConfig = {};
     if (typeof parsed?.hostUrl === "string") out.hostUrl = parsed.hostUrl;
     if (parsed?.frp && typeof parsed.frp === "object") out.frp = parsed.frp;
+    if (parsed?.gateway && typeof parsed.gateway === "object") {
+      const raw = parsed.gateway as Partial<DesktopGatewayConfig>;
+      if (typeof raw.url === "string" && raw.url.trim()) {
+        const gateway: DesktopGatewayConfig = { url: raw.url.trim().replace(/\/+$/, "") };
+        if (typeof raw.hostId === "string" && raw.hostId.trim()) gateway.hostId = raw.hostId.trim();
+        if (typeof raw.hostSecret === "string" && raw.hostSecret.trim()) gateway.hostSecret = raw.hostSecret.trim();
+        if (typeof raw.endpoint === "string" && raw.endpoint.trim()) gateway.endpoint = raw.endpoint.trim();
+        if (typeof raw.caCertPath === "string" && raw.caCertPath.trim()) gateway.caCertPath = raw.caCertPath.trim();
+        out.gateway = gateway;
+      }
+    }
     return out;
   } catch {
     return {};
@@ -97,7 +122,7 @@ export async function attachBootstrap(bootstrapUrl: string): Promise<boolean> {
   try {
     const res = await fetchWithSession(bootstrapUrl);
     await res.text();
-    return true;
+    return res.ok;
   } catch {
     return false;
   }
@@ -128,10 +153,8 @@ export async function connectToHost(raw: string): Promise<ConnectResult> {
 
   if (status === "ok") return { ok: true, baseUrl: parsed.baseUrl };
   if (status === "unauthorized") {
-    return {
-      ok: false,
-      message: "已经连上 host，但还没有会话：请粘贴完整的 bootstrap 链接（带 token）。",
-    };
+    // 已连上 Host 但没有会话：打开主窗口，在页面内用 Gateway 账号登录（或独立模式首次 bootstrap）。
+    return { ok: true, baseUrl: parsed.baseUrl };
   }
   return {
     ok: false,

@@ -203,19 +203,27 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   await tokenAuth.init();
   const userStore = new UserStore(dataDir);
   const sessionStore = new SessionStore(dataDir);
-  // 首次 owner 初始化：优先环境变量；否则保留 bootstrap 引导码由本机设置
+  // Gateway 统一账号：配置了 Gateway 地址后，Host 不再使用本地账号体系
+  const gatewayBaseUrl =
+    options.gatewayUrl?.trim() ||
+    options.gateway?.url?.trim() ||
+    process.env.HL_GATEWAY_URL?.trim() ||
+    undefined;
+  const gatewayAuthEnabled = Boolean(gatewayBaseUrl);
+  // 首次 owner 初始化：优先环境变量；否则保留 bootstrap 引导码由本机设置（仅独立模式）
   const envUser = process.env.HL_ADMIN_USER?.trim();
   const envPass = process.env.HL_ADMIN_PASSWORD;
   await userStore.load();
-  if (!userStore.hasOwner() && envUser && envPass) {
+  if (!gatewayAuthEnabled && !userStore.hasOwner() && envUser && envPass) {
     try { await userStore.createUser(envUser, envPass, "owner"); } catch { /* 已存在则忽略 */ }
   }
-  // 已有真实 owner 时，启动引导码永久失效（配对码仍可用于已登录用户加设备）
-  if (userStore.hasOwner()) tokenAuth.disableBootstrapCode();
+  // 已有真实 owner 或启用 Gateway 统一账号时，启动引导码永久失效
+  if (userStore.hasOwner() || gatewayAuthEnabled) tokenAuth.disableBootstrapCode();
   const auth = new AccountAuthService({
     token: tokenAuth,
     users: userStore,
     sessions: sessionStore,
+    ...(gatewayBaseUrl ? { gateway: { url: gatewayBaseUrl } } : {}),
     secure: () =>
       (options.publicUrl ?? remoteBaseUrl ?? options.remoteBaseUrl ?? "").startsWith("https://"),
   });
@@ -350,6 +358,47 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   } catch (error) {
     await lock.release();
     throw error;
+  }
+
+  // Gateway 统一账号：用户首次在 Host 登录时，把旧本地同名账号名下的 Bot/模板迁移到 Gateway userId
+  if (auth.gatewayMode) {
+    auth.setGatewayUserHook(async (gatewayUser) => {
+      const localMatches = userStore
+        .list()
+        .filter(
+          (local) =>
+            local.id !== gatewayUser.id &&
+            local.name.trim().toLowerCase() === gatewayUser.name.trim().toLowerCase(),
+        );
+      if (localMatches.length === 0) return;
+      let movedBots = 0;
+      let movedTemplates = 0;
+      for (const local of localMatches) {
+        for (const bot of await registry.list()) {
+          if (bot.ownerUserId !== local.id) continue;
+          await registry.upsert({
+            id: bot.id,
+            name: bot.name,
+            alias: bot.alias,
+            purpose: bot.purpose,
+            group: bot.group,
+            status: bot.status,
+            deployment: bot.deployment,
+            ui: bot.ui,
+            ownerUserId: gatewayUser.id,
+          });
+          movedBots += 1;
+        }
+        movedTemplates += await botTemplates.migrateOwner(local.id, gatewayUser.id);
+      }
+      options.logger?.({
+        event: "auth.gateway.ownership_migrated",
+        userId: gatewayUser.id,
+        fromUserIds: localMatches.map((local) => local.id),
+        bots: movedBots,
+        templates: movedTemplates,
+      });
+    });
   }
 
   // 阶段 2b：装配节点执行器。AgentRuntime 留在控制面，工具/FS 路由到节点 Bot 子进程。
@@ -502,11 +551,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       publicUrl: options.publicUrl,
       remote: remoteInfo,
       backupRoots: { dataDir, botsDir, skillsDir },
-      gatewayUrl:
-        options.gatewayUrl?.trim() ||
-        options.gateway?.url?.trim() ||
-        process.env.HL_GATEWAY_URL?.trim() ||
-        undefined,
+      gatewayUrl: gatewayBaseUrl,
       browserRuntime,
       version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
       updater: options.updater,
@@ -533,15 +578,21 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       socket.destroy();
       return;
     }
-    if (pathname === "/api/computer/live/ws") {
-      void handleComputerLiveUpgrade(req, socket, head, computerLiveWss, auth, manager);
-      return;
-    }
-    if (pathname === "/api/voice/call/ws") {
-      void handleVoiceCallUpgrade(req, socket, head, voiceCallWss, auth, manager);
-      return;
-    }
-    void handleShellUpgrade(req, socket, head, shellWss, auth, manager);
+    void (async () => {
+      // Gateway 账号模式：WebSocket 握手前同样先异步校验会话
+      await auth.prepare?.(req.headers.cookie).catch(() => undefined);
+      if (pathname === "/api/computer/live/ws") {
+        await handleComputerLiveUpgrade(req, socket, head, computerLiveWss, auth, manager);
+        return;
+      }
+      if (pathname === "/api/voice/call/ws") {
+        await handleVoiceCallUpgrade(req, socket, head, voiceCallWss, auth, manager);
+        return;
+      }
+      await handleShellUpgrade(req, socket, head, shellWss, auth, manager);
+    })().catch(() => {
+      try { socket.destroy(); } catch { /* ignore */ }
+    });
   });
 
   const port = options.port ?? DEFAULT_PORT;
@@ -746,6 +797,14 @@ interface HandlerContext {
   refreshNodeBots?: () => Promise<void>;
 }
 
+/** 判断到达 Host 的浏览器请求是否为 HTTPS（直连 TLS 或经 Caddy/frp 转发） */
+function requestIsHttps(req: http.IncomingMessage): boolean {
+  const forwarded = req.headers["x-forwarded-proto"];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded) ?? "";
+  if (first.split(",")[0]?.trim().toLowerCase() === "https") return true;
+  return Boolean((req.socket as { encrypted?: boolean }).encrypted);
+}
+
 function proxyGatewayRequest(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -781,7 +840,13 @@ function proxyGatewayRequest(
         headers,
       },
       (upstreamRes) => {
-        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+        const headers: http.OutgoingHttpHeaders = { ...upstreamRes.headers };
+        const rawSetCookie = headers["set-cookie"];
+        if (rawSetCookie && !requestIsHttps(req)) {
+          const list = Array.isArray(rawSetCookie) ? rawSetCookie : [String(rawSetCookie)];
+          headers["set-cookie"] = list.map((value) => value.replace(/;\s*Secure\b/gi, ""));
+        }
+        res.writeHead(upstreamRes.statusCode ?? 502, headers);
         upstreamRes.pipe(res);
         upstreamRes.on("end", resolve);
         upstreamRes.on("error", resolve);
@@ -852,9 +917,24 @@ async function handleRequest(
     return;
   }
 
+  // Gateway 统一账号：先在路由前异步校验 Gateway 会话并发起缓存迁移；
+  // 后续各路由继续同步调用 authenticate / isAuthorized（读取缓存）。
+  if (
+    pathname.startsWith("/api/") &&
+    pathname !== "/api/auth/login" &&
+    pathname !== "/api/auth/logout"
+  ) {
+    await ctx.auth.prepare?.(req.headers.cookie).catch(() => undefined);
+  }
+
   if (pathname === "/auth") {
     if (req.method !== "GET") {
       sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+      return;
+    }
+    if ((ctx.auth as AccountAuthService).gatewayMode) {
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+      res.end("gateway account mode: use /api/auth/login with your Gateway account\n");
       return;
     }
     if (!ctx.auth.verifyBootstrap(url.searchParams.get("token"))) {
@@ -883,25 +963,29 @@ async function handleRequest(
       sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
       return;
     }
-    const body = await readJson(req);
-    const username = String(body.username ?? "");
-    const password = String(body.password ?? "");
-    if (!username || !password) {
-      sendError(res, new HttpError(400, "INVALID_CREDENTIALS", "username and password required"));
-      return;
+    try {
+      const body = await readJson(req);
+      const username = String(body.username ?? "");
+      const password = String(body.password ?? "");
+      if (!username || !password) {
+        sendError(res, new HttpError(400, "INVALID_CREDENTIALS", "username and password required"));
+        return;
+      }
+      const result = await accountAuth.login(username, password);
+      if ("reason" in result) {
+        const code = result.reason === "LOCKED" ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS";
+        sendError(res, new HttpError(401, code, code === "ACCOUNT_LOCKED" ? "account temporarily locked" : "invalid credentials"));
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Set-Cookie": result.cookie,
+        "Cache-Control": "no-store",
+      });
+      res.end(JSON.stringify({ user: result.user, expiresAt: result.expiresAt }));
+    } catch (error) {
+      sendError(res, error);
     }
-    const result = await accountAuth.login(username, password);
-    if ("reason" in result) {
-      const code = result.reason === "LOCKED" ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS";
-      sendError(res, new HttpError(401, code, code === "ACCOUNT_LOCKED" ? "account temporarily locked" : "invalid credentials"));
-      return;
-    }
-    res.writeHead(200, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Set-Cookie": result.cookie,
-      "Cache-Control": "no-store",
-    });
-    res.end(JSON.stringify({ user: result.user, expiresAt: result.expiresAt }));
     return;
   }
 
@@ -920,6 +1004,10 @@ async function handleRequest(
       sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
       return;
     }
+    if (accountAuth.gatewayMode) {
+      sendError(res, new HttpError(403, "GATEWAY_MANAGED", "密码由 Gateway 统一管理，请在 Gateway 后台重置"));
+      return;
+    }
     const principal = accountAuth.principal(req.headers.cookie);
     if (!principal?.userId) {
       sendError(res, new HttpError(401, "UNAUTHENTICATED", "authentication required"));
@@ -933,6 +1021,11 @@ async function handleRequest(
     }
     await accountAuth.sessions.revokeAllForUser(principal.userId);
     sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (accountAuth.gatewayMode && /^\/api\/auth\/users(?:\/|$)/.test(pathname)) {
+    sendError(res, new HttpError(403, "GATEWAY_MANAGED", "账号由 Gateway 统一管理，请在 Gateway 后台管理"));
     return;
   }
 

@@ -45,18 +45,31 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 
 ## 网页控制台
 
-入口提供两个登录选项：**日常登录**（我的 Bot / 好友 / 私聊 / 隐私）与 **后台登录**（仅 owner/admin；用户管理、全部主机成员、好友/私聊等管理信息）。Host 心跳会上报 Bot 摘要，供日常登录页展示 `
+入口直接显示**后台登录**，只允许 `admin` 管理员账号登录；管理用户、查看全部主机成员、好友/私聊等管理信息。普通用户的 Bot/好友/私聊在 2026 Bot 界面内使用同一套 Gateway 账号。Host 心跳会上报 Bot 摘要，供 Gateway 展示 `
 
 Gateway 自带轻量网页控制台（默认 `/`），无需构建前端：
 
 - 首次启动通过 bootstrap token 创建 owner
-- 登录后管理用户（创建、角色、重置密码、删除）
+- 后台只允许 admin 登录，管理用户（创建、角色、重置密码、删除）
 - 注册/查看 Host、生成邀请、接受主机邀请、查看全部主机成员（管理员）
 - 好友请求、分组、备注、拉黑、隐私设置
 - 纯文字私聊、未读/已读、主 Bot 私聊授权（off/listen/draft/reply）
 
 Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUrl`），方便本地 Web UI 后续接入 Gateway；
 手机/桌面访问 Gateway 网页控制台直接走 Gateway 自身入口。
+
+## 统一账号（Gateway = 唯一账号源）
+
+- 账号只在 Gateway 创建和维护（后台登录 → 用户管理）；桌面端 / Bot 界面的本地“用户管理”已移除。
+- Host 配置了 `HL_GATEWAY_URL`（或 `gatewayUrl`）后进入 Gateway 统一账号模式：
+  - `POST /api/auth/login` 代理到 Gateway 校验用户名密码，成功后在 Host 所在源设置 `hl_gw_session` 会话 cookie；
+  - Host 的每个 API / SSE / WebSocket 请求在路由前用该 cookie 向 Gateway `/api/auth/me` 校验（20 秒本地缓存、并发合并；Gateway 短暂不可达有 10 分钟离线宽限），身份与 Bot 归属使用 Gateway 的 `userId` / `role`；
+  - Host 不再接受本地账号、`hl_session`、bootstrap/配对匿名 cookie，`/auth?token=` 返回 400；
+  - Host 的 `/api/auth/users` 与修改密码接口返回 `403 GATEWAY_MANAGED`；密码由 Gateway 后台重置；
+  - `POST /api/auth/logout` 同步撤销 Gateway 会话并清除 cookie；
+  - 旧本地账号数据：首次用同名 Gateway 账号登录 Host 时，会自动把该本地用户名下的 Bot 与 Bot 模板迁移到 Gateway `userId`。
+- 未配置 Gateway 时 Host 仍为独立单机模式（bootstrap / 本地账号仅用于测试与离线单机），界面同样不提供用户管理。
+- 2025 后台与 2026 Host 同主机名时共享 `hl_gw_session`：在 2026 用 Gateway 账号登录后访问 2025，若为普通账号只显示后台登录页且不会撤销其会话；admin 登录 2025 后访问 2026 也会以同一 Gateway 账号自动通过 Host 校验。
 
 ## API 概览
 
@@ -145,6 +158,7 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 - Host 注册、邀请、主电脑归属、唯一桌面控制用户校验
 - 私聊 Bot 授权策略（默认 `off`）、主电脑出站事件通道、Bot 代发与草稿权限校验
 - Host 运行时出站连接 Gateway：`GatewayLink` SSE + 心跳 + 自动重连（`startWebServer({ gateway })` 或 `HL_GATEWAY_*` 环境变量）
+- Gateway 与 Host 账号统一：Gateway 为唯一账号源，Host 用 `hl_gw_session` 校验身份并迁移旧同名本地账号的 Bot/模板；桌面端用户管理已移除
 
 后续阶段：
 
@@ -211,4 +225,5 @@ https://111.228.50.55:2025 {
   - `HL_GATEWAY_HOST_ENDPOINT=https://111.228.50.55:2026`（日常登录页「打开电脑界面」跳转地址）
 - 现有 frp/桌面配置的云端访问地址继续使用 `https://111.228.50.55:2026`
 - 两个端口共用同一 IP SAN 根证书；iPhone 只需信任一次
-- Cookie 名称已分开（Host：`hl_session`/`hl_web`，Gateway：`hl_gw_session`）；同主机不同端口共享 hostname 的 cookie 传输，但各自只读取自己的 cookie
+- 统一账号模式 Cookie：Gateway 与 Host 共用 `hl_gw_session`（同主机不同端口共享 hostname cookie，从而 2026 登录即可被 Host 与 Gateway 同时识别）；独立单机模式仍使用 `hl_session`/`hl_web`
+- Host 转发 `/gateway-api` 时会按当前入口协议修正 Set-Cookie：本地 http 下剥离 `Secure`，公网 https 保持 `Secure`

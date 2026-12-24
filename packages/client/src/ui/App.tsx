@@ -1489,6 +1489,7 @@ export function App() {
     setAuthRequired(true);
     setSettingsOpen(false);
     setBotSettingsId(null);
+    void social.refresh();
   }
 
   openSettingsRef.current = () => {
@@ -1516,6 +1517,8 @@ export function App() {
         onRetry={() => {
           setAuthRequired(false);
           void loadInitial();
+          // 统一账号后 Host 登录即 Gateway 登录：刷新好友/私聊状态，避免重复登录
+          void social.refresh();
         }}
       />
     );

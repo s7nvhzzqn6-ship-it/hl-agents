@@ -46,6 +46,38 @@ const WINDOW_TITLE = "HL Agents";
 /** 开发模式：界面走 Vite（热更新），仅内嵌模式有效 */
 const devUiUrl = process.env.HL_DESKTOP_UI_URL?.replace(/\/$/, "");
 
+/**
+ * Gateway 统一账号配置：优先使用本次进程环境变量并持久化到 desktop.json，
+ * 后续未显式设置环境变量启动时自动恢复（含纯 IP 自签 CA 路径）。
+ */
+async function loadGatewayConfig(): Promise<void> {
+  const saved = (await readClientConfig()).gateway;
+  const env = {
+    url: process.env.HL_GATEWAY_URL?.trim(),
+    hostId: process.env.HL_GATEWAY_HOST_ID?.trim(),
+    hostSecret: process.env.HL_GATEWAY_HOST_SECRET?.trim(),
+    endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT?.trim(),
+    caCertPath: process.env.NODE_EXTRA_CA_CERTS?.trim(),
+  };
+  if (env.url) {
+    const next = {
+      url: env.url.replace(/\/+$/, ""),
+      ...(env.hostId ? { hostId: env.hostId } : saved?.hostId ? { hostId: saved.hostId } : {}),
+      ...(env.hostSecret ? { hostSecret: env.hostSecret } : saved?.hostSecret ? { hostSecret: saved.hostSecret } : {}),
+      ...(env.endpoint ? { endpoint: env.endpoint } : saved?.endpoint ? { endpoint: saved.endpoint } : {}),
+      ...(env.caCertPath ? { caCertPath: env.caCertPath } : saved?.caCertPath ? { caCertPath: saved.caCertPath } : {}),
+    };
+    if (JSON.stringify(saved) !== JSON.stringify(next)) await writeClientConfig({ gateway: next });
+  }
+  const config = (await readClientConfig()).gateway;
+  if (!config?.url) return;
+  if (!process.env.HL_GATEWAY_URL) process.env.HL_GATEWAY_URL = config.url;
+  if (!process.env.HL_GATEWAY_HOST_ID && config.hostId) process.env.HL_GATEWAY_HOST_ID = config.hostId;
+  if (!process.env.HL_GATEWAY_HOST_SECRET && config.hostSecret) process.env.HL_GATEWAY_HOST_SECRET = config.hostSecret;
+  if (!process.env.HL_GATEWAY_HOST_ENDPOINT && config.endpoint) process.env.HL_GATEWAY_HOST_ENDPOINT = config.endpoint;
+  if (!process.env.NODE_EXTRA_CA_CERTS && config.caCertPath) process.env.NODE_EXTRA_CA_CERTS = config.caCertPath;
+}
+
 /** 把 frp 配置注入管理器；云端地址写入环境变量，供内嵌 host 加入 Host 白名单/配对链接 */
 async function loadFrpConfig(): Promise<void> {
   const saved = await readClientConfig();
@@ -616,7 +648,8 @@ async function finishConnect(baseUrl: string): Promise<void> {
 }
 
 async function runEmbedded(): Promise<void> {
-  // 先加载 frp 配置：云端地址写入 env，fork host 子进程时一并带过去
+  // 恢复 Gateway 连接配置（账号统一 + 主机心跳），并加载 frp 云端地址
+  await loadGatewayConfig();
   await loadFrpConfig();
   const host = await startEmbeddedHostProcess({
     devUiUrl,
@@ -655,7 +688,8 @@ async function runEmbedded(): Promise<void> {
   const localUrl = "http://127.0.0.1:" + host.port;
   embeddedUrl = localUrl;
   const status = await ensureSession(localUrl, host.bootstrapUrl);
-  if (status !== "ok") throw new Error("本地会话建立失败（bootstrap 未生效）");
+  if (status === "offline") throw new Error("本地 Host 服务启动失败");
+  // status === "unauthorized"：Gateway 统一账号模式下进入页面后用 Gateway 账号登录
   unsubscribeNotifications?.();
   unsubscribeNotifications = host.subscribeHostEvents((event) => {
     if (event.type === "inbox.changed") void notifyNewInbox(host);
@@ -682,15 +716,14 @@ async function runClient(): Promise<void> {
   }
 
   const status = await ensureSession(parsed.baseUrl, bootstrapUrl ?? parsed.bootstrapUrl);
-  if (status === "ok") {
+  if (status === "ok" || status === "unauthorized") {
+    // 未登录时直接打开主窗口，由页面内的登录页完成 Gateway 账号登录
     await finishConnect(parsed.baseUrl);
     return;
   }
   openConnect(
     target,
-    status === "offline"
-      ? "连不上 " + parsed.baseUrl + "：请先在本机或远程机器上运行 pnpm web"
-      : "会话无效或已过期：请粘贴新的 bootstrap 链接（带 token）",
+    "连不上 " + parsed.baseUrl + "：请先在本机或远程机器上运行 pnpm web",
   );
 }
 

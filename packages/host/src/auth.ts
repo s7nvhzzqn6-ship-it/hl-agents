@@ -24,6 +24,8 @@ export interface AuthService {
   originAllowed(origin: string | undefined): boolean;
   /** 解析认证主体；未认证返回 null */
   authenticate(cookieHeader: string | undefined): Principal | null;
+  /** 可选：路由前的异步认证预热（Gateway 账号模式校验远端会话） */
+  prepare?(cookieHeader: string | undefined): Promise<void>;
   /** 角色授权；action 形如 "user:manage" / "node:manage" / "vault:write" */
   authorize(principal: Principal | null, action: string): boolean;
 }

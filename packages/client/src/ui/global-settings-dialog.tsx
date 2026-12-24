@@ -24,7 +24,6 @@ import { ResizablePanel } from "./dialog-resize.tsx";
 import { FrpSection } from "./global-settings/frp-section.tsx";
 import { ComputerSection } from "./global-settings/computer-section.tsx";
 import { VoiceSection } from "./global-settings/voice-section.tsx";
-import { UsersSection } from "./global-settings/users-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { RemoteBotInstancesSection } from "./global-settings/remote-bot-instances-section.tsx";
@@ -65,7 +64,6 @@ const NOOP = (): void => undefined;
 
 export type SettingsSection =
   | "general"
-  | "users"
   | "models"
   | "usage"
   | "logs"
@@ -120,7 +118,6 @@ const SETTINGS_NAV_GROUPS: Array<{
     id: "manage",
     label: "管理与数据",
     items: [
-      { key: "users", label: "用户管理" },
       { key: "usage", label: "用量" },
       { key: "logs", label: "运行日志" },
       { key: "data", label: "数据" },
@@ -154,10 +151,6 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
   general: {
     title: "通用设置",
     subtitle: "默认模型、运行默认值、工作区与界面偏好；大部分改动保存后对新 Bot 生效。",
-  },
-  users: {
-    title: "用户管理",
-    subtitle: "创建成员、分配角色与重置密码；仅所有者和管理员可管理用户。",
   },
   models: {
     title: "模型",
@@ -1334,9 +1327,6 @@ export function GlobalSettingsDialog({
 
           {/* 模板 */}
           {section === "templates" ? <TemplatesSection /> : null}
-
-          {/* 用户管理 */}
-          {section === "users" ? <UsersSection /> : null}
 
           {/* 远端主机 (SSH) */}
           {section === "remoteHosts" ? <RemoteConnectionsSection /> : null}

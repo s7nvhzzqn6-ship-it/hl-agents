@@ -112,7 +112,8 @@
         await loadMe("admin");
         return;
       }
-      await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+      // 普通用户会话（例如在 2026 Bot 界面登录后共享的 hl_gw_session）不撤销：
+      // 只需展示后台登录页，避免访问 2025 把普通用户在 2026 的登录踢掉。
     } catch {}
     renderLogin();
   }
@@ -143,7 +144,6 @@
   async function loadMe(_mode = "admin") {
     const me = await api("/api/auth/me");
     if (!isPortalAdmin(me.user)) {
-      await api("/api/auth/logout", { method: "POST" }).catch(() => {});
       throw new Error("只有 admin 可以登录管理后台");
     }
     S.me = me.user; S.privacy = me.privacy;

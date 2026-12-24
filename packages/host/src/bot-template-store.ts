@@ -188,6 +188,20 @@ export class BotTemplateStore {
     return { ...next, config: { ...next.config } };
   }
 
+  /** 把旧本地账号名下的模板迁移到 Gateway 账号（按用户名匹配后的数据归一） */
+  async migrateOwner(fromUserId: string, toUserId: string): Promise<number> {
+    if (!fromUserId || !toUserId || fromUserId === toUserId) return 0;
+    let changed = 0;
+    for (let i = 0; i < this.templates.length; i++) {
+      const template = this.templates[i]!;
+      if (template.ownerUserId !== fromUserId) continue;
+      this.templates[i] = { ...template, ownerUserId: toUserId, updatedAt: Date.now() };
+      changed += 1;
+    }
+    if (changed > 0) await this.persist();
+    return changed;
+  }
+
   async remove(id: string, ownerUserId?: string): Promise<boolean> {
     const t = this.templates.find((entry) => entry.id === id);
     if (!t) return false;

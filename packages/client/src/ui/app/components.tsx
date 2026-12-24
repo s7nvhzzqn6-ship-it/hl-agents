@@ -3326,7 +3326,6 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [showBootstrap, setShowBootstrap] = useState(false);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -3338,7 +3337,9 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
       onRetry();
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "";
-      setError(code === "ACCOUNT_LOCKED" ? "账户已临时锁定，请稍后重试" : "用户名或密码错误");
+      if (code === "ACCOUNT_LOCKED") setError("账户已临时锁定，请稍后重试");
+      else if (code === "INVALID_CREDENTIALS" || code === "INVALID_ARGS") setError("用户名或密码错误");
+      else setError(e instanceof Error && e.message ? e.message : "登录失败");
     } finally {
       setBusy(false);
     }
@@ -3351,7 +3352,7 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
         <div className="sheet mt-7 p-6">
           <div className="text-[12px] font-medium text-zinc-500">hl web</div>
           <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">登录后继续</h1>
-          <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">请输入用户名和密码。hl-web 可以执行本机命令，访问受限。</p>
+          <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">请使用 Gateway 账号登录；所有账号统一在 Gateway 管理。hl-web 可以执行本机命令，访问受限。</p>
           <form onSubmit={submit} className="mt-5 space-y-3">
             <label className="block">
               <span className="text-[12px] text-zinc-500">用户名</span>
@@ -3366,17 +3367,6 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
               {busy ? "登录中…" : "登录"}
             </button>
           </form>
-          <div className="mt-5 border-t border-black/5 pt-4">
-            <button type="button" onClick={() => setShowBootstrap((v) => !v)} className="text-[12px] text-zinc-500 underline underline-offset-2">
-              首次设置 / 使用 bootstrap 链接
-            </button>
-            {showBootstrap && (
-              <div className="mt-3 space-y-2 text-[12px] leading-5 text-zinc-500">
-                <p>在运行 hl-web 的终端复制 bootstrap URL，在浏览器打开一次完成首次确权。</p>
-                <button type="button" onClick={onRetry} className="w-full rounded-xl border border-black/10 py-2 text-[13px] text-zinc-700">我已打开，重试</button>
-              </div>
-            )}
-          </div>
         </div>
       </div>
     </div>

@@ -1,6 +1,4 @@
 import type {
-  User,
-  UserRole,
   AttachmentView,
   BotAvatarStyle,
   BotDetail,
@@ -1314,16 +1312,7 @@ export const api = {
     request("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   me: (): Promise<{ principal: { userId?: string; role?: string } | null }> =>
     request<{ principal: { userId?: string; role?: string } | null }>("/api/auth/me"),
-  logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),  /** 用户管理（owner/admin） */
-  listUsers: (): Promise<{ users: User[] }> => request("/api/auth/users"),
-  createUser: (input: { name: string; password: string; role: UserRole }): Promise<{ user: User }> =>
-    request("/api/auth/users", { method: "POST", body: JSON.stringify(input) }),
-  updateUser: (id: string, input: { role?: UserRole; password?: string }): Promise<{ ok: boolean }> =>
-    request("/api/auth/users/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(input) }),
-  deleteUser: (id: string): Promise<{ ok: boolean }> =>
-    request("/api/auth/users/" + encodeURIComponent(id), { method: "DELETE" }),
-  changePassword: (oldPassword: string, newPassword: string): Promise<{ ok: boolean }> =>
-    request("/api/auth/change-password", { method: "POST", body: JSON.stringify({ oldPassword, newPassword }) }),
+  logout: (): Promise<void> => request<void>("/api/auth/logout", { method: "POST" }),
   pushStatus: (): Promise<PushStatusView> => request<PushStatusView>("/api/push/status"),
   pushSubscribe: (subscription: {
     endpoint: string;
