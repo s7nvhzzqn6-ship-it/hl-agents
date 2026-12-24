@@ -99,51 +99,40 @@
   function notice(text) { S.notice = text || ""; $("notice").innerHTML = text ? `<div class="notice">${esc(text)}</div>` : ""; }
   async function withError(fn) { try { await fn(); } catch (e) { if (e.status === 401) return showAuth(); notice(e.message || String(e)); } }
   function isAdminUser(user) { return Boolean(user && (user.role === "owner" || user.role === "admin")); }
+  function isPortalAdmin(user) { return Boolean(user && user.name.toLowerCase() === "admin" && isAdminUser(user)); }
   function showAuth() {
-    stopEvents(); S.me = null; $("app").classList.add("hidden"); $("auth").classList.remove("hidden"); renderLanding();
+    stopEvents(); S.me = null; $("app").classList.add("hidden"); $("auth").classList.remove("hidden"); renderLogin();
   }
   async function initAuth() {
     const health = await api("/api/health").catch(() => null);
     if (health?.needsBootstrap) return renderBootstrap();
     try {
       const me = await api("/api/auth/me");
-      const saved = sessionStorage.getItem("hl_gw_mode");
-      const mode = saved === "admin" && isAdminUser(me.user) ? "admin" : "daily";
-      S.entryMode = mode; await loadMe(mode);
-    } catch {
-      renderLanding();
-    }
+      if (isPortalAdmin(me.user)) {
+        await loadMe("admin");
+        return;
+      }
+      await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+    } catch {}
+    renderLogin();
   }
-  function renderLanding() {
-    $("auth-title").innerHTML = `<h1>进入 Gateway</h1><p class="muted small">请选择日常使用或后台管理</p>`;
-    $("auth-body").innerHTML = `
-      <div class="grid" style="gap:10px;margin-top:18px">
-        <button class="card" style="text-align:left;cursor:pointer" data-action="entry-mode" data-mode="daily"><div class="row"><span class="brand-mark">用</span><span class="grow"><b>日常登录</b><div class="muted small">登录我的账号，查看我的 Bot、好友和私聊</div></span><span class="muted">›</span></div></button>
-        <button class="card" style="text-align:left;cursor:pointer" data-action="entry-mode" data-mode="admin"><div class="row"><span class="brand-mark">管</span><span class="grow"><b>后台登录</b><div class="muted small">管理员进入 Gateway 管理界面：用户、主机与全部信息</div></span><span class="muted">›</span></div></button>
-      </div>`;
-    $("auth-msg").innerHTML = "";
-  }
-  function renderLogin(mode = "daily") {
-    S.entryMode = mode;
-    const admin = mode === "admin";
-    $("auth-title").innerHTML = `<h1>${admin ? "后台登录" : "日常登录"}</h1><p class="muted small">${admin ? "仅 owner / admin 可进入 Gateway 管理后台" : "查看我的 Bot、好友与私聊"}</p>`;
-    $("auth-body").innerHTML = `<form id="login-form"><label class="field"><span>用户名 / handle</span><input name="username" autocomplete="username" required></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">${admin ? "登录后台" : "登录"}</button><button class="btn" style="width:100%;margin-top:8px" type="button" data-action="back-landing">返回选择</button></form>`;
+  function renderLogin() {
+    S.entryMode = "admin";
+    $("auth-title").innerHTML = `<h1>后台登录</h1><p class="muted small">仅 admin 管理员可进入 Gateway 管理后台</p>`;
+    $("auth-body").innerHTML = `<form id="login-form"><label class="field"><span>管理员账号</span><input name="username" value="admin" autocomplete="username" required /></label><label class="field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required /></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">登录后台</button></form>`;
     $("auth-msg").innerHTML = "";
     $("login-form").addEventListener("submit", async (e) => {
       e.preventDefault(); const fd = new FormData(e.currentTarget);
       try {
-        const result = await api("/api/auth/login", { method: "POST", body: { username: fd.get("username"), password: fd.get("password") } });
-        if (admin && !isAdminUser(result.user)) {
-          await api("/api/auth/logout", { method: "POST" });
-          throw new Error("该账号没有后台管理权限，请使用日常登录");
-        }
-        await loadMe(mode);
+        const result = await api("/api/admin/login", { method: "POST", body: { username: String(fd.get("username") || "").trim(), password: fd.get("password") } });
+        if (!isPortalAdmin(result.user)) throw new Error("只有 admin 可以登录管理后台");
+        await loadMe("admin");
       } catch (err) { $("auth-msg").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
     });
   }
   function renderBootstrap() {
     $("auth-title").innerHTML = `<h1>初始化 Gateway</h1><p class="muted small">输入服务器日志里的 bootstrap token，创建首个 owner 账号</p>`;
-    $("auth-body").innerHTML = `<form id="boot-form"><label class="field"><span>Bootstrap Token</span><input name="token" required autocomplete="off" /></label><label class="field"><span>管理员用户名</span><input name="username" value="admin" required /></label><label class="field"><span>管理员密码（至少 6 位）</span><input name="password" type="password" minlength="6" required /></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">创建管理员并登录</button></form>`;
+    $("auth-body").innerHTML = `<form id="boot-form"><label class="field"><span>Bootstrap Token</span><input name="token" required autocomplete="off" /></label><label class="field"><span>管理员用户名</span><input name="username" value="admin" readonly required /></label><label class="field"><span>管理员密码（至少 6 位）</span><input name="password" type="password" minlength="6" required /></label><button class="btn primary" style="width:100%;margin-top:16px" type="submit">创建管理员并登录</button></form>`;
     $("auth-msg").innerHTML = "";
     $("boot-form").addEventListener("submit", async (e) => {
       e.preventDefault(); const fd = new FormData(e.currentTarget);
@@ -151,19 +140,23 @@
       catch (err) { $("auth-msg").innerHTML = `<div class="error">${esc(err.message)}</div>`; }
     });
   }
-  async function loadMe(mode = S.entryMode) {
+  async function loadMe(_mode = "admin") {
     const me = await api("/api/auth/me");
+    if (!isPortalAdmin(me.user)) {
+      await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+      throw new Error("只有 admin 可以登录管理后台");
+    }
     S.me = me.user; S.privacy = me.privacy;
-    S.loggedMode = mode === "admin" && isAdminUser(me.user) ? "admin" : "daily";
-    sessionStorage.setItem("hl_gw_mode", S.loggedMode);
-    S.activeTab = S.loggedMode === "admin" ? "overview" : "bots";
+    S.loggedMode = "admin";
+    sessionStorage.setItem("hl_gw_mode", "admin");
+    S.activeTab = "overview";
     $("auth").classList.add("hidden"); $("app").classList.remove("hidden");
     await refreshAll(); startEvents(); render();
   }
   async function refreshAll() {
     const [friends, reqs, convs, blocks] = await Promise.all([api("/api/friends"), api("/api/friends/requests"), api("/api/dm/conversations"), api("/api/friends/blocks").catch(() => ({ blocks: [] }))]);
     S.friends = friends.friends; S.groups = friends.groups; S.incoming = reqs.incoming; S.outgoing = reqs.outgoing; S.conversations = convs.conversations; S.blocks = blocks.blocks;
-    if (S.loggedMode === "admin" && isAdmin()) {
+    if (isAdmin()) {
       const [users, hosts, allBots] = await Promise.all([api("/api/auth/users"), api("/api/admin/hosts"), api("/api/me/bots").catch(() => ({ hosts: [] }))]);
       S.users = users.users; S.adminHosts = hosts.hosts; S.dailyBots = allBots.hosts;
     } else {
@@ -181,9 +174,7 @@
     for (const name of ["friend.request","friend.accepted","friend.removed","friend.blocked","dm.message","dm.read","dm.bot_draft","host.invited","host.member.changed"]) es.addEventListener(name, reload);
   }
   function stopEvents() { if (es) { es.close(); es = null; } }
-  const tabs = () => S.loggedMode === "daily"
-    ? [["bots","我的 Bot"], ["friends","好友"], ["dm","私聊"], ["privacy","隐私"]]
-    : [["overview","概览"], ...(isAdmin() ? [["users","用户管理"]] : []), ["hosts","电脑"], ["friends","好友"], ["dm","私聊"], ["privacy","隐私"]];
+  const tabs = () => [["overview","概览"], ...(isAdmin() ? [["users","用户管理"]] : []), ["hosts","电脑"], ["friends","好友"], ["dm","私聊"], ["privacy","隐私"]];
   function render() {
     if (!S.me) return;
     $("me-label").textContent = `${S.me.name} · ${S.me.role}`;

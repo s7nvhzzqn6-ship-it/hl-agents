@@ -165,6 +165,22 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
+      // 后台管理入口：只允许名为 admin 的管理员账号登录；普通用户仍走 /api/auth/login（Bot 界面/好友）
+      if (method === "POST" && pathname === "/api/admin/login") {
+        const body = await readJson(req);
+        const username = requireString(body.username, "username", 64).trim();
+        const password = requireString(body.password, "password", 256);
+        if (username.toLowerCase() !== "admin") {
+          throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
+        }
+        const result = await accounts.login(username, password);
+        if (result.user.name.toLowerCase() !== "admin" || (result.user.role !== "owner" && result.user.role !== "admin")) {
+          await accounts.logout(result.cookie);
+          throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
+        }
+        sendJson(res, 200, { user: result.user, expiresAt: result.expiresAt }, { "Set-Cookie": result.cookie });
+        return;
+      }
       if (method === "POST" && pathname === "/api/auth/login") {
         const body = await readJson(req);
         const result = await accounts.login(
