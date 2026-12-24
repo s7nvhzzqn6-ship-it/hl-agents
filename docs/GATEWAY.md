@@ -159,7 +159,10 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 
 - Gateway 只做轻量控制面：Node 内置模块 + JSON 持久化，不引入 Chromium/Playwright、向量模型或外部数据库；systemd 限制内存（如 `MemoryMax=256M`，`NODE_OPTIONS=--max-old-space-size=192`）。
 - 模型调用、Bot 运行、工作区、浏览器、远程桌面、语音和终端全部留在本地 Host，不经过 Gateway。
-- 公网入口只使用 `2026`：Caddy TLS → Gateway `127.0.0.1:2077`；`2077` 不暴露公网。1996-2025 保留给兼容/后续直连 Host，不默认全开。
+- 双端口入口（同一 IP、同一张证书）：
+  - `2026`：现有 Bot 界面（Caddy → Host，当前 frp remotePort `1996`）
+  - `2025`：Gateway 管理/日常登录界面（Caddy → Gateway `127.0.0.1:2077`）
+  - `1996`：保留为 Host frp remotePort 内部映射；`1997-2024` 备用；`2077` 只监听 loopback，不暴露公网。
 - 300GB/月约等于 10GB/天，不能承载远程桌面画面、语音音频、大附件或频繁大文件下载。默认限制：
   - 私聊第一阶段只传文字（单条 ≤ 4000 字符），不做图片/文件/语音。
   - Gateway 不代理 Host 的重资源（`/api/computer/*`、远程桌面 WebSocket、终端、浏览器、附件/产物下载、语音音频）；需要完整远程桌面时走本地桌面或专用直连入口。
@@ -176,3 +179,36 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 - `draft`：独立无工具模型调用生成草稿，通过 `/api/host/dm/drafts` 只推给主人设备
 - `reply`：生成内容后通过 `/api/host/dm/messages` 由 Gateway 校验授权并以 AI 助手身份发送
 - 助手上文只包含该私聊最近 20 条用户消息，不读取主人记忆/知识库/工作区/保管库，也不执行工具
+
+
+## 双端口部署（2026 = Bot 界面，2025 = Gateway）
+
+推荐使用同一张 IP SAN 证书配置两个 Caddy HTTPS 站点：
+
+```caddyfile
+https://111.228.50.55:2026 {
+    tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:1996 {
+        flush_interval -1
+    }
+}
+
+https://111.228.50.55:2025 {
+    tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:2077 {
+        flush_interval -1
+    }
+}
+```
+
+对应配置：
+
+- Gateway：`HL_GATEWAY_PUBLIC_URL=https://111.228.50.55:2025`，监听 `127.0.0.1:2077`
+- 桌面 Host：
+  - `HL_GATEWAY_URL=https://111.228.50.55:2025`（Host UI 的 `/gateway-api` 代理目标）
+  - `HL_GATEWAY_HOST_ENDPOINT=https://111.228.50.55:2026`（日常登录页「打开电脑界面」跳转地址）
+- 现有 frp/桌面配置的云端访问地址继续使用 `https://111.228.50.55:2026`
+- 两个端口共用同一 IP SAN 根证书；iPhone 只需信任一次
+- Cookie 名称已分开（Host：`hl_session`/`hl_web`，Gateway：`hl_gw_session`）；同主机不同端口共享 hostname 的 cookie 传输，但各自只读取自己的 cookie
