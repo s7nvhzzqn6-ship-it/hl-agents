@@ -2389,6 +2389,16 @@ button:active:not(:disabled),
   padding-top: 14px;
 }
 
+@media (max-width: 640px) {
+  /* 页面形态的优先级高于窄屏媒体查询：窄屏必须覆盖回全宽，避免导航只占左半屏并挤压换行。 */
+  [data-presentation="page"] .settings-nav {
+    width: 100%;
+    max-width: 100%;
+    flex-basis: auto;
+    padding-top: 8px;
+  }
+}
+
 [data-presentation="page"] .settings-content {
   padding-bottom: 40px;
 }
