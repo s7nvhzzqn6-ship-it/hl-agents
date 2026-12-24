@@ -1,6 +1,8 @@
 import { existsSync, statSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import http from "node:http";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -108,6 +110,185 @@ async function saveGatewayConfig(input: { url?: unknown; caCertPath?: unknown })
   delete process.env.HL_GATEWAY_HOST_ENDPOINT;
   delete process.env.NODE_EXTRA_CA_CERTS;
   return { ok: true, changedUrl };
+}
+
+const DEFAULT_GATEWAY_URL = "https://111.228.50.55:2025";
+
+function gatewayCaCertFile(): string {
+  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
+  return path.join(home, "gateway-ca.crt");
+}
+
+interface GatewayJsonResponse {
+  status: number;
+  json: Record<string, unknown> | null;
+  text: string;
+}
+
+function gatewayRequest(
+  baseUrl: string,
+  method: string,
+  pathname: string,
+  body?: unknown,
+  options: { caPem?: string; insecure?: boolean } = {},
+): Promise<GatewayJsonResponse> {
+  const target = new URL(baseUrl);
+  const transport = target.protocol === "https:" ? https : http;
+  const payload = body === undefined ? null : JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = transport.request(
+      {
+        protocol: target.protocol,
+        hostname: target.hostname,
+        port: target.port || (target.protocol === "https:" ? 443 : 80),
+        path: target.pathname.replace(/\/$/, "") + pathname,
+        method,
+        headers: {
+          ...(payload
+            ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(payload)) }
+            : {}),
+        },
+        ...(target.protocol === "https:" && options.insecure ? { rejectUnauthorized: false } : {}),
+        ...(target.protocol === "https:" && options.caPem ? { ca: options.caPem } : {}),
+        timeout: 10_000,
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          text += chunk;
+        });
+        res.on("end", () => {
+          let json: Record<string, unknown> | null = null;
+          try {
+            const parsed = JSON.parse(text) as unknown;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              json = parsed as Record<string, unknown>;
+            }
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode ?? 0, json, text });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("连接 Gateway 超时")));
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+/** 首次连接自签 HTTPS Gateway 时，记录服务器证书到 ~/.hl/gateway-ca.crt（TOFU）。 */
+async function captureGatewayCertificate(baseUrl: string): Promise<string> {
+  const target = new URL(baseUrl);
+  if (target.protocol !== "https:") return "";
+  const pem = await new Promise<string>((resolve, reject) => {
+    const req = https.request(
+      {
+        hostname: target.hostname,
+        port: target.port || 443,
+        path: target.pathname.replace(/\/$/, "") + "/api/health",
+        method: "GET",
+        rejectUnauthorized: false,
+        timeout: 10_000,
+      },
+      (res) => {
+        const socket = res.socket as import("node:tls").TLSSocket;
+        const cert = socket.getPeerCertificate?.(true);
+        res.resume();
+        if (!cert?.raw) {
+          reject(new Error("无法读取 Gateway 服务器证书"));
+          return;
+        }
+        let root = cert;
+        const seen = new Set<string>();
+        while (root.issuerCertificate && !seen.has(root.fingerprint256)) {
+          seen.add(root.fingerprint256);
+          if (root.issuerCertificate.raw?.equals(root.raw)) break;
+          root = root.issuerCertificate;
+        }
+        const raw = root.raw ?? cert.raw;
+        const body = raw.toString("base64").match(/.{1,64}/g)?.join("\n") ?? "";
+        resolve("-----BEGIN CERTIFICATE-----\n" + body + "\n-----END CERTIFICATE-----\n");
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("读取 Gateway 证书超时")));
+    req.on("error", reject);
+    req.end();
+  });
+  const file = gatewayCaCertFile();
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(file, pem, { mode: 0o600 });
+  return file;
+}
+
+function gatewayErrorText(error: unknown): string {
+  const code =
+    error && typeof error === "object" && "code" in error
+      ? String((error as { code?: unknown }).code ?? "")
+      : "";
+  if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "ETIMEDOUT") {
+    return "连不上 Gateway，请检查服务器地址和网络连接";
+  }
+  if (/certificate|self[- ]signed|CERT|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code + " " + String(error))) {
+    return "Gateway 证书校验失败，请检查服务器证书或重新尝试连接";
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** 用账号密码验证 Gateway 登录；自签 HTTPS 自动记录服务器证书。 */
+async function verifyGatewayAccount(input: {
+  url?: unknown;
+  username?: unknown;
+  password?: unknown;
+  caCertPath?: unknown;
+}): Promise<{ url: string; caCertPath?: string; user: Record<string, unknown> }> {
+  const parsed = parseGatewayUrl(typeof input.url === "string" && input.url.trim() ? input.url : DEFAULT_GATEWAY_URL);
+  if (!parsed.ok) throw new Error(parsed.message);
+  const username = typeof input.username === "string" ? input.username.trim() : "";
+  const password = typeof input.password === "string" ? input.password : "";
+  if (!username || !password) throw new Error("请填写 Gateway 账号和密码");
+  const url = parsed.url;
+  let caFile = typeof input.caCertPath === "string" ? input.caCertPath.trim() : "";
+  if (caFile && !existsSync(caFile)) throw new Error("证书文件不存在：" + caFile);
+  let caPem = caFile ? await readFile(caFile, "utf8") : undefined;
+  const loginOnce = async (): Promise<GatewayJsonResponse> =>
+    gatewayRequest(url, "POST", "/api/auth/login", { username, password }, { caPem });
+  let res: GatewayJsonResponse;
+  try {
+    res = await loginOnce();
+  } catch (error) {
+    const code =
+      error && typeof error === "object" && "code" in error
+        ? String((error as { code?: unknown }).code ?? "")
+        : "";
+    const certIssue = /certificate|self[- ]signed|CERT|SELF_SIGNED|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(
+      code + " " + String(error),
+    );
+    if (url.startsWith("https:") && !caPem && certIssue) {
+      caFile = await captureGatewayCertificate(url);
+      caPem = await readFile(caFile, "utf8");
+      res = await loginOnce();
+    } else {
+      throw new Error(gatewayErrorText(error));
+    }
+  }
+  if (res.status >= 200 && res.status < 300 && res.json?.user && typeof res.json.user === "object") {
+    return {
+      url,
+      ...(caFile ? { caCertPath: caFile } : {}),
+      user: res.json.user as Record<string, unknown>,
+    };
+  }
+  const err = res.json?.error as { message?: unknown } | undefined;
+  const message =
+    typeof err?.message === "string" && err.message
+      ? err.message
+      : res.status === 401
+        ? "账号或密码不正确"
+        : "Gateway 登录失败（" + res.status + "）";
+  throw new Error(message);
 }
 
 async function loadGatewayConfig(): Promise<void> {
@@ -707,7 +888,7 @@ async function finishConnect(baseUrl: string): Promise<void> {
   openMain(baseUrl, baseUrl + "/");
 }
 
-async function runEmbedded(): Promise<void> {
+async function runEmbedded(autoLogin?: { username: string; password: string }): Promise<void> {
   // 恢复 Gateway 连接配置（账号统一 + 主机心跳），并加载 frp 云端地址
   await loadGatewayConfig();
   await loadFrpConfig();
@@ -749,6 +930,20 @@ async function runEmbedded(): Promise<void> {
   embeddedUrl = localUrl;
   const status = await ensureSession(localUrl, host.bootstrapUrl);
   if (status === "offline") throw new Error("本地 Host 服务启动失败");
+  // 首次初始化向导已拿到账号密码：直接通过本机 Host 登录并写入会话 cookie，主窗口打开即已登录
+  if (autoLogin) {
+    try {
+      const res = await session.defaultSession.fetch(localUrl + "/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(autoLogin),
+        credentials: "include",
+      });
+      await res.text().catch(() => undefined);
+    } catch {
+      // 自动登录失败时仍打开主窗口，由登录页兜底
+    }
+  }
   // status === "unauthorized"：Gateway 统一账号模式下进入页面后用 Gateway 账号登录
   unsubscribeNotifications?.();
   unsubscribeNotifications = host.subscribeHostEvents((event) => {
@@ -998,19 +1193,78 @@ ipcMain.handle("hl:connect", async (event, input: unknown) => {
   return { ok: true };
 });
 
+ipcMain.handle("hl:setup-test-gateway", async (event, input: unknown) => {
+  if (!setupWindow || event.sender.id !== setupWindow.webContents.id) {
+    return { ok: false, message: "非法请求" };
+  }
+  try {
+    const raw = (input ?? {}) as Record<string, unknown>;
+    const verified = await verifyGatewayAccount({
+      url: raw.url,
+      username: raw.username,
+      password: raw.password,
+      caCertPath: raw.caCertPath,
+    });
+    return {
+      ok: true,
+      url: verified.url,
+      ...(verified.caCertPath ? { caCertPath: verified.caCertPath } : {}),
+      user: { name: String(verified.user.name ?? ""), role: String(verified.user.role ?? "") },
+    };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+});
+
 ipcMain.handle("hl:save-setup", async (event, input: unknown) => {
   if (!setupWindow || event.sender.id !== setupWindow.webContents.id) {
     return { ok: false, message: "非法请求" };
   }
   try {
     const payload = (input ?? {}) as Record<string, unknown>;
-    await saveSetupConfig(payload);
-    if (typeof payload.gatewayUrl === "string" && payload.gatewayUrl.trim()) {
-      const saved = await saveGatewayConfig({ url: payload.gatewayUrl, caCertPath: payload.caCertPath });
+    const gatewayUsername =
+      typeof payload.gatewayUsername === "string" ? payload.gatewayUsername.trim() : "";
+    const gatewayPassword =
+      typeof payload.gatewayPassword === "string" ? payload.gatewayPassword : "";
+    let gatewayUrl =
+      typeof payload.gatewayUrl === "string" && payload.gatewayUrl.trim()
+        ? payload.gatewayUrl.trim()
+        : "";
+    let gatewayCaCertPath =
+      typeof payload.caCertPath === "string" && payload.caCertPath.trim()
+        ? payload.caCertPath.trim()
+        : "";
+    if (gatewayUrl && gatewayUsername) {
+      // 保存前再验证一次，并自动记录自签 HTTPS 证书
+      const verified = await verifyGatewayAccount({
+        url: gatewayUrl,
+        username: gatewayUsername,
+        password: gatewayPassword,
+        caCertPath: gatewayCaCertPath,
+      });
+      gatewayUrl = verified.url;
+      if (verified.caCertPath) gatewayCaCertPath = verified.caCertPath;
+    }
+    await saveSetupConfig({
+      ...payload,
+      workspace:
+        typeof payload.workspace === "string" && payload.workspace.trim()
+          ? payload.workspace
+          : "~/.hl/workspace",
+    });
+    if (gatewayUrl) {
+      const saved = await saveGatewayConfig({
+        url: gatewayUrl,
+        caCertPath: gatewayCaCertPath,
+      });
       if (!saved.ok) throw new Error(saved.message || "Gateway 配置无效");
       await loadGatewayConfig();
     }
-    await runEmbedded();
+    await runEmbedded(
+      gatewayUsername && gatewayPassword
+        ? { username: gatewayUsername, password: gatewayPassword }
+        : undefined,
+    );
     const win = setupWindow;
     setupWindow = null;
     if (win && !win.isDestroyed()) win.close();

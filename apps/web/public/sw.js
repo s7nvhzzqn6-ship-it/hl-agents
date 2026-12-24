@@ -1,5 +1,5 @@
 /* HL Agents PWA service worker: caches static shell/assets only, never API/auth/SSE data. */
-const VERSION = "hl-pwa-v1";
+const VERSION = "hl-pwa-v2";
 const SHELL_CACHE = VERSION + "-shell";
 const ASSET_CACHE = VERSION + "-assets";
 const SHELL_URLS = [

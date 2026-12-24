@@ -651,9 +651,7 @@ export function GatewayPanel({
         ) : social.status === "unconfigured" ? (
           <div className="mx-auto max-w-md px-4 py-12 text-center">
             <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-2)]/40 p-5 text-[12px] leading-5 text-[var(--text-2)]">
-              还没有配置 Gateway。请在本地 Host 环境变量或启动配置中设置
-              <code className="mx-1 rounded bg-black/[0.05] px-1 py-0.5 font-mono text-[11px]">HL_GATEWAY_URL</code>
-              ，然后重启。
+              还没有连接 Gateway。请在桌面端「全局设置 → Gateway 账号」里填写 Gateway 地址并登录；首次登录会自动绑定当前电脑。
               {social.error ? <div className="mt-2 text-[var(--text-3)]">{social.error}</div> : null}
             </div>
           </div>

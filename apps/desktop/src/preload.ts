@@ -14,6 +14,13 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   },
   saveSetup: (input: unknown): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:save-setup", input),
+  setupTestGateway: (input: unknown): Promise<{
+    ok: boolean;
+    message?: string;
+    url?: string;
+    caCertPath?: string;
+    user?: { name: string; role: string };
+  }> => ipcRenderer.invoke("hl:setup-test-gateway", input),
   connectExisting: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("hl:connect-existing"),
   /** 云端映射（frp）：配置保存在主进程 desktop.json，界面不接触配置文件 */
   frp: {

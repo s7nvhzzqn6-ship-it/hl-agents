@@ -66,6 +66,11 @@ export const gatewayApi = {
       body: jsonBody({ username, password }),
     }),
   logout: () => gw<{ ok: true }>("/api/auth/logout", { method: "POST" }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    gw<{ ok: true }>("/api/auth/change-password", {
+      method: "POST",
+      body: jsonBody({ oldPassword, newPassword }),
+    }),
 
   searchUser: (handle: string) =>
     gw<{ user: User }>("/api/users/search?handle=" + encodeURIComponent(handle)),

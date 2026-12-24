@@ -224,19 +224,25 @@
         loginView.hidden = true;
         portalView.hidden = true;
         waitingView.hidden = false;
-        pageTitle.textContent = "HL Agents";
-        pageSub.textContent = "使用 Gateway 账号登录你的 Bot 界面";
         const name = state?.user?.name || "";
         waitingAccount.textContent = name ? "当前账号：" + name : "";
         const hosts = Array.isArray(state?.hosts) ? state.hosts : [];
         const known = hosts.find((host) => host.isHome) || hosts[0];
-        waitingDetail.textContent = known && known.name
-          ? "你的电脑「" + known.name + "」当前离线。请在电脑上启动 HL Agents 并登录同一个 Gateway 账号，电脑在线后会自动进入 Bot 界面。"
-          : "这个账号还没有登录绑定过电脑。请先在自己的电脑上启动 HL Agents，并用同一个 Gateway 账号登录绑定；电脑在线后会自动进入。";
+        if (state?.trafficLimited) {
+          pageTitle.textContent = "今日流量已达上限";
+          pageSub.textContent = "Gateway 中转流量保护";
+          waitingDetail.textContent = "今日 Gateway 中转流量已达上限。请明天再试，或直接在电脑本地使用桌面端；管理员可在 Gateway 后台查看流量用量。";
+        } else {
+          pageTitle.textContent = "HL Agents";
+          pageSub.textContent = "使用 Gateway 账号登录你的 Bot 界面";
+          waitingDetail.textContent = known && known.name
+            ? "你的电脑「" + known.name + "」当前离线。请在电脑上启动 HL Agents 并登录同一个 Gateway 账号，电脑在线后会自动进入 Bot 界面。"
+            : "这个账号还没有登录绑定过电脑。请先在自己的电脑上启动 HL Agents，并用同一个 Gateway 账号登录绑定；电脑在线后会自动进入。";
+        }
         pollTimer = setInterval(async () => {
           try {
             const next = await api("/portal-api/state");
-            if (next.online) {
+            if (next.online && !next.trafficLimited) {
               stopPolling();
               location.reload();
             } else {
@@ -286,6 +292,10 @@
             showPortal(state);
             return;
           }
+          if (state.trafficLimited) {
+            showWaiting(state);
+            return;
+          }
           if (state.online) {
             stopPolling();
             location.reload();
@@ -321,7 +331,9 @@
             },
           });
           document.getElementById("password").value = "";
-          if (state.online) {
+          if (state.trafficLimited) {
+            showWaiting(state);
+          } else if (state.online) {
             location.href = "/";
           } else {
             const onlineHosts = (Array.isArray(state.hosts) ? state.hosts : []).filter((host) => host.online);

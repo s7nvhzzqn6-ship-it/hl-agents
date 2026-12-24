@@ -15,8 +15,8 @@ export interface DmAssistantOptions {
   hostSecret: string;
   provider: Provider;
   model: string;
-  /** 当前主 Bot id（用于回传 senderBotId / 审计） */
-  getBotId?: () => string;
+  /** 按主人 userId 解析当前主 Bot id（用于回传 senderBotId / 审计） */
+  getBotId?: (ownerUserId?: string) => string | Promise<string>;
   fetchImpl?: typeof fetch;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -58,7 +58,13 @@ export function createDmAssistant(options: DmAssistantOptions): (event: GatewayH
       maxTokens: 400,
     });
     if (!content) return;
-    const botId = options.getBotId?.() ?? "main";
+    let botId = "main";
+    try {
+      botId = (await options.getBotId?.(event.ownerUserId)) || "main";
+    } catch (error) {
+      options.logger?.({ event: "dm.assistant.bot_resolve_failed", ownerUserId: event.ownerUserId, error: String(error) });
+      return;
+    }
     const isDraft = event.botMode === "draft";
     const res = await fetchImpl(baseUrl + (isDraft ? "/api/host/dm/drafts" : "/api/host/dm/messages"), {
       method: "POST",

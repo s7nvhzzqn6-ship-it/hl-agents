@@ -68,13 +68,74 @@ export class HostTunnelHub {
   private readonly sockets = new Map<string, WebSocket>();
   private readonly pending = new Map<string, PendingRequest>();
   private readonly pendingWs = new Map<string, PendingEntryWs>();
+  private readonly dailyLimitBytes: number;
+  private trafficDay = "";
+  private inboundBytes = 0;
+  private outboundBytes = 0;
+  private requestCount = 0;
+  private wsMessageCount = 0;
 
   constructor(
     hosts: HostStore,
     logger?: (event: Record<string, unknown>) => void,
+    options: { dailyTrafficLimitBytes?: number } = {},
   ) {
     this.hosts = hosts;
     this.logger = logger;
+    const envMb = Number(process.env.HL_GATEWAY_DAILY_TRAFFIC_LIMIT_MB || 10000);
+    this.dailyLimitBytes = options.dailyTrafficLimitBytes !== undefined
+      ? Math.max(0, options.dailyTrafficLimitBytes)
+      : (Number.isFinite(envMb) && envMb > 0 ? Math.floor(envMb * 1024 * 1024) : 0);
+  }
+
+  private rollTrafficDay(): string {
+    const day = new Date().toISOString().slice(0, 10);
+    if (this.trafficDay !== day) {
+      this.trafficDay = day;
+      this.inboundBytes = 0;
+      this.outboundBytes = 0;
+      this.requestCount = 0;
+      this.wsMessageCount = 0;
+    }
+    return day;
+  }
+
+  private addInbound(bytes: number): void {
+    this.rollTrafficDay();
+    this.inboundBytes += Math.max(0, bytes);
+  }
+
+  private addOutbound(bytes: number): void {
+    this.rollTrafficDay();
+    this.outboundBytes += Math.max(0, bytes);
+  }
+
+  trafficSnapshot(): {
+    day: string;
+    inboundBytes: number;
+    outboundBytes: number;
+    totalBytes: number;
+    requests: number;
+    wsMessages: number;
+    dailyLimitBytes: number;
+    exceeded: boolean;
+  } {
+    const day = this.rollTrafficDay();
+    const totalBytes = this.inboundBytes + this.outboundBytes;
+    return {
+      day,
+      inboundBytes: this.inboundBytes,
+      outboundBytes: this.outboundBytes,
+      totalBytes,
+      requests: this.requestCount,
+      wsMessages: this.wsMessageCount,
+      dailyLimitBytes: this.dailyLimitBytes,
+      exceeded: this.dailyLimitBytes > 0 && totalBytes >= this.dailyLimitBytes,
+    };
+  }
+
+  trafficExceeded(): boolean {
+    return this.trafficSnapshot().exceeded;
   }
 
   /** 该 Host 当前是否有可用隧道 */
@@ -186,6 +247,8 @@ export class HostTunnelHub {
         if (typeof frame.data !== "string" || wsPending.browser.readyState !== wsPending.browser.OPEN) return;
         try {
           const buffer = Buffer.from(frame.data, "base64");
+          this.addOutbound(buffer.length);
+          this.wsMessageCount += 1;
           if (frame.binary === true) wsPending.browser.send(buffer, { binary: true });
           else wsPending.browser.send(buffer.toString("utf8"));
         } catch {
@@ -236,7 +299,9 @@ export class HostTunnelHub {
       }
       if (typeof frame.data !== "string" || frame.data.length === 0) return;
       try {
-        pending.res.write(Buffer.from(frame.data, "base64"));
+        const buffer = Buffer.from(frame.data, "base64");
+        this.addOutbound(buffer.length);
+        pending.res.write(buffer);
       } catch {
         this.failOne(id, 502, "响应流中断");
       }
@@ -413,6 +478,8 @@ export class HostTunnelHub {
       return true;
     }
     if (res.writableEnded || res.destroyed) return true;
+    this.rollTrafficDay();
+    this.requestCount += 1;
     const id = randomUUID();
     const headers: Record<string, string | string[]> = {};
     for (const [key, value] of Object.entries(req.headers)) {
@@ -487,6 +554,7 @@ export class HostTunnelHub {
             if (!this.pending.has(id)) return;
             if (ws.readyState !== ws.OPEN) throw new Error("tunnel closed");
             const slice = buffer.subarray(offset, Math.min(buffer.length, offset + MAX_CHUNK_BYTES));
+            this.addInbound(slice.length);
             ws.send(JSON.stringify({ type: "request-chunk", id, data: slice.toString("base64") }));
           }
         }
@@ -504,6 +572,8 @@ export class HostTunnelHub {
   private sendWsMessage(ws: WebSocket, id: string, data: Buffer, binary: boolean): void {
     try {
       if (ws.readyState === ws.OPEN) {
+        this.addInbound(data.length);
+        this.wsMessageCount += 1;
         ws.send(JSON.stringify({ type: "ws-message", id, data: data.toString("base64"), binary }));
       }
     } catch {

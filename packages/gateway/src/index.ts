@@ -5,5 +5,6 @@ export * from "./hosts.ts";
 export * from "./events.ts";
 export * from "./tunnel.ts";
 export * from "./push.ts";
+export * from "./maintenance.ts";
 export * from "./server.ts";
 export { GATEWAY_SESSION_COOKIE } from "./accounts.ts";

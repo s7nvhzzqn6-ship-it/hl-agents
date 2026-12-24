@@ -79,11 +79,14 @@ export class DmStore {
   private readonly social: SocialStore;
   private state: DmState = { conversations: [], messages: [], reads: {} };
   private lastTimestamp = 0;
+  private readonly maxMessagesPerConversation: number;
 
   constructor(dataDir: string, accounts: GatewayAccounts, social: SocialStore) {
     this.file = path.join(dataDir, "gateway-dm.json");
     this.accounts = accounts;
     this.social = social;
+    const rawMax = Number(process.env.HL_GATEWAY_DM_MAX_MESSAGES || 2000);
+    this.maxMessagesPerConversation = Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : 2000;
   }
 
   async load(): Promise<void> {
@@ -98,9 +101,30 @@ export class DmStore {
         (max, message) => Math.max(max, message.createdAt),
         0,
       );
+      let trimmed = false;
+      for (const conversation of this.state.conversations) {
+        if (this.trimConversation(conversation.id)) trimmed = true;
+      }
+      if (trimmed) await this.persist();
     } catch {
       this.state = { conversations: [], messages: [], reads: {} };
     }
+  }
+
+  /** 单会话消息保留上限（默认 2000 条，HL_GATEWAY_DM_MAX_MESSAGES 可调），避免 JSON 无限增长 */
+  private trimConversation(conversationId: string): boolean {
+    const max = this.maxMessagesPerConversation;
+    const messages = this.state.messages.filter((message) => message.conversationId === conversationId);
+    if (messages.length <= max) return false;
+    const removed = new Set(messages.slice(0, messages.length - max).map((message) => message.id));
+    this.state.messages = this.state.messages.filter((message) => !removed.has(message.id));
+    const reads = this.state.reads[conversationId];
+    if (reads) {
+      for (const read of Object.values(reads)) {
+        if (read.lastReadMessageId && removed.has(read.lastReadMessageId)) delete read.lastReadMessageId;
+      }
+    }
+    return true;
   }
 
   private async persist(): Promise<void> {
@@ -306,6 +330,7 @@ export class DmStore {
       lastReadMessageId: record.id,
       readAt: now,
     };
+    this.trimConversation(conversationId);
     await this.persist();
     return {
       message: messageView(record),
@@ -368,6 +393,7 @@ export class DmStore {
       lastReadMessageId: record.id,
       readAt: now,
     };
+    this.trimConversation(input.conversationId);
     await this.persist();
     return { message: messageView(record), conversation: this.view(conversation, ownerUserId) };
   }

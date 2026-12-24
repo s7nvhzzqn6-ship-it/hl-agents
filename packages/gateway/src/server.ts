@@ -15,6 +15,7 @@ import { HostStore } from "./hosts.ts";
 import { SocialStore } from "./social.ts";
 import { HostTunnelHub } from "./tunnel.ts";
 import { GatewayPushHub } from "./push.ts";
+import { clientAddress, GatewayBackupManager, LoginRateLimiter } from "./maintenance.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 
@@ -29,6 +30,8 @@ export interface GatewayOptions {
   entryHost?: string;
   publicUrl?: string;
   secure?: boolean;
+  /** 2026 入口每日中转流量上限（字节）；缺省读 HL_GATEWAY_DAILY_TRAFFIC_LIMIT_MB（默认 10000MB） */
+  trafficLimitBytes?: number;
   /** 仅测试/脚本用：预先指定首个 owner（否则读 HL_GATEWAY_ADMIN_USER/PASSWORD 或 bootstrap token） */
   admin?: { username: string; password: string };
   logger?: (event: Record<string, unknown>) => void;
@@ -49,6 +52,8 @@ export interface RunningGateway {
   tunnel: HostTunnelHub;
   /** Gateway 统一 Web Push 订阅与投递 */
   push: GatewayPushHub;
+  /** 数据快照备份管理 */
+  backups: GatewayBackupManager;
   /** 用户入口（2026）实际监听端口/本地地址；未启用时不存在 */
   entryPort?: number;
   entryUrl?: string;
@@ -123,9 +128,49 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   await hosts.load();
   const events = new GatewayEvents();
   const hostEvents = new GatewayHostEvents();
-  const tunnel = new HostTunnelHub(hosts, options.logger);
+  const tunnel = new HostTunnelHub(
+    hosts,
+    options.logger,
+    options.trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: options.trafficLimitBytes } : {},
+  );
   const push = new GatewayPushHub(options.dataDir, options.logger);
   await push.init();
+  const backups = new GatewayBackupManager(options.dataDir, { logger: options.logger });
+  await backups.init();
+  const loginLimiter = new LoginRateLimiter();
+  const allowedOriginHosts = new Set<string>();
+  if (options.publicUrl) {
+    try { allowedOriginHosts.add(new URL(options.publicUrl).host); } catch { /* ignore */ }
+  }
+  const assertSameOrigin = (req: IncomingMessage): void => {
+    const origin = req.headers.origin;
+    if (!origin) return;
+    try {
+      const parsed = new URL(origin);
+      const hosts: string[] = [];
+      for (const raw of [req.headers.host, req.headers["x-forwarded-host"]]) {
+        const value = Array.isArray(raw) ? raw[0] : raw;
+        if (value) hosts.push(value.split(",")[0]!.trim());
+      }
+      for (const host of allowedOriginHosts) hosts.push(host);
+      if (hosts.some((host) => host && host.toLowerCase() === parsed.host.toLowerCase())) return;
+    } catch {
+      // fall through
+    }
+    throw new HttpError(403, "CSRF_REJECTED", "请求来源不被允许");
+  };
+  const attemptLogin = async (req: IncomingMessage, username: string, password: string) => {
+    const key = clientAddress(req);
+    loginLimiter.check(key);
+    try {
+      const result = await accounts.login(username, password);
+      loginLimiter.success(key);
+      return result;
+    } catch (error) {
+      loginLimiter.fail(key);
+      throw error;
+    }
+  };
   const entryHtmlPath = path.join(options.publicDir ?? DEFAULT_PUBLIC_DIR, "entry.html");
   const entryHtml = options.entryPort !== undefined
     ? await readFile(entryHtmlPath, "utf8").catch(() => "<!doctype html><meta charset=utf-8><title>HL Agents</title><p>需要电脑登录才能连接</p>")
@@ -156,6 +201,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname.replace(/\/+$/, "") || "/";
       const method = req.method ?? "GET";
+      if (!["GET", "HEAD", "OPTIONS"].includes(method)) assertSameOrigin(req);
 
       if (method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, {
@@ -203,9 +249,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const username = requireString(body.username, "username", 64).trim();
         const password = requireString(body.password, "password", 256);
         if (username.toLowerCase() !== "admin") {
+          const key = clientAddress(req);
+          loginLimiter.check(key);
+          loginLimiter.fail(key);
           throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
         }
-        const result = await accounts.login(username, password);
+        const result = await attemptLogin(req, username, password);
         if (result.user.name.toLowerCase() !== "admin" || (result.user.role !== "owner" && result.user.role !== "admin")) {
           await accounts.logout(result.cookie);
           throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
@@ -215,11 +264,24 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
       if (method === "POST" && pathname === "/api/auth/login") {
         const body = await readJson(req);
-        const result = await accounts.login(
+        const result = await attemptLogin(
+          req,
           requireString(body.username, "username", 64),
           requireString(body.password, "password", 256),
         );
         sendJson(res, 200, { user: result.user, expiresAt: result.expiresAt }, { "Set-Cookie": result.cookie });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/auth/change-password") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const oldPassword = requireString(body.oldPassword, "oldPassword", 256);
+        const newPassword = requireString(body.newPassword, "newPassword", 256);
+        if (newPassword.length < 6) throw new HttpError(422, "WEAK_PASSWORD", "密码至少 6 位");
+        const ok = await accounts.users.changePassword(user.id, oldPassword, newPassword);
+        if (!ok) throw new HttpError(401, "INVALID_CREDENTIALS", "原密码错误");
+        await accounts.sessions.revokeAllForUser(user.id);
+        sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
         return;
       }
       if (method === "POST" && pathname === "/api/auth/logout") {
@@ -560,6 +622,22 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (method === "GET" && pathname === "/api/admin/hosts") {
         requireAdmin(req);
         sendJson(res, 200, { hosts: hosts.adminList() });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/admin/traffic") {
+        requireAdmin(req);
+        sendJson(res, 200, { traffic: tunnel.trafficSnapshot() });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/admin/backups") {
+        requireAdmin(req);
+        sendJson(res, 200, { backups: await backups.list() });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/admin/backup") {
+        requireAdmin(req);
+        const backup = await backups.backup("manual");
+        sendJson(res, 201, { backup });
         return;
       }
       if (method === "GET" && pathname === "/api/hosts") {
@@ -915,6 +993,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       selectedHostId: routing.selectedHostId,
       host: selected ? { id: selected.id, name: selected.name, online: true } : null,
       online: Boolean(routing.selectedHostId),
+      trafficLimited: tunnel.trafficExceeded(),
     };
   };
   const entryHostCookie = (req: import("node:http").IncomingMessage, hostId: string): string =>
@@ -930,6 +1009,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const rawPathname = url.pathname;
         const pathname = rawPathname.replace(/\/+$/, "") || "/";
         const method = req.method ?? "GET";
+        if (!["GET", "HEAD", "OPTIONS"].includes(method)) assertSameOrigin(req);
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Referrer-Policy", "no-referrer");
         const serveEntry = (): void => {
@@ -954,7 +1034,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         }
         if (method === "POST" && pathname === "/portal-api/login") {
           const body = await readJson(req);
-          const result = await accounts.login(
+          const result = await attemptLogin(
+            req,
             requireString(body.username, "username", 64),
             requireString(body.password, "password", 256),
           );
@@ -1057,6 +1138,16 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           serveEntry();
           return;
         }
+        if (tunnel.trafficExceeded()) {
+          if (isPageRequest) {
+            serveEntry();
+            return;
+          }
+          sendJson(res, 429, {
+            error: { code: "TRAFFIC_LIMIT_REACHED", message: "今日 Gateway 流量已达上限，请明天再试或直接连接电脑" },
+          });
+          return;
+        }
         const routing = entryRoutingFor(user.id, req.headers.cookie);
         if (!routing.selectedHostId) {
           if (isPageRequest) {
@@ -1091,6 +1182,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           user = accounts.requireUser(req.headers.cookie);
         } catch {
           entryReject(socket, 401, "Unauthorized");
+          return;
+        }
+        if (tunnel.trafficExceeded()) {
+          entryReject(socket, 429, "Traffic Limit Reached");
           return;
         }
         const routing = entryRoutingFor(user.id, req.headers.cookie);
@@ -1139,10 +1234,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     hostEvents,
     tunnel,
     push,
+    backups,
     ...(entryActualPort !== undefined
       ? { entryPort: entryActualPort, entryUrl: `http://${entryHostForUrl}:${entryActualPort}` }
       : {}),
     close: async () => {
+      backups.close();
       events.closeAll();
       hostEvents.closeAll();
       tunnel.close();

@@ -759,6 +759,43 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   }
 
   // ---- Gateway 出站运行时：事件链接 / 心跳 / HTTP 隧道 / 自动绑定 ----
+  /** 按 Gateway 账号解析该用户在 Host 上的主 Bot；旧数据 ownerless main 归 Host owner */
+  const resolveMainBotIdForOwner = async (ownerUserId?: string): Promise<string> => {
+    const bots = await registry.list();
+    const active = bots.filter((bot) => bot.status !== "retired");
+    if (ownerUserId) {
+      const expected = "main-" + ownerUserId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
+      const owned = active.filter((bot) => bot.ownerUserId === ownerUserId);
+      const ownedMain =
+        owned.find((bot) => bot.id === expected) ??
+        owned.find((bot) => bot.id === "main" || bot.id.startsWith("main-") || bot.alias === "main");
+      if (ownedMain) return ownedMain.id;
+      await refreshGatewayHostMeta().catch(() => undefined);
+      if (gatewayHostMeta?.ownerUserId === ownerUserId) {
+        const legacyMain = active.find(
+          (bot) => !bot.ownerUserId && (bot.id === "main" || bot.id.startsWith("main-") || bot.alias === "main"),
+        );
+        if (legacyMain) return legacyMain.id;
+      }
+      // 用户还没打开过 Bot 界面：为其创建专属主 Bot（幂等）
+      const existing = bots.find((bot) => bot.id === expected);
+      if (existing) return existing.id;
+      try {
+        await manager.createBot({ id: expected, name: "hl", alias: "main", ownerUserId });
+        return expected;
+      } catch {
+        const retry = await registry.get(expected).catch(() => null);
+        if (retry) return retry.id;
+      }
+      if (owned[0]) return owned[0].id;
+    }
+    const legacy = active.find((bot) => bot.id === "main" && !bot.ownerUserId)
+      ?? active.find((bot) => bot.id === "main")
+      ?? active.find((bot) => bot.alias === "main")
+      ?? active[0];
+    return legacy?.id ?? "main";
+  };
+
   let activeGatewayLink: GatewayLink | undefined;
   let activeTunnel: GatewayTunnel | undefined;
   let bindingPromise: Promise<void> | null = null;
@@ -787,7 +824,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       hostSecret: hostIdentity.secret,
       provider: options.provider,
       model: options.config.model || "default",
-      getBotId: () => manager.botSummaries().find((bot) => bot.primary)?.id ?? "main",
+      getBotId: (ownerUserId) => resolveMainBotIdForOwner(ownerUserId),
       logger: options.gateway?.logger ?? options.logger,
     });
     activeGatewayLink = new GatewayLink({

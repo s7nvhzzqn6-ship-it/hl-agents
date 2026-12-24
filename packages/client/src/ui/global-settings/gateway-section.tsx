@@ -43,6 +43,9 @@ export function GatewaySection() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -87,6 +90,36 @@ export function GatewaySection() {
         return;
       }
       setNotice("配置已保存，应用正在重启以连接新的 Gateway…");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function changePassword(): Promise<void> {
+    if (!oldPassword || !newPassword) {
+      setError("请填写原密码和新密码");
+      return;
+    }
+    if (newPassword.length < 6) {
+      setError("新密码至少 6 位");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("两次输入的新密码不一致");
+      return;
+    }
+    setBusy("password");
+    setError(null);
+    setNotice(null);
+    try {
+      await gatewayApi.changePassword(oldPassword, newPassword);
+      setOldPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setNotice("密码已修改，所有设备会话已失效，请使用新密码重新登录…");
+      window.setTimeout(() => window.location.reload(), 900);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -221,6 +254,54 @@ export function GatewaySection() {
           </>
         )}
       </section>
+
+      {account ? (
+        <section className="rounded-2xl bg-black/[0.04] p-4">
+          <div className="text-[13px] font-medium text-zinc-900">修改我的密码</div>
+          <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+            修改后所有设备（包括手机与电脑）的 Gateway 会话都会失效，需要用新密码重新登录。
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input
+              aria-label="原密码"
+              type="password"
+              placeholder="原密码"
+              value={oldPassword}
+              onChange={(event) => setOldPassword(event.target.value)}
+              className={inputCls}
+              autoComplete="current-password"
+            />
+            <input
+              aria-label="新密码"
+              type="password"
+              placeholder="新密码（至少 6 位）"
+              value={newPassword}
+              onChange={(event) => setNewPassword(event.target.value)}
+              className={inputCls}
+              autoComplete="new-password"
+            />
+            <div className="flex gap-2">
+              <input
+                aria-label="确认新密码"
+                type="password"
+                placeholder="确认新密码"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                className={inputCls}
+                autoComplete="new-password"
+              />
+              <button
+                type="button"
+                onClick={() => void changePassword()}
+                disabled={busy !== null || !oldPassword || !newPassword}
+                className={btnCls}
+              >
+                {busy === "password" ? "保存中…" : "保存"}
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       <section className="rounded-2xl bg-black/[0.04] p-4">
         <div className="text-[13px] font-medium text-zinc-900">登录与绑定</div>

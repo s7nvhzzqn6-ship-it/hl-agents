@@ -6,7 +6,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
     />
-    <title>初始化</title>
+    <title>开始使用 HL Agents</title>
     <style>
       :root {
         color-scheme: dark;
@@ -82,63 +82,100 @@
         font-size: 12px;
       }
       .note.ok { color: #a7f3d0; background: rgba(16, 185, 129, 0.08); }
-      .divider {
-        margin: 20px 0 12px;
-        padding-top: 16px;
-        border-top: 1px solid var(--line);
-        color: var(--muted);
-        font-size: 12px;
+      .steps { display: flex; align-items: center; gap: 8px; margin-bottom: 18px; font-size: 12px; color: var(--muted); }
+      .step-dot {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 22px; height: 22px; border-radius: 999px;
+        border: 1px solid var(--line); background: var(--card); font-size: 11px;
+      }
+      .step-dot.active { border-color: var(--accent); color: #fff; background: var(--accent); }
+      .step-sep { flex: 1; height: 1px; background: var(--line); }
+      details {
+        margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+      }
+      summary { cursor: pointer; color: var(--muted); font-size: 12px; outline: none; }
+      details[open] summary { margin-bottom: 10px; }
+      .account-pill {
+        display: inline-flex; align-items: center; gap: 8px; margin-bottom: 14px;
+        padding: 6px 10px; border-radius: 999px; background: rgba(16, 185, 129, 0.10);
+        color: #a7f3d0; font-size: 12px;
       }
       [hidden] { display: none !important; }
     </style>
   </head>
   <body>
-    <h1>初始化 HL Agents</h1>
-    <p class="sub">创建本地配置后，桌面端会内嵌 host 并直接开始使用。</p>
+    <h1>开始使用 HL Agents</h1>
+    <p class="sub">只需登录账号，服务器、电脑绑定等配置会自动完成；模型密钥可稍后在设置里补充。</p>
 
-    <form id="form">
+    <div class="steps">
+      <span id="dot1" class="step-dot active">1</span>
+      <span>登录账号</span>
+      <span class="step-sep"></span>
+      <span id="dot2" class="step-dot">2</span>
+      <span>模型设置</span>
+    </div>
+
+    <form id="gatewayStep">
       <div class="grid">
         <label>
-          供应商
+          Gateway 账号
+          <input id="username" autocomplete="username" spellcheck="false" placeholder="用户名" required />
+        </label>
+        <label>
+          Gateway 密码
+          <input id="password" type="password" autocomplete="current-password" placeholder="密码" required />
+        </label>
+      </div>
+      <details>
+        <summary>服务器设置（默认即可，一般不用改）</summary>
+        <label>
+          Gateway 地址
+          <input id="gatewayUrl" spellcheck="false" autocomplete="off" value="https://111.228.50.55:2025" />
+        </label>
+        <label>
+          根证书路径（可选，留空自动记录服务器证书）
+          <input id="caCertPath" spellcheck="false" autocomplete="off" />
+        </label>
+      </details>
+      <div id="gatewayNote" class="note" hidden></div>
+      <button id="verifyBtn" type="submit">验证并继续</button>
+      <button id="connectExisting" class="secondary" type="button">连接已有 Host</button>
+    </form>
+
+    <form id="modelStep" hidden>
+      <div id="accountPill" class="account-pill"></div>
+      <div class="grid">
+        <label>
+          模型供应商
           <select id="provider"></select>
         </label>
         <label>
-          模型 ID
-          <input id="model" spellcheck="false" autocomplete="off" />
-        </label>
-        <label class="full">
-          接口地址
-          <input id="baseUrl" spellcheck="false" autocomplete="off" />
-        </label>
-        <label class="full">
           API Key
           <input id="apiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-…" />
-          <div class="hint">只写入本机 ~/.hl/config.yaml，不会上传。可以留空，稍后在「全局设置 → 模型」里补上。</div>
         </label>
-        <label class="full">
-          工作目录
-          <input id="workspace" spellcheck="false" autocomplete="off" />
-          <div class="hint">Agent 的文件工具只能在这个目录内读写。默认 ~/.hl/workspace。</div>
-        </label>
-        <label class="full">
-          Gateway 地址（可选）
-          <input id="gatewayUrl" spellcheck="false" autocomplete="off" placeholder="https://111.228.50.55:2025" />
-          <div class="hint">连接后使用 Gateway 统一账号登录，并在首次登录时自动注册/绑定本机 Host；留空则为单机模式。</div>
-        </label>
-        <label class="full">
-          Gateway 根证书路径（可选，纯 IP 自签 HTTPS 时需要）
-          <input id="caCertPath" spellcheck="false" autocomplete="off" placeholder="C:\\Users\\you\\.hl\\hl-caddy-root.crt" />
-          <div class="hint">PEM/CRT 根证书文件路径，会保存并在后续启动时自动信任。</div>
-        </label>
+        <div class="full hint">填了就可以直接对话；暂时没有也可以先跳过，之后在「全局设置 → 模型」里补上。</div>
       </div>
-
-      <div id="note" class="note" hidden></div>
-      <button id="submit" type="submit">创建配置并启动</button>
-      <button id="skipSetup" class="secondary" type="button">稍后配置，先进入应用</button>
+      <details>
+        <summary>高级模型设置</summary>
+        <div class="grid">
+          <label>
+            模型 ID
+            <input id="model" spellcheck="false" autocomplete="off" />
+          </label>
+          <label>
+            工作目录
+            <input id="workspace" spellcheck="false" autocomplete="off" value="~/.hl/workspace" />
+          </label>
+          <label class="full">
+            接口地址
+            <input id="baseUrl" spellcheck="false" autocomplete="off" />
+          </label>
+        </div>
+      </details>
+      <div id="modelNote" class="note" hidden></div>
+      <button id="finishBtn" type="submit">完成并启动</button>
+      <button id="backBtn" class="secondary" type="button">返回上一步</button>
     </form>
-
-    <div class="divider">已经有一个运行中的 Host？</div>
-    <button id="connectExisting" class="secondary" type="button">连接已有 Host</button>
 
     <script>
       const PRESETS = {
@@ -150,18 +187,26 @@
         claude: { baseUrl: "https://api.anthropic.com/v1", model: "claude-sonnet-5-5", label: "Claude" },
         google: { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-argon", label: "Gemini" },
       };
-      const provider = document.getElementById("provider");
-      const model = document.getElementById("model");
-      const baseUrl = document.getElementById("baseUrl");
-      const apiKey = document.getElementById("apiKey");
-      const workspace = document.getElementById("workspace");
+      const gatewayStep = document.getElementById("gatewayStep");
+      const modelStep = document.getElementById("modelStep");
+      const username = document.getElementById("username");
+      const password = document.getElementById("password");
       const gatewayUrl = document.getElementById("gatewayUrl");
       const caCertPath = document.getElementById("caCertPath");
-      const note = document.getElementById("note");
-      const form = document.getElementById("form");
-      const submit = document.getElementById("submit");
-      const skipSetup = document.getElementById("skipSetup");
+      const verifyBtn = document.getElementById("verifyBtn");
       const connectExisting = document.getElementById("connectExisting");
+      const gatewayNote = document.getElementById("gatewayNote");
+      const accountPill = document.getElementById("accountPill");
+      const provider = document.getElementById("provider");
+      const apiKey = document.getElementById("apiKey");
+      const model = document.getElementById("model");
+      const baseUrl = document.getElementById("baseUrl");
+      const workspace = document.getElementById("workspace");
+      const finishBtn = document.getElementById("finishBtn");
+      const backBtn = document.getElementById("backBtn");
+      const modelNote = document.getElementById("modelNote");
+      const dot1 = document.getElementById("dot1");
+      const dot2 = document.getElementById("dot2");
 
       for (const [id, preset] of Object.entries(PRESETS)) {
         const option = document.createElement("option");
@@ -177,57 +222,96 @@
       }
       provider.addEventListener("change", applyPreset);
       applyPreset();
-      workspace.value = "~/.hl/workspace";
 
+      let verifiedCaCertPath = "";
+      function showNote(el, message, ok) {
+        el.textContent = message;
+        el.className = ok ? "note ok" : "note";
+        el.hidden = false;
+      }
       function setBusy(busy) {
-        submit.disabled = busy;
-        skipSetup.disabled = busy;
+        verifyBtn.disabled = busy;
+        finishBtn.disabled = busy;
         connectExisting.disabled = busy;
-        submit.textContent = busy ? "启动中…" : "创建配置并启动";
-      }
-      function showNote(message, ok) {
-        note.textContent = message;
-        note.className = ok ? "note ok" : "note";
-        note.hidden = false;
+        backBtn.disabled = busy;
+        verifyBtn.textContent = busy ? "验证中…" : "验证并继续";
+        finishBtn.textContent = busy ? "配置中…" : "完成并启动";
       }
 
-      async function startSetup(key) {
-        note.hidden = true;
+      gatewayStep.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        gatewayNote.hidden = true;
+        setBusy(true);
+        try {
+          const result = await window.hlDesktop.setupTestGateway({
+            url: gatewayUrl.value.trim(),
+            username: username.value.trim(),
+            password: password.value,
+            caCertPath: caCertPath.value.trim(),
+          });
+          if (!result.ok) {
+            showNote(gatewayNote, result.message || "Gateway 登录失败", false);
+            return;
+          }
+          gatewayUrl.value = result.url || gatewayUrl.value.trim();
+          verifiedCaCertPath = result.caCertPath || caCertPath.value.trim();
+          const displayName = result.user?.name || username.value.trim();
+          accountPill.textContent = "已连接账号：" + displayName;
+          gatewayStep.hidden = true;
+          modelStep.hidden = false;
+          dot1.classList.remove("active");
+          dot2.classList.add("active");
+        } catch (error) {
+          showNote(gatewayNote, String(error && error.message ? error.message : error), false);
+        } finally {
+          setBusy(false);
+        }
+      });
+
+      backBtn.addEventListener("click", () => {
+        modelStep.hidden = true;
+        gatewayStep.hidden = false;
+        dot2.classList.remove("active");
+        dot1.classList.add("active");
+        modelNote.hidden = true;
+      });
+
+      async function finish(skipModel) {
+        modelNote.hidden = true;
         setBusy(true);
         try {
           const result = await window.hlDesktop.saveSetup({
             provider: provider.value,
             model: model.value,
             baseUrl: baseUrl.value,
-            apiKey: key,
+            apiKey: skipModel ? "" : apiKey.value,
             workspace: workspace.value,
             gatewayUrl: gatewayUrl.value.trim(),
-            caCertPath: caCertPath.value.trim(),
+            caCertPath: verifiedCaCertPath || caCertPath.value.trim(),
+            gatewayUsername: username.value.trim(),
+            gatewayPassword: password.value,
           });
           if (!result.ok) {
-            showNote(result.message || "配置失败", false);
+            showNote(modelNote, result.message || "配置失败", false);
             setBusy(false);
             return;
           }
-          showNote("配置已保存，正在启动…", true);
+          showNote(modelNote, "配置已保存，正在启动…", true);
         } catch (error) {
-          showNote(String(error && error.message ? error.message : error), false);
+          showNote(modelNote, String(error && error.message ? error.message : error), false);
           setBusy(false);
         }
       }
-
-      form.addEventListener("submit", async (event) => {
+      modelStep.addEventListener("submit", async (event) => {
         event.preventDefault();
-        await startSetup(apiKey.value);
+        await finish(false);
       });
-
-      skipSetup.addEventListener("click", () => startSetup(""));
 
       connectExisting.addEventListener("click", async () => {
         try {
           await window.hlDesktop.connectExisting();
         } catch (error) {
-          showNote(String(error && error.message ? error.message : error), false);
+          showNote(gatewayNote, String(error && error.message ? error.message : error), false);
         }
       });
     </script>
