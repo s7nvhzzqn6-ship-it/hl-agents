@@ -146,10 +146,9 @@ test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与�
     assert.equal(adminBot.status, 201);
     const adminBotId = adminBot.body.id as string;
 
-    // 重资源接口不经过 Gateway
-    const blocked = await api(entry, "GET", "/api/computer/status", { cookie: adminCookie });
-    assert.equal(blocked.status, 403);
-    assert.equal(blocked.body.error.code, "NOT_AVAILABLE_VIA_GATEWAY");
+    // 桌面控制用户可通过 2026 使用桌面能力（非控制用户会被 Host 拒绝，见 desktop-control 测试）
+    const desktopStatus = await api(entry, "GET", "/api/computer/status", { cookie: adminCookie });
+    assert.equal(desktopStatus.status, 200);
 
     // alice 先手机登录：电脑还没登录绑定 → 提示「需要电脑登录才能连接」
     const aliceEntryLogin = await api(entry, "POST", "/portal-api/login", {
@@ -193,18 +192,72 @@ test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与�
     const adminBots = await api(entry, "GET", "/api/bots", { cookie: adminCookie });
     assert.equal(adminBots.status, 200);
     assert.ok(adminBots.body.some((bot: { id: string }) => bot.id === adminBotId));
+    const aliceHostId = aliceState.host.id as string;
+
+    // 管理员重置 alice 密码：旧入口会话立即失效，Host 凭证被吊销并断开，需要重新登录绑定
+    const aliceUserId = created.body.user.id as string;
+    const reset = await api(gwBase, "POST", `/api/auth/users/${encodeURIComponent(aliceUserId)}/reset-password`, {
+      cookie: adminGwCookie,
+      body: { password: "alice-new-pass" },
+    });
+    assert.equal(reset.status, 200);
+    const oldEntryBots = await api(entry, "GET", "/api/bots", { cookie: aliceCookie });
+    assert.equal(oldEntryBots.status, 401, "旧 2026 会话应被撤销");
+    await waitFor(async () => {
+      const hostsRes = await api(gwBase, "GET", "/api/admin/hosts", { cookie: adminGwCookie });
+      const host = hostsRes.body.hosts.find((entry: { id: string }) => entry.id === aliceHostId);
+      return host?.status === "offline";
+    });
+
+    // 新密码登录 2026：此时电脑仍离线，需要先在本机 Host 重新登录
+    const aliceEntryRelogin = await api(entry, "POST", "/portal-api/login", {
+      body: { username: "alice", password: "alice-new-pass" },
+    });
+    assert.equal(aliceEntryRelogin.status, 200);
+    const aliceNewCookie = cookieOf(aliceEntryRelogin.res);
+    assert.equal(aliceEntryRelogin.body.online, false);
+    const waitingAgain = await api(entry, "GET", "/api/bots", { cookie: aliceNewCookie });
+    assert.equal(waitingAgain.status, 503);
+    assert.equal(waitingAgain.body.error.code, "NEED_COMPUTER_LOGIN");
+
+    // 本机 Host 用新密码重新登录：为原 hostId 轮换 hostSecret，隧道恢复且不产生重复主机
+    const aliceHostRelogin = await api(hostB.url.replace(/\/$/, ""), "POST", "/api/auth/login", {
+      body: { username: "alice", password: "alice-new-pass" },
+    });
+    assert.equal(aliceHostRelogin.status, 200);
+    const aliceHostCookie = cookieOf(aliceHostRelogin.res);
+    await waitFor(async () => {
+      const status = await api(hostB!.url.replace(/\/$/, ""), "GET", "/api/desktop/gateway", {
+        cookie: aliceHostCookie,
+      });
+      return status.status === 200 && status.body.bound === true && status.body.tunnel === "connected";
+    });
+    const rebound = await api(hostB.url.replace(/\/$/, ""), "GET", "/api/desktop/gateway", {
+      cookie: aliceHostCookie,
+    });
+    assert.equal(rebound.body.hostId, aliceHostId);
+    await waitFor(async () => {
+      const state = await api(entry, "GET", "/portal-api/state", { cookie: aliceNewCookie });
+      return state.status === 200 && state.body.online && state.body.host?.id === aliceHostId;
+    });
+    const adminHostsAfter = await api(gwBase, "GET", "/api/admin/hosts", { cookie: adminGwCookie });
+    assert.equal(
+      adminHostsAfter.body.hosts.filter((entry: { ownerUserId: string }) => entry.ownerUserId === aliceUserId).length,
+      1,
+      "重新登录应复用原主机，不应注册出第二台电脑",
+    );
 
     // 电脑下线后手机立即回到「需要电脑登录才能连接」
     await hostB.close();
     hostB = undefined;
     await waitFor(async () => {
-      const state = await api(entry, "GET", "/portal-api/state", { cookie: aliceCookie });
+      const state = await api(entry, "GET", "/portal-api/state", { cookie: aliceNewCookie });
       return state.status === 200 && state.body.online === false;
     });
-    const aliceOfflinePage = await api(entry, "GET", "/", { cookie: aliceCookie });
+    const aliceOfflinePage = await api(entry, "GET", "/", { cookie: aliceNewCookie });
     assert.equal(aliceOfflinePage.status, 200);
     assert.ok(aliceOfflinePage.text.includes("需要电脑登录才能连接"));
-    const aliceOfflineAgain = await api(entry, "GET", "/api/bots", { cookie: aliceCookie });
+    const aliceOfflineAgain = await api(entry, "GET", "/api/bots", { cookie: aliceNewCookie });
     assert.equal(aliceOfflineAgain.status, 503);
     assert.equal(aliceOfflineAgain.body.error.code, "NEED_COMPUTER_LOGIN");
   } finally {

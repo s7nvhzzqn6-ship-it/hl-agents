@@ -131,7 +131,11 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - `PATCH /api/hosts/:id/members/:userId` `{ role }`
 - `DELETE /api/hosts/:id/members/:userId`（主电脑在该 Host 的成员需先迁移主电脑）
 - `POST /api/hosts/:id/desktop-control` `{ userId }`（仅 Host owner）
-- `POST /api/host/heartbeat`（Header `x-host-id` / `x-host-secret`）
+- `POST /api/host/heartbeat`（Header `x-host-id` / `x-host-secret`；响应含 Host 自检信息）
+- `GET /api/host/self`（Header 认证，返回 ownerUserId / desktopControlUserId 等）
+- `POST /api/host/notify`（Header 认证，Host 事件经 Gateway Push Hub 投递）
+- `POST /api/hosts/:id/rotate-secret`（用户会话认证；密码重置后 Host 重新领取 secret）
+- `DELETE /api/hosts/:id`（主机所有者移除/解绑自己的 Host）
 - `GET /api/host/tunnel`（WebSocket 升级；Header `x-host-id` / `x-host-secret`；Host 主动出站，承载 2026 入口转发的轻量 HTTP/SSE 请求）
 
 ## 云端部署与 Host 接入
@@ -183,7 +187,7 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
   - `1996`：旧 frp 映射仅作历史兼容/临时直连；`1997-2024` 备用；`2077`/`2078` 只监听 loopback，不暴露公网。
 - 300GB/月约等于 10GB/天，不能承载远程桌面画面、语音音频、大附件或频繁大文件下载。默认限制：
   - 私聊第一阶段只传文字（单条 ≤ 4000 字符），不做图片/文件/语音。
-  - Gateway 用户入口不代理 Host 的重资源：`/api/computer/*`、`/api/voice/*`、`/api/shell/*`、`/api/browser/*` 返回 `403 NOT_AVAILABLE_VIA_GATEWAY`；WebSocket 升级返回 `501`；请求体上限 8MB（大附件/大文件请走本地或专用直连）。
+  - 用户入口支持 HTTP/SSE 流式请求（默认单请求体上限 64MB，可用 `HL_GATEWAY_MAX_UPLOAD_BYTES` 调整）与 WebSocket 升级（终端/远程桌面/语音/浏览器复用到 Host 隧道）；大文件仍建议本地/直连。
   - 隧道只承载轻量 UI/API/SSE；静态资源由 Service Worker/Caddy 缓存（`immutable`/长缓存）。
 - 2000 端口范围的剩余端口作为备用/临时调试，不作为多租户默认入口。
 - 所有私聊/好友元数据需设置保留上限与定期备份，避免 JSON 状态无限增长。
@@ -237,8 +241,29 @@ https://:2025 {
 ### 2026 用户入口与「需要电脑登录才能连接」
 
 - 2026 始终由 Gateway 提供登录页（账号由管理员在 2025 后台创建）；页面只支持账号密码登录
-- 登录后 Gateway 校验该用户的 `homeHostId` 对应 Host 的出站隧道是否在线：
-  - 有电脑在线：`/` 与 `/api/*`、`/assets/*`、`/gateway-api/*` 通过 Host 主动建立的 WebSocket 出站隧道（`/api/host/tunnel`，`x-host-id` / `x-host-secret` 认证）流式反代到该 Host；不同用户路由到各自电脑，不需要新增 frp 端口映射
-  - 电脑未登录/未绑定/离线：页面显示「需要电脑登录才能连接」并自动轮询，电脑上线后自动进入；API 返回 `503 NEED_COMPUTER_LOGIN`
+- 登录后 Gateway 校验该用户可访问的电脑（自己的 Host + 受邀共享 Host）中是否有在线隧道：
+  - 默认优先 `homeHostId`；多台在线电脑可在 `/portal` 选择进入哪台（`hl_entry_host` cookie 记录当前选择），共享 Host 成员可进入被邀请的电脑
+  - 有电脑在线：`/` 与 `/api/*`、`/assets/*`、`/gateway-api/*` 通过 Host 主动建立的 WebSocket 出站隧道（`/api/host/tunnel`，`x-host-id` / `x-host-secret` 认证）流式反代到所选 Host；HTTP/SSE 流式、WebSocket 升级都走同一隧道，不需要新增 frp 端口映射
+  - 没有任何可用电脑在线/未绑定：页面显示「需要电脑登录才能连接」并自动轮询，电脑上线后自动进入；API 返回 `503 NEED_COMPUTER_LOGIN`
 - Host 下线（桌面关闭/断网）时隧道断开，Gateway 立即更新在线状态，手机端回到等待页
+- 账户密码被管理员重置时：Gateway 撤销会话与 Host 凭证并断开隧道/入口连接；Host 重新用新密码登录时通过 `/api/hosts/:id/rotate-secret` 为原 hostId 轮换 secret 并复用同一主机，不产生重复电脑
 - 正常顺序：Gateway 后台建账号 → 用户在自己的电脑/系统账号启动 Host 并用该账号登录绑定 → 手机或浏览器打开 2026 登录同一账号进入自己的 Bot 界面
+
+### 桌面端配置与绑定管理
+
+- 桌面端「全局设置 → Gateway 账号」可配置 Gateway 地址与根 CA 证书路径（保存后自动重启），查看当前账号、Host 绑定与隧道状态
+- 支持「退出登录」与「切换账号并解绑本机」（解绑会删除 Gateway Host 记录与本机 `gateway-host.json`，清理登录 cookie 后重启，重新登录时自动绑定新的 Host）
+- 首次初始化向导也可填写 Gateway 地址与根证书路径；已有环境变量 `HL_GATEWAY_*` / `NODE_EXTRA_CA_CERTS` 会持久化到 `desktop.json`
+
+### 桌面控制权限与共享 Host 运行时
+
+- Host 通过 `/api/host/self` / 心跳响应同步 Gateway 的 `ownerUserId` 与 `desktopControlUserId`
+- 只有 `desktopControlUserId` 可使用桌面/终端/语音/浏览器能力（HTTP 接口、WebSocket 升级与 Bot 运行时 `computer_*` / browser 工具同时受控）；切换控制用户后心跳同步并重建运行时
+- 共享 Host 的普通成员看不到 owner 的 Bot（既有 ownerUserId 隔离），且不能访问 Host 级敏感资源（`/api/backup`、`/api/vault`、`/api/connectors`、`/api/plugins`、`/api/wechat`、`/api/remote-connections`、`/api/remote-bot-templates`，返回 `403 HOST_OWNER_ONLY`）
+- 每个系统账号使用自己的 `~/.hl` 数据目录与 Host 身份文件（`<dataDir>/gateway-host.json`，0600）；「每系统账号一个 Host」是强隔离边界
+
+### Push Hub 与通知深链
+
+- Gateway 保存用户设备的 Web Push 订阅（`/api/push/*` 在 2026 入口由 Gateway 接管），VAPID 密钥在 Gateway 数据目录
+- 离线/未打开 SSE 时推送：用户私聊消息、主 Bot 草稿、主 Bot 对话回复；Host 的审批/任务完成通过 Host 认证的 `POST /api/host/notify` 交给 Gateway 统一投递
+- 通知深链使用 `/?dm=<peerUserId>`，Bot 界面加载后自动打开对应好友私聊

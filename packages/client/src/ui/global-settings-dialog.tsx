@@ -28,6 +28,7 @@ import { GeneralSection } from "./global-settings/general-section.tsx";
 import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
 import { RemoteBotInstancesSection } from "./global-settings/remote-bot-instances-section.tsx";
 import { TemplatesSection } from "./global-settings/templates-section.tsx";
+import { GatewaySection } from "./global-settings/gateway-section.tsx";
 import { t } from "./i18n/index.ts";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { LogsSection } from "./global-settings/logs-section.tsx";
@@ -64,6 +65,7 @@ const NOOP = (): void => undefined;
 
 export type SettingsSection =
   | "general"
+  | "gateway"
   | "models"
   | "usage"
   | "logs"
@@ -98,6 +100,7 @@ const SETTINGS_NAV_GROUPS: Array<{
     label: "常用",
     items: [
       { key: "general", label: "通用" },
+      { key: "gateway", label: "Gateway 账号" },
       { key: "models", label: "模型" },
       { key: "computer", label: "电脑操作" },
       { key: "voice", label: "语音通话" },
@@ -151,6 +154,10 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
   general: {
     title: "通用设置",
     subtitle: "默认模型、运行默认值、工作区与界面偏好；大部分改动保存后对新 Bot 生效。",
+  },
+  gateway: {
+    title: "Gateway 账号",
+    subtitle: "配置 Gateway 地址、根证书，查看本机 Host 绑定/隧道状态，退出或切换账号并解绑本机。",
   },
   models: {
     title: "模型",
@@ -1327,6 +1334,9 @@ export function GlobalSettingsDialog({
 
           {/* 模板 */}
           {section === "templates" ? <TemplatesSection /> : null}
+
+          {/* Gateway 账号 / 本机 Host 绑定 */}
+          {section === "gateway" ? <GatewaySection /> : null}
 
           {/* 远端主机 (SSH) */}
           {section === "remoteHosts" ? <RemoteConnectionsSection /> : null}

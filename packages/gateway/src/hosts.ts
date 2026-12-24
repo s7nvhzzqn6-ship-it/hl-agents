@@ -427,6 +427,83 @@ export class HostStore {
     return { id: host.id, ownerUserId: host.ownerUserId };
   }
 
+  /** Host 自检信息（出站心跳/Desktop 控制运行时校验使用） */
+  hostSelf(hostId: string): {
+    id: string;
+    name: string;
+    platform: string;
+    ownerUserId: string;
+    desktopControlUserId: string;
+    status: "online" | "offline";
+    version?: string;
+    endpoint?: string;
+    lastSeenAt?: number;
+  } | null {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) return null;
+    return {
+      id: host.id,
+      name: host.name,
+      platform: host.platform,
+      ownerUserId: host.ownerUserId,
+      desktopControlUserId: host.desktopControlUserId,
+      status: host.status,
+      ...(host.version ? { version: host.version } : {}),
+      ...(host.endpoint ? { endpoint: host.endpoint } : {}),
+      ...(typeof host.lastSeenAt === "number" ? { lastSeenAt: host.lastSeenAt } : {}),
+    };
+  }
+
+  /**
+   * 吊销某用户作为 owner 的所有 Host 凭证（重置密码时调用）。
+   * 使用随机未知 secret 覆盖 hash，让旧 Host 心跳/隧道立刻 401；Host 下一次登录需走 rotate-secret 重新领取。
+   */
+  async revokeHostSecretsForUser(userId: string): Promise<string[]> {
+    const ids: string[] = [];
+    for (const host of this.state.hosts) {
+      if (host.ownerUserId !== userId) continue;
+      host.secretHash = hashSecret(randomBytes(32).toString("hex"));
+      host.status = "offline";
+      host.lastSeenAt = Date.now();
+      ids.push(host.id);
+    }
+    if (ids.length > 0) await this.persist();
+    return ids;
+  }
+
+  /** 用户重新登录 Host 后，为原 hostId 轮换并领取新的 hostSecret，保留主机归属/成员/主电脑映射。 */
+  async rotateHostSecret(
+    userId: string,
+    hostId: string,
+  ): Promise<{ host: GatewayHostView; hostSecret: string }> {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
+    const member = this.memberOf(hostId, userId);
+    if (!member || member.role !== "owner") {
+      throw new HttpError(403, "FORBIDDEN", "只有主机所有者可以重新领取主机凭证");
+    }
+    const hostSecret = randomBytes(32).toString("hex");
+    host.secretHash = hashSecret(hostSecret);
+    host.status = "offline";
+    host.lastSeenAt = Date.now();
+    await this.persist();
+    return { host: this.view(host, userId, "owner"), hostSecret };
+  }
+
+  /** 用户移除自己的 Host（解绑/清理旧主机；会同时清理成员、邀请与主电脑映射） */
+  async removeHost(userId: string, hostId: string): Promise<void> {
+    const member = this.memberOf(hostId, userId);
+    if (!member) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
+    if (member.role !== "owner") throw new HttpError(403, "FORBIDDEN", "只有主机所有者可以移除主机");
+    this.state.hosts = this.state.hosts.filter((entry) => entry.id !== hostId);
+    this.state.members = this.state.members.filter((entry) => entry.hostId !== hostId);
+    this.state.invites = this.state.invites.filter((entry) => entry.hostId !== hostId);
+    for (const [uid, hid] of Object.entries(this.state.homes)) {
+      if (hid === hostId) delete this.state.homes[uid];
+    }
+    await this.persist();
+  }
+
   /** 隧道连接/断开时更新在线状态（Host 主动出站 WS 的真实连接状态） */
   async setPresence(hostId: string, online: boolean): Promise<void> {
     const host = this.state.hosts.find((entry) => entry.id === hostId);

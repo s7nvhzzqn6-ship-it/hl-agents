@@ -409,10 +409,16 @@ importers:
       '@hl/harness':
         specifier: workspace:*
         version: link:../harness
+      web-push:
+        specifier: ^4.0.0
+        version: 4.0.0
       ws:
         specifier: ^8.23.2
         version: 8.23.2
     devDependencies:
+      '@types/web-push':
+        specifier: ^3.6.4
+        version: 3.6.4
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2

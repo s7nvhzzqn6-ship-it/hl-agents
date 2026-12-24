@@ -11,6 +11,7 @@ interface Ctx {
   ensureState(botId: string): Promise<ConversationState>;
   broadcastHost(event: HostEvent): void;
   botSummaries(): BotSummary[];
+  noteBotOwner?(botId: string, ownerUserId?: string): void;
 }
 
 export const botAdmin = {
@@ -102,6 +103,7 @@ export const botAdmin = {
       group,
       ownerUserId: typeof input.ownerUserId === "string" && input.ownerUserId.trim() ? input.ownerUserId.trim() : undefined,
     });
+    this.noteBotOwner?.(bot.id, bot.ownerUserId);
     const state = await this.ensureState(bot.id);
     const avatar = normalizeAvatar(input.avatar);
     if (avatar) {

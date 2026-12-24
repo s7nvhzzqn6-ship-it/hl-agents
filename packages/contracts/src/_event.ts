@@ -22,6 +22,11 @@ export interface WebMeta {
     os: string;
     publicUrl?: string;
   };
+  /** 桌面控制权限：Gateway 模式下只有 desktopControlUserId 可使用桌面/终端/语音/浏览器 */
+  desktopControl?: {
+    allowed: boolean;
+    desktopControlUserId?: string;
+  };
   tools: Array<{ name: string; risk: string; description?: string }>;
 }
 

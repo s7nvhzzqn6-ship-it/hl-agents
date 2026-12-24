@@ -19,8 +19,12 @@ export interface GatewayLinkOptions {
   maxReconnectMs?: number;
   onEvent?: (event: GatewayHostEvent) => void;
   onStatus?: (status: GatewayLinkStatus) => void;
+  /** Host 凭证被 Gateway 吊销（401）时回调；调用方应停止链接并要求用户重新登录 */
+  onAuthRejected?: () => void;
   /** 每次心跳附带的数据（如本机 Bot 摘要，供 Gateway 日常门户展示） */
   heartbeatBody?: () => Record<string, unknown>;
+  /** 心跳响应里 Gateway 返回的 Host 自检信息（desktopControlUserId 等） */
+  onHostInfo?: (host: Record<string, unknown>) => void;
   logger?: (event: Record<string, unknown>) => void;
   fetchImpl?: typeof fetch;
 }
@@ -34,7 +38,9 @@ export class GatewayLink {
   private readonly maxReconnectMs: number;
   private readonly onEvent?: (event: GatewayHostEvent) => void;
   private readonly onStatus?: (status: GatewayLinkStatus) => void;
+  private readonly onAuthRejected?: () => void;
   private readonly heartbeatBody?: () => Record<string, unknown>;
+  private readonly onHostInfo?: (host: Record<string, unknown>) => void;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly fetchImpl: typeof fetch;
 
@@ -55,7 +61,9 @@ export class GatewayLink {
     this.maxReconnectMs = Math.max(this.reconnectMs, options.maxReconnectMs ?? 30_000);
     this.onEvent = options.onEvent;
     this.onStatus = options.onStatus;
+    this.onAuthRejected = options.onAuthRejected;
     this.heartbeatBody = options.heartbeatBody;
+    this.onHostInfo = options.onHostInfo;
     this.logger = options.logger;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
@@ -123,12 +131,36 @@ export class GatewayLink {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(10_000),
       });
-      await res.text().catch(() => undefined);
+      const text = await res.text().catch(() => "");
+      if (res.status === 401) {
+        this.handleUnauthorized();
+        return;
+      }
       if (!res.ok) {
         this.logger?.({ event: "gateway.link.heartbeat.failed", status: res.status, hostId: this.hostId });
+      } else if (this.onHostInfo && text) {
+        try {
+          const payload = JSON.parse(text) as { host?: unknown };
+          if (payload?.host && typeof payload.host === "object") {
+            this.onHostInfo(payload.host as Record<string, unknown>);
+          }
+        } catch {
+          // 忽略响应解析错误
+        }
       }
     } catch {
       // Gateway 暂时不可达：SSE 重连会继续尝试
+    }
+  }
+
+  private handleUnauthorized(): void {
+    if (!this.running) return;
+    this.logger?.({ event: "gateway.link.unauthorized", status: 401, hostId: this.hostId });
+    this.stop();
+    try {
+      this.onAuthRejected?.();
+    } catch {
+      // callback errors must not break link shutdown
     }
   }
 
@@ -221,6 +253,11 @@ export class GatewayLink {
           headers: this.headers({ accept: "text/event-stream" }),
           signal: controller.signal,
         });
+        if (res.status === 401) {
+          await res.text().catch(() => "");
+          this.handleUnauthorized();
+          return;
+        }
         if (!res.ok || !res.body) {
           const text = await res.text().catch(() => "");
           throw new Error(`gateway event stream failed: ${res.status} ${text.slice(0, 120)}`);

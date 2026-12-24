@@ -292,6 +292,8 @@ interface ManagerOptions {
   browserRuntime?: BrowserRuntime;
   /** 桌面端键鼠注入入口（Electron 主进程代理），提供时给本机 macOS 后端使用 */
   computerInputControl?: ComputerInputControl;
+  /** 桌面控制权限判定：仅 desktopControlUserId 名下的 Bot/用户可使用桌面能力 */
+  desktopControlAllowed?: (ownerUserId: string | undefined) => boolean;
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
@@ -348,6 +350,9 @@ export class BotManager {
   readonly browserControl?: BrowserControl;
   readonly browserRuntime?: BrowserRuntime;
   readonly computerInputControl?: ComputerInputControl;
+  private readonly desktopControlAllowed?: (ownerUserId: string | undefined) => boolean;
+  /** Bot 归属缓存：供同步的 runtime 构造判断桌面控制权限 */
+  private readonly botOwnerCache = new Map<string, string | undefined>();
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   /** 全局电脑操作设置（内存副本，与 settings.json 同步） */
@@ -584,6 +589,7 @@ export class BotManager {
     this.requireToolApproval = options.requireToolApproval === true;
     this.browserControl = options.browserControl;
     this.computerInputControl = options.computerInputControl;
+    this.desktopControlAllowed = options.desktopControlAllowed;
     this.browserRuntime = options.browserRuntime;
     this.store = options.store;
     this.settings = options.settings;
@@ -861,6 +867,7 @@ export class BotManager {
     this.startConfigWatch();
     const bots = await this.registry.list();
     for (const bot of bots) {
+      this.botOwnerCache.set(bot.id, bot.ownerUserId);
       // 归档 Bot 不加载运行时；其数据保留在磁盘上，恢复后可重新加载
       if (bot.status === "retired") continue;
       await this.loadBotRuntime(bot.id);
@@ -3598,7 +3605,25 @@ export class BotManager {
   /** M2：返回 bot 的归属用户（缺省归 owner），供 SSE 可见性判定 */
   async getBotOwner(botId: string): Promise<string | undefined> {
     const def = await this.registry.get(botId);
+    this.botOwnerCache.set(botId, def?.ownerUserId);
     return def?.ownerUserId;
+  }
+
+  /** Bot 创建时记录归属，供同步 runtime 构造判定桌面控制权限 */
+  noteBotOwner(botId: string, ownerUserId?: string): void {
+    this.botOwnerCache.set(botId, ownerUserId);
+  }
+
+  /** 当前 Bot 归属是否允许桌面能力（无 Gateway 独立模式放行） */
+  desktopControlAllowedForBot(botId: string): boolean {
+    if (!this.desktopControlAllowed) return true;
+    if (!this.botOwnerCache.has(botId)) return true;
+    return this.desktopControlAllowed(this.botOwnerCache.get(botId));
+  }
+
+  /** Gateway 侧 desktopControlUserId 变化后重建所有 Bot runtime，使桌面工具开关生效 */
+  refreshDesktopControl(): void {
+    this.rebuildAllRuntimes();
   }
 
   /** M3：返回 bot 的部署归属（远端节点 id），缺省本机 */

@@ -140,6 +140,21 @@ export function App() {
   const sidebar = useSidebar();
   const social = useGatewaySocial();
   const [gatewayPanel, setGatewayPanel] = useState<GatewayPanelView | null>(null);
+  const dmDeepLinkHandledRef = useRef(false);
+  // Push / 通知深链：/?dm=<好友 userId> 打开对应私聊；等待 Gateway 社交状态就绪后再处理
+  useEffect(() => {
+    if (social.status !== "ready" || dmDeepLinkHandledRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const peerId = params.get("dm");
+    if (!peerId) return;
+    const friend = social.friends.find((entry) => entry.user.id === peerId);
+    if (!friend) return;
+    dmDeepLinkHandledRef.current = true;
+    setGatewayPanel({ kind: "dm", friend });
+    params.delete("dm");
+    const query = params.toString();
+    window.history.replaceState(null, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
+  }, [social.status, social.friends]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors" | "inbox" | "voice">("general");
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);

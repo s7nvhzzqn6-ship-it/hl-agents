@@ -2,7 +2,7 @@
  * Host 在 Gateway 自动绑定后保存的主机身份（hostId + hostSecret）。
  * 落盘在 Host dataDir/gateway-host.json（0600）；已有环境变量/显式配置时优先使用显式配置。
  */
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteJson } from "@hl/harness";
 
@@ -37,4 +37,8 @@ export async function loadGatewayHostIdentity(dataDir: string): Promise<GatewayH
 
 export async function saveGatewayHostIdentity(dataDir: string, identity: GatewayHostIdentity): Promise<void> {
   await atomicWriteJson(path.join(dataDir, FILE), identity);
+}
+
+export async function deleteGatewayHostIdentity(dataDir: string): Promise<void> {
+  await rm(path.join(dataDir, FILE), { force: true }).catch(() => undefined);
 }

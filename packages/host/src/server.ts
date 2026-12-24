@@ -8,7 +8,7 @@ import { brotliCompress, gzip, gzipSync, constants as zlibConstants } from "node
 import { WebSocketServer, type WebSocket } from "ws";
 import { GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
 import { GatewayTunnel } from "./gateway-tunnel.ts";
-import { loadGatewayHostIdentity, saveGatewayHostIdentity } from "./gateway-host-identity.ts";
+import { deleteGatewayHostIdentity, loadGatewayHostIdentity, saveGatewayHostIdentity } from "./gateway-host-identity.ts";
 import { createDmAssistant } from "./dm-assistant.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +41,7 @@ import { extractWorkspaceText } from "./manager/attachment-content.ts";
 import type {
   ApiErrorBody,
   User,
+  Principal,
   CodeAgentProvider,
   CodeAgentProviderView,
   ComputerInputEvent,
@@ -62,7 +63,7 @@ import { FactProposalStore } from "./fact-proposals.ts";
 import { CredentialVault } from "./vault.ts";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "./backup.ts";
 import { WechatGateway } from "./wechat-gateway.ts";
-import { PushService, type RawPushSubscription } from "./push.ts";
+import { PushService, type PushPayload, type RawPushSubscription } from "./push.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -241,6 +242,82 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       (options.publicUrl ?? remoteBaseUrl ?? options.remoteBaseUrl ?? "").startsWith("https://"),
   });
   await auth.init();
+
+  // ---- Gateway 身份/主机元数据（提前加载，供桌面控制权限校验与 Bot 运行时使用） ----
+  const explicitHostId = options.gateway?.hostId?.trim() || process.env.HL_GATEWAY_HOST_ID?.trim();
+  const explicitHostSecret = options.gateway?.hostSecret?.trim() || process.env.HL_GATEWAY_HOST_SECRET?.trim();
+  let hostIdentity: { id: string; secret: string } | null =
+    explicitHostId && explicitHostSecret
+      ? { id: explicitHostId, secret: explicitHostSecret }
+      : await loadGatewayHostIdentity(dataDir);
+  /** Host 凭证被 Gateway 吊销（如一账户密码重置）后需重新登录领取新 secret */
+  let gatewayHostRejected = false;
+  let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string } | null = null;
+  let gatewayHostMetaFetchedAt = 0;
+  let gatewayHostMetaInflight: Promise<void> | null = null;
+  let managerRef: BotManager | null = null;
+  const applyGatewayHostMeta = (raw: Record<string, unknown>): void => {
+    const ownerUserId = typeof raw.ownerUserId === "string" ? raw.ownerUserId : undefined;
+    const desktopControlUserId = typeof raw.desktopControlUserId === "string" ? raw.desktopControlUserId : undefined;
+    if (!desktopControlUserId) return;
+    const changed = gatewayHostMeta?.desktopControlUserId !== desktopControlUserId;
+    gatewayHostMeta = { ...(ownerUserId ? { ownerUserId } : {}), desktopControlUserId };
+    gatewayHostMetaFetchedAt = Date.now();
+    if (changed) {
+      try { managerRef?.refreshDesktopControl(); } catch { /* ignore */ }
+    }
+  };
+  const refreshGatewayHostMeta = async (force = false): Promise<void> => {
+    if (!gatewayAuthEnabled || !gatewayBaseUrl || !hostIdentity || gatewayHostRejected) return;
+    if (!force && gatewayHostMeta && Date.now() - gatewayHostMetaFetchedAt < 30_000) return;
+    if (gatewayHostMetaInflight) return gatewayHostMetaInflight;
+    const creds = hostIdentity;
+    gatewayHostMetaInflight = (async () => {
+      try {
+        const res = await fetch(gatewayBaseUrl.replace(/\/+$/, "") + "/api/host/self", {
+          method: "GET",
+          headers: { "x-host-id": creds.id, "x-host-secret": creds.secret },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) return;
+        const payload = (await res.json().catch(() => null)) as { host?: Record<string, unknown> } | null;
+        if (payload?.host) applyGatewayHostMeta(payload.host);
+      } catch {
+        // Gateway 不可达时保留已有缓存；无缓存则桌面控制按 fail-closed 处理
+      } finally {
+        gatewayHostMetaInflight = null;
+      }
+    })();
+    await gatewayHostMetaInflight;
+  };
+  await refreshGatewayHostMeta().catch(() => undefined);
+
+  const isDesktopControlUser = (userId: string | undefined): boolean => {
+    if (!gatewayAuthEnabled) return true;
+    if (!userId || !gatewayHostMeta?.desktopControlUserId) return false;
+    return userId === gatewayHostMeta.desktopControlUserId;
+  };
+  const desktopControlAllowedForOwner = (ownerUserId?: string): boolean => {
+    if (!gatewayAuthEnabled) return true;
+    if (!gatewayHostMeta?.desktopControlUserId) return false;
+    // 旧数据没有 ownerUserId 时归属 owner 角色；默认 owner 与 desktopControl 一致才允许
+    if (!ownerUserId) return gatewayHostMeta.ownerUserId === gatewayHostMeta.desktopControlUserId;
+    return ownerUserId === gatewayHostMeta.desktopControlUserId;
+  };
+  const canUseDesktopControl = async (principal: Principal | null): Promise<boolean> => {
+    if (!gatewayAuthEnabled) return true;
+    if (!principal) return false;
+    if (principal.kind === "anonymous") return true;
+    if (principal.kind !== "user" || !principal.userId) return false;
+    await refreshGatewayHostMeta().catch(() => undefined);
+    return isDesktopControlUser(principal.userId);
+  };
+  const isHostOwnerPrincipal = async (principal: Principal | null): Promise<boolean> => {
+    if (!gatewayAuthEnabled) return true;
+    if (!principal || principal.kind !== "user" || !principal.userId) return false;
+    await refreshGatewayHostMeta().catch(() => undefined);
+    return Boolean(gatewayHostMeta?.ownerUserId && principal.userId === gatewayHostMeta.ownerUserId);
+  };
   const nodeRegistry = new NodeRegistry(dataDir);
   await nodeRegistry.load();
   const remoteBotTemplates = new RemoteBotTemplateStore(dataDir);
@@ -344,6 +421,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       browserControl: options.browserControl,
       browserRuntime,
       computerInputControl: options.computerInputControl,
+      desktopControlAllowed: desktopControlAllowedForOwner,
       store,
       settings,
       registry,
@@ -367,6 +445,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });
+    managerRef = manager;
     await manager.init();
   } catch (error) {
     await lock.release();
@@ -493,15 +572,36 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const pushRecipientsFor = async (botId: string): Promise<string[]> => {
     const owner = await manager.getBotOwner(botId);
     if (owner) return [owner];
-    // 单用户时代创建的旧 Bot 没有 ownerUserId，归 owner 角色账号
-    return userStore.list().filter((user) => user.role === "owner").map((user) => user.id);
+    // 单用户时代创建的旧 Bot 没有 ownerUserId，归 owner 角色账号；Gateway 模式下同时归属 Gateway Host owner
+    const recipients = userStore.list().filter((user) => user.role === "owner").map((user) => user.id);
+    if (gatewayAuthEnabled) {
+      await refreshGatewayHostMeta().catch(() => undefined);
+      const gatewayOwner = gatewayHostMeta?.ownerUserId;
+      if (gatewayOwner && !recipients.includes(gatewayOwner)) recipients.push(gatewayOwner);
+    }
+    return recipients;
+  };
+  const notifyPushUsers = async (userIds: readonly string[], payload: PushPayload): Promise<void> => {
+    await push.notifyUsers(userIds, payload).catch(() => undefined);
+    if (!gatewayAuthEnabled || !gatewayBaseUrl || !hostIdentity) return;
+    const creds = hostIdentity;
+    void fetch(gatewayBaseUrl.replace(/\/+$/, "") + "/api/host/notify", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-host-id": creds.id,
+        "x-host-secret": creds.secret,
+      },
+      body: JSON.stringify({ userIds, ...payload }),
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => undefined);
   };
   const unsubscribePushEvents = manager.subscribeHostEvents((event) => {
     if (event.type === "approval.requested") {
       if (!pushOnce("approval:" + event.id)) return;
       void (async () => {
         const recipients = await pushRecipientsFor(event.botId);
-        await push.notifyUsers(recipients, {
+        await notifyPushUsers(recipients, {
           title: "hl · 需要审批",
           body: "点击查看并处理",
           url: "/?bot=" + encodeURIComponent(event.botId),
@@ -521,7 +621,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         if (!pushOnce("turn:" + botId + ":" + turn.id)) return;
         if (turn.status !== "done" && turn.status !== "failed") return;
         const recipients = await pushRecipientsFor(botId);
-        await push.notifyUsers(recipients, {
+        await notifyPushUsers(recipients, {
           title: turn.status === "done" ? "hl · 任务完成" : "hl · 任务失败",
           body: turn.status === "done" ? "点击查看结果" : "点击查看详情",
           url: "/?bot=" + encodeURIComponent(botId),
@@ -570,6 +670,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       remote: remoteInfo,
       backupRoots: { dataDir, botsDir, skillsDir },
       gatewayUrl: gatewayBaseUrl,
+      canUseDesktopControl,
+      desktopControlInfo: () =>
+        gatewayHostMeta?.desktopControlUserId
+          ? { desktopControlUserId: gatewayHostMeta.desktopControlUserId }
+          : {},
+      isHostOwner: isHostOwnerPrincipal,
+      desktopGatewayStatus: () => desktopGatewayStatus(),
+      unbindGatewayHost: (cookieHeader) => unbindGatewayHost(cookieHeader),
       browserRuntime,
       version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
       updater: options.updater,
@@ -599,6 +707,15 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     void (async () => {
       // Gateway 账号模式：WebSocket 握手前同样先异步校验会话
       await auth.prepare?.(req.headers.cookie).catch(() => undefined);
+      const principal = auth.authenticate(req.headers.cookie);
+      const desktopAllowed = await canUseDesktopControl(principal).catch(() => false);
+      if (!desktopAllowed) {
+        try {
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        } catch { /* ignore */ }
+        socket.destroy();
+        return;
+      }
       if (pathname === "/api/computer/live/ws") {
         await handleComputerLiveUpgrade(req, socket, head, computerLiveWss, auth, manager);
         return;
@@ -638,19 +755,26 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   }
 
   // ---- Gateway 出站运行时：事件链接 / 心跳 / HTTP 隧道 / 自动绑定 ----
-  const explicitHostId = options.gateway?.hostId?.trim() || process.env.HL_GATEWAY_HOST_ID?.trim();
-  const explicitHostSecret = options.gateway?.hostSecret?.trim() || process.env.HL_GATEWAY_HOST_SECRET?.trim();
-  let hostIdentity: { id: string; secret: string } | null =
-    explicitHostId && explicitHostSecret
-      ? { id: explicitHostId, secret: explicitHostSecret }
-      : await loadGatewayHostIdentity(dataDir);
   let activeGatewayLink: GatewayLink | undefined;
   let activeTunnel: GatewayTunnel | undefined;
   let bindingPromise: Promise<void> | null = null;
 
+  const handleGatewayHostRejected = (): void => {
+    if (gatewayHostRejected) return;
+    gatewayHostRejected = true;
+    options.logger?.({
+      event: "gateway.host.auth_rejected",
+      hostId: hostIdentity?.id ?? null,
+      reason: "host credentials revoked; require re-login",
+    });
+    activeGatewayLink?.stop();
+    activeTunnel?.stop();
+  };
+
   const startGatewayRuntime = (): void => {
     const runtimeUrl = options.gateway?.url?.trim() || gatewayBaseUrl;
     if (!runtimeUrl || !hostIdentity) return;
+    gatewayHostRejected = false;
     activeGatewayLink?.stop();
     activeTunnel?.stop();
     const dmAssistant = createDmAssistant({
@@ -672,6 +796,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         options.gateway?.onEvent?.(event);
         dmAssistant(event);
       },
+      onHostInfo: (host) => applyGatewayHostMeta(host),
+      onAuthRejected: () => handleGatewayHostRejected(),
       heartbeatBody:
         options.gateway?.heartbeatBody ??
         (() => ({
@@ -694,25 +820,58 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       hostSecret: hostIdentity.secret,
       localPort: actualPort,
       logger: options.logger,
+      onAuthRejected: () => handleGatewayHostRejected(),
+      onSessionRevoked: (userId) => {
+        auth.invalidateGatewayUser(userId);
+        handleGatewayHostRejected();
+      },
     });
     activeTunnel.start();
   };
 
   const ensureHostBinding = async (user: User, cookie: string): Promise<void> => {
-    if (!gatewayBaseUrl || hostIdentity) return;
+    if (!gatewayBaseUrl) return;
+    if (hostIdentity && !gatewayHostRejected) {
+      // 每次登录校验当前 Host 凭证：密码重置/吊销后即使尚未收到断开通知，也能在此重新领取 secret
+      try {
+        const check = await fetch(gatewayBaseUrl.replace(/\/+$/, "") + "/api/host/self", {
+          method: "GET",
+          headers: { "x-host-id": hostIdentity.id, "x-host-secret": hostIdentity.secret },
+          signal: AbortSignal.timeout(3000),
+        });
+        await check.text().catch(() => "");
+        if (check.ok) return;
+        if (check.status === 401 || check.status === 404) gatewayHostRejected = true;
+        else return;
+      } catch {
+        return;
+      }
+    }
     if (bindingPromise) return bindingPromise;
     bindingPromise = (async () => {
       try {
-        const res = await fetch(gatewayBaseUrl.replace(/\/+$/, "") + "/api/hosts", {
-          method: "POST",
-          headers: { cookie, "content-type": "application/json" },
-          body: JSON.stringify({
-            name: os.hostname() || "HL Host",
-            platform: process.platform,
-            ...(options.version ? { version: options.version } : {}),
-          }),
-          signal: AbortSignal.timeout(10_000),
-        });
+        const existingId = hostIdentity?.id;
+        const rotating = Boolean(existingId && gatewayHostRejected);
+        const res = await fetch(
+          gatewayBaseUrl.replace(/\/+$/, "") +
+            (rotating
+              ? "/api/hosts/" + encodeURIComponent(existingId!) + "/rotate-secret"
+              : "/api/hosts"),
+          {
+            method: "POST",
+            headers: { cookie, "content-type": "application/json" },
+            body: JSON.stringify(
+              rotating
+                ? {}
+                : {
+                    name: os.hostname() || "HL Host",
+                    platform: process.platform,
+                    ...(options.version ? { version: options.version } : {}),
+                  },
+            ),
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
         const text = await res.text().catch(() => "");
         let payload: { host?: { id?: string; name?: string }; hostSecret?: string; error?: { message?: string } } | null = null;
         try {
@@ -733,13 +892,68 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         };
         await saveGatewayHostIdentity(dataDir, identity);
         hostIdentity = { id: identity.id, secret: identity.secret };
+        gatewayHostRejected = false;
         startGatewayRuntime();
-        options.logger?.({ event: "gateway.host.bound", hostId: identity.id, userId: user.id });
+        await refreshGatewayHostMeta(true).catch(() => undefined);
+        options.logger?.({
+          event: rotating ? "gateway.host.rebound" : "gateway.host.bound",
+          hostId: identity.id,
+          userId: user.id,
+        });
       } finally {
         bindingPromise = null;
       }
     })();
     await bindingPromise;
+  };
+
+  if (gatewayAuthEnabled) {
+    // 每次登录都尝试确保 Host 凭证有效：被密码重置吊销后，这里会用新会话为同一 hostId 轮换 secret
+    auth.setGatewayLoginHook((user, context) => ensureHostBinding(user, context.cookie));
+  }
+
+  const desktopGatewayStatus = (): Record<string, unknown> => ({
+    mode: gatewayAuthEnabled ? "gateway" : "local",
+    url: gatewayBaseUrl ?? null,
+    bound: Boolean(hostIdentity) && !gatewayHostRejected,
+    rejected: gatewayHostRejected,
+    hostId: hostIdentity?.id ?? null,
+    link: activeGatewayLink?.state ?? "stopped",
+    tunnel: activeTunnel?.state ?? "stopped",
+    ownerUserId: gatewayHostMeta?.ownerUserId ?? null,
+    desktopControlUserId: gatewayHostMeta?.desktopControlUserId ?? null,
+    identityFile: Boolean(hostIdentity && !explicitHostId),
+  });
+
+  const unbindGatewayHost = async (cookieHeader: string | undefined): Promise<void> => {
+    if (!gatewayAuthEnabled) throw new HttpError(400, "NOT_GATEWAY_MODE", "未配置 Gateway，无法解绑");
+    const principal = auth.authenticate(cookieHeader);
+    if (!principal || principal.kind !== "user" || !principal.userId) {
+      throw new HttpError(401, "UNAUTHENTICATED", "authentication required");
+    }
+    await refreshGatewayHostMeta().catch(() => undefined);
+    if (!gatewayHostMeta?.ownerUserId || principal.userId !== gatewayHostMeta.ownerUserId) {
+      throw new HttpError(403, "FORBIDDEN", "只有主机所有者可以解绑本机");
+    }
+    const hostId = hostIdentity?.id;
+    if (hostId && gatewayBaseUrl) {
+      try {
+        await fetch(gatewayBaseUrl.replace(/\/+$/, "") + "/api/hosts/" + encodeURIComponent(hostId), {
+          method: "DELETE",
+          headers: cookieHeader ? { cookie: cookieHeader } : {},
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch {
+        // Gateway 不可达时仍清理本地身份，避免本机继续使用旧绑定
+      }
+    }
+    activeGatewayLink?.stop();
+    activeTunnel?.stop();
+    activeGatewayLink = undefined;
+    activeTunnel = undefined;
+    hostIdentity = null;
+    gatewayHostRejected = false;
+    await deleteGatewayHostIdentity(dataDir);
   };
 
   startGatewayRuntime();
@@ -880,6 +1094,16 @@ interface HandlerContext {
   logger?: WebServerOptions["logger"];
   /** 部署/撤回后同步节点 Bot 工作区映射（阶段 2b） */
   refreshNodeBots?: () => Promise<void>;
+  /** 当前登录用户是否为本 Host 的唯一桌面控制用户（无 Gateway 独立模式恒为 true） */
+  canUseDesktopControl?: (principal: Principal | null) => Promise<boolean>;
+  /** 桌面控制归属信息（供 /api/meta 展示） */
+  desktopControlInfo?: () => { desktopControlUserId?: string };
+  /** 是否为该 Host 所有者（无 Gateway 独立模式恒为 true） */
+  isHostOwner?: (principal: Principal | null) => Promise<boolean>;
+  /** 桌面端 Gateway 连接/绑定状态 */
+  desktopGatewayStatus?: () => Record<string, unknown>;
+  /** 解绑当前 Host（删除 Gateway Host 记录、停止隧道与本地身份文件） */
+  unbindGatewayHost?: (cookieHeader: string | undefined) => Promise<void>;
 }
 
 /** 判断到达 Host 的浏览器请求是否为 HTTPS（直连 TLS 或经 Caddy/frp 转发） */
@@ -1193,6 +1417,39 @@ async function handleRequest(
     await accountAuth.logout(req.headers.cookie);
     res.writeHead(204, { "Set-Cookie": ctx.auth.logoutCookie(), "Cache-Control": "no-store" });
     res.end();
+    return;
+  }
+
+  if (pathname === "/api/desktop/gateway") {
+    if (req.method !== "GET") {
+      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+      return;
+    }
+    const principal = accountAuth.principal(req.headers.cookie);
+    if (!principal || principal.kind !== "user") {
+      sendError(res, new HttpError(401, "UNAUTHENTICATED", "authentication required"));
+      return;
+    }
+    sendJson(res, 200, ctx.desktopGatewayStatus?.() ?? {});
+    return;
+  }
+
+  if (pathname === "/api/desktop/gateway/unbind") {
+    if (req.method !== "POST") {
+      sendError(res, new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed"));
+      return;
+    }
+    const principal = accountAuth.principal(req.headers.cookie);
+    if (!principal || principal.kind !== "user") {
+      sendError(res, new HttpError(401, "UNAUTHENTICATED", "authentication required"));
+      return;
+    }
+    try {
+      await ctx.unbindGatewayHost?.(req.headers.cookie);
+      sendJson(res, 200, { ok: true });
+    } catch (error) {
+      sendError(res, error);
+    }
     return;
   }
 
@@ -1719,6 +1976,29 @@ async function handleRequest(
     }
   }
 
+  // 桌面 / 终端 / 语音 / 原生浏览器只允许本机唯一桌面控制用户使用
+  if (["/api/computer/", "/api/voice/", "/api/shell/", "/api/browser/"].some((prefix) => pathname.startsWith(prefix))) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    const allowed = ctx.canUseDesktopControl ? await ctx.canUseDesktopControl(principal) : true;
+    if (!allowed) {
+      sendError(res, new HttpError(403, "DESKTOP_CONTROL_FORBIDDEN", "当前账号不是该电脑的桌面控制用户，无法使用桌面/终端/语音/浏览器能力"));
+      return;
+    }
+  }
+
+  // 共享 Host 的普通成员不能访问 Host 级敏感资源（整机备份、保管库、连接器/插件/微信等）
+  if (
+    ctx.isHostOwner &&
+    ["/api/backup", "/api/vault", "/api/connectors", "/api/plugins", "/api/wechat", "/api/remote-connections", "/api/remote-bot-templates"].some((prefix) => pathname === prefix || pathname.startsWith(prefix + "/"))
+  ) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    const isOwner = await ctx.isHostOwner(principal).catch(() => false);
+    if (!isOwner) {
+      sendError(res, new HttpError(403, "HOST_OWNER_ONLY", "仅该电脑的所有者可以访问此资源"));
+      return;
+    }
+  }
+
   try {
     await routeApi(req, res, url, ctx);
   } catch (error) {
@@ -1832,7 +2112,13 @@ async function routeApi(
 async function routeHandler_misc_0(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (method === "GET" && url.pathname === "/api/meta") {
   const meta = ctx.manager.meta();
-  sendJson(res, 200, { ...meta, host: { ...meta.host, version: ctx.version, instanceId: ctx.instanceId } });
+  const principal = ctx.auth.authenticate(req.headers.cookie);
+  const allowed = ctx.canUseDesktopControl ? await ctx.canUseDesktopControl(principal) : true;
+  sendJson(res, 200, {
+    ...meta,
+    host: { ...meta.host, version: ctx.version, instanceId: ctx.instanceId },
+    desktopControl: { allowed, ...ctx.desktopControlInfo?.() },
+  });
   return true;
 }
   return false;

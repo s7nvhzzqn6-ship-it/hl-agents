@@ -1,8 +1,8 @@
 /**
  * Gateway ↔ Host 出站隧道：
  * - Host 主动用 WebSocket 连接 /api/host/tunnel（hostId + hostSecret 认证），不需要公网入站端口或每用户 frp 端口；
- * - Gateway 把用户的轻量 HTTP / SSE 请求复用到对应 Host 的隧道上（小请求体、流式响应）；
- * - 不代理远程桌面/终端/语音等 WebSocket 重资源（入口层直接拒绝）。
+ * - Gateway 把用户的 HTTP / SSE / WebSocket 请求复用到对应 Host 的隧道上（流式请求/响应）；
+ * - 隧道单连接多路复用，适合轻量 UI / API / 终端 / 远程桌面等交互流量，超限大文件需走直连。
  */
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -11,14 +11,30 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { HttpError } from "@hl/contracts";
 import type { HostStore } from "./hosts.ts";
 
-const MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024;
-const RESPONSE_HEADER_TIMEOUT_MS = 30_000;
+/** 单请求体上限（默认 64MB，环境变量可调；大附件/大文件仍建议直连电脑） */
+const MAX_REQUEST_BODY_BYTES = Math.max(
+  1024 * 1024,
+  Number(process.env.HL_GATEWAY_MAX_UPLOAD_BYTES || 64 * 1024 * 1024),
+);
+const RESPONSE_HEADER_TIMEOUT_MS = 120_000;
+const RESPONSE_IDLE_TIMEOUT_MS = 30_000;
+const MAX_CHUNK_BYTES = 256 * 1024;
+const HOP_BY_HOP = ["connection", "upgrade", "keep-alive", "transfer-encoding", "content-length", "proxy-connection", "te", "trailer"];
 
 interface PendingRequest {
   res: ServerResponse;
   hostId: string;
+  userId?: string;
   headersSent: boolean;
   timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingEntryWs {
+  browser: WebSocket;
+  hostId: string;
+  userId?: string;
+  ready: boolean;
+  queue: Array<{ data: Buffer; binary: boolean }>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -35,28 +51,23 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-async function readRequestBody(req: IncomingMessage, limit: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.length;
-    if (size > limit) {
-      const error = new Error("BODY_TOO_LARGE");
-      (error as { code?: string }).code = "BODY_TOO_LARGE";
-      throw error;
-    }
-    chunks.push(buffer);
+function rawHttpError(socket: Duplex, status: number, reason: string): void {
+  try {
+    socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  } catch {
+    // ignore
   }
-  return chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
+  socket.destroy();
 }
 
 export class HostTunnelHub {
   private readonly hosts: HostStore;
   private readonly logger?: (event: Record<string, unknown>) => void;
-  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+  private readonly entryWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly sockets = new Map<string, WebSocket>();
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly pendingWs = new Map<string, PendingEntryWs>();
 
   constructor(
     hosts: HostStore,
@@ -72,29 +83,21 @@ export class HostTunnelHub {
     return Boolean(socket && socket.readyState === socket.OPEN);
   }
 
-  /** 挂到 Gateway 主 HTTP 服务的 upgrade 事件上 */
+  /** 挂到 Gateway 主 HTTP 服务的 upgrade 事件上（Host 主动出站的控制隧道） */
   attach(server: Server): void {
-    server.on("upgrade", (req, socket, head) => this.handleUpgrade(req, socket, head));
+    server.on("upgrade", (req, socket, head) => this.handleControlUpgrade(req, socket, head));
   }
 
-  private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const reject = (code: number, reason: string): void => {
-      try {
-        socket.write(`HTTP/1.1 ${code} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-      } catch {
-        // ignore
-      }
-      socket.destroy();
-    };
+  private handleControlUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     let pathname = "";
     try {
       pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     } catch {
-      reject(400, "Bad Request");
+      rawHttpError(socket, 400, "Bad Request");
       return;
     }
     if (pathname !== "/api/host/tunnel") {
-      reject(404, "Not Found");
+      rawHttpError(socket, 404, "Not Found");
       return;
     }
     const rawHostId = req.headers["x-host-id"];
@@ -102,14 +105,14 @@ export class HostTunnelHub {
     const hostId = (Array.isArray(rawHostId) ? rawHostId[0] : rawHostId ?? "").trim();
     const secret = (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret ?? "").trim();
     if (!hostId || !secret) {
-      reject(401, "Unauthorized");
+      rawHttpError(socket, 401, "Unauthorized");
       return;
     }
     try {
       this.hosts.verifyHostSecret(hostId, secret);
     } catch (error) {
-      if (error instanceof HttpError) reject(error.status, "Unauthorized");
-      else reject(401, "Unauthorized");
+      if (error instanceof HttpError) rawHttpError(socket, error.status, "Unauthorized");
+      else rawHttpError(socket, 401, "Unauthorized");
       return;
     }
     this.wss.handleUpgrade(req, socket, head, (ws) => this.register(hostId, ws));
@@ -131,7 +134,11 @@ export class HostTunnelHub {
     ws.on("message", (raw) => {
       let frame: Record<string, unknown>;
       try {
-        const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : Array.isArray(raw) ? Buffer.concat(raw).toString("utf8") : Buffer.from(raw as ArrayBuffer).toString("utf8");
+        const text = Buffer.isBuffer(raw)
+          ? raw.toString("utf8")
+          : Array.isArray(raw)
+            ? Buffer.concat(raw).toString("utf8")
+            : Buffer.from(raw as ArrayBuffer).toString("utf8");
         const parsed = JSON.parse(text) as unknown;
         if (!parsed || typeof parsed !== "object") return;
         frame = parsed as Record<string, unknown>;
@@ -145,6 +152,7 @@ export class HostTunnelHub {
         this.sockets.delete(hostId);
         this.logger?.({ event: "gateway.tunnel.closed", hostId });
         this.failPending(hostId, "电脑连接已断开");
+        this.failPendingWs(hostId, "电脑连接已断开");
         void this.hosts.setPresence(hostId, false).catch(() => undefined);
       }
     });
@@ -156,13 +164,52 @@ export class HostTunnelHub {
   private handleFrame(hostId: string, ws: WebSocket, frame: Record<string, unknown>): void {
     const id = typeof frame.id === "string" ? frame.id : "";
     if (!id) return;
+    const wsPending = this.pendingWs.get(id);
+    if (wsPending && wsPending.hostId === hostId) {
+      const type = frame.type;
+      if (type === "ws-open-ok") {
+        wsPending.ready = true;
+        const queued = wsPending.queue.splice(0);
+        for (const item of queued) this.sendWsMessage(ws, id, item.data, item.binary);
+        return;
+      }
+      if (type === "ws-error") {
+        this.pendingWs.delete(id);
+        try {
+          wsPending.browser.close(1011, "电脑端连接失败");
+        } catch {
+          wsPending.browser.terminate();
+        }
+        return;
+      }
+      if (type === "ws-message") {
+        if (typeof frame.data !== "string" || wsPending.browser.readyState !== wsPending.browser.OPEN) return;
+        try {
+          const buffer = Buffer.from(frame.data, "base64");
+          if (frame.binary === true) wsPending.browser.send(buffer, { binary: true });
+          else wsPending.browser.send(buffer.toString("utf8"));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (type === "ws-close") {
+        this.pendingWs.delete(id);
+        try {
+          wsPending.browser.close(typeof frame.code === "number" ? frame.code : 1000, typeof frame.reason === "string" ? frame.reason : undefined);
+        } catch {
+          wsPending.browser.terminate();
+        }
+        return;
+      }
+    }
     const pending = this.pending.get(id);
     if (!pending || pending.hostId !== hostId) return;
     const type = frame.type;
     if (type === "response") {
       clearTimeout(pending.timer);
       const status = typeof frame.status === "number" ? frame.status : 502;
-      const rawHeaders = frame.headers && typeof frame.headers === "object" ? frame.headers as Record<string, unknown> : {};
+      const rawHeaders = frame.headers && typeof frame.headers === "object" ? (frame.headers as Record<string, unknown>) : {};
       const headers: Record<string, string | string[]> = {};
       for (const [key, value] of Object.entries(rawHeaders)) {
         if (typeof value === "string") headers[key] = value;
@@ -257,24 +304,112 @@ export class HostTunnelHub {
     }
   }
 
-  /** 把浏览器请求转发给 Host 隧道；返回 true 表示已接管响应 */
-  async forward(hostId: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  private failPendingWs(hostId: string, message: string): void {
+    for (const [id, pending] of [...this.pendingWs]) {
+      if (pending.hostId !== hostId) continue;
+      this.pendingWs.delete(id);
+      try {
+        pending.browser.close(1011, message.slice(0, 100));
+      } catch {
+        pending.browser.terminate();
+      }
+    }
+  }
+
+  /**
+   * 主动关闭指定 Host 上所有 2026 入口长连接（SSE/待响应 HTTP/浏览器 WebSocket）。
+   * 配合会话撤销：旧页面下一次请求/重连会被 401 拒绝并回到登录页。
+   */
+  closeEntryConnections(
+    hostIds: Iterable<string>,
+    reason = "登录已失效，请重新登录",
+    userId?: string,
+  ): void {
+    const hosts = new Set(hostIds);
+    if (hosts.size === 0 && !userId) return;
+    const matches = (hostId: string, ownerUserId?: string): boolean =>
+      hosts.has(hostId) || Boolean(userId && ownerUserId === userId);
+    for (const [id, pending] of [...this.pending]) {
+      if (!matches(pending.hostId, pending.userId)) continue;
+      this.finish(id);
+      const ws = this.sockets.get(pending.hostId);
+      if (ws) this.sendCancel(ws, id);
+      try {
+        if (!pending.res.writableEnded) {
+          if (!pending.headersSent) {
+            sendJson(pending.res, 401, {
+              error: { code: "SESSION_REVOKED", message: reason },
+            });
+          } else {
+            pending.res.end();
+          }
+        }
+      } catch {
+        try {
+          pending.res.destroy();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const [id, pending] of [...this.pendingWs]) {
+      if (!matches(pending.hostId, pending.userId)) continue;
+      const browser = pending.browser;
+      const control = this.sockets.get(pending.hostId);
+      this.pendingWs.delete(id);
+      try {
+        if (control && control.readyState === control.OPEN) {
+          control.send(JSON.stringify({ type: "ws-close", id, code: 4001, reason }));
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        browser.close(4001, reason.slice(0, 100));
+      } catch {
+        browser.terminate();
+      }
+    }
+  }
+
+  /** 强制断开 Host 控制隧道（密码重置后凭证失效，Host 需重新登录绑定） */
+  disconnectHosts(
+    hostIds: Iterable<string>,
+    options: { reason?: string; notice?: Record<string, unknown> } = {},
+  ): void {
+    const reason = options.reason ?? "credentials revoked";
+    for (const hostId of new Set(hostIds)) {
+      const ws = this.sockets.get(hostId);
+      if (!ws) continue;
+      if (options.notice) {
+        try {
+          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(options.notice));
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        ws.close(4001, reason.slice(0, 100));
+      } catch {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  /** 把浏览器 HTTP/SSE 请求流式转发给 Host 隧道；返回 true 表示已接管响应 */
+  async forward(
+    hostId: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    userId?: string,
+  ): Promise<boolean> {
     const ws = this.sockets.get(hostId);
     if (!ws || ws.readyState !== ws.OPEN) {
       sendJson(res, 503, { error: { code: "HOST_OFFLINE", message: "电脑不在线，需要电脑登录才能连接" } });
-      return true;
-    }
-    let body: Buffer;
-    try {
-      body = await readRequestBody(req, MAX_REQUEST_BODY_BYTES);
-    } catch (error) {
-      if ((error as { code?: string }).code === "BODY_TOO_LARGE") {
-        sendJson(res, 413, {
-          error: { code: "BODY_TOO_LARGE", message: "请求过大：大文件/附件请直接连接电脑，不经过 Gateway" },
-        });
-      } else {
-        sendJson(res, 400, { error: { code: "INVALID_REQUEST", message: "请求读取失败" } });
-      }
       return true;
     }
     if (res.writableEnded || res.destroyed) return true;
@@ -282,14 +417,13 @@ export class HostTunnelHub {
     const headers: Record<string, string | string[]> = {};
     for (const [key, value] of Object.entries(req.headers)) {
       if (value === undefined) continue;
-      // 逐跳头与长度由隧道两端重新计算
-      if (["connection", "upgrade", "keep-alive", "transfer-encoding", "content-length", "proxy-connection", "te", "trailer"].includes(key)) continue;
+      if (HOP_BY_HOP.includes(key)) continue;
       headers[key] = value;
     }
-    if (body.length > 0) headers["content-length"] = String(body.length);
     const pending: PendingRequest = {
       res,
       hostId,
+      userId,
       headersSent: false,
       timer: setTimeout(() => {
         const current = this.pending.get(id);
@@ -305,26 +439,162 @@ export class HostTunnelHub {
       this.finish(id);
       this.sendCancel(ws, id);
     });
-    const frame = JSON.stringify({
-      type: "request",
-      id,
-      method: req.method ?? "GET",
-      path: req.url ?? "/",
-      headers,
-      ...(body.length > 0 ? { body: body.toString("base64") } : {}),
-    });
+    const resetTimer = (ms: number): void => {
+      const current = this.pending.get(id);
+      if (!current || current.headersSent) return;
+      clearTimeout(current.timer);
+      current.timer = setTimeout(() => {
+        const latest = this.pending.get(id);
+        if (!latest || latest.headersSent) return;
+        this.failOne(id, 504, "电脑响应超时");
+        this.sendCancel(ws, id);
+      }, ms);
+      current.timer.unref?.();
+    };
     try {
-      ws.send(frame, (error) => {
-        if (error) this.failOne(id, 502, "隧道发送失败");
-      });
+      ws.send(JSON.stringify({
+        type: "request",
+        id,
+        method: req.method ?? "GET",
+        path: req.url ?? "/",
+        headers,
+      }));
     } catch {
       this.failOne(id, 502, "隧道发送失败");
+      return true;
     }
+    void (async () => {
+      let total = 0;
+      try {
+        for await (const chunk of req) {
+          if (!this.pending.has(id)) return;
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buffer.length;
+          if (total > MAX_REQUEST_BODY_BYTES) {
+            const limitMb = Math.round(MAX_REQUEST_BODY_BYTES / (1024 * 1024));
+            this.finish(id);
+            this.sendCancel(ws, id);
+            sendJson(res, 413, {
+              error: {
+                code: "BODY_TOO_LARGE",
+                message: `请求过大（上限 ${limitMb}MB）：超大附件/文件请直接连接电脑，不经过 Gateway`,
+              },
+            });
+            return;
+          }
+          resetTimer(RESPONSE_HEADER_TIMEOUT_MS);
+          for (let offset = 0; offset < buffer.length; offset += MAX_CHUNK_BYTES) {
+            if (!this.pending.has(id)) return;
+            if (ws.readyState !== ws.OPEN) throw new Error("tunnel closed");
+            const slice = buffer.subarray(offset, Math.min(buffer.length, offset + MAX_CHUNK_BYTES));
+            ws.send(JSON.stringify({ type: "request-chunk", id, data: slice.toString("base64") }));
+          }
+        }
+        if (!this.pending.has(id)) return;
+        resetTimer(RESPONSE_IDLE_TIMEOUT_MS);
+        if (ws.readyState !== ws.OPEN) throw new Error("tunnel closed");
+        ws.send(JSON.stringify({ type: "request-end", id }));
+      } catch {
+        if (this.pending.has(id)) this.failOne(id, 502, "请求流中断");
+      }
+    })();
     return true;
+  }
+
+  private sendWsMessage(ws: WebSocket, id: string, data: Buffer, binary: boolean): void {
+    try {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({ type: "ws-message", id, data: data.toString("base64"), binary }));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  /** 浏览器 WebSocket 升级：认证/路由由 entry 层负责，这里完成与 Host 隧道的多路复用 */
+  openWebSocket(
+    hostId: string,
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    userId?: string,
+  ): void {
+    const control = this.sockets.get(hostId);
+    if (!control || control.readyState !== control.OPEN) {
+      rawHttpError(socket, 503, "Host Offline");
+      return;
+    }
+    this.entryWss.handleUpgrade(req, socket, head, (browser) => {
+      const id = randomUUID();
+      const pending: PendingEntryWs = { browser, hostId, userId, ready: false, queue: [] };
+      this.pendingWs.set(id, pending);
+      const headers: Record<string, string | string[]> = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        if (HOP_BY_HOP.includes(key) || key === "sec-websocket-key" || key === "sec-websocket-version" || key === "sec-websocket-extensions" || key === "sec-websocket-protocol") continue;
+        headers[key] = value;
+      }
+      const rawProtocols = req.headers["sec-websocket-protocol"];
+      const protocols = Array.isArray(rawProtocols) ? rawProtocols.join(",") : rawProtocols ?? "";
+      try {
+        control.send(JSON.stringify({
+          type: "ws-open",
+          id,
+          path: req.url ?? "/",
+          headers,
+          ...(protocols ? { protocols } : {}),
+        }));
+      } catch {
+        this.pendingWs.delete(id);
+        browser.close(1011, "tunnel unavailable");
+        return;
+      }
+      browser.on("message", (data, isBinary) => {
+        const current = this.pendingWs.get(id);
+        if (!current) return;
+        const buffer = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
+        if (!current.ready) {
+          // 限制排队量，避免 Host 迟迟不建立连接时占满内存
+          if (current.queue.length < 256 && buffer.length <= 2 * 1024 * 1024) {
+            current.queue.push({ data: buffer, binary: Boolean(isBinary) });
+          }
+          return;
+        }
+        this.sendWsMessage(control, id, buffer, Boolean(isBinary));
+      });
+      browser.on("close", (code, reason) => {
+        this.pendingWs.delete(id);
+        try {
+          if (control.readyState === control.OPEN) {
+            control.send(JSON.stringify({ type: "ws-close", id, code, reason: reason.toString() }));
+          }
+        } catch {
+          // ignore
+        }
+      });
+      browser.on("error", () => {
+        this.pendingWs.delete(id);
+        try {
+          if (control.readyState === control.OPEN) {
+            control.send(JSON.stringify({ type: "ws-close", id, code: 1011, reason: "browser error" }));
+          }
+        } catch {
+          // ignore
+        }
+      });
+    });
   }
 
   close(): void {
     this.failPendingAll("Gateway 正在关闭");
+    for (const pending of this.pendingWs.values()) {
+      try {
+        pending.browser.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    this.pendingWs.clear();
     for (const ws of this.sockets.values()) {
       try {
         ws.terminate();
@@ -335,6 +605,7 @@ export class HostTunnelHub {
     this.sockets.clear();
     try {
       this.wss.close();
+      this.entryWss.close();
     } catch {
       // ignore
     }

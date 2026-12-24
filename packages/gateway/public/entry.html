@@ -37,72 +37,51 @@
         background: rgba(20, 24, 33, 0.94);
         box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35);
       }
-      .brand {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        margin-bottom: 18px;
-      }
+      .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
       .mark {
-        width: 42px;
-        height: 42px;
-        border-radius: 13px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: rgba(255, 255, 255, 0.07);
-        font-weight: 700;
-        letter-spacing: 0.3px;
+        width: 42px; height: 42px; border-radius: 13px;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(255, 255, 255, 0.07); font-weight: 700; letter-spacing: 0.3px;
       }
       h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: 0.2px; }
       .sub { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
       label { display: block; margin-top: 14px; color: var(--muted); font-size: 12px; }
       input {
-        width: 100%;
-        margin-top: 6px;
-        padding: 10px 12px;
-        border: 1px solid var(--line);
-        border-radius: 11px;
-        background: #0e1219;
-        color: var(--text);
-        font: inherit;
-        outline: none;
+        width: 100%; margin-top: 6px; padding: 10px 12px;
+        border: 1px solid var(--line); border-radius: 11px;
+        background: #0e1219; color: var(--text); font: inherit; outline: none;
       }
       input:focus { border-color: #6b7a93; box-shadow: 0 0 0 3px rgba(125, 150, 190, 0.18); }
       button {
-        margin-top: 16px;
-        width: 100%;
-        padding: 10px 14px;
-        border: 0;
-        border-radius: 11px;
-        background: var(--accent);
-        color: #0b0f16;
-        font: 650 13px/1.2 inherit;
-        cursor: pointer;
+        margin-top: 16px; width: 100%; padding: 10px 14px;
+        border: 0; border-radius: 11px; background: var(--accent);
+        color: #0b0f16; font: 650 13px/1.2 inherit; cursor: pointer;
       }
       button:disabled { opacity: 0.5; cursor: default; }
       button.ghost {
-        margin-top: 10px;
-        border: 1px solid var(--line);
-        background: transparent;
-        color: var(--muted);
-        font-weight: 500;
+        margin-top: 10px; border: 1px solid var(--line);
+        background: transparent; color: var(--muted); font-weight: 500;
       }
+      button.small { margin-top: 0; width: auto; padding: 7px 11px; font-size: 12px; }
       .msg { margin-top: 12px; font-size: 12px; color: var(--danger); min-height: 18px; }
       .note { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
       .waiting-ico {
-        width: 46px;
-        height: 46px;
-        margin-bottom: 14px;
-        border-radius: 14px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: rgba(134, 239, 172, 0.12);
-        color: var(--ok);
-        font-size: 20px;
+        width: 46px; height: 46px; margin-bottom: 14px; border-radius: 14px;
+        display: flex; align-items: center; justify-content: center;
+        background: rgba(134, 239, 172, 0.12); color: var(--ok); font-size: 20px;
       }
       .hint { margin-top: 12px; color: var(--muted); font-size: 12.5px; }
+      .host-list { margin-top: 16px; display: grid; gap: 10px; }
+      .host-item {
+        display: flex; align-items: center; gap: 10px;
+        padding: 12px; border: 1px solid var(--line); border-radius: 13px;
+        background: rgba(255, 255, 255, 0.025);
+      }
+      .host-item .grow { min-width: 0; flex: 1; }
+      .host-item .name { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .host-item .meta { margin-top: 2px; color: var(--muted); font-size: 11.5px; }
+      .dot { width: 8px; height: 8px; border-radius: 999px; background: #64748b; flex: none; }
+      .dot.online { background: var(--ok); box-shadow: 0 0 0 3px rgba(134, 239, 172, 0.14); }
       [hidden] { display: none !important; }
     </style>
   </head>
@@ -111,8 +90,8 @@
       <div class="brand">
         <div class="mark">hl</div>
         <div>
-          <h1>HL Agents</h1>
-          <p class="sub">使用 Gateway 账号登录你的 Bot 界面</p>
+          <h1 id="page-title">HL Agents</h1>
+          <p class="sub" id="page-sub">使用 Gateway 账号登录你的 Bot 界面</p>
         </div>
       </div>
 
@@ -139,18 +118,32 @@
           手机上还连不上你的 Bot：请先在自己的电脑上启动 HL Agents，并用同一个 Gateway 账号登录绑定。电脑在线后会自动进入。
         </p>
         <p class="hint" id="waiting-account"></p>
-        <button id="logout-btn" class="ghost" type="button">切换账号</button>
+        <button id="waiting-logout" class="ghost" type="button">切换账号</button>
+      </section>
+
+      <section id="portal-view" hidden>
+        <p class="hint" id="portal-account" style="margin-top:0"></p>
+        <div id="portal-hosts" class="host-list"></div>
+        <div id="portal-msg" class="msg"></div>
+        <button id="portal-logout" class="ghost" type="button">切换账号</button>
       </section>
     </main>
 
     <script>
       const loginView = document.getElementById("login-view");
       const waitingView = document.getElementById("waiting-view");
+      const portalView = document.getElementById("portal-view");
       const loginForm = document.getElementById("login-form");
       const loginMsg = document.getElementById("login-msg");
       const submitBtn = document.getElementById("login-submit");
       const waitingDetail = document.getElementById("waiting-detail");
       const waitingAccount = document.getElementById("waiting-account");
+      const portalAccount = document.getElementById("portal-account");
+      const portalHosts = document.getElementById("portal-hosts");
+      const portalMsg = document.getElementById("portal-msg");
+      const pageTitle = document.getElementById("page-title");
+      const pageSub = document.getElementById("page-sub");
+      const isPortalPage = location.pathname.replace(/\/+$/, "") === "/portal";
       let pollTimer = null;
 
       function stopPolling() {
@@ -182,19 +175,63 @@
       function showLogin() {
         stopPolling();
         waitingView.hidden = true;
+        portalView.hidden = true;
         loginView.hidden = false;
+        pageTitle.textContent = "HL Agents";
+        pageSub.textContent = "使用 Gateway 账号登录你的 Bot 界面";
         document.getElementById("username").focus();
+      }
+
+      function hostRow(host, onEnter) {
+        const row = document.createElement("div");
+        row.className = "host-item";
+        const dot = document.createElement("span");
+        dot.className = "dot" + (host.online ? " online" : "");
+        const grow = document.createElement("div");
+        grow.className = "grow";
+        const name = document.createElement("div");
+        name.className = "name";
+        name.textContent = host.name || host.id;
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        const role = host.role === "owner" ? "我的电脑" : "共享电脑 · " + host.role;
+        meta.textContent = role + (host.isHome ? " · 主电脑" : "") + (host.online ? " · 在线" : " · 离线");
+        grow.append(name, meta);
+        row.append(dot, grow);
+        if (host.online && onEnter) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "small";
+          button.textContent = "进入";
+          button.addEventListener("click", () => void onEnter(host));
+          row.append(button);
+        }
+        return row;
+      }
+
+      async function selectHost(hostId) {
+        portalMsg.textContent = "";
+        try {
+          await api("/portal-api/select-host", { method: "POST", body: { hostId } });
+          location.href = "/";
+        } catch (error) {
+          portalMsg.textContent = error.message || String(error);
+        }
       }
 
       function showWaiting(state) {
         stopPolling();
         loginView.hidden = true;
+        portalView.hidden = true;
         waitingView.hidden = false;
+        pageTitle.textContent = "HL Agents";
+        pageSub.textContent = "使用 Gateway 账号登录你的 Bot 界面";
         const name = state?.user?.name || "";
         waitingAccount.textContent = name ? "当前账号：" + name : "";
-        const host = state?.host;
-        waitingDetail.textContent = host && host.name
-          ? "你的电脑「" + host.name + "」当前离线。请在电脑上启动 HL Agents 并登录同一个 Gateway 账号，电脑在线后会自动进入 Bot 界面。"
+        const hosts = Array.isArray(state?.hosts) ? state.hosts : [];
+        const known = hosts.find((host) => host.isHome) || hosts[0];
+        waitingDetail.textContent = known && known.name
+          ? "你的电脑「" + known.name + "」当前离线。请在电脑上启动 HL Agents 并登录同一个 Gateway 账号，电脑在线后会自动进入 Bot 界面。"
           : "这个账号还没有登录绑定过电脑。请先在自己的电脑上启动 HL Agents，并用同一个 Gateway 账号登录绑定；电脑在线后会自动进入。";
         pollTimer = setInterval(async () => {
           try {
@@ -211,12 +248,52 @@
         }, 2500);
       }
 
+      function showPortal(state) {
+        stopPolling();
+        loginView.hidden = true;
+        waitingView.hidden = true;
+        portalView.hidden = false;
+        pageTitle.textContent = "选择电脑";
+        pageSub.textContent = "进入你的 Bot 界面，或切换到共享电脑";
+        portalAccount.textContent = "当前账号：" + (state?.user?.name || "");
+        portalMsg.textContent = "";
+        portalHosts.replaceChildren();
+        const hosts = Array.isArray(state?.hosts) ? state.hosts : [];
+        if (hosts.length === 0) {
+          const empty = document.createElement("p");
+          empty.className = "hint";
+          empty.textContent = "这个账号还没有登录绑定过电脑。请先在自己的电脑上启动 HL Agents 并登录绑定。";
+          portalHosts.append(empty);
+        }
+        for (const host of hosts) {
+          portalHosts.append(hostRow(host, (picked) => selectHost(picked.id)));
+        }
+        pollTimer = setInterval(async () => {
+          try {
+            const next = await api("/portal-api/state");
+            if (document.hidden) return;
+            showPortal(next);
+          } catch (error) {
+            if (error.status === 401) showLogin();
+          }
+        }, 4000);
+      }
+
       async function loadState() {
         try {
           const state = await api("/portal-api/state");
+          if (isPortalPage) {
+            showPortal(state);
+            return;
+          }
           if (state.online) {
             stopPolling();
             location.reload();
+            return;
+          }
+          const onlineHosts = (Array.isArray(state.hosts) ? state.hosts : []).filter((host) => host.online);
+          if (onlineHosts.length > 0) {
+            showPortal(state);
             return;
           }
           showWaiting(state);
@@ -247,7 +324,10 @@
           if (state.online) {
             location.href = "/";
           } else {
-            showWaiting(state);
+            const onlineHosts = (Array.isArray(state.hosts) ? state.hosts : []).filter((host) => host.online);
+            if (onlineHosts.length > 0 && !isPortalPage) showPortal(state);
+            else if (isPortalPage) showPortal(state);
+            else showWaiting(state);
           }
         } catch (error) {
           loginMsg.textContent = error.message || String(error);
@@ -257,10 +337,12 @@
         }
       });
 
-      document.getElementById("logout-btn").addEventListener("click", async () => {
+      async function logout() {
         await api("/portal-api/logout", { method: "POST" }).catch(() => undefined);
         showLogin();
-      });
+      }
+      document.getElementById("waiting-logout").addEventListener("click", () => void logout());
+      document.getElementById("portal-logout").addEventListener("click", () => void logout());
 
       void loadState();
     </script>

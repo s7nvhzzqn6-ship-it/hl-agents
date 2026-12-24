@@ -120,6 +120,16 @@
           <input id="workspace" spellcheck="false" autocomplete="off" />
           <div class="hint">Agent 的文件工具只能在这个目录内读写。默认 ~/.hl/workspace。</div>
         </label>
+        <label class="full">
+          Gateway 地址（可选）
+          <input id="gatewayUrl" spellcheck="false" autocomplete="off" placeholder="https://111.228.50.55:2025" />
+          <div class="hint">连接后使用 Gateway 统一账号登录，并在首次登录时自动注册/绑定本机 Host；留空则为单机模式。</div>
+        </label>
+        <label class="full">
+          Gateway 根证书路径（可选，纯 IP 自签 HTTPS 时需要）
+          <input id="caCertPath" spellcheck="false" autocomplete="off" placeholder="C:\\Users\\you\\.hl\\hl-caddy-root.crt" />
+          <div class="hint">PEM/CRT 根证书文件路径，会保存并在后续启动时自动信任。</div>
+        </label>
       </div>
 
       <div id="note" class="note" hidden></div>
@@ -145,6 +155,8 @@
       const baseUrl = document.getElementById("baseUrl");
       const apiKey = document.getElementById("apiKey");
       const workspace = document.getElementById("workspace");
+      const gatewayUrl = document.getElementById("gatewayUrl");
+      const caCertPath = document.getElementById("caCertPath");
       const note = document.getElementById("note");
       const form = document.getElementById("form");
       const submit = document.getElementById("submit");
@@ -189,6 +201,8 @@
             baseUrl: baseUrl.value,
             apiKey: key,
             workspace: workspace.value,
+            gatewayUrl: gatewayUrl.value.trim(),
+            caCertPath: caCertPath.value.trim(),
           });
           if (!result.ok) {
             showNote(result.message || "配置失败", false);

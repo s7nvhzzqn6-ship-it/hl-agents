@@ -1,5 +1,5 @@
 import { existsSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +29,7 @@ import {
   parseHostInput,
   readClientConfig,
   writeClientConfig,
+  type DesktopGatewayConfig,
 } from "./client.ts";
 import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
 import { frpManager, normalizeFrpConfig } from "./frp.ts";
@@ -50,6 +51,65 @@ const devUiUrl = process.env.HL_DESKTOP_UI_URL?.replace(/\/$/, "");
  * Gateway 统一账号配置：优先使用本次进程环境变量并持久化到 desktop.json，
  * 后续未显式设置环境变量启动时自动恢复（含纯 IP 自签 CA 路径）。
  */
+const LOOPBACK_HOSTS_FOR_GATEWAY = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function desktopHostDataDir(): string {
+  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
+  return process.env.HL_DESKTOP_DATA_DIR ?? path.join(home, "web");
+}
+
+function desktopHostIdentityFile(): string {
+  return path.join(desktopHostDataDir(), "gateway-host.json");
+}
+
+function parseGatewayUrl(raw: unknown): { ok: true; url: string } | { ok: false; message: string } {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) return { ok: false, message: "请填写 Gateway 地址" };
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { ok: false, message: "Gateway 地址格式不对，需要类似 https://111.228.50.55:2025" };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { ok: false, message: "Gateway 地址只支持 http/https" };
+  }
+  if (url.protocol === "http:" && !LOOPBACK_HOSTS_FOR_GATEWAY.has(url.hostname)) {
+    return { ok: false, message: "非本机 Gateway 地址必须使用 https" };
+  }
+  const basePath = url.pathname.replace(/\/+$/, "");
+  return { ok: true, url: url.origin + basePath };
+}
+
+async function saveGatewayConfig(input: { url?: unknown; caCertPath?: unknown }): Promise<{ ok: boolean; message?: string; changedUrl?: boolean }> {
+  const parsed = parseGatewayUrl(input.url);
+  if (!parsed.ok) return { ok: false, message: parsed.message };
+  let caCertPath: string | undefined;
+  if (typeof input.caCertPath === "string" && input.caCertPath.trim()) {
+    caCertPath = input.caCertPath.trim();
+    if (!existsSync(caCertPath)) return { ok: false, message: "CA 证书文件不存在：" + caCertPath };
+  }
+  const current = (await readClientConfig()).gateway;
+  const changedUrl = Boolean(current?.url && current.url !== parsed.url);
+  const gateway: DesktopGatewayConfig = { url: parsed.url };
+  const nextCa = caCertPath ?? current?.caCertPath;
+  if (nextCa) gateway.caCertPath = nextCa;
+  if (!changedUrl) {
+    if (current?.hostId) gateway.hostId = current.hostId;
+    if (current?.hostSecret) gateway.hostSecret = current.hostSecret;
+    if (current?.endpoint) gateway.endpoint = current.endpoint;
+  }
+  await writeClientConfig({ gateway });
+  if (changedUrl) await rm(desktopHostIdentityFile(), { force: true }).catch(() => undefined);
+  // 让重启后的子进程从 desktop.json 读取新配置，而不是继承旧环境变量
+  delete process.env.HL_GATEWAY_URL;
+  delete process.env.HL_GATEWAY_HOST_ID;
+  delete process.env.HL_GATEWAY_HOST_SECRET;
+  delete process.env.HL_GATEWAY_HOST_ENDPOINT;
+  delete process.env.NODE_EXTRA_CA_CERTS;
+  return { ok: true, changedUrl };
+}
+
 async function loadGatewayConfig(): Promise<void> {
   const saved = (await readClientConfig()).gateway;
   const env = {
@@ -943,7 +1003,13 @@ ipcMain.handle("hl:save-setup", async (event, input: unknown) => {
     return { ok: false, message: "非法请求" };
   }
   try {
-    await saveSetupConfig((input ?? {}) as Record<string, unknown>);
+    const payload = (input ?? {}) as Record<string, unknown>;
+    await saveSetupConfig(payload);
+    if (typeof payload.gatewayUrl === "string" && payload.gatewayUrl.trim()) {
+      const saved = await saveGatewayConfig({ url: payload.gatewayUrl, caCertPath: payload.caCertPath });
+      if (!saved.ok) throw new Error(saved.message || "Gateway 配置无效");
+      await loadGatewayConfig();
+    }
     await runEmbedded();
     const win = setupWindow;
     setupWindow = null;
@@ -962,6 +1028,68 @@ ipcMain.handle("hl:connect-existing", async (event) => {
   setupWindow = null;
   if (win && !win.isDestroyed()) win.close();
   openConnect("");
+  return { ok: true };
+});
+
+// ---- Gateway 统一账号配置（桌面端设置）----
+
+ipcMain.handle("hl:gateway-status", async () => {
+  const gateway = (await readClientConfig()).gateway;
+  return {
+    configured: Boolean(gateway?.url),
+    ...(gateway?.url ? { url: gateway.url } : {}),
+    ...(gateway?.caCertPath ? { caCertPath: gateway.caCertPath } : {}),
+    ...(gateway?.hostId ? { hostId: gateway.hostId } : {}),
+  };
+});
+
+ipcMain.handle("hl:gateway-save", async (event, input: unknown) => {
+  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) {
+    return { ok: false, message: "非法请求" };
+  }
+  const raw = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const saved = await saveGatewayConfig({ url: raw.url, caCertPath: raw.caCertPath });
+  if (!saved.ok) return { ok: false, message: saved.message };
+  setTimeout(() => hardQuit(true), 400);
+  return { ok: true, restarting: true };
+});
+
+ipcMain.handle("hl:gateway-choose-ca", async (event) => {
+  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) {
+    return { ok: false, canceled: true, path: "" };
+  }
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "选择 Gateway 根证书 (PEM/CRT)",
+    properties: ["openFile"],
+    filters: [{ name: "证书", extensions: ["pem", "crt", "cer"] }],
+  });
+  if (result.canceled || result.filePaths.length === 0) return { ok: true, canceled: true, path: "" };
+  return { ok: true, canceled: false, path: result.filePaths[0] ?? "" };
+});
+
+ipcMain.handle("hl:gateway-reset", async (event) => {
+  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) {
+    return { ok: false, message: "非法请求" };
+  }
+  const current = (await readClientConfig()).gateway;
+  if (current?.url) {
+    await writeClientConfig({
+      gateway: {
+        url: current.url,
+        ...(current.caCertPath ? { caCertPath: current.caCertPath } : {}),
+      },
+    });
+  }
+  await rm(desktopHostIdentityFile(), { force: true }).catch(() => undefined);
+  delete process.env.HL_GATEWAY_HOST_ID;
+  delete process.env.HL_GATEWAY_HOST_SECRET;
+  delete process.env.HL_GATEWAY_HOST_ENDPOINT;
+  try {
+    await session.defaultSession.clearStorageData({ storages: ["cookies"] });
+  } catch {
+    // 清理 cookie 失败时仍重新启动，页面登录态会被 Host 拒绝
+  }
+  setTimeout(() => hardQuit(true), 300);
   return { ok: true };
 });
 

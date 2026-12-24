@@ -88,6 +88,18 @@ export interface DesktopBridge {
     disconnect: () => Promise<{ ok: boolean }>;
     subscribe: (callback: (status: FrpStatus) => void) => () => void;
   };
+  /** Gateway 统一账号与本机 Host 绑定（仅桌面端可配置） */
+  gateway?: {
+    status: () => Promise<{
+      configured: boolean;
+      url?: string;
+      caCertPath?: string;
+      hostId?: string;
+    }>;
+    save: (input: { url: string; caCertPath?: string }) => Promise<{ ok: boolean; message?: string; restarting?: boolean }>;
+    chooseCa: () => Promise<{ ok: boolean; canceled: boolean; path: string }>;
+    reset: () => Promise<{ ok: boolean; message?: string }>;
+  };
 }
 
 export function desktopBridge(): DesktopBridge | undefined {

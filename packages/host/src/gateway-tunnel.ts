@@ -1,6 +1,6 @@
 /**
- * Host → Gateway 出站 HTTP 隧道（WebSocket）。
- * Gateway 通过这条隧道将 2026 用户入口的轻量 HTTP/SSE 请求转发给本机 Host，
+ * Host → Gateway 出站 HTTP/WebSocket 隧道。
+ * Gateway 通过这条隧道将 2026 用户入口的轻量 HTTP/SSE/WebSocket 请求转发给本机 Host，
  * 不需要每台电脑/每个用户开放入站端口或修改 frp 映射。
  */
 import http from "node:http";
@@ -18,16 +18,11 @@ export interface GatewayTunnelOptions {
   reconnectMs?: number;
   maxReconnectMs?: number;
   onStatus?: (status: GatewayTunnelStatus) => void;
+  /** Host 凭证被 Gateway 吊销（WS 握手 401）时回调；调用方应停止隧道并要求重新登录 */
+  onAuthRejected?: () => void;
+  /** Gateway 通知某用户会话已撤销（密码重置）；Host 应清掉本地 Gateway 会话缓存 */
+  onSessionRevoked?: (userId: string) => void;
   logger?: TunnelLogger;
-}
-
-interface RequestFrame {
-  type: "request";
-  id: string;
-  method?: string;
-  path?: string;
-  headers?: Record<string, unknown>;
-  body?: string;
 }
 
 const MAX_CHUNK_BYTES = 256 * 1024;
@@ -54,6 +49,8 @@ export class GatewayTunnel {
   private readonly reconnectMs: number;
   private readonly maxReconnectMs: number;
   private readonly onStatus?: (status: GatewayTunnelStatus) => void;
+  private readonly onAuthRejected?: () => void;
+  private readonly onSessionRevoked?: (userId: string) => void;
   private readonly logger?: TunnelLogger;
 
   private status: GatewayTunnelStatus = "stopped";
@@ -61,7 +58,8 @@ export class GatewayTunnel {
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
-  private readonly pending = new Map<string, http.ClientRequest>();
+  private readonly pendingHttp = new Map<string, http.ClientRequest>();
+  private readonly pendingWs = new Map<string, WebSocket>();
 
   constructor(options: GatewayTunnelOptions) {
     this.url = options.url.trim();
@@ -71,6 +69,8 @@ export class GatewayTunnel {
     this.reconnectMs = Math.max(100, options.reconnectMs ?? 1000);
     this.maxReconnectMs = Math.max(this.reconnectMs, options.maxReconnectMs ?? 30_000);
     this.onStatus = options.onStatus;
+    this.onAuthRejected = options.onAuthRejected;
+    this.onSessionRevoked = options.onSessionRevoked;
     this.logger = options.logger;
   }
 
@@ -117,14 +117,22 @@ export class GatewayTunnel {
   }
 
   private abortPending(): void {
-    for (const req of this.pending.values()) {
+    for (const req of this.pendingHttp.values()) {
       try {
         req.destroy();
       } catch {
         // ignore
       }
     }
-    this.pending.clear();
+    this.pendingHttp.clear();
+    for (const socket of this.pendingWs.values()) {
+      try {
+        socket.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    this.pendingWs.clear();
   }
 
   private connect(): void {
@@ -138,6 +146,7 @@ export class GatewayTunnel {
           "x-host-secret": this.hostSecret,
         },
         handshakeTimeout: 10_000,
+        maxPayload: 64 * 1024 * 1024,
       });
     } catch (error) {
       this.logger?.({ event: "gateway.tunnel.connect.failed", error: String(error) });
@@ -161,17 +170,81 @@ export class GatewayTunnel {
       } catch {
         return;
       }
-      if (frame.type === "request") this.handleRequest(ws, frame as unknown as RequestFrame);
-      else if (frame.type === "cancel" && typeof frame.id === "string") {
-        const req = this.pending.get(frame.id);
-        if (req) {
-          this.pending.delete(frame.id);
-          try {
-            req.destroy();
-          } catch {
-            // ignore
-          }
+      if (
+        frame.type === "session-revoked" &&
+        typeof frame.userId === "string" &&
+        frame.userId
+      ) {
+        this.logger?.({ event: "gateway.tunnel.session_revoked", hostId: this.hostId, userId: frame.userId });
+        try {
+          this.onSessionRevoked?.(frame.userId);
+        } catch {
+          // ignore callback errors
         }
+        return;
+      }
+      const id = typeof frame.id === "string" ? frame.id : "";
+      if (!id) return;
+      switch (frame.type) {
+        case "request":
+          this.handleHttpRequest(ws, id, frame);
+          break;
+        case "request-chunk": {
+          const req = this.pendingHttp.get(id);
+          if (req && typeof frame.data === "string" && frame.data) {
+            try {
+              req.write(Buffer.from(frame.data, "base64"));
+            } catch {
+              // ignore write after destroy
+            }
+          }
+          break;
+        }
+        case "request-end":
+          this.pendingHttp.get(id)?.end();
+          break;
+        case "cancel": {
+          const req = this.pendingHttp.get(id);
+          if (req) {
+            this.pendingHttp.delete(id);
+            try {
+              req.destroy();
+            } catch {
+              // ignore
+            }
+          }
+          break;
+        }
+        case "ws-open":
+          this.handleWsOpen(ws, id, frame);
+          break;
+        case "ws-message": {
+          const socket = this.pendingWs.get(id);
+          if (socket && socket.readyState === 1 && typeof frame.data === "string") {
+            try {
+              const buffer = Buffer.from(frame.data, "base64");
+              if (frame.binary === true) socket.send(buffer, { binary: true });
+              else socket.send(buffer.toString("utf8"));
+            } catch {
+              // ignore
+            }
+          }
+          break;
+        }
+        case "ws-close": {
+          const socket = this.pendingWs.get(id);
+          if (socket) {
+            this.pendingWs.delete(id);
+            try {
+              socket.close(typeof frame.code === "number" ? frame.code : 1000, typeof frame.reason === "string" ? frame.reason : undefined);
+            } catch {
+              socket.terminate();
+            }
+          }
+          break;
+        }
+        default:
+          break;
       }
     });
     ws.on("close", () => {
@@ -181,6 +254,24 @@ export class GatewayTunnel {
         this.logger?.({ event: "gateway.tunnel.disconnected", hostId: this.hostId });
         this.scheduleReconnect();
       }
+    });
+    ws.on("unexpected-response", (request, response) => {
+      const status = response.statusCode ?? 0;
+      this.logger?.({
+        event: "gateway.tunnel.unexpected_response",
+        hostId: this.hostId,
+        status,
+      });
+      response.resume();
+      if (status === 401) {
+        this.stop();
+        try {
+          this.onAuthRejected?.();
+        } catch {
+          // ignore callback errors
+        }
+      }
+      request.destroy();
     });
     ws.on("error", (error) => {
       this.logger?.({ event: "gateway.tunnel.error", hostId: this.hostId, error: String(error) });
@@ -209,42 +300,40 @@ export class GatewayTunnel {
     }
   }
 
-  private handleRequest(ws: WebSocket, frame: RequestFrame): void {
-    const id = frame.id;
-    if (!id) return;
-    const method = typeof frame.method === "string" && frame.method ? frame.method : "GET";
-    const path = typeof frame.path === "string" && frame.path.startsWith("/") ? frame.path : "/";
+  private sanitizeHeaders(raw: unknown): http.OutgoingHttpHeaders {
     const headers: http.OutgoingHttpHeaders = {};
-    if (frame.headers && typeof frame.headers === "object") {
-      for (const [key, value] of Object.entries(frame.headers)) {
-        const lower = key.toLowerCase();
-        if (
-          ["host", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "content-length"].includes(lower)
-        ) {
-          continue;
-        }
-        if (typeof value === "string") headers[lower] = value;
-        else if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
-          headers[lower] = value as string[];
-        }
+    if (!raw || typeof raw !== "object") return headers;
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      const lower = key.toLowerCase();
+      if (
+        ["host", "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "content-length", "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol"].includes(lower)
+      ) {
+        continue;
+      }
+      if (typeof value === "string") headers[lower] = value;
+      else if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+        headers[lower] = value as string[];
       }
     }
     headers.host = `127.0.0.1:${this.localPort}`;
-    const body = typeof frame.body === "string" && frame.body ? Buffer.from(frame.body, "base64") : Buffer.alloc(0);
-    if (body.length > 0) headers["content-length"] = String(body.length);
+    return headers;
+  }
 
+  private handleHttpRequest(ws: WebSocket, id: string, frame: Record<string, unknown>): void {
+    const method = typeof frame.method === "string" && frame.method ? frame.method : "GET";
+    const path = typeof frame.path === "string" && frame.path.startsWith("/") ? frame.path : "/";
+    const headers = this.sanitizeHeaders(frame.headers);
     let finished = false;
     const finish = (): void => {
       if (finished) return;
       finished = true;
-      this.pending.delete(id);
+      this.pendingHttp.delete(id);
     };
     const fail = (message: string): void => {
       if (finished) return;
       finish();
       this.send(ws, { type: "error", id, message: message.slice(0, 500) });
     };
-
     let req: http.ClientRequest;
     try {
       req = http.request(
@@ -307,11 +396,51 @@ export class GatewayTunnel {
       fail(error instanceof Error ? error.message : String(error));
       return;
     }
-    this.pending.set(id, req);
+    this.pendingHttp.set(id, req);
     req.on("error", (error) => {
       if (!finished) fail(error instanceof Error ? error.message : String(error));
     });
-    if (body.length > 0) req.write(body);
-    req.end();
+    const legacyBody = typeof frame.body === "string" && frame.body ? Buffer.from(frame.body, "base64") : null;
+    if (legacyBody) {
+      req.write(legacyBody);
+      req.end();
+    }
+  }
+
+  private handleWsOpen(ws: WebSocket, id: string, frame: Record<string, unknown>): void {
+    const path = typeof frame.path === "string" && frame.path.startsWith("/") ? frame.path : "/";
+    const headers = this.sanitizeHeaders(frame.headers);
+    const origin = headers.origin;
+    if (typeof origin === "string") headers.origin = origin;
+    const protocols =
+      typeof frame.protocols === "string" && frame.protocols
+        ? frame.protocols.split(",").map((item) => item.trim()).filter(Boolean)
+        : Array.isArray(frame.protocols)
+          ? frame.protocols.filter((item): item is string => typeof item === "string")
+          : [];
+    let socket: WebSocket;
+    const options = { headers, handshakeTimeout: 10_000, maxPayload: 64 * 1024 * 1024, perMessageDeflate: false };
+    try {
+      const target = `ws://127.0.0.1:${this.localPort}${path}`;
+      socket = protocols.length > 0 ? new WebSocket(target, protocols, options) : new WebSocket(target, options);
+    } catch (error) {
+      this.send(ws, { type: "ws-error", id, message: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    this.pendingWs.set(id, socket);
+    socket.on("open", () => {
+      this.send(ws, { type: "ws-open-ok", id });
+    });
+    socket.on("message", (data, isBinary) => {
+      const buffer = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
+      this.send(ws, { type: "ws-message", id, data: buffer.toString("base64"), binary: Boolean(isBinary) });
+    });
+    socket.on("close", (code, reason) => {
+      if (this.pendingWs.get(id) === socket) this.pendingWs.delete(id);
+      this.send(ws, { type: "ws-close", id, code, reason: reason.toString() });
+    });
+    socket.on("error", (error) => {
+      this.send(ws, { type: "ws-error", id, message: error instanceof Error ? error.message : String(error) });
+    });
   }
 }

@@ -125,6 +125,8 @@ export interface RuntimeCtx {
   computerInputControl?: import("@hl/harness").ComputerInputControl;
   /** 全局电脑操作设置；mode=disabled 时不注册 computer_* 工具 */
   computerSettings: ComputerUseSettingsView;
+  /** Bot 归属用户是否允许桌面控制（Gateway desktopControlUserId 约束） */
+  desktopControlAllowedForBot(botId: string): boolean;
   /** 已通过 /computer 批准电脑操作的 Bot 集合 */
   computerApprovals: Set<string>;
   /** 模型通过 computer_set_mode 修改模式并持久化 */
@@ -605,7 +607,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     const browserRuntime =
       ctx.browserRuntime ??
       (ctx.browserControl ? createBrowserRuntime(ctx.browserControl) : undefined);
-    const browserTools = browserRuntime
+    const desktopAllowed = ctx.desktopControlAllowedForBot(botId);
+    const browserTools = browserRuntime && desktopAllowed
       ? createBrowserUiTools(browserRuntime, {
           resolveVault: (binding, context) => ctx.resolveVaultForBot(botId, binding, context),
         })
@@ -615,7 +618,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     // 仅用于用户直接在对话里输入桌面行命令时本地执行。
     // 是否对某个 Bot 生效仍受每 Bot 的 enabledTools 白名单约束（Bot 设置里可单独勾选）。
     const computerSettings = ctx.computerSettings;
-    const computerEnabled = computerSettings.mode !== "disabled";
+    const computerEnabled = desktopAllowed && computerSettings.mode !== "disabled";
     const computerOptions: ComputerToolsOptions | undefined = computerEnabled
       ? {
           botId,

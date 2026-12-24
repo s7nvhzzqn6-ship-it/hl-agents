@@ -14,9 +14,11 @@
     "@hl/contracts": "workspace:*",
     "@hl/domain-auth": "workspace:*",
     "@hl/harness": "workspace:*",
-    "ws": "^8.23.2"
+    "ws": "^8.23.2",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "@types/web-push": "^3.6.4"
   }
 }

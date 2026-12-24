@@ -45,6 +45,8 @@ export interface GatewayAuthOptions {
   timeoutMs?: number;
   /** 首次识别到某个 Gateway 用户时回调（迁移旧本地同名账号数据 / 自动绑定 Host） */
   onUser?: (user: User, context: { cookie: string }) => Promise<void> | void;
+  /** 每次 Gateway 登录成功时回调（如 Host 凭证被重置后重新领取 secret） */
+  onLogin?: (user: User, context: { cookie: string }) => Promise<void> | void;
 }
 
 export interface AccountAuthOptions {
@@ -129,6 +131,24 @@ export class AccountAuthService implements AuthService {
   /** 服务启动后注入用户首次识别回调（迁移旧数据 / 自动绑定 Host，需要 Host 资源就绪） */
   setGatewayUserHook(hook: (user: User, context: { cookie: string }) => Promise<void> | void): void {
     if (this.gateway) this.gateway.onUser = hook;
+  }
+
+  setGatewayLoginHook(hook: (user: User, context: { cookie: string }) => Promise<void> | void): void {
+    if (this.gateway) this.gateway.onLogin = hook;
+  }
+
+  /** 密码重置/会话撤销通知到达时，立刻清掉该用户在 Host 侧的会话校验缓存 */
+  invalidateGatewayUser(userId: string): void {
+    const now = Date.now();
+    for (const [token, entry] of this.gatewayCache) {
+      if (entry.user?.id !== userId) continue;
+      this.gatewayCache.set(token, {
+        user: null,
+        fetchedAt: now,
+        lastVerifiedAt: 0,
+        expiresAt: now + GATEWAY_NEGATIVE_TTL_MS,
+      });
+    }
   }
 
   async init(): Promise<void> {
@@ -377,7 +397,13 @@ export class AccountAuthService implements AuthService {
         lastVerifiedAt: now,
         expiresAt: now + (gateway.cacheTtlMs ?? GATEWAY_CACHE_TTL_MS),
       });
-      await this.notifyGatewayUser(user, `${GATEWAY_SESSION_COOKIE}=${token}`);
+      const cookie = `${GATEWAY_SESSION_COOKIE}=${token}`;
+      await this.notifyGatewayUser(user, cookie);
+      try {
+        await gateway.onLogin?.(user, { cookie });
+      } catch {
+        // 登录成功不因后续绑定/轮换失败而失败；下次登录会重试
+      }
       return {
         user,
         cookie: this.gatewaySessionCookieHeader(token),
