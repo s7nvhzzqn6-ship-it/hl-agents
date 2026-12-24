@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HL Agents</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0d12;
+        --card: #141821;
+        --line: #2a3140;
+        --text: #eef2f8;
+        --muted: #97a3b6;
+        --accent: #e2e8f0;
+        --danger: #fca5a5;
+        --ok: #86efac;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: radial-gradient(120% 90% at 50% -20%, #1b2435 0%, var(--bg) 58%);
+        color: var(--text);
+        font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        padding: 26px;
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        background: rgba(20, 24, 33, 0.94);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+      .mark {
+        width: 42px;
+        height: 42px;
+        border-radius: 13px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(255, 255, 255, 0.07);
+        font-weight: 700;
+        letter-spacing: 0.3px;
+      }
+      h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: 0.2px; }
+      .sub { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+      label { display: block; margin-top: 14px; color: var(--muted); font-size: 12px; }
+      input {
+        width: 100%;
+        margin-top: 6px;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 11px;
+        background: #0e1219;
+        color: var(--text);
+        font: inherit;
+        outline: none;
+      }
+      input:focus { border-color: #6b7a93; box-shadow: 0 0 0 3px rgba(125, 150, 190, 0.18); }
+      button {
+        margin-top: 16px;
+        width: 100%;
+        padding: 10px 14px;
+        border: 0;
+        border-radius: 11px;
+        background: var(--accent);
+        color: #0b0f16;
+        font: 650 13px/1.2 inherit;
+        cursor: pointer;
+      }
+      button:disabled { opacity: 0.5; cursor: default; }
+      button.ghost {
+        margin-top: 10px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--muted);
+        font-weight: 500;
+      }
+      .msg { margin-top: 12px; font-size: 12px; color: var(--danger); min-height: 18px; }
+      .note { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+      .waiting-ico {
+        width: 46px;
+        height: 46px;
+        margin-bottom: 14px;
+        border-radius: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(134, 239, 172, 0.12);
+        color: var(--ok);
+        font-size: 20px;
+      }
+      .hint { margin-top: 12px; color: var(--muted); font-size: 12.5px; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="brand">
+        <div class="mark">hl</div>
+        <div>
+          <h1>HL Agents</h1>
+          <p class="sub">使用 Gateway 账号登录你的 Bot 界面</p>
+        </div>
+      </div>
+
+      <section id="login-view" hidden>
+        <form id="login-form">
+          <label>
+            用户名
+            <input id="username" name="username" autocomplete="username" spellcheck="false" required />
+          </label>
+          <label>
+            密码
+            <input id="password" name="password" type="password" autocomplete="current-password" required />
+          </label>
+          <div id="login-msg" class="msg"></div>
+          <button id="login-submit" type="submit">登录</button>
+        </form>
+        <p class="note">账号由管理员在 Gateway 后台创建；登录后需要你的电脑在线才能进入 Bot 界面。</p>
+      </section>
+
+      <section id="waiting-view" hidden>
+        <div class="waiting-ico">!</div>
+        <h1>需要电脑登录才能连接</h1>
+        <p class="hint" id="waiting-detail">
+          手机上还连不上你的 Bot：请先在自己的电脑上启动 HL Agents，并用同一个 Gateway 账号登录绑定。电脑在线后会自动进入。
+        </p>
+        <p class="hint" id="waiting-account"></p>
+        <button id="logout-btn" class="ghost" type="button">切换账号</button>
+      </section>
+    </main>
+
+    <script>
+      const loginView = document.getElementById("login-view");
+      const waitingView = document.getElementById("waiting-view");
+      const loginForm = document.getElementById("login-form");
+      const loginMsg = document.getElementById("login-msg");
+      const submitBtn = document.getElementById("login-submit");
+      const waitingDetail = document.getElementById("waiting-detail");
+      const waitingAccount = document.getElementById("waiting-account");
+      let pollTimer = null;
+
+      function stopPolling() {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      }
+
+      async function api(path, options = {}) {
+        const res = await fetch(path, {
+          credentials: "same-origin",
+          ...options,
+          headers: {
+            ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+            ...(options.headers || {}),
+          },
+          ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+        });
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+        if (!res.ok) {
+          const err = new Error(data?.error?.message || "请求失败 " + res.status);
+          err.status = res.status;
+          err.code = data?.error?.code;
+          throw err;
+        }
+        return data;
+      }
+
+      function showLogin() {
+        stopPolling();
+        waitingView.hidden = true;
+        loginView.hidden = false;
+        document.getElementById("username").focus();
+      }
+
+      function showWaiting(state) {
+        stopPolling();
+        loginView.hidden = true;
+        waitingView.hidden = false;
+        const name = state?.user?.name || "";
+        waitingAccount.textContent = name ? "当前账号：" + name : "";
+        const host = state?.host;
+        waitingDetail.textContent = host && host.name
+          ? "你的电脑「" + host.name + "」当前离线。请在电脑上启动 HL Agents 并登录同一个 Gateway 账号，电脑在线后会自动进入 Bot 界面。"
+          : "这个账号还没有登录绑定过电脑。请先在自己的电脑上启动 HL Agents，并用同一个 Gateway 账号登录绑定；电脑在线后会自动进入。";
+        pollTimer = setInterval(async () => {
+          try {
+            const next = await api("/portal-api/state");
+            if (next.online) {
+              stopPolling();
+              location.reload();
+            } else {
+              showWaiting(next);
+            }
+          } catch (error) {
+            if (error.status === 401) showLogin();
+          }
+        }, 2500);
+      }
+
+      async function loadState() {
+        try {
+          const state = await api("/portal-api/state");
+          if (state.online) {
+            stopPolling();
+            location.reload();
+            return;
+          }
+          showWaiting(state);
+        } catch (error) {
+          if (error.status === 401) {
+            showLogin();
+            return;
+          }
+          loginView.hidden = false;
+          loginMsg.textContent = error.message || String(error);
+        }
+      }
+
+      loginForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        loginMsg.textContent = "";
+        submitBtn.disabled = true;
+        submitBtn.textContent = "登录中…";
+        try {
+          const state = await api("/portal-api/login", {
+            method: "POST",
+            body: {
+              username: document.getElementById("username").value.trim(),
+              password: document.getElementById("password").value,
+            },
+          });
+          document.getElementById("password").value = "";
+          if (state.online) {
+            location.href = "/";
+          } else {
+            showWaiting(state);
+          }
+        } catch (error) {
+          loginMsg.textContent = error.message || String(error);
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "登录";
+        }
+      });
+
+      document.getElementById("logout-btn").addEventListener("click", async () => {
+        await api("/portal-api/logout", { method: "POST" }).catch(() => undefined);
+        showLogin();
+      });
+
+      void loadState();
+    </script>
+  </body>
+</html>

@@ -427,6 +427,17 @@ export class HostStore {
     return { id: host.id, ownerUserId: host.ownerUserId };
   }
 
+  /** 隧道连接/断开时更新在线状态（Host 主动出站 WS 的真实连接状态） */
+  async setPresence(hostId: string, online: boolean): Promise<void> {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) return;
+    const next = online ? "online" : "offline";
+    if (host.status === next) return;
+    host.status = next;
+    host.lastSeenAt = Date.now();
+    await this.persist();
+  }
+
   /** Host 是否就是该用户的主电脑 */
   isHomeHost(userId: string, hostId: string): boolean {
     return this.homeHostId(userId) === hostId;

@@ -13,6 +13,7 @@ import { DmStore } from "./dm.ts";
 import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { HostStore } from "./hosts.ts";
 import { SocialStore } from "./social.ts";
+import { HostTunnelHub } from "./tunnel.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 
@@ -22,6 +23,9 @@ export interface GatewayOptions {
   publicDir?: string;
   host?: string;
   port?: number;
+  /** 用户入口监听端口（2026 Bot 入口经 Caddy 反代到这里）；不传则不启动 */
+  entryPort?: number;
+  entryHost?: string;
   publicUrl?: string;
   secure?: boolean;
   /** 仅测试/脚本用：预先指定首个 owner（否则读 HL_GATEWAY_ADMIN_USER/PASSWORD 或 bootstrap token） */
@@ -40,6 +44,11 @@ export interface RunningGateway {
   hosts: HostStore;
   events: GatewayEvents;
   hostEvents: GatewayHostEvents;
+  /** Host 出站 HTTP 隧道（用户入口经此转发到用户当前在线的主电脑） */
+  tunnel: HostTunnelHub;
+  /** 用户入口（2026）实际监听端口/本地地址；未启用时不存在 */
+  entryPort?: number;
+  entryUrl?: string;
   close: () => Promise<void>;
 }
 
@@ -111,6 +120,11 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   await hosts.load();
   const events = new GatewayEvents();
   const hostEvents = new GatewayHostEvents();
+  const tunnel = new HostTunnelHub(hosts, options.logger);
+  const entryHtmlPath = path.join(options.publicDir ?? DEFAULT_PUBLIC_DIR, "entry.html");
+  const entryHtml = options.entryPort !== undefined
+    ? await readFile(entryHtmlPath, "utf8").catch(() => "<!doctype html><meta charset=utf-8><title>HL Agents</title><p>需要电脑登录才能连接</p>")
+    : "";
 
   const requireUser = (req: IncomingMessage): User => accounts.requireUser(req.headers.cookie);
   const requireAdmin = (req: IncomingMessage): User => accounts.requireAdmin(req.headers.cookie);
@@ -742,15 +756,155 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => resolve());
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Gateway address unavailable");
-  const actualPort = address.port;
+  tunnel.attach(server);
+
+  // ---- 用户入口（2026）：Gateway 账号登录 → 检查用户主电脑是否在线 → 经出站隧道反代到 Host ----
+  const entryHostFor = (userId: string): { id: string; name: string; online: boolean } | null => {
+    const homeId = hosts.homeHostId(userId);
+    const views = hosts.listHosts(userId);
+    if (homeId) {
+      const home = views.find((view) => view.id === homeId);
+      return { id: homeId, name: home?.name ?? homeId, online: tunnel.has(homeId) };
+    }
+    const owned = views.filter((view) => view.role === "owner");
+    const online = owned.find((view) => tunnel.has(view.id));
+    if (online) return { id: online.id, name: online.name, online: true };
+    const first = owned[0];
+    return first ? { id: first.id, name: first.name, online: false } : null;
+  };
+  const portalState = (user: User) => {
+    const host = entryHostFor(user.id);
+    return {
+      user,
+      host: host ? { id: host.id, name: host.name, online: host.online } : null,
+      online: Boolean(host?.online),
+    };
+  };
+  const BLOCKED_ENTRY_PREFIXES = ["/api/computer/", "/api/voice/", "/api/shell/", "/api/browser/"];
+  let entryServer: ReturnType<typeof createServer> | undefined;
+  if (options.entryPort !== undefined) {
+    entryServer = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const rawPathname = url.pathname;
+        const pathname = rawPathname.replace(/\/+$/, "") || "/";
+        const method = req.method ?? "GET";
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        const serveEntry = (): void => {
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-cache",
+            "X-Frame-Options": "DENY",
+          });
+          res.end(entryHtml);
+        };
+
+        if (method === "GET" && pathname === "/portal-api/state") {
+          let user: User;
+          try {
+            user = accounts.requireUser(req.headers.cookie);
+          } catch {
+            sendJson(res, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
+            return;
+          }
+          sendJson(res, 200, portalState(user));
+          return;
+        }
+        if (method === "POST" && pathname === "/portal-api/login") {
+          const body = await readJson(req);
+          const result = await accounts.login(
+            requireString(body.username, "username", 64),
+            requireString(body.password, "password", 256),
+          );
+          sendJson(res, 200, portalState(result.user), { "Set-Cookie": result.cookie });
+          return;
+        }
+        if (method === "POST" && pathname === "/portal-api/logout") {
+          await accounts.logout(req.headers.cookie);
+          sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
+          return;
+        }
+        if (pathname.startsWith("/portal-api/")) {
+          throw new HttpError(404, "NOT_FOUND", "接口不存在");
+        }
+
+        let user: User | null = null;
+        try {
+          user = accounts.requireUser(req.headers.cookie);
+        } catch {
+          user = null;
+        }
+        const accept = String(req.headers.accept ?? "");
+        const isPageRequest =
+          method === "GET" &&
+          (pathname === "/" ||
+            pathname === "/index.html" ||
+            (accept.includes("text/html") && !pathname.startsWith("/api/") && !pathname.startsWith("/assets/") && pathname !== "/favicon.ico"));
+        const host = user ? entryHostFor(user.id) : null;
+        if (!user || !host?.online) {
+          if (isPageRequest) {
+            serveEntry();
+            return;
+          }
+          if (!user) {
+            sendJson(res, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
+            return;
+          }
+          sendJson(res, 503, { error: { code: "NEED_COMPUTER_LOGIN", message: "需要电脑登录才能连接" } });
+          return;
+        }
+        if (BLOCKED_ENTRY_PREFIXES.some((prefix) => rawPathname.startsWith(prefix))) {
+          sendJson(res, 403, {
+            error: { code: "NOT_AVAILABLE_VIA_GATEWAY", message: "该功能仅支持在电脑本地直连使用，不经过 Gateway" },
+          });
+          return;
+        }
+        await tunnel.forward(host.id, req, res);
+      } catch (error) {
+        if (res.headersSent) {
+          if (!res.writableEnded) res.end();
+          return;
+        }
+        if (error instanceof HttpError) {
+          sendJson(res, error.status, { error: { code: error.code, message: error.message } });
+          return;
+        }
+        options.logger?.({ event: "gateway.entry.error", error: String(error) });
+        sendJson(res, 500, { error: { code: "INTERNAL", message: "Gateway 内部错误" } });
+      }
+    });
+    entryServer.on("upgrade", (_req, socket) => {
+      try {
+        socket.write("HTTP/1.1 501 Not Implemented\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      } catch {
+        // ignore
+      }
+      socket.destroy();
+    });
+  }
+
+  const listen = (target: ReturnType<typeof createServer>, port: number, host: string): Promise<number> =>
+    new Promise<number>((resolve, reject) => {
+      const onError = (error: unknown): void => reject(error);
+      target.once("error", onError);
+      target.listen(port, host, () => {
+        target.off("error", onError);
+        const address = target.address();
+        if (!address || typeof address === "string") {
+          reject(new Error("Gateway address unavailable"));
+          return;
+        }
+        resolve(address.port);
+      });
+    });
+  const actualPort = await listen(server, options.port ?? 0, options.host ?? "127.0.0.1");
+  const entryActualPort = entryServer
+    ? await listen(entryServer, options.entryPort ?? 0, options.entryHost ?? "127.0.0.1")
+    : undefined;
   const hostForUrl = options.host && options.host !== "0.0.0.0" && options.host !== "::" ? options.host : "127.0.0.1";
   const url = (options.publicUrl ?? `http://${hostForUrl}:${actualPort}`).replace(/\/$/, "");
+  const entryHostForUrl = options.entryHost && options.entryHost !== "0.0.0.0" && options.entryHost !== "::" ? options.entryHost : "127.0.0.1";
 
   return {
     port: actualPort,
@@ -762,10 +916,22 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     hosts,
     events,
     hostEvents,
+    tunnel,
+    ...(entryActualPort !== undefined
+      ? { entryPort: entryActualPort, entryUrl: `http://${entryHostForUrl}:${entryActualPort}` }
+      : {}),
     close: async () => {
       events.closeAll();
       hostEvents.closeAll();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tunnel.close();
+      if (entryServer) {
+        const closingEntry = new Promise<void>((resolve) => entryServer.close(() => resolve()));
+        (entryServer as { closeAllConnections?: () => void }).closeAllConnections?.();
+        await closingEntry;
+      }
+      const closingMain = new Promise<void>((resolve) => server.close(() => resolve()));
+      (server as { closeAllConnections?: () => void }).closeAllConnections?.();
+      await closingMain;
     },
   };
 }

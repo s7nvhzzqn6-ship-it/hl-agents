@@ -13,8 +13,17 @@ const dataDir = process.env.HL_GATEWAY_DATA?.trim() || path.join(os.homedir(), "
 const port = Number(process.env.HL_GATEWAY_PORT || 2077);
 const host = process.env.HL_GATEWAY_HOST || "127.0.0.1";
 const publicUrl = process.env.HL_GATEWAY_PUBLIC_URL;
-const gateway = await startGateway({ dataDir, port, host, ...(publicUrl ? { publicUrl } : {}) });
+const entryPort = process.env.HL_GATEWAY_ENTRY_PORT?.trim() ? Number(process.env.HL_GATEWAY_ENTRY_PORT) : undefined;
+const entryHost = process.env.HL_GATEWAY_ENTRY_HOST?.trim() || "127.0.0.1";
+const gateway = await startGateway({
+  dataDir,
+  port,
+  host,
+  ...(publicUrl ? { publicUrl } : {}),
+  ...(entryPort !== undefined ? { entryPort, entryHost } : {}),
+});
 console.log(`HL Gateway listening: ${gateway.url}`);
+if (gateway.entryUrl) console.log(`HL Gateway user entry listening: ${gateway.entryUrl}`);
 if (gateway.bootstrapToken) {
   console.log(`Gateway bootstrap token: ${gateway.bootstrapToken}`);
   console.log(`POST ${gateway.url}/api/bootstrap { "token": "...", "username": "admin", "password": "..." }`);

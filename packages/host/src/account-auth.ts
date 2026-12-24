@@ -43,8 +43,8 @@ export interface GatewayAuthOptions {
   cacheTtlMs?: number;
   offlineGraceMs?: number;
   timeoutMs?: number;
-  /** 首次识别到某个 Gateway 用户时回调（用于把旧本地同名账号的数据迁移到 Gateway userId） */
-  onUser?: (user: User) => Promise<void> | void;
+  /** 首次识别到某个 Gateway 用户时回调（迁移旧本地同名账号数据 / 自动绑定 Host） */
+  onUser?: (user: User, context: { cookie: string }) => Promise<void> | void;
 }
 
 export interface AccountAuthOptions {
@@ -126,8 +126,8 @@ export class AccountAuthService implements AuthService {
     return Boolean(this.gateway);
   }
 
-  /** 服务启动后注入迁移回调（需要 BotRegistry / 模板库等资源就绪） */
-  setGatewayUserHook(hook: (user: User) => Promise<void> | void): void {
+  /** 服务启动后注入用户首次识别回调（迁移旧数据 / 自动绑定 Host，需要 Host 资源就绪） */
+  setGatewayUserHook(hook: (user: User, context: { cookie: string }) => Promise<void> | void): void {
     if (this.gateway) this.gateway.onUser = hook;
   }
 
@@ -187,12 +187,12 @@ export class AccountAuthService implements AuthService {
     return { kind: "user", userId: entry.user.id, role: entry.user.role };
   }
 
-  private async notifyGatewayUser(user: User): Promise<void> {
+  private async notifyGatewayUser(user: User, cookie: string): Promise<void> {
     if (!this.gateway?.onUser) return;
     if (this.gatewayNotified.has(user.id)) return;
     this.gatewayNotified.add(user.id);
     try {
-      await this.gateway.onUser(user);
+      await this.gateway.onUser(user, { cookie });
     } catch {
       // 迁移失败不阻塞登录；下次重新校验/登录时会再次尝试
       this.gatewayNotified.delete(user.id);
@@ -230,7 +230,7 @@ export class AccountAuthService implements AuthService {
             expiresAt: now + ttl,
           };
           this.gatewayCache.set(token, entry);
-          await this.notifyGatewayUser(user);
+          await this.notifyGatewayUser(user, `${GATEWAY_SESSION_COOKIE}=${token}`);
           return;
         }
       }
@@ -377,7 +377,7 @@ export class AccountAuthService implements AuthService {
         lastVerifiedAt: now,
         expiresAt: now + (gateway.cacheTtlMs ?? GATEWAY_CACHE_TTL_MS),
       });
-      await this.notifyGatewayUser(user);
+      await this.notifyGatewayUser(user, `${GATEWAY_SESSION_COOKIE}=${token}`);
       return {
         user,
         cookie: this.gatewaySessionCookieHeader(token),

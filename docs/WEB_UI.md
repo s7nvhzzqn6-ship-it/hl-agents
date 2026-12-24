@@ -13,7 +13,7 @@ pnpm desktop      # Electron 开发模式
 pnpm desktop:build
 ```
 
-首次打开终端打印的一次性 bootstrap URL 会设置 HttpOnly cookie；之后只认 cookie。手机连接需 HTTPS 反向代理或 `pnpm web:lan`，设置 → 远程连接显示局域网地址、配对链接与二维码；桌面端还可在同一页配置云端映射（frp）后从任意网络扫码。
+登录页只提供账号密码登录（不再展示 bootstrap 入口）；连接 Gateway 后账号统一使用 Gateway 账号，未连接 Gateway 的独立单机模式由终端一次性 bootstrap URL 初始化会话。手机连接需 HTTPS 反向代理或 `pnpm web:lan`，设置 → 远程连接显示局域网地址、配对链接与二维码；桌面端还可在同一页配置云端映射（frp）后从任意网络扫码。
 
 桌面端首次启动显示配置向导：填写 provider、模型、API Key、接口地址和工作目录后会写入 `~/.hl/config.yaml` 并启动内嵌 host。已有本地配置时直接内嵌 host（独立进程，避免重复启动的数据目录锁冲突）；也可以从向导进入连接页，粘贴 `pnpm web` 打印的 bootstrap URL。设置 `HL_DESKTOP_LAN=1` 让内嵌 host 监听局域网。
 

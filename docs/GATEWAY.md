@@ -17,7 +17,7 @@
 - 好友请求：管理员/账号可重置密码；全局用户由 owner/admin 创建；不开放公开自助注册。
 - 私聊第一阶段只支持文字；好友才能私聊；拉黑立即阻断私聊与好友请求。
 - 主 Bot 私聊默认 `off`；`listen / draft / reply` 逐会话授权在后续阶段接入，自动回复默认关闭并后置。
-- 纯 IP 部署走单 Gateway 入口 + `/h/<hostId>/` 路径路由；本包只提供 Gateway 后端，路径代理与 Host 隧道在后续阶段接入。
+- 纯 IP 部署由单一 Gateway 用户入口（2026）按 Gateway 账号找到用户在线主电脑并经出站隧道转发；不再要求每用户/每台电脑配置 frp 端口。
 
 ## 运行
 
@@ -39,8 +39,10 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `HL_GATEWAY_DATA` | `~/.hl/gateway` | Gateway 数据目录（`users.json`、`sessions.json`、`gateway-social.json`、`gateway-dm.json`、`gateway-hosts.json`） |
-| `HL_GATEWAY_PORT` | `2077` | 监听端口 |
+| `HL_GATEWAY_PORT` | `2077` | 后台/API/Host 隧道监听端口 |
 | `HL_GATEWAY_HOST` | `127.0.0.1` | 监听地址 |
+| `HL_GATEWAY_ENTRY_PORT` | 不启用 | 2026 用户入口监听端口（生产 `2078`，Caddy 2026 反代目标） |
+| `HL_GATEWAY_ENTRY_HOST` | `127.0.0.1` | 用户入口监听地址 |
 | `HL_GATEWAY_PUBLIC_URL` | — | 对外地址（HTTPS 时为 cookie 追加 Secure） |
 
 ## 网页控制台
@@ -130,6 +132,7 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - `DELETE /api/hosts/:id/members/:userId`（主电脑在该 Host 的成员需先迁移主电脑）
 - `POST /api/hosts/:id/desktop-control` `{ userId }`（仅 Host owner）
 - `POST /api/host/heartbeat`（Header `x-host-id` / `x-host-secret`）
+- `GET /api/host/tunnel`（WebSocket 升级；Header `x-host-id` / `x-host-secret`；Host 主动出站，承载 2026 入口转发的轻量 HTTP/SSE 请求）
 
 ## 云端部署与 Host 接入
 
@@ -150,7 +153,7 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 
 ## 当前状态与后续阶段
 
-当前代码完成了**阶段 0 + 阶段 1 的 Gateway 后端基础**：
+当前代码完成了**阶段 0 + 阶段 1 的 Gateway 后端基础 + 2026 用户入口/出站隧道/账号统一**：
 
 - 全局账号、管理员重置密码、bootstrap
 - 好友/请求/拉黑/分组/备注/隐私
@@ -158,30 +161,30 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 - Host 注册、邀请、主电脑归属、唯一桌面控制用户校验
 - 私聊 Bot 授权策略（默认 `off`）、主电脑出站事件通道、Bot 代发与草稿权限校验
 - Host 运行时出站连接 Gateway：`GatewayLink` SSE + 心跳 + 自动重连（`startWebServer({ gateway })` 或 `HL_GATEWAY_*` 环境变量）
-- Gateway 与 Host 账号统一：Gateway 为唯一账号源，Host 用 `hl_gw_session` 校验身份并迁移旧同名本地账号的 Bot/模板；桌面端用户管理已移除
+- Gateway 与 Host 账号统一：Gateway 为唯一账号源，Host 用 `hl_gw_session` 校验身份并迁移旧同名本地账号的 Bot/模板；桌面端用户管理已移除；登录页只保留账号密码登录
+- 2026 用户入口：Gateway 账号登录、在线 Host 校验、`需要电脑登录才能连接` 等待页、Host 出站 WebSocket HTTP/SSE 隧道、首次登录自动绑定 Host
 
 后续阶段：
 
 1. Host 运行时接入 Gateway（每系统账号一个 Host、强隔离目录/沙箱、桌面控制权限真实阻断）
-2. 前端接入：登录 Gateway、好友页、侧栏好友分组、私聊界面、我的电脑页
+2. 前端接入：好友页、侧栏好友分组、私聊界面、我的电脑页
 3. 主 Bot 私聊监听（`listen / draft / reply`）、独立 DM assistant 会话、租约与安全隔离
-4. 纯 IP 单入口路径路由 `/h/<hostId>/`、Host 出站隧道、Push Hub 与 PWA 深链
+4. Push Hub 与 PWA 深链
 5. 远端 Bot / placement 统一、主电脑迁移复制与只读归档
 
 
 ## 部署容量约束（2C2G / 300GB 月流量）
 
-- Gateway 只做轻量控制面：Node 内置模块 + JSON 持久化，不引入 Chromium/Playwright、向量模型或外部数据库；systemd 限制内存（如 `MemoryMax=256M`，`NODE_OPTIONS=--max-old-space-size=192`）。
+- Gateway 只做轻量控制面：Node 内置模块 + JSON 持久化 + `ws`（Host 出站 HTTP 隧道），不引入 Chromium/Playwright、向量模型或外部数据库；systemd 限制内存（如 `MemoryMax=256M`，`NODE_OPTIONS=--max-old-space-size=192`）。
 - 模型调用、Bot 运行、工作区、浏览器、远程桌面、语音和终端全部留在本地 Host，不经过 Gateway。
 - 双端口入口（同一 IP、同一张证书）：
-  - `2026`：现有 Bot 界面（Caddy → Host，当前 frp remotePort `1996`）
-  - `2025`：Gateway 管理/日常登录界面（Caddy → Gateway `127.0.0.1:2077`）
-  - `1996`：保留为 Host frp remotePort 内部映射；`1997-2024` 备用；`2077` 只监听 loopback，不暴露公网。
+  - `2026`：普通用户 Bot 入口（Caddy → Gateway 用户入口 `127.0.0.1:2078`）：Gateway 账号登录 → 校验用户主电脑在线 → 经 Host 出站隧道反代到该用户自己的 Host
+  - `2025`：Gateway 后台管理入口（仅 admin；Caddy → Gateway `127.0.0.1:2077`）
+  - `1996`：旧 frp 映射仅作历史兼容/临时直连；`1997-2024` 备用；`2077`/`2078` 只监听 loopback，不暴露公网。
 - 300GB/月约等于 10GB/天，不能承载远程桌面画面、语音音频、大附件或频繁大文件下载。默认限制：
   - 私聊第一阶段只传文字（单条 ≤ 4000 字符），不做图片/文件/语音。
-  - Gateway 不代理 Host 的重资源（`/api/computer/*`、远程桌面 WebSocket、终端、浏览器、附件/产物下载、语音音频）；需要完整远程桌面时走本地桌面或专用直连入口。
-  - 如果后续实现 `/h/<hostId>/`，只允许轻量 API/SSE/静态壳，并对上传下载与并发设上限。
-  - SSE 用心跳保活，避免轮询；静态资源由 Service Worker/Caddy 缓存（`immutable`/长缓存）。
+  - Gateway 用户入口不代理 Host 的重资源：`/api/computer/*`、`/api/voice/*`、`/api/shell/*`、`/api/browser/*` 返回 `403 NOT_AVAILABLE_VIA_GATEWAY`；WebSocket 升级返回 `501`；请求体上限 8MB（大附件/大文件请走本地或专用直连）。
+  - 隧道只承载轻量 UI/API/SSE；静态资源由 Service Worker/Caddy 缓存（`immutable`/长缓存）。
 - 2000 端口范围的剩余端口作为备用/临时调试，不作为多租户默认入口。
 - 所有私聊/好友元数据需设置保留上限与定期备份，避免 JSON 状态无限增长。
 
@@ -195,20 +198,20 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 - 助手上文只包含该私聊最近 20 条用户消息，不读取主人记忆/知识库/工作区/保管库，也不执行工具
 
 
-## 双端口部署（2026 = Bot 界面，2025 = Gateway）
+## 双端口部署（2026 = 用户 Bot 入口，2025 = Gateway 后台）
 
 推荐使用同一张 IP SAN 证书配置两个 Caddy HTTPS 站点：
 
 ```caddyfile
-https://111.228.50.55:2026 {
+https://:2026 {
     tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
     encode zstd gzip
-    reverse_proxy 127.0.0.1:1996 {
+    reverse_proxy 127.0.0.1:2078 {
         flush_interval -1
     }
 }
 
-https://111.228.50.55:2025 {
+https://:2025 {
     tls /etc/caddy/certs/server.crt /etc/caddy/certs/server.key
     encode zstd gzip
     reverse_proxy 127.0.0.1:2077 {
@@ -219,11 +222,23 @@ https://111.228.50.55:2025 {
 
 对应配置：
 
-- Gateway：`HL_GATEWAY_PUBLIC_URL=https://111.228.50.55:2025`，监听 `127.0.0.1:2077`
+- Gateway：
+  - `HL_GATEWAY_PUBLIC_URL=https://111.228.50.55:2025`
+  - `HL_GATEWAY_PORT=2077`、`HL_GATEWAY_HOST=127.0.0.1`（后台/API/Host 隧道/事件入口）
+  - `HL_GATEWAY_ENTRY_PORT=2078`、`HL_GATEWAY_ENTRY_HOST=127.0.0.1`（2026 用户入口）
 - 桌面 Host：
-  - `HL_GATEWAY_URL=https://111.228.50.55:2025`（Host UI 的 `/gateway-api` 代理目标）
-  - `HL_GATEWAY_HOST_ENDPOINT=https://111.228.50.55:2026`（日常登录页「打开电脑界面」跳转地址）
-- 现有 frp/桌面配置的云端访问地址继续使用 `https://111.228.50.55:2026`
+  - `HL_GATEWAY_URL=https://111.228.50.55:2025`（Host UI `/gateway-api` 代理、账号校验、出站事件/隧道目标）
+  - 已有 `HL_GATEWAY_HOST_ID` / `HL_GATEWAY_HOST_SECRET` 时直接使用；没有时首次用 Gateway 账号登录 Host 会自动调用 `POST /api/hosts` 注册并绑定当前 Host，保存到 `<dataDir>/gateway-host.json`（0600）后自动建立出站隧道
 - 两个端口共用同一 IP SAN 根证书；iPhone 只需信任一次
-- 统一账号模式 Cookie：Gateway 与 Host 共用 `hl_gw_session`（同主机不同端口共享 hostname cookie，从而 2026 登录即可被 Host 与 Gateway 同时识别）；独立单机模式仍使用 `hl_session`/`hl_web`
+- 统一账号模式 Cookie：Gateway 与 Host 共用 `hl_gw_session`；独立单机模式仍使用 `hl_session`/`hl_web`
 - Host 转发 `/gateway-api` 时会按当前入口协议修正 Set-Cookie：本地 http 下剥离 `Secure`，公网 https 保持 `Secure`
+- 桌面端会把本次启动的 Gateway 环境变量（URL、Host 凭据、CA 路径）持久化到 `desktop.json`，下次未设置环境变量也可恢复
+
+### 2026 用户入口与「需要电脑登录才能连接」
+
+- 2026 始终由 Gateway 提供登录页（账号由管理员在 2025 后台创建）；页面只支持账号密码登录
+- 登录后 Gateway 校验该用户的 `homeHostId` 对应 Host 的出站隧道是否在线：
+  - 有电脑在线：`/` 与 `/api/*`、`/assets/*`、`/gateway-api/*` 通过 Host 主动建立的 WebSocket 出站隧道（`/api/host/tunnel`，`x-host-id` / `x-host-secret` 认证）流式反代到该 Host；不同用户路由到各自电脑，不需要新增 frp 端口映射
+  - 电脑未登录/未绑定/离线：页面显示「需要电脑登录才能连接」并自动轮询，电脑上线后自动进入；API 返回 `503 NEED_COMPUTER_LOGIN`
+- Host 下线（桌面关闭/断网）时隧道断开，Gateway 立即更新在线状态，手机端回到等待页
+- 正常顺序：Gateway 后台建账号 → 用户在自己的电脑/系统账号启动 Host 并用该账号登录绑定 → 手机或浏览器打开 2026 登录同一账号进入自己的 Bot 界面

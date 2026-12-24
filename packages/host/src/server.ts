@@ -7,6 +7,8 @@ import os from "node:os";
 import { brotliCompress, gzip, gzipSync, constants as zlibConstants } from "node:zlib";
 import { WebSocketServer, type WebSocket } from "ws";
 import { GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
+import { GatewayTunnel } from "./gateway-tunnel.ts";
+import { loadGatewayHostIdentity, saveGatewayHostIdentity } from "./gateway-host-identity.ts";
 import { createDmAssistant } from "./dm-assistant.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +40,7 @@ import { PluginRegistry } from "./plugin-registry.ts";
 import { extractWorkspaceText } from "./manager/attachment-content.ts";
 import type {
   ApiErrorBody,
+  User,
   CodeAgentProvider,
   CodeAgentProviderView,
   ComputerInputEvent,
@@ -142,8 +145,10 @@ export interface RunningWebServer {
   manager: BotManager;
   /** 运行时更新云端映射地址（加入 Host 白名单并用于配对链接） */
   setRemoteBaseUrl: (url: string) => void;
-  /** 出站 Gateway 连接（配置了 gateway 或 HL_GATEWAY_* 时存在） */
+  /** 出站 Gateway 连接（配置了 gateway 或 HL_GATEWAY_* / 自动绑定后存在） */
   gatewayLink?: GatewayLink;
+  /** 出站 HTTP 隧道（2026 用户入口经 Gateway 转发到本机 Host） */
+  gatewayTunnel?: GatewayTunnel;
   close: () => Promise<void>;
 }
 
@@ -219,6 +224,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   }
   // 已有真实 owner 或启用 Gateway 统一账号时，启动引导码永久失效
   if (userStore.hasOwner() || gatewayAuthEnabled) tokenAuth.disableBootstrapCode();
+  // Gateway 入口（2025/2026 同域名或不同端口）转发到 Host 时允许其 Host/Origin
+  if (gatewayBaseUrl) {
+    try {
+      tokenAuth.addAllowedHost(new URL(gatewayBaseUrl).hostname);
+    } catch {
+      // 忽略非法 Gateway 地址
+    }
+  }
   const auth = new AccountAuthService({
     token: tokenAuth,
     users: userStore,
@@ -362,7 +375,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
 
   // Gateway 统一账号：用户首次在 Host 登录时，把旧本地同名账号名下的 Bot/模板迁移到 Gateway userId
   if (auth.gatewayMode) {
-    auth.setGatewayUserHook(async (gatewayUser) => {
+    auth.setGatewayUserHook(async (gatewayUser, context) => {
       const localMatches = userStore
         .list()
         .filter(
@@ -370,34 +383,39 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
             local.id !== gatewayUser.id &&
             local.name.trim().toLowerCase() === gatewayUser.name.trim().toLowerCase(),
         );
-      if (localMatches.length === 0) return;
-      let movedBots = 0;
-      let movedTemplates = 0;
-      for (const local of localMatches) {
-        for (const bot of await registry.list()) {
-          if (bot.ownerUserId !== local.id) continue;
-          await registry.upsert({
-            id: bot.id,
-            name: bot.name,
-            alias: bot.alias,
-            purpose: bot.purpose,
-            group: bot.group,
-            status: bot.status,
-            deployment: bot.deployment,
-            ui: bot.ui,
-            ownerUserId: gatewayUser.id,
-          });
-          movedBots += 1;
+      if (localMatches.length > 0) {
+        let movedBots = 0;
+        let movedTemplates = 0;
+        for (const local of localMatches) {
+          for (const bot of await registry.list()) {
+            if (bot.ownerUserId !== local.id) continue;
+            await registry.upsert({
+              id: bot.id,
+              name: bot.name,
+              alias: bot.alias,
+              purpose: bot.purpose,
+              group: bot.group,
+              status: bot.status,
+              deployment: bot.deployment,
+              ui: bot.ui,
+              ownerUserId: gatewayUser.id,
+            });
+            movedBots += 1;
+          }
+          movedTemplates += await botTemplates.migrateOwner(local.id, gatewayUser.id);
         }
-        movedTemplates += await botTemplates.migrateOwner(local.id, gatewayUser.id);
+        if (movedBots > 0 || movedTemplates > 0) {
+          options.logger?.({
+            event: "auth.gateway.ownership_migrated",
+            userId: gatewayUser.id,
+            fromUserIds: localMatches.map((local) => local.id),
+            bots: movedBots,
+            templates: movedTemplates,
+          });
+        }
       }
-      options.logger?.({
-        event: "auth.gateway.ownership_migrated",
-        userId: gatewayUser.id,
-        fromUserIds: localMatches.map((local) => local.id),
-        bots: movedBots,
-        templates: movedTemplates,
-      });
+      // 新电脑/新用户首次登录 Host：自动在 Gateway 注册并绑定当前 Host
+      await ensureHostBinding(gatewayUser, context.cookie);
     });
   }
 
@@ -619,54 +637,114 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     void connectors.startBridgeHelper(bridgeUrl).catch(() => undefined);
   }
 
-  const gatewayConfig: GatewayLinkOptions | undefined =
-    options.gateway ??
-    (() => {
-      const url = process.env.HL_GATEWAY_URL?.trim();
-      const hostId = process.env.HL_GATEWAY_HOST_ID?.trim();
-      const hostSecret = process.env.HL_GATEWAY_HOST_SECRET?.trim();
-      if (!url || !hostId || !hostSecret) return undefined;
-      return { url, hostId, hostSecret };
-    })();
-  const gatewayOnEvent = gatewayConfig?.onEvent;
-  const dmAssistant = gatewayConfig
-    ? createDmAssistant({
-        url: gatewayConfig.url,
-        hostId: gatewayConfig.hostId,
-        hostSecret: gatewayConfig.hostSecret,
-        provider: options.provider,
-        model: options.config.model || "default",
-        getBotId: () => manager.botSummaries().find((bot) => bot.primary)?.id ?? "main",
-        logger: gatewayConfig.logger ?? options.logger,
-      })
-    : undefined;
-  const gatewayLink = gatewayConfig
-    ? new GatewayLink({
-        ...gatewayConfig,
-        logger: gatewayConfig.logger ?? options.logger,
-        onEvent: (event) => {
-          gatewayOnEvent?.(event);
-          dmAssistant?.(event);
-        },
-        heartbeatBody:
-          gatewayConfig.heartbeatBody ??
-          (() => ({
-            ...(process.env.HL_GATEWAY_HOST_ENDPOINT?.trim()
-              ? { endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT.trim() }
-              : {}),
-            bots: manager.botSummaries().map((bot) => ({
-              id: bot.id,
-              name: bot.name,
-              ...(bot.primary ? { primary: true } : {}),
-              ...(bot.group ? { group: bot.group } : {}),
-              ...(bot.phase ? { phase: bot.phase } : {}),
-            })),
-          })),
-      })
-    : undefined;
-  gatewayLink?.start();
+  // ---- Gateway 出站运行时：事件链接 / 心跳 / HTTP 隧道 / 自动绑定 ----
+  const explicitHostId = options.gateway?.hostId?.trim() || process.env.HL_GATEWAY_HOST_ID?.trim();
+  const explicitHostSecret = options.gateway?.hostSecret?.trim() || process.env.HL_GATEWAY_HOST_SECRET?.trim();
+  let hostIdentity: { id: string; secret: string } | null =
+    explicitHostId && explicitHostSecret
+      ? { id: explicitHostId, secret: explicitHostSecret }
+      : await loadGatewayHostIdentity(dataDir);
+  let activeGatewayLink: GatewayLink | undefined;
+  let activeTunnel: GatewayTunnel | undefined;
+  let bindingPromise: Promise<void> | null = null;
 
-  return {
+  const startGatewayRuntime = (): void => {
+    const runtimeUrl = options.gateway?.url?.trim() || gatewayBaseUrl;
+    if (!runtimeUrl || !hostIdentity) return;
+    activeGatewayLink?.stop();
+    activeTunnel?.stop();
+    const dmAssistant = createDmAssistant({
+      url: runtimeUrl,
+      hostId: hostIdentity.id,
+      hostSecret: hostIdentity.secret,
+      provider: options.provider,
+      model: options.config.model || "default",
+      getBotId: () => manager.botSummaries().find((bot) => bot.primary)?.id ?? "main",
+      logger: options.gateway?.logger ?? options.logger,
+    });
+    activeGatewayLink = new GatewayLink({
+      ...(options.gateway ?? {}),
+      url: runtimeUrl,
+      hostId: hostIdentity.id,
+      hostSecret: hostIdentity.secret,
+      logger: options.gateway?.logger ?? options.logger,
+      onEvent: (event) => {
+        options.gateway?.onEvent?.(event);
+        dmAssistant(event);
+      },
+      heartbeatBody:
+        options.gateway?.heartbeatBody ??
+        (() => ({
+          ...(process.env.HL_GATEWAY_HOST_ENDPOINT?.trim()
+            ? { endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT.trim() }
+            : {}),
+          bots: manager.botSummaries().map((bot) => ({
+            id: bot.id,
+            name: bot.name,
+            ...(bot.primary ? { primary: true } : {}),
+            ...(bot.group ? { group: bot.group } : {}),
+            ...(bot.phase ? { phase: bot.phase } : {}),
+          })),
+        })),
+    });
+    activeGatewayLink.start();
+    activeTunnel = new GatewayTunnel({
+      url: runtimeUrl,
+      hostId: hostIdentity.id,
+      hostSecret: hostIdentity.secret,
+      localPort: actualPort,
+      logger: options.logger,
+    });
+    activeTunnel.start();
+  };
+
+  const ensureHostBinding = async (user: User, cookie: string): Promise<void> => {
+    if (!gatewayBaseUrl || hostIdentity) return;
+    if (bindingPromise) return bindingPromise;
+    bindingPromise = (async () => {
+      try {
+        const res = await fetch(gatewayBaseUrl.replace(/\/+$/, "") + "/api/hosts", {
+          method: "POST",
+          headers: { cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            name: os.hostname() || "HL Host",
+            platform: process.platform,
+            ...(options.version ? { version: options.version } : {}),
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        const text = await res.text().catch(() => "");
+        let payload: { host?: { id?: string; name?: string }; hostSecret?: string; error?: { message?: string } } | null = null;
+        try {
+          payload = text ? JSON.parse(text) : null;
+        } catch {
+          payload = null;
+        }
+        if (!res.ok || typeof payload?.hostSecret !== "string" || typeof payload?.host?.id !== "string") {
+          throw new Error(payload?.error?.message || ("Gateway 绑定 Host 失败: " + res.status));
+        }
+        const identity = {
+          id: payload.host.id,
+          secret: payload.hostSecret,
+          url: gatewayBaseUrl,
+          ownerUserId: user.id,
+          name: payload.host.name,
+          createdAt: Date.now(),
+        };
+        await saveGatewayHostIdentity(dataDir, identity);
+        hostIdentity = { id: identity.id, secret: identity.secret };
+        startGatewayRuntime();
+        options.logger?.({ event: "gateway.host.bound", hostId: identity.id, userId: user.id });
+      } finally {
+        bindingPromise = null;
+      }
+    })();
+    await bindingPromise;
+  };
+
+  startGatewayRuntime();
+
+  const running: RunningWebServer = {
     port: actualPort,
     url,
     bootstrapUrl: auth.bootstrapUrl(actualPort),
@@ -679,9 +757,15 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       if (next) auth.addAllowedHost(next.replace(/^https?:\/\//i, ""));
       remoteBaseUrl = next;
     },
-    ...(gatewayLink ? { gatewayLink } : {}),
+    get gatewayLink() {
+      return activeGatewayLink;
+    },
+    get gatewayTunnel() {
+      return activeTunnel;
+    },
     close: async () => {
-      gatewayLink?.stop();
+      activeGatewayLink?.stop();
+      activeTunnel?.stop();
       connectors.stopBridgeHelper();
       manager.setBackfillDeliveryHook(null);
       unsubscribePushEvents();
@@ -702,6 +786,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       }
     },
   };
+  return running;
 }
 
 async function routeConnectorBridge(
