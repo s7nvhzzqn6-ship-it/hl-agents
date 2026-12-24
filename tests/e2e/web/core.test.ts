@@ -1035,7 +1035,7 @@ test("web: /compact 接口按需压缩上下文", async () => {
       });
       assert.equal(response.status, 202);
       await waitForTurns(server, headers, index);
-      if ((await size()) > 45_000) break;
+      if ((await size()) > 40_000) break;
     }
     assert.ok((await size()) > 35_000, "上下文应累积到可压缩的长度");
 
@@ -1095,7 +1095,7 @@ test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async () =
       assert.equal(response.status, 202);
       normalTurns = index;
       await waitForTurns(server, headers, index);
-      if ((await size()) > 45_000) break;
+      if ((await size()) > 40_000) break;
     }
     assert.ok((await size()) > 35_000, "上下文应累积到可压缩的长度");
 

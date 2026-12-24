@@ -2486,7 +2486,7 @@ export class BotManager {
     if (knowledge) {
       sections.push(
         "## 专属知识库（knowledge）\n" +
-          "knowledge 记录可复用做法、手册与踩坑，与 memory 独立。动手前先看本轮动态块里自动召回的经验，不够再用 knowledge_search 查 runbook/pitfall 正文，按现成做法执行，不要每轮重读同一批文档；有长期价值的做法或踩坑用 knowledge_write 写回（立即生效传 status=\"active\"），不重复建档。\n" +
+          "knowledge 记录可复用做法、手册与踩坑，与 memory 独立。动手前先看本轮动态块已召回的经验，不够再用 knowledge_search 查 runbook/pitfall 正文，按现成做法执行，不要每轮重读同一批文档；有长期价值的做法或踩坑用 knowledge_write 写回（立即生效传 status=\"active\"），不重复建档。\n" +
           knowledge.slice(0, 1_600),
       );
     }
@@ -2539,7 +2539,7 @@ export class BotManager {
         "草稿也参与检索；需立即生效用 knowledge_write 传 status=\"active\"。",
       ...(runbookTitles.length > 0 ? ["现成手册：" + runbookTitles.join("、")] : []),
       ...(pitfallTitles.length > 0 ? ["已知踩坑：" + pitfallTitles.join("、")] : []),
-      "先看本轮动态块是否已自动召回相关经验；不够再用 knowledge_search 读正文。",
+      "先看本轮动态块是否已召回相关经验；不够再用 knowledge_search 读正文。",
     ];
     this.knowledgeSummaryCache.set(botId, sections.join("\n").slice(0, 1_500));
   }

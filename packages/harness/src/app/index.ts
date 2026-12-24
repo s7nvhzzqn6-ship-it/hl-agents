@@ -701,7 +701,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     add(
       "knowledge",
       "## 专属知识库（knowledge）",
-      "knowledge 记录可复用做法、手册与踩坑，与 memory 独立。动手前先看本轮动态块里自动召回的经验，不够再用 knowledge_search 查 runbook/pitfall 正文，按现成做法执行，不要每轮重读同一批文档；有长期价值的做法或踩坑用 knowledge_write 写回（立即生效传 status=\"active\"），不重复建档。",
+      "knowledge 记录可复用做法、手册与踩坑，与 memory 独立。动手前先看本轮动态块已召回的经验，不够再用 knowledge_search 查 runbook/pitfall 正文，按现成做法执行，不要每轮重读同一批文档；有长期价值的做法或踩坑用 knowledge_write 写回（立即生效传 status=\"active\"），不重复建档。",
       options.knowledgeSummary.trim().slice(0, 1_600),
     );
   }
