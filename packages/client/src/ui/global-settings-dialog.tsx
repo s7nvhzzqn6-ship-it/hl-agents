@@ -1,16 +1,13 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   BotSummary,
   HomeInfo,
-  LanInfo,
-  RemoteInfo,
   SettingsView,
   UpdateStatusView,
   WebMeta,
 } from "@hl/contracts";
 import { MODEL_PROVIDER_PRESETS, providerSupportsImages, type ModelProvider } from "@hl/contracts";
 import { api } from "../core/index.ts";
-import { preloadPage, type PageKey } from "./app/chunk-preload.ts";
 import { useAppearance, type AccentPreset, type DensityMode, type ShellMode } from "./app/appearance.ts";
 import { Segmented } from "./app/ui/controls.tsx";
 import {
@@ -20,21 +17,13 @@ import {
 } from "./app/helpers.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
-import { InboxPanel } from "./inbox-panel.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
-import { FrpSection } from "./global-settings/frp-section.tsx";
 import { ComputerSection } from "./global-settings/computer-section.tsx";
 import { VoiceSection } from "./global-settings/voice-section.tsx";
 import { GeneralSection } from "./global-settings/general-section.tsx";
-import { RemoteConnectionsSection } from "./global-settings/remote-connections-section.tsx";
-import { RemoteBotInstancesSection } from "./global-settings/remote-bot-instances-section.tsx";
-import { TemplatesSection } from "./global-settings/templates-section.tsx";
-import { GatewaySection } from "./global-settings/gateway-section.tsx";
 import { t } from "./i18n/index.ts";
 import { UsageSection } from "./global-settings/usage-section.tsx";
 import { LogsSection } from "./global-settings/logs-section.tsx";
-import { WechatSection } from "./global-settings/wechat-section.tsx";
-import { PwaSection } from "./global-settings/pwa-section.tsx";
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
   CheckIcon,
@@ -48,53 +37,22 @@ import {
   XIcon,
 } from "./icons.tsx";
 
-// 资源分区常驻挂载后用 memo 挡住表单输入引起的父级重渲染。
-const VaultPage = memo(lazy(() =>
-  import("./vault-panel.tsx").then((module) => ({ default: module.VaultPage })),
-));
-const SkillsPage = memo(lazy(() =>
-  import("./skills-panel.tsx").then((module) => ({ default: module.SkillsPage })),
-));
-const McpPage = memo(lazy(() =>
-  import("./mcp-panel.tsx").then((module) => ({ default: module.McpPage })),
-));
-const ConnectorsPage = memo(lazy(() =>
-  import("./connectors-panel.tsx").then((module) => ({ default: module.ConnectorsPage })),
-));
-
-const NOOP = (): void => undefined;
-
 export type SettingsSection =
   | "general"
   | "appearance"
-  | "gateway"
   | "models"
   | "usage"
   | "logs"
   | "data"
-  | "vault"
-  | "skills"
-  | "mcp"
-  | "connectors"
   | "computer"
   | "voice"
-  | "wechat"
-  | "pwa"
-  | "inbox"
   | "archived"
-  | "templates"
-  | "remote"
-  | "remoteHosts"
-  | "remoteBots"
   | "about";
 
-const RESOURCE_SECTIONS = new Set<SettingsSection>(["vault", "skills", "mcp", "connectors", "inbox"]);
-
-/** 设置导航：常用/能力/管理默认展开，远程与归档等低频项收进「更多设置」 */
+/** 设置导航：只保留偏好与系统项；连接/能力/资源库/例行任务在各自分区维护。 */
 const SETTINGS_NAV_GROUPS: Array<{
   id: string;
   label: string;
-  advanced?: boolean;
   items: Array<{ key: SettingsSection; label: string }>;
 }> = [
   {
@@ -103,21 +61,9 @@ const SETTINGS_NAV_GROUPS: Array<{
     items: [
       { key: "general", label: "通用" },
       { key: "appearance", label: "外观" },
-      { key: "gateway", label: "Gateway 账号" },
       { key: "models", label: "模型" },
       { key: "computer", label: "电脑操作" },
       { key: "voice", label: "语音通话" },
-      { key: "pwa", label: "手机端 / 通知" },
-    ],
-  },
-  {
-    id: "capability",
-    label: "能力与集成",
-    items: [
-      { key: "vault", label: "保管库" },
-      { key: "skills", label: "Skills" },
-      { key: "mcp", label: "MCP" },
-      { key: "connectors", label: "连接器" },
     ],
   },
   {
@@ -127,32 +73,12 @@ const SETTINGS_NAV_GROUPS: Array<{
       { key: "usage", label: "用量" },
       { key: "logs", label: "运行日志" },
       { key: "data", label: "数据" },
-      { key: "inbox", label: "收件箱" },
-    ],
-  },
-  {
-    id: "more",
-    label: "远程与更多",
-    advanced: true,
-    items: [
-      { key: "wechat", label: "个人微信" },
-      { key: "remoteHosts", label: "远端主机 (SSH)" },
-      { key: "remoteBots", label: "远端 Bot 实例" },
-      { key: "remote", label: "远程连接" },
-      { key: "templates", label: "模板" },
       { key: "archived", label: "已归档 Bot" },
       { key: "about", label: "关于" },
     ],
   },
 ];
 
-const SETTINGS_ADVANCED_KEYS = new Set<SettingsSection>(
-  SETTINGS_NAV_GROUPS.filter((group) => group.advanced).flatMap((group) =>
-    group.items.map((item) => item.key),
-  ),
-);
-
-/** 非资源分区的统一页头文案（资源分区保留各自的嵌入式页面头） */
 const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: string }> = {
   general: {
     title: "通用设置",
@@ -161,10 +87,6 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
   appearance: {
     title: "外观",
     subtitle: "切换新壳/经典界面、界面密度与强调色；这些偏好仅保存在本机。",
-  },
-  gateway: {
-    title: "Gateway 账号",
-    subtitle: "配置 Gateway 地址、根证书，查看本机 Host 绑定/隧道状态，退出或切换账号并解绑本机。",
   },
   models: {
     title: "模型",
@@ -182,10 +104,6 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
     title: "数据备份",
     subtitle: "导出或导入 host 数据、Bot 记忆/知识库与技能库；导入后需重启生效。",
   },
-  vault: { title: "保管库", subtitle: "加密保存密钥、Token 与账号信息。" },
-  skills: { title: "Skills", subtitle: "管理技能安装、扫描目录与启用状态。" },
-  mcp: { title: "MCP", subtitle: "管理 MCP 服务器与连接配置。" },
-  connectors: { title: "连接器", subtitle: "管理外部服务连接与 Bot 授权。" },
   computer: {
     title: "电脑操作",
     subtitle: "配置桌面截屏、鼠标键盘控制与远程桌面安全策略。",
@@ -194,34 +112,9 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
     title: "语音通话",
     subtitle: "配置实时语音服务、语音识别与合成；密钥只保存在本机，音频不落盘。",
   },
-  wechat: {
-    title: "个人微信",
-    subtitle: "通过微信 iLink 网关连接个人微信，接收消息与任务通知。",
-  },
-  pwa: {
-    title: "手机端 / 通知",
-    subtitle: "把应用安装到手机主屏幕，并开启锁屏/后台的任务完成与审批通知。",
-  },
-  inbox: { title: "收件箱", subtitle: "查看主动建议与待处理消息。" },
   archived: {
     title: "已归档 Bot",
     subtitle: "已归档 Bot 不参与对话与调度；可在这里恢复或彻底删除。",
-  },
-  templates: {
-    title: "模板",
-    subtitle: "管理 Bot 模板与部署模板，快速复用已有配置。",
-  },
-  remoteHosts: {
-    title: "远端主机 (SSH)",
-    subtitle: "管理用于远程执行与远端 Bot 部署的 SSH 主机连接。",
-  },
-  remoteBots: {
-    title: "远端 Bot 实例",
-    subtitle: "把 Bot worker 部署到远程主机，并管理运行中的远端实例。",
-  },
-  remote: {
-    title: "远程连接",
-    subtitle: "配置云端映射与局域网访问，手机扫码即可从任意网络连接。",
   },
   about: {
     title: "关于",
@@ -234,10 +127,7 @@ export function GlobalSettingsDialog({
   onClose,
   onLogout,
   onChanged,
-  onOpenInboxTurn,
   initialSection = "general",
-  proactiveVersion = 0,
-  proactiveBotId = "main",
   presentation = "dialog",
   onSectionChange,
 }: {
@@ -247,19 +137,8 @@ export function GlobalSettingsDialog({
   onChanged: () => void;
   presentation?: "dialog" | "page";
   onSectionChange?: (section: SettingsSection) => void;
-  /** 收件箱里点「查看回复」：关掉设置并打开对应 Bot 的历史定位到该 turn */
-  onOpenInboxTurn?: (botId: string, turnId?: string) => void;
-  /** 打开时落在哪一分区。保管库 / Skills / MCP / 连接器 / 收件箱留在本窗口右侧。 */
+  /** 打开时落在哪一分区。 */
   initialSection?: SettingsSection;
-  /** 主动建议版本号；变化时刷新收件箱里的建议卡片。 */
-  proactiveVersion?: number;
-  /** 主 Bot；收件箱里的主动思考开关作用于它。 */
-  proactiveBotId?: string;
-  /** 保留给旧调用方；分区不再跳去主窗口。 */
-  onOpenVault?: () => void;
-  onOpenSkills?: () => void;
-  onOpenMcp?: () => void;
-  onOpenConnectors?: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [saving, setSaving] = useState(false);
@@ -267,12 +146,6 @@ export function GlobalSettingsDialog({
   const [section, setSection] = useState<SettingsSection>(initialSection);
   /** 分区搜索：按标签过滤左侧导航，命中后可直接跳转（Grok Build 风格设置搜索） */
   const [navQuery, setNavQuery] = useState("");
-  /** 低频分区默认收起，避免设置侧栏一屏全是陌生选项 */
-  const [navAdvancedOpen, setNavAdvancedOpen] = useState(false);
-  /** 打开过的分区常驻挂载：切回来时保留滚动位置、已加载数据与页内状态 */
-  const [visitedSections, setVisitedSections] = useState<ReadonlySet<SettingsSection>>(
-    () => new Set<SettingsSection>([initialSection]),
-  );
   const [archivedBots, setArchivedBots] = useState<BotSummary[]>([]);
   const [deletingBotId, setDeletingBotId] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState("");
@@ -311,18 +184,13 @@ export function GlobalSettingsDialog({
   const [gTheme, setGTheme] = useState<SettingsView["uiTheme"]>("light");
   const [voice, setVoice] = useState<VoiceSettings>({ input: false, output: false });
 
-  // 远程
-  const [remote, setRemote] = useState<RemoteInfo | null>(null);
-  const [lanInfo, setLanInfo] = useState<LanInfo | null>(null);
+  // 通用配置目录
   const [homeInfo, setHomeInfo] = useState<HomeInfo | null>(null);
   const [gHome, setGHome] = useState("");
   const [homeBusy, setHomeBusy] = useState(false);
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
-  const [lanBusy, setLanBusy] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateStatusView | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
-  const [remoteLoading, setRemoteLoading] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -357,26 +225,14 @@ export function GlobalSettingsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 外部再次指定分区（例如从 Bot 设置跳「连接器」）时切过去，并标记为已访问
+  // 外部再次指定分区（例如路由前进/后退或命令面板）时同步到当前分区
   useEffect(() => {
     setSection(initialSection);
-    setVisitedSections((current) =>
-      current.has(initialSection) ? current : new Set(current).add(initialSection),
-    );
-  }, [initialSection]);
-
-  useEffect(() => {
-    if (SETTINGS_ADVANCED_KEYS.has(section)) setNavAdvancedOpen(true);
-  }, [section]);
-
-  useEffect(() => {
-    if (SETTINGS_ADVANCED_KEYS.has(initialSection)) setNavAdvancedOpen(true);
   }, [initialSection]);
 
   function goSection(next: SettingsSection): void {
     setSection(next);
     setError(null);
-    setVisitedSections((current) => (current.has(next) ? current : new Set(current).add(next)));
     onSectionChange?.(next);
   }
 
@@ -401,33 +257,6 @@ export function GlobalSettingsDialog({
       return false;
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function loadRemote(): Promise<void> {
-    setRemoteLoading(true);
-    setError(null);
-    try {
-      const [info, lan] = await Promise.all([api.remote(), api.lan().catch(() => null)]);
-      setRemote(info);
-      setLanInfo(lan);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setRemoteLoading(false);
-    }
-  }
-
-  async function enableLan(enabled: boolean): Promise<void> {
-    if (lanBusy) return;
-    setLanBusy(true);
-    setError(null);
-    try {
-      setLanInfo(await api.setLan(enabled));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setLanBusy(false);
     }
   }
 
@@ -500,22 +329,11 @@ export function GlobalSettingsDialog({
   }
 
   useEffect(() => {
-    if (section === "remote") void loadRemote();
     if (section === "archived") {
       void api.archivedBots().then(setArchivedBots).catch(() => undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section]);
-
-  async function copy(text: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(text);
-      setTimeout(() => setCopied(null), 1500);
-    } catch {
-      // 剪贴板不可用时忽略
-    }
-  }
 
   function resetModelForm(): void {
     setEditingName(null);
@@ -772,47 +590,13 @@ export function GlobalSettingsDialog({
       : group.items,
   })).filter((group) => group.items.length > 0);
   const hasNavMatch = filteredGroups.some((group) => group.items.length > 0);
-  const advancedGroup = SETTINGS_NAV_GROUPS.find((group) => group.advanced);
-  const visibleGroups = query
-    ? filteredGroups
-    : filteredGroups.filter((group) => !group.advanced || navAdvancedOpen);
   const sectionMeta = SETTINGS_SECTION_META[section];
-
-  /** 悬停/聚焦先把分区 chunk 取回来，点开时不再闪空白 */
-  const navPreload: Record<string, PageKey | undefined> = {
-    vault: "vault",
-    skills: "skills",
-    mcp: "mcp",
-    connectors: "connectors",
-  };
-  const warm = (key: string): void => {
-    const page = navPreload[key];
-    if (page) void preloadPage(page);
-  };
-
-  const urlRow = (text: string): React.ReactNode => (
-    <div
-      key={text}
-      className="flex items-center gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-black/[0.07]"
-    >
-      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-zinc-700" title={text}>
-        {text}
-      </span>
-      <button
-        type="button"
-        onClick={() => void copy(text)}
-        className="shrink-0 rounded-md bg-black/[0.05] px-2 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.09] hover:text-zinc-900"
-      >
-        {copied === text ? "已复制" : "复制"}
-      </button>
-    </div>
-  );
 
   return (
     <>
     <DialogShell
       title="设置"
-      subtitle="模型、能力、远程连接与本机数据"
+      subtitle="外观、模型、系统与本机数据"
       onClose={onClose}
       fill
       presentation={presentation}
@@ -835,7 +619,7 @@ export function GlobalSettingsDialog({
           {!hasNavMatch ? (
             <p className="px-3 py-4 text-center text-[12px] text-[var(--text-3)]">{t("settings.noMatch")}</p>
           ) : null}
-          {visibleGroups.map((group, index) => (
+          {filteredGroups.map((group, index) => (
             <div key={group.id} className="block">
               {index > 0 ? <div className="settings-nav-divider" aria-hidden="true" /> : null}
               <div className="settings-nav-group">{group.label}</div>
@@ -843,8 +627,6 @@ export function GlobalSettingsDialog({
                 <button
                   key={item.key}
                   type="button"
-                  onPointerEnter={() => warm(item.key)}
-                  onFocus={() => warm(item.key)}
                   onClick={() => {
                     goSection(item.key);
                   }}
@@ -856,83 +638,9 @@ export function GlobalSettingsDialog({
               ))}
             </div>
           ))}
-          {!query && advancedGroup ? (
-            <button
-              type="button"
-              className="settings-nav-more"
-              aria-expanded={navAdvancedOpen}
-              onClick={() => setNavAdvancedOpen((open) => !open)}
-            >
-              <ChevronDownIcon
-                size={11}
-                className={"shrink-0 transition " + (navAdvancedOpen ? "rotate-180" : "")}
-              />
-              {navAdvancedOpen ? "收起更多设置" : `更多设置 (${advancedGroup.items.length})`}
-            </button>
-          ) : null}
         </nav>
 
-        <div
-          className={
-            RESOURCE_SECTIONS.has(section)
-              ? "flex min-h-0 min-w-0 flex-1 flex-col"
-              : "hidden"
-          }
-        >
-          {error ? (
-            <div className="shrink-0 border-b border-rose-500/25 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-700">
-              {error}
-            </div>
-          ) : null}
-          <Suspense
-            fallback={
-              <div className="flex flex-1 items-center justify-center text-[13px] text-zinc-500">
-                正在打开…
-              </div>
-            }
-          >
-            {visitedSections.has("vault") ? (
-              <div className={section === "vault" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-                <VaultPage embedded onClose={NOOP} onError={setError} />
-              </div>
-            ) : null}
-            {visitedSections.has("skills") ? (
-              <div className={section === "skills" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-                <SkillsPage embedded onClose={NOOP} onError={setError} active={section === "skills"} />
-              </div>
-            ) : null}
-            {visitedSections.has("mcp") ? (
-              <div className={section === "mcp" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-                <McpPage embedded onClose={NOOP} onError={setError} active={section === "mcp"} />
-              </div>
-            ) : null}
-            {visitedSections.has("connectors") ? (
-              <div className={section === "connectors" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-                <ConnectorsPage embedded onClose={NOOP} onError={setError} />
-              </div>
-            ) : null}
-            {section === "inbox" ? (
-              <InboxPanel
-                embedded
-                refreshToken={proactiveVersion}
-                proactiveBotId={proactiveBotId}
-                onClose={onClose}
-                onError={setError}
-                onOpenTurn={(botId, turnId) => {
-                  onClose();
-                  onOpenInboxTurn?.(botId, turnId);
-                }}
-              />
-            ) : null}
-          </Suspense>
-        </div>
-        <div
-          className={
-            RESOURCE_SECTIONS.has(section)
-              ? "hidden"
-              : "flex min-h-0 min-w-0 flex-1 flex-col"
-          }
-        >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3 sm:px-6 sm:py-4">
             <div className="mx-auto w-full max-w-3xl">
               <h2 className="text-[17px] font-semibold tracking-tight text-[var(--text-1)]">
@@ -1149,12 +857,6 @@ export function GlobalSettingsDialog({
             <VoiceSection active={section === "voice"} onChanged={onChanged} />
           ) : null}
 
-          {/* 个人微信（iLink）通道 */}
-          {section === "wechat" ? <WechatSection active={section === "wechat"} /> : null}
-
-          {/* 手机端 PWA 安装与通知 */}
-          {section === "pwa" ? <PwaSection active={section === "pwa"} /> : null}
-
           {/* 数据备份 */}
           {section === "data" ? (
             <>
@@ -1331,125 +1033,6 @@ export function GlobalSettingsDialog({
                     </button>
                   </div>
                 </section>
-              ) : null}
-            </div>
-          ) : null}
-
-          {/* 模板 */}
-          {section === "templates" ? <TemplatesSection /> : null}
-
-          {/* Gateway 账号 / 本机 Host 绑定 */}
-          {section === "gateway" ? <GatewaySection /> : null}
-
-          {/* 远端主机 (SSH) */}
-          {section === "remoteHosts" ? <RemoteConnectionsSection /> : null}
-
-          {/* 远端 Bot 实例 */}
-          {section === "remoteBots" ? <RemoteBotInstancesSection /> : null}
-
-          {/* 远程连接 */}
-          {section === "remote" ? (
-            <div className="space-y-3">
-              <FrpSection />
-
-              {remoteLoading && !remote ? (
-                <p className="rounded-xl bg-black/[0.03] py-10 text-center text-[12px] text-zinc-500">
-                  正在检测网络状态…
-                </p>
-              ) : null}
-
-              {remote && !remote.enabled ? (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-400/10 p-4">
-                  <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-amber-600/50 text-[11.5px] text-amber-700">
-                      !
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-medium text-amber-900">
-                        当前地址无法用于跨设备登录
-                      </div>
-                      {lanInfo?.supported ? (
-                        <>
-                          <p className="mt-1.5 text-[12px] leading-5 text-amber-900/80">
-                            桌面端默认只监听本机地址。开启局域网访问并重启应用后，同一 Wi-Fi
-                            下的手机即可扫码连接。
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => void enableLan(true)}
-                            disabled={lanBusy}
-                            className="mt-2 rounded-lg border border-amber-700/30 bg-white/70 px-3 py-1.5 text-[12px] text-amber-900 transition hover:bg-white disabled:opacity-50"
-                          >
-                            {lanBusy ? "开启中…" : "开启局域网访问"}
-                          </button>
-                        </>
-                      ) : (
-                        <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[12px] leading-5 text-amber-900/80">
-                          <li>用 pnpm web --lan 重启服务，监听局域网地址</li>
-                          <li>手机与电脑连接同一个 Wi-Fi</li>
-                          <li>回到这里刷新状态或复制链接</li>
-                        </ol>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-
-              {lanInfo?.restartRequired ? (
-                <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 p-4">
-                  <p className="text-[12px] leading-5 text-sky-900">
-                    局域网访问已写入配置，重启应用后生效。
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void relaunchApp()}
-                    className="mt-2 rounded-lg border border-sky-700/30 bg-white/70 px-3 py-1.5 text-[12px] text-sky-900 transition hover:bg-white"
-                  >
-                    立即重启
-                  </button>
-                </div>
-              ) : null}
-
-              {remote && remote.enabled ? (
-                <>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-[12px] text-zinc-600">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      {lanInfo?.enabled
-                        ? "已开启局域网监听 · 远程请通过 Gateway 用户入口登录"
-                        : "已配置远程访问地址 · 手机请通过 Gateway 用户入口登录"}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {lanInfo?.enabled ? (
-                        <button
-                          type="button"
-                          onClick={() => void enableLan(false)}
-                          disabled={lanBusy}
-                          className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:opacity-50"
-                        >
-                          {lanBusy ? "处理中…" : "关闭局域网访问"}
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => void loadRemote()}
-                        className="h-8 rounded-lg border border-black/10 px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04]"
-                      >
-                        刷新状态
-                      </button>
-                    </div>
-                  </div>
-
-                  <section className="rounded-xl bg-black/[0.03] p-4">
-                    <div className="text-[11.5px] font-medium text-zinc-500">
-                      访问方式
-                    </div>
-                    <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
-                      手机或其它浏览器请打开 Gateway 用户入口（2026 端口），使用 Gateway 账号登录后进入你的电脑；旧的本地一次性配对链接/二维码已移除。
-                    </p>
-                    <div className="mt-2 space-y-1.5">{remote.urls.map((url) => urlRow(url))}</div>
-                  </section>
-                </>
               ) : null}
             </div>
           ) : null}

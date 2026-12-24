@@ -360,8 +360,13 @@ export function InboxPanel({
   const header = (
     <div className="flex items-center justify-between gap-3">
       <span className="min-w-0 flex-1 truncate text-[12px] text-zinc-500">
-        {unreadTotal > 0 ? `${unreadTotal} 条未读 · ` : ""}
-        需要你处理的失败，以及 Bot 主动发现的建议；普通回复仍在对话历史里。
+        {embedded
+          ? unreadTotal > 0
+            ? `${unreadTotal} 条未读`
+            : "暂无未读"
+          : unreadTotal > 0
+            ? `${unreadTotal} 条未读 · 需要你处理的失败，以及 Bot 主动发现的建议；普通回复仍在对话历史里。`
+            : "需要你处理的失败，以及 Bot 主动发现的建议；普通回复仍在对话历史里。"}
       </span>
       {proactiveBotId && proactiveConfig ? (
         <>
@@ -600,8 +605,8 @@ export function InboxPanel({
 
   if (embedded) {
     return (
-      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white">
-        <div className="border-b border-black/[0.06] px-4 sm:px-6">
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)]">
+        <div className="border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-2.5 sm:px-6">
           {header}
         </div>
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:px-6">{body}</div>

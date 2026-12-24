@@ -3,7 +3,6 @@ import { BotAvatar } from "../../bot-avatar.tsx";
 import { XIcon } from "../../icons.tsx";
 import type { SidebarController } from "../use-sidebar.ts";
 import type { PageKey } from "../chunk-preload.ts";
-import type { SettingsSection } from "../../global-settings-dialog.tsx";
 import {
   CONTEXT_NAV,
   DESTINATION_LABEL,
@@ -27,7 +26,6 @@ export function ContextSidebar({
   bot,
   connection,
   onOpenPage,
-  onOpenSettings,
   onOpenWorkspace,
   onOpenAgentOverview,
 }: {
@@ -37,7 +35,6 @@ export function ContextSidebar({
   bot: BotSummary;
   connection: Connection;
   onOpenPage: (page: PageKey) => void;
-  onOpenSettings: (section: SettingsSection) => void;
   onOpenWorkspace: () => void;
   onOpenAgentOverview: (botId: string) => void;
 }) {
@@ -52,11 +49,7 @@ export function ContextSidebar({
       onOpenWorkspace();
       return;
     }
-    if (item.page) {
-      onOpenPage(item.page);
-      return;
-    }
-    if (item.settingsSection) onOpenSettings(item.settingsSection);
+    if (item.page) onOpenPage(item.page);
   }
 
   function isActive(item: ContextNavItem): boolean {

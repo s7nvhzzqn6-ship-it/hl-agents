@@ -709,7 +709,7 @@ export function CreateBotDialog({
                 className="mt-2 h-10 w-full rounded-xl border border-black/[0.06] bg-white px-3 text-[12px] text-zinc-800 focus:border-black/[0.16] focus:outline-none"
               >
                 {connections.length === 0 ? (
-                  <option value="">请先在全局设置添加远端连接</option>
+                  <option value="">请先在「连接 → 远端主机 (SSH)」添加远端连接</option>
                 ) : (
                   connections.map((conn) => (
                     <option key={conn.id} value={conn.id}>

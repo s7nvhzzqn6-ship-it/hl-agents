@@ -1,6 +1,5 @@
 import type { BotSummary } from "@hl/contracts";
 import type { PageKey } from "../chunk-preload.ts";
-import type { SettingsSection } from "../../global-settings-dialog.tsx";
 import { ClockIcon, InboxIcon, ListChecksIcon, RepeatIcon } from "../../icons.tsx";
 import { TaskCenterPanel } from "../../task-center-panel.tsx";
 import { PageHeader } from "../primitives.tsx";
@@ -11,14 +10,12 @@ export function RoutinesPage({
   bot,
   tasksVersion,
   onOpenPage,
-  onOpenSettings,
   onOpenAgentOverview,
   onOpenBot,
 }: {
   bot: BotSummary;
   tasksVersion: number;
   onOpenPage: (page: PageKey) => void;
-  onOpenSettings: (section: SettingsSection) => void;
   onOpenAgentOverview: (botId: string) => void;
   onOpenBot: (botId: string) => void;
 }) {
@@ -52,7 +49,7 @@ export function RoutinesPage({
             icon={<InboxIcon size={17} />}
             title="收件箱"
             description="查看主动建议、待处理回复与失败提醒。"
-            onClick={() => onOpenSettings("inbox")}
+            onClick={() => onOpenPage("inbox")}
           />
         </div>
 

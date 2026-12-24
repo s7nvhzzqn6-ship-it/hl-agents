@@ -553,7 +553,7 @@ export function BotSettingsDialog({
     }
     if (dirMode === "remote") {
       if (!activeConnectionId) {
-        setError("请先选择远端连接；若还没有，到「全局设置 → 远端主机 (SSH)」添加");
+        setError("请先选择远端连接；若还没有，到「连接 → 远端主机 (SSH)」添加");
         return;
       }
     }
@@ -1149,7 +1149,7 @@ export function BotSettingsDialog({
                   className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2 text-[12px] text-zinc-900"
                 >
                   {connections.length === 0 ? (
-                    <option value="">请先在全局设置添加远端连接</option>
+                    <option value="">请先在「连接 → 远端主机 (SSH)」添加远端连接</option>
                   ) : (
                     connections.map((conn) => (
                       <option key={conn.id} value={conn.id}>
@@ -1159,7 +1159,7 @@ export function BotSettingsDialog({
                   )}
                 </select>
                 <p className="mt-1 text-[11px] text-zinc-400">
-                  服务器在「全局设置 → 远端主机 (SSH)」里增删。
+                  服务器在「连接 → 远端主机 (SSH)」里增删。
                 </p>
               </div>
             ) : null}
@@ -1637,7 +1637,7 @@ export function BotSettingsDialog({
             <p className="text-[12px] text-zinc-500">
               {skillEnv === "remote"
                 ? "远端技能从 SSH 服务器上的目录检测（只读）；在上面添加本 Bot 专属的远端目录，或把技能放到远端 home/.claude/skills。安装前请确认连接已配置。"
-                : "WSL 技能从发行版内目录检测（只读）；上面是本 Bot 专属目录，全局目录在「全局设置 → Skills → WSL 扫描目录」里添加。"}
+                : "WSL 技能从发行版内目录检测（只读）；上面是本 Bot 专属目录，全局目录在「能力 → Skills → WSL 扫描目录」里添加。"}
             </p>
           ) : null}
 
@@ -1646,8 +1646,8 @@ export function BotSettingsDialog({
               {skillEnv === "remote"
                 ? "远端还没有检测到技能，请确认连接可用，或在上面添加本 Bot 专属的远端目录"
                 : skillEnv === "wsl"
-                  ? "WSL 里还没有检测到技能，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」添加 WSL 扫描目录"
-                  : "技能库为空，请在上面添加本 Bot 专属目录，或到「全局设置 → Skills」安装技能 / 添加本地目录"}
+                  ? "WSL 里还没有检测到技能，请在上面添加本 Bot 专属目录，或到「能力 → Skills」添加 WSL 扫描目录"
+                  : "技能库为空，请在上面添加本 Bot 专属目录，或到「能力 → Skills」安装技能 / 添加本地目录"}
             </p>
           ) : (
             <section className="overflow-hidden rounded-xl bg-black/[0.03]">
@@ -1731,7 +1731,7 @@ export function BotSettingsDialog({
 
                 {servers.length === 0 ? (
                   <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
-                    全局没有启用中的 MCP server；在「全局设置 → MCP」添加并启用后即可在此选择
+                    全局没有启用中的 MCP server；在「能力 → MCP」添加并启用后即可在此选择
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -1836,7 +1836,7 @@ export function BotSettingsDialog({
           </div>
           {(view?.availableConnectors ?? []).length === 0 ? (
             <p className="rounded-xl bg-black/[0.03] px-3 py-6 text-center text-[12px] text-zinc-500">
-              全局没有启用中的连接器；在「全局设置 → 连接器」安装并信任启用后即可在此选择
+              全局没有启用中的连接器；在「能力 → 连接器」安装并信任启用后即可在此选择
             </p>
           ) : (
             <div className="space-y-1.5">

@@ -661,7 +661,7 @@ export function GatewayPanel({
         ) : social.status === "unconfigured" ? (
           <div className="mx-auto max-w-md px-4 py-12 text-center">
             <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-2)]/40 p-5 text-[12px] leading-5 text-[var(--text-2)]">
-              还没有连接 Gateway；本地聊天和桌面功能仍可正常使用，只是无法加好友、私聊和通过手机端连接。可在桌面端「全局设置 → Gateway 账号」里填写地址并登录，首次登录会自动绑定当前电脑。
+              还没有连接 Gateway；本地聊天和桌面功能仍可正常使用，只是无法加好友、私聊和通过手机端连接。可在桌面端「连接 → Gateway 账号」里填写地址并登录，首次登录会自动绑定当前电脑。
               {social.error ? <div className="mt-2 text-[var(--text-3)]">{social.error}</div> : null}
             </div>
           </div>

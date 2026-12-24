@@ -7,10 +7,13 @@ import { desktopBridge } from "./desktop-bridge.ts";
 import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, LayersIcon, LinkIcon, ListChecksIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
 import { useAppearance } from "./app/appearance.ts";
 import {
+  LEGACY_SETTINGS_PAGE_REDIRECT,
   NAV_DESTINATIONS,
   destinationOfPage,
+  pageLabel,
   type NavDestination,
 } from "./app/navigation.ts";
+import type { ConnectionPageKey } from "./app/pages/connection-page.tsx";
 import { NavRail } from "./app/shell/nav-rail.tsx";
 import { ContextSidebar } from "./app/shell/context-sidebar.tsx";
 import { ShellTitlebar } from "./app/shell/shell-titlebar.tsx";
@@ -125,6 +128,15 @@ const LibraryPage = memo(lazy(() =>
 const RoutinesPage = memo(lazy(() =>
   pageChunks.routines().then((module) => ({ default: module.RoutinesPage })),
 ));
+const ConnectionPage = memo(lazy(() =>
+  pageChunks.gateway().then((module) => ({ default: module.ConnectionPage })),
+));
+const TemplatesPage = memo(lazy(() =>
+  pageChunks.templates().then((module) => ({ default: module.TemplatesPage })),
+));
+const InboxPage = memo(lazy(() =>
+  pageChunks.inbox().then((module) => ({ default: module.InboxPage })),
+));
 // 右侧重面板按需加载：终端(xterm)、产物渲染器、代码高亮都不再进入首屏主包
 const WorkspacePanel = memo(lazy(() =>
   panelChunks.workspace().then((module) => ({ default: module.WorkspacePanel })),
@@ -139,27 +151,35 @@ const BrowserPanel = lazy(() =>
 const SETTINGS_SECTION_KEYS = new Set<SettingsSection>([
   "general",
   "appearance",
-  "gateway",
   "models",
   "usage",
   "logs",
   "data",
-  "vault",
-  "skills",
-  "mcp",
-  "connectors",
   "computer",
   "voice",
+  "archived",
+  "about",
+]);
+const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
+  general: "通用",
+  appearance: "外观",
+  models: "模型",
+  usage: "用量与费用",
+  logs: "运行日志与诊断",
+  data: "数据备份",
+  computer: "电脑操作",
+  voice: "语音通话",
+  archived: "已归档 Bot",
+  about: "关于",
+};
+const CONNECTION_PAGE_KEYS: readonly ConnectionPageKey[] = [
+  "gateway",
   "wechat",
   "pwa",
-  "inbox",
-  "archived",
-  "templates",
   "remote",
   "remoteHosts",
   "remoteBots",
-  "about",
-]);
+];
 const BOT_SETTINGS_TAB_KEYS = new Set<BotSettingsTab>([
   "general",
   "tools",
@@ -214,11 +234,16 @@ export function App() {
     const friend = social.friends.find((entry) => entry.user.id === peerId);
     if (!friend) return;
     dmDeepLinkHandledRef.current = true;
-    setGatewayPanel({ kind: "dm", friend });
+    if (appearance.shell === "redesign") {
+      // 新壳：好友与私聊归属「连接」分区，不再弹旧的全屏覆盖层
+      void openPage("connections", friend.user.id);
+    } else {
+      setGatewayPanel({ kind: "dm", friend });
+    }
     params.delete("dm");
     const query = params.toString();
     window.history.replaceState(null, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
-  }, [social.status, social.friends]);
+  }, [social.status, social.friends, appearance.shell]);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
@@ -488,6 +513,13 @@ export function App() {
   const routeArg = route.dialogArg;
   const routeTab = route.dialogTab;
   useEffect(() => {
+    // 旧设置深链（settings&a=inbox / skills / gateway …）重定向到新的一级分区页面
+    const legacyTarget =
+      routePage === "settings" && routeArg ? LEGACY_SETTINGS_PAGE_REDIRECT[routeArg] : undefined;
+    if (legacyTarget) {
+      navigate({ page: legacyTarget, dialog: null, panel: null }, true);
+      return;
+    }
     const p =
       routePage && Object.prototype.hasOwnProperty.call(pageChunks, routePage)
         ? (routePage as PageKey)
@@ -1435,9 +1467,11 @@ export function App() {
       ? 0
       : contextSidebarVisible
         ? 244
-        : sidebar.rail
-          ? 60
-          : sidebar.sidebarWidth);
+        : redesignShell
+          ? sidebar.sidebarWidth
+          : sidebar.rail
+            ? 60
+            : sidebar.sidebarWidth);
 
   /** 常驻页面的回调保持稳定，避免父级无关状态变化把整页重新渲染 */
   const closeActivePage = useCallback(() => {
@@ -1889,12 +1923,12 @@ export function App() {
       onSelect: () => void openSettings("models"),
     },
     {
-      id: "settings:gateway",
-      label: "Gateway 账号与绑定",
-      description: "尚未连接 Gateway 也可本地使用",
-      group: "设置",
+      id: "connection:gateway",
+      label: "打开 Gateway 账号",
+      description: "地址、证书与 Host 绑定；尚未连接 Gateway 也可本地使用",
+      group: "连接",
       icon: <LinkIcon size={13} />,
-      onSelect: () => void openSettings("gateway"),
+      onSelect: () => void openPage("gateway"),
     },
     {
       id: "agents:new",
@@ -1911,6 +1945,8 @@ export function App() {
       ? routeArg
       : botId;
   const overviewTarget = bots.find((entry) => entry.id === overviewTargetId) ?? bot;
+  const activePageLabel =
+    activePage === "settings" ? SETTINGS_SECTION_LABELS[settingsSection] : pageLabel(activePage);
 
   return (
     <div
@@ -1929,12 +1965,12 @@ export function App() {
           bot={bot}
           connection={connection}
           onOpenPage={(page) => void openPage(page)}
-          onOpenSettings={(section) => void openSettings(section)}
           onOpenWorkspace={() => openWorkspaceForBot(botId)}
           onOpenAgentOverview={openAgentOverview}
         />
       ) : (
         <Sidebar
+        mode={redesignShell ? "workspace" : "classic"}
         sidebar={sidebar}
         bots={bots}
         botId={botId}
@@ -1948,11 +1984,13 @@ export function App() {
         social={social}
         onOpenGatewayFriends={() => {
           sidebar.closeDrawer();
-          setGatewayPanel({ kind: "friends" });
+          if (redesignShell) void openPage("connections");
+          else setGatewayPanel({ kind: "friends" });
         }}
         onOpenGatewayDm={(friend: FriendContactView) => {
           sidebar.closeDrawer();
-          setGatewayPanel({ kind: "dm", friend });
+          if (redesignShell) void openPage("connections", friend.user.id);
+          else setGatewayPanel({ kind: "dm", friend });
         }}
       />
       )}
@@ -2024,7 +2062,7 @@ export function App() {
         {redesignShell ? (
           <ShellTitlebar
             destination={destination}
-            activePage={activePage}
+            pageLabel={activePageLabel}
             bot={bot}
             density={appearance.density}
             showSidebarMenu={!sidebarHidden}
@@ -2035,12 +2073,10 @@ export function App() {
             onOpenHistory={(turnId) => openHistory(turnId)}
             botPanelOpen={botPanelOpen}
             onToggleBotPanel={toggleBotPanel}
-            onOpenPage={(page) => void openPage(page)}
             onOpenCheckpoints={() => {
               closePages();
               setCheckpointOpen(true);
             }}
-            onOpenSettings={() => void openSettings()}
             onOpenAgentOverview={() => openAgentOverview(botId)}
             workspaceOpen={workspaceOpen}
             onToggleWorkspace={toggleWorkspacePanel}
@@ -2430,12 +2466,6 @@ export function App() {
               onClose={closeActivePage}
               onLogout={() => void logout()}
               onChanged={() => void refreshAfterSettings()}
-              proactiveVersion={proactiveVersion}
-              proactiveBotId={bots.find((entry) => entry.primary === true || entry.id === "main")?.id ?? "main"}
-              onOpenInboxTurn={(entryBotId, turnId) => {
-                if (entryBotId !== botId) switchBot(entryBotId);
-                openHistory(turnId);
-              }}
             />
           </div>
         ) : null}
@@ -2453,8 +2483,8 @@ export function App() {
                   switchBot("main");
                 }
               }}
-              onOpenMcp={() => void openSettings("mcp")}
-              onOpenConnectors={() => void openSettings("connectors")}
+              onOpenMcp={() => void openPage("mcp")}
+              onOpenConnectors={() => void openPage("connectors")}
             />
           </div>
         ) : null}
@@ -2485,17 +2515,34 @@ export function App() {
         ) : null}
         {visitedPages.has("connections") ? (
           <div className={activePage === "connections" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-            <ConnectionsPage social={social} />
+            <ConnectionsPage
+              social={social}
+              initialFriendId={activePage === "connections" && routeArg ? routeArg : undefined}
+            />
           </div>
         ) : null}
+        {CONNECTION_PAGE_KEYS.map((pageKey) =>
+          visitedPages.has(pageKey) ? (
+            <div
+              key={pageKey}
+              className={activePage === pageKey ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
+            >
+              <ConnectionPage pageKey={pageKey} />
+            </div>
+          ) : null,
+        )}
         {visitedPages.has("capabilities") ? (
           <div className={activePage === "capabilities" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <CapabilitiesPage
               bot={bot}
               onOpenPage={(page) => void openPage(page)}
-              onOpenSettings={(section) => void openSettings(section)}
               onOpenAgentOverview={openAgentOverview}
             />
+          </div>
+        ) : null}
+        {visitedPages.has("templates") ? (
+          <div className={activePage === "templates" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <TemplatesPage />
           </div>
         ) : null}
         {visitedPages.has("library") ? (
@@ -2515,9 +2562,22 @@ export function App() {
               bot={bot}
               tasksVersion={tasksVersion}
               onOpenPage={(page) => void openPage(page)}
-              onOpenSettings={(section) => void openSettings(section)}
               onOpenAgentOverview={openAgentOverview}
               onOpenBot={openBotChat}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("inbox") ? (
+          <div className={activePage === "inbox" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <InboxPage
+              refreshToken={proactiveVersion}
+              proactiveBotId={bots.find((entry) => entry.primary === true || entry.id === "main")?.id ?? "main"}
+              onError={setError}
+              onOpenTurn={(entryBotId, turnId) => {
+                closeActivePage();
+                if (entryBotId !== botId) switchBot(entryBotId);
+                openHistory(turnId);
+              }}
             />
           </div>
         ) : null}

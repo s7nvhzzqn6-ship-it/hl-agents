@@ -1,6 +1,5 @@
 import type { BotSummary } from "@hl/contracts";
 import type { PageKey } from "../chunk-preload.ts";
-import type { SettingsSection } from "../../global-settings-dialog.tsx";
 import {
   FileTextIcon,
   LayersIcon,
@@ -15,12 +14,10 @@ import { CurrentBotBanner, HubCard } from "./page-kit.tsx";
 export function CapabilitiesPage({
   bot,
   onOpenPage,
-  onOpenSettings,
   onOpenAgentOverview,
 }: {
   bot: BotSummary;
   onOpenPage: (page: PageKey) => void;
-  onOpenSettings: (section: SettingsSection) => void;
   onOpenAgentOverview: (botId: string) => void;
 }) {
   return (
@@ -65,7 +62,7 @@ export function CapabilitiesPage({
             icon={<FileTextIcon size={17} />}
             title="模板"
             description="管理 Bot 模板与部署模板，把成熟配置复用到新 Bot。"
-            onClick={() => onOpenSettings("templates")}
+            onClick={() => onOpenPage("templates")}
           />
         </div>
       </PageContent>

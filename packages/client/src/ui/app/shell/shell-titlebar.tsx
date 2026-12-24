@@ -3,17 +3,14 @@ import type { BotSummary } from "@hl/contracts";
 import { BotAvatar } from "../../bot-avatar.tsx";
 import {
   ClockIcon,
-  FileTextIcon,
   ListChecksIcon,
   MenuIcon,
   MicIcon,
   MoreIcon,
   PanelRightIcon,
   SearchIcon,
-  SettingsIcon,
   SparkleIcon,
 } from "../../icons.tsx";
-import type { PageKey } from "../chunk-preload.ts";
 import { displayPhaseOf, statusDotClass, statusLabel } from "../helpers.ts";
 import { DESTINATION_LABEL, type NavDestination } from "../navigation.ts";
 import { WindowControls } from "../window-controls.tsx";
@@ -21,7 +18,7 @@ import { WindowControls } from "../window-controls.tsx";
 /** 新壳顶栏：所有页面共用，承载上下文、全局动作与窗口控制。 */
 export function ShellTitlebar({
   destination,
-  activePage,
+  pageLabel,
   bot,
   density,
   showSidebarMenu,
@@ -32,15 +29,13 @@ export function ShellTitlebar({
   onOpenHistory,
   botPanelOpen,
   onToggleBotPanel,
-  onOpenPage,
   onOpenCheckpoints,
-  onOpenSettings,
   onOpenAgentOverview,
   workspaceOpen,
   onToggleWorkspace,
 }: {
   destination: NavDestination;
-  activePage: PageKey | null;
+  pageLabel?: string | null;
   bot: BotSummary;
   density: "simple" | "advanced";
   showSidebarMenu: boolean;
@@ -51,9 +46,7 @@ export function ShellTitlebar({
   onOpenHistory: (turnId?: string) => void;
   botPanelOpen: boolean;
   onToggleBotPanel: () => void;
-  onOpenPage: (page: PageKey) => void;
   onOpenCheckpoints: () => void;
-  onOpenSettings: () => void;
   onOpenAgentOverview: () => void;
   workspaceOpen: boolean;
   onToggleWorkspace: () => void;
@@ -107,13 +100,17 @@ export function ShellTitlebar({
       onClick: () => onOpenHistory(),
       mobileOnly: true,
     },
-    {
-      id: "botPanel",
-      label: "Bot 面板",
-      icon: <ListChecksIcon size={14} className="text-[var(--text-3)]" />,
-      onClick: onToggleBotPanel,
-      mobileOnly: true,
-    },
+    ...(density === "advanced"
+      ? [
+          {
+            id: "botPanel",
+            label: "Bot 面板",
+            icon: <ListChecksIcon size={14} className="text-[var(--text-3)]" />,
+            onClick: onToggleBotPanel,
+            mobileOnly: true,
+          },
+        ]
+      : []),
     {
       id: "checkpoints",
       label: "检查点",
@@ -126,38 +123,6 @@ export function ShellTitlebar({
       label: "Agent 概览",
       icon: <SparkleIcon size={14} className="text-[var(--text-3)]" />,
       onClick: onOpenAgentOverview,
-    },
-    {
-      id: "memory",
-      label: "长期记忆",
-      icon: <SparkleIcon size={14} className="text-[var(--text-3)]" />,
-      onClick: () => onOpenPage("memory"),
-    },
-    {
-      id: "knowledge",
-      label: "知识库",
-      icon: <FileTextIcon size={14} className="text-[var(--text-3)]" />,
-      onClick: () => onOpenPage("knowledge"),
-    },
-    {
-      id: "scheduled",
-      label: "定时任务",
-      icon: <ClockIcon size={14} className="text-[var(--text-3)]" />,
-      onClick: () => onOpenPage("scheduled"),
-      testId: "open-scheduled-tasks",
-    },
-    {
-      id: "plugins",
-      label: "插件",
-      icon: <SparkleIcon size={14} className="text-[var(--text-3)]" />,
-      onClick: () => onOpenPage("plugins"),
-      testId: "open-plugins",
-    },
-    {
-      id: "settings",
-      label: "设置",
-      icon: <SettingsIcon size={14} className="text-[var(--text-3)]" />,
-      onClick: onOpenSettings,
     },
   ];
 
@@ -208,12 +173,10 @@ export function ShellTitlebar({
           <span className="truncate text-[13px] font-semibold text-[var(--text-1)]">
             {DESTINATION_LABEL[destination]}
           </span>
-          {activePage && activePage !== destination ? (
+          {pageLabel && pageLabel !== DESTINATION_LABEL[destination] ? (
             <>
               <span className="text-[var(--text-3)]" aria-hidden="true">/</span>
-              <span className="hidden truncate text-[12px] text-[var(--text-2)] sm:inline">
-                {bot.name}
-              </span>
+              <span className="truncate text-[12px] text-[var(--text-2)]">{pageLabel}</span>
             </>
           ) : (
             <>

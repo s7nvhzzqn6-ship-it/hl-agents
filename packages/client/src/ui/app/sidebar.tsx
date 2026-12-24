@@ -39,7 +39,9 @@ export function Sidebar({
   social,
   onOpenGatewayFriends,
   onOpenGatewayDm,
+  mode = "classic",
 }: {
+  mode?: "workspace" | "classic";
   sidebar: SidebarController;
   bots: BotSummary[];
   botId: string;
@@ -100,8 +102,11 @@ export function Sidebar({
     startSidebarResize,
     resetSidebarWidth,
     nudgeSidebarWidth,
-    rail,
+    rail: sidebarRail,
   } = sidebar;
+  const workspaceMode = mode === "workspace";
+  // 新壳已有 52px 导航轨，不再把 Bot 侧栏折叠成第二条图标轨；经典壳保留旧行为。
+  const rail = !workspaceMode && sidebarRail;
 
   const isPrimary = (entry: (typeof bots)[number]): boolean => entry.primary === true || entry.id === "main";
   const mainBotEntry = bots.find(isPrimary) ?? null;
@@ -163,14 +168,16 @@ export function Sidebar({
               <span className="sidebar-label min-w-0 truncate">HL Agents</span>
             </div>
           ) : null}
-          <button
-            type="button"
-            onClick={() => setCollapsed(!collapsed)}
-            className="hidden h-8 w-8 shrink-0 items-center justify-center self-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:flex"
-            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
-          >
-            {collapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
-          </button>
+          {workspaceMode ? null : (
+            <button
+              type="button"
+              onClick={() => setCollapsed(!collapsed)}
+              className="hidden h-8 w-8 shrink-0 items-center justify-center self-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:flex"
+              aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+            >
+              {collapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => closeDrawer()}
@@ -316,7 +323,7 @@ export function Sidebar({
             )
           ) : null}
 
-          {!rail ? (() => {
+          {!rail && !workspaceMode ? (() => {
             const friendGroups = (() => {
               const map = new Map<string, FriendContactView[]>();
               for (const friend of social.friends) {
@@ -602,33 +609,35 @@ export function Sidebar({
               : null}
         </div>
 
-        <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
-          {rail ? (
-            <button
-              type="button"
-              onClick={() => void onOpenSettings()}
-              {...warmSettings}
-              className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
-              aria-label="全局设置"
-              title="全局设置"
-            >
-              <SettingsIcon size={15} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void onOpenSettings()}
-              {...warmSettings}
-              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
-                <SettingsIcon size={14} />
-              </span>
-              <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
-              <span className="text-[12px] text-zinc-500">›</span>
-            </button>
-          )}
-        </div>
+        {workspaceMode ? null : (
+          <div className="mt-auto border-t border-black/[0.07] px-3 py-3">
+            {rail ? (
+              <button
+                type="button"
+                onClick={() => void onOpenSettings()}
+                {...warmSettings}
+                className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-800"
+                aria-label="全局设置"
+                title="全局设置"
+              >
+                <SettingsIcon size={15} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void onOpenSettings()}
+                {...warmSettings}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-black/[0.045]"
+              >
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/[0.03] text-zinc-500">
+                  <SettingsIcon size={14} />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-700">全局设置</span>
+                <span className="text-[12px] text-zinc-500">›</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {!rail ? (
           <div
