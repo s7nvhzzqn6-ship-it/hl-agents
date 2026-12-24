@@ -9,9 +9,10 @@ import { VoiceCallOverlay } from "./voice-call/voice-call-overlay.tsx";
 
 import {
   CHAT_HISTORY_PAGE_SIZE,
-  CHAT_RECENT_TURNS,
   collectHistoryTurns,
   displayPhaseOf,
+  initialVisibleTurnCount,
+  visibleTurnStep,
   followBottom,
   cancelFollowBottom,
   isFollowBottomActive,
@@ -35,6 +36,7 @@ import {
   BootScreen,
   BotPanelDialog,
   CompactionNotice,
+  ConversationSkeleton,
   CreateBotDialog,
   EmptyState,
   PageLoading,
@@ -43,6 +45,7 @@ import {
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
 import { INITIAL_WORKSPACE_TABS, type TabKind, type WorkspaceTab } from "./app/workspace-tabs.ts";
 import { clearViewCache } from "./app/view-cache.ts";
+import { clearConversationCache } from "./app/conversation-cache.ts";
 import { artifactKey, botIdFromArtifactUrl, collectArtifacts, type ArtifactRef } from "./app/artifacts.ts";
 import { Composer } from "./app/composer.tsx";
 import { Sidebar } from "./app/sidebar.tsx";
@@ -173,6 +176,13 @@ export function App() {
   const wasNarrowRef = useRef(window.innerWidth < 1100);
   const workspaceTabSeq = useRef(1);
   const botsRef = useRef(bots);
+  /** 侧栏行用稳定回调 + memo：切换/流式输出时不重渲染所有 Bot 行 */
+  const switchBotRef = useRef<(botId: string) => void>(() => undefined);
+  const openBotSettingsRef = useRef<(botId: string) => void>(() => undefined);
+  const openSettingsRef = useRef<() => void>(() => undefined);
+  const onSwitchBot = useCallback((id: string) => switchBotRef.current(id), []);
+  const onOpenBotSettings = useCallback((id: string) => openBotSettingsRef.current(id), []);
+  const onOpenSettings = useCallback(() => openSettingsRef.current(), []);
   workspaceTabsRef.current = workspaceTabs;
   activeWorkspaceTabRef.current = activeWorkspaceTabId;
   workspaceOpenRef.current = workspaceOpen;
@@ -254,6 +264,11 @@ export function App() {
     window.addEventListener("hl:auth-required", onAuthRequired);
     return () => window.removeEventListener("hl:auth-required", onAuthRequired);
   }, []);
+
+  // 登录失效 / 登出后清空会话内存缓存，避免下一个账号看到上一个账号的对话
+  useEffect(() => {
+    if (authRequired) clearConversationCache();
+  }, [authRequired]);
 
   useEffect(() => {
     const active = workspaceTabs.find((tab) => tab.id === activeWorkspaceTabId);
@@ -366,8 +381,8 @@ export function App() {
   const contentRef = useRef<HTMLDivElement | null>(null);
   /** 首次定位到对话底部用瞬时滚动，之后流式追加内容用短时平滑跟随 */
   const followSmoothRef = useRef(false);
-  /** 主对话历史：首屏只显示最近 CHAT_RECENT_TURNS 轮，向上滚动再展开 */
-  const [visibleTurnCount, setVisibleTurnCount] = useState(CHAT_RECENT_TURNS);
+  /** 主对话历史：首屏只显示最近若干轮（手机端更少），向上滚动再展开 */
+  const [visibleTurnCount, setVisibleTurnCount] = useState(initialVisibleTurnCount);
   const [olderTurns, setOlderTurns] = useState<TurnView[]>([]);
   const [historyCursor, setHistoryCursor] = useState<number | undefined>(undefined);
   const [historyHasMore, setHistoryHasMore] = useState(true);
@@ -492,19 +507,24 @@ export function App() {
   const hiddenSnapshotCount = Math.max(0, snapshotTurns.length - visibleTurnCount);
   const canLoadEarlier = hiddenSnapshotCount > 0 || historyHasMore;
 
-  // 换 Bot 或会话重建后，已展开的历史与分页游标都要从头开始
-  useEffect(() => {
-    setVisibleTurnCount(CHAT_RECENT_TURNS);
+  function resetChatHistory(): void {
+    setVisibleTurnCount(initialVisibleTurnCount());
     setOlderTurns([]);
     setHistoryCursor(undefined);
     setHistoryHasMore(true);
     setHistoryError(null);
+    setHistoryLoading(false);
     historyLoadingRef.current = false;
     suppressHistoryLoadRef.current = false;
     scrollAnchorRef.current = null;
     lastHistoryLoadAtRef.current = 0;
     followSmoothRef.current = false;
     cancelFollowBottom(scrollRef.current);
+  }
+
+  // 换 Bot 或会话重建后，已展开的历史与分页游标都要从头开始
+  useEffect(() => {
+    resetChatHistory();
   }, [botId, snapshot?.epoch]);
 
   // 从快照最早一轮的时间戳往前翻；+1 是为了让同毫秒的旧轮也能进入历史页
@@ -534,7 +554,7 @@ export function App() {
       const node = scrollRef.current;
       if (node) scrollAnchorRef.current = { top: node.scrollTop, height: node.scrollHeight };
       suppressHistoryLoadRef.current = true;
-      setVisibleTurnCount((count) => Math.min(count + CHAT_HISTORY_PAGE_SIZE, snapshotTurns.length));
+      setVisibleTurnCount((count) => Math.min(count + visibleTurnStep(), snapshotTurns.length));
       return;
     }
     if (!historyHasMore || historyCursor === undefined) return;
@@ -1382,6 +1402,9 @@ export function App() {
     setError(null);
     setPanelSnapshot(null);
     setPanelActive(null);
+    // 同步清掉旧 Bot 的历史分页，首帧不会混入上一个 Bot 更早的 Turn
+    resetChatHistory();
+    setPinned(true);
     // 换 Bot 即换对话：快照/序列/滚动状态全部重置（SSE effect 会自动重连）
     setActiveBotId(nextBotId);
     sidebar.closeDrawer();
@@ -1451,10 +1474,19 @@ export function App() {
   async function logout(): Promise<void> {
     await api.logout().catch(() => undefined);
     clearViewCache();
+    clearConversationCache();
     setAuthRequired(true);
     setSettingsOpen(false);
     setBotSettingsId(null);
   }
+
+  openSettingsRef.current = () => {
+    void openSettings();
+  };
+  openBotSettingsRef.current = (id) => {
+    void openBotSettings(id);
+  };
+  switchBotRef.current = switchBot;
 
   // TurnBlock 已 memo：编辑/重发回调保持稳定引用，历史轮次才能真正跳过重渲染；
   // 实际执行始终取最新的 replay 实现，避免闭包停留在旧的 botId / sending 状态。
@@ -1534,7 +1566,13 @@ export function App() {
     ),
   ].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const visibleSnapshotTurns = snapshotTurns.slice(-visibleTurnCount);
-  const emptyChat = snapshotTurns.length === 0 && olderTurns.length === 0 && activeTurns.length === 0;
+  /** 尚无当前 Bot 快照（首次进入/无缓存切换）：显示骨架，不要闪一下空状态欢迎页 */
+  const loadingConversation = snapshot === null;
+  const emptyChat =
+    !loadingConversation &&
+    snapshotTurns.length === 0 &&
+    olderTurns.length === 0 &&
+    activeTurns.length === 0;
   // 压缩提示只属于“刚发生压缩的那一轮”：lastCompaction 会一直留在会话记录里，
   // 若不按轮次边界过滤，它会始终沉在最新回复下方，看起来像每答一次就压一次。
   const pendingActiveTurns = activeTurns.filter(
@@ -1614,9 +1652,9 @@ export function App() {
         bots={bots}
         botId={botId}
         connection={connection}
-        onSwitchBot={switchBot}
-        onOpenBotSettings={(id) => void openBotSettings(id)}
-        onOpenSettings={() => void openSettings()}
+        onSwitchBot={onSwitchBot}
+        onOpenBotSettings={onOpenBotSettings}
+        onOpenSettings={onOpenSettings}
         onCreateBot={() => setCreatingBot(true)}
         warmSettings={warmDialog("settings")}
       />
@@ -1938,7 +1976,9 @@ export function App() {
               ref={contentRef}
               className="mx-auto flex min-h-full w-full min-w-0 max-w-[1040px] flex-col gap-6 px-4 pb-8 pt-6 xl:max-w-[1200px] 2xl:max-w-[1400px] sm:gap-7 sm:px-6 sm:pb-10 sm:pt-10 lg:px-8"
             >
-              {emptyChat ? (
+              {loadingConversation ? (
+                <ConversationSkeleton />
+              ) : emptyChat ? (
                 <EmptyState
                   bot={bot}
                   workspaceName={
@@ -2029,7 +2069,7 @@ export function App() {
           ) : null}
         </div>
 
-        {emptyChat ? null : (
+        {emptyChat || loadingConversation ? null : (
           <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 sm:px-6">
             <div className="mx-auto w-full max-w-[1040px] xl:max-w-[1200px] 2xl:max-w-[1400px]">{composerBlock}</div>
           </div>

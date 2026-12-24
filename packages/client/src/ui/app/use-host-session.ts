@@ -3,10 +3,17 @@ import type { BotSummary, ConversationSnapshot, ServerEvent, TurnView, WebMeta }
 import { api, ApiError, openConversationStream } from "../../core/index.ts";
 import { applyRun, isMobileClient, type PendingSend } from "./helpers.ts";
 import { showWebNotification } from "./pwa.ts";
+import {
+  readConversationCache,
+  reconcileConversationSnapshot,
+  writeConversationCache,
+} from "./conversation-cache.ts";
 
 /** 桌面端逐字输出按约 30fps 合并；手机端放宽到约 12fps，避免整篇 Markdown 反复解析拖慢渲染 */
 const RUN_FLUSH_MS = 32;
 const MOBILE_RUN_FLUSH_MS = 80;
+
+const EMPTY_TURNS: TurnView[] = [];
 
 /**
  * 主会话的快照、活动 Turn、SSE 和审批队列。
@@ -48,6 +55,8 @@ export function useHostSession({
 }) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot | null>(null);
   const [activeTurns, setActiveTurns] = useState<TurnView[]>([]);
+  const snapshotRef = useRef<ConversationSnapshot | null>(null);
+  snapshotRef.current = snapshot;
   const [sending, setSendingState] = useState(false);
   const sendingCountRef = useRef(0);
   /** 多次并发发送时只在最后一个收尾后放开发送状态 */
@@ -70,8 +79,19 @@ export function useHostSession({
       context?: string;
     }>
   >([]);
+  // 切换 Bot 的首帧里 React 状态还留着上一个 Bot 的快照：按 botId 过滤，
+  // 并优先展示内存缓存中该 Bot 的会话，旧对话与新 Bot 标题不会同时出现。
+  const snapshotMatchesBot = snapshot?.conversation.botId === botId;
+  const cachedConversation = snapshotMatchesBot ? null : readConversationCache(botId);
+  const visibleSnapshot = snapshotMatchesBot
+    ? snapshot
+    : (cachedConversation?.snapshot ?? null);
+  const visibleActiveTurns = snapshotMatchesBot
+    ? activeTurns
+    : (cachedConversation?.activeTurns ?? EMPTY_TURNS);
+
   /** 兼容旧调用：只取仍在运行的任务；终态 Turn 等快照移出，不能继续锁住输入框 */
-  const runningTurns = activeTurns.filter((turn) => turn.status === "running");
+  const runningTurns = visibleActiveTurns.filter((turn) => turn.status === "running");
   const active =
     [...runningTurns].reverse().find((turn) => !turn.queued) ?? runningTurns[0] ?? null;
   const approval = approvalQueue[0] ?? null;
@@ -101,6 +121,12 @@ export function useHostSession({
     return mobileClientRef.current ? MOBILE_RUN_FLUSH_MS : RUN_FLUSH_MS;
   }, []);
   const resyncRef = useRef<(() => Promise<void>) | null>(null);
+
+  // 当前 Bot 的最新快照/活动任务写入内存缓存，切回时首帧直接展示
+  useEffect(() => {
+    if (!snapshot || snapshot.conversation.botId !== botId) return;
+    writeConversationCache(botId, snapshot, activeTurns);
+  }, [snapshot, activeTurns, botId]);
 
   const flushRunBatch = useCallback(() => {
     if (runFlushTimerRef.current !== null) {
@@ -133,7 +159,13 @@ export function useHostSession({
     if (targetBotId !== botIdRef.current) return;
     // 旧快照不能回退实时状态；epoch 变化说明 Bot 上下文重建，允许覆盖。
     if (snap.epoch === epochRef.current && snap.lastSeq < lastSeqRef.current) return;
-    setSnapshot(snap);
+    const previous =
+      snapshotRef.current?.conversation.botId === targetBotId
+        ? snapshotRef.current
+        : readConversationCache(targetBotId)?.snapshot;
+    const merged = reconcileConversationSnapshot(previous, snap);
+    snapshotRef.current = merged;
+    setSnapshot(merged);
     // 回合刚结束时服务端会把 Turn 从 activeTurns 移到 turns；
     // 先让快照落地再移除本地任务块，避免中间出现一帧空白。
     setActiveTurns((current) => {
@@ -663,13 +695,24 @@ export function useHostSession({
     }, 30_000);
 
     setConnection("connecting");
-    setSnapshot(null);
-    setActiveTurns([]);
     setPinned(true);
-    // 各 Bot 的 lastSeq 独立编号（epoch 却由宿主共享），切换 Bot 必须清空游标，
-    // 否则 applySnapshot 会把新 Bot 较小的 lastSeq 误判为旧快照丢弃，界面永远空白。
-    lastSeqRef.current = 0;
-    epochRef.current = "";
+    // 上一个 Bot 尚未刷出的流式增量不能带到新 Bot；切换后重新建立事件流。
+    runBatchRef.current = { text: new Map(), thinking: new Map() };
+    const cached = readConversationCache(botId);
+    if (cached) {
+      // 先用缓存立即呈现，再由 resync 拉最新快照对齐；SSE 从缓存游标续传。
+      setSnapshot(cached.snapshot);
+      setActiveTurns(cached.activeTurns);
+      lastSeqRef.current = cached.snapshot.lastSeq;
+      epochRef.current = cached.snapshot.epoch;
+    } else {
+      setSnapshot(null);
+      setActiveTurns([]);
+      // 各 Bot 的 lastSeq 独立编号（epoch 却由宿主共享），切换 Bot 必须清空游标，
+      // 否则 applySnapshot 会把新 Bot 较小的 lastSeq 误判为旧快照丢弃，界面永远空白。
+      lastSeqRef.current = 0;
+      epochRef.current = "";
+    }
     resyncRef.current = resync;
     void resync();
 
@@ -702,9 +745,9 @@ export function useHostSession({
 
 
   return {
-    snapshot,
+    snapshot: visibleSnapshot,
     active,
-    activeTurns,
+    activeTurns: visibleActiveTurns,
     setActiveTurns,
     sending,
     setSending,

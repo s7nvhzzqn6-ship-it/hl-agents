@@ -1013,6 +1013,15 @@ details summary::-webkit-details-marker {
   }
 }
 
+/* 手机端切换 Bot 会一次性挂载多轮历史：关闭对话区逐条入场动画，
+     避免几十个并行的 transform/opacity 动画同时抢占主线程（弹窗动画不受影响）。 */
+@media (max-width: 768px), (pointer: coarse) {
+  .chat-scroll .fade-in,
+  .chat-scroll .answer-in {
+    animation: none;
+  }
+}
+
 /* ---------- 移动端适配 ---------- */
 html {
   -webkit-tap-highlight-color: transparent;

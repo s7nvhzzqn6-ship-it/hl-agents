@@ -3030,32 +3030,32 @@ export function UnreadBadge({ count, className = "" }: { count: number; classNam
   );
 }
 
-export function OtherBotRow({
+export const OtherBotRow = memo(function OtherBotRow({
   item,
   active,
   phase,
   presence,
   rail = false,
-  onSelect,
-  onOpenSettings,
+  onSwitchBot,
+  onOpenBotSettings,
 }: {
   item: BotSummary;
   active: boolean;
   phase: GrokPhase;
   presence: BotPresence;
   rail?: boolean;
-  onSelect: () => void;
-  onOpenSettings: () => void;
+  onSwitchBot: (botId: string) => void;
+  onOpenBotSettings: (botId: string) => void;
 }) {
   if (rail) {
     return (
       <button
         type="button"
         title={item.name + " · " + presenceLabel(presence)}
-        onClick={onSelect}
+        onClick={() => onSwitchBot(item.id)}
         onContextMenu={(event) => {
           event.preventDefault();
-          onOpenSettings();
+          onOpenBotSettings(item.id);
         }}
         className="group relative mx-auto mb-2 flex h-9 w-9 items-center justify-center rounded-full"
       >
@@ -3091,7 +3091,7 @@ export function OtherBotRow({
     <div
       onContextMenu={(event) => {
         event.preventDefault();
-        onOpenSettings();
+        onOpenBotSettings(item.id);
       }}
       className={
         "source-row group relative mb-0.5 px-2.5 py-2 transition " +
@@ -3101,7 +3101,7 @@ export function OtherBotRow({
       {/* 覆盖整行的选择按钮，避免 role=button 里再嵌真实按钮 */}
       <button
         type="button"
-        onClick={onSelect}
+        onClick={() => onSwitchBot(item.id)}
         aria-current={active ? "true" : undefined}
         aria-label={"打开 " + item.name}
         className="absolute inset-0 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
@@ -3150,7 +3150,7 @@ export function OtherBotRow({
             type="button"
             onClick={(event) => {
               event.stopPropagation();
-              onOpenSettings();
+              onOpenBotSettings(item.id);
             }}
             className="source-action flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-700 md:h-7 md:w-7"
             aria-label={"配置 " + item.name}
@@ -3162,7 +3162,7 @@ export function OtherBotRow({
       </div>
     </div>
   );
-}
+});
 
 export function CopyButton({
   text,
@@ -3451,6 +3451,38 @@ export function AttachmentChip({
   );
 }
 
+
+/** 切换 Bot 且尚无缓存时的对话骨架：避免先闪空状态欢迎页再整页替换 */
+export function ConversationSkeleton() {
+  return (
+    <div role="status" aria-live="polite" className="flex flex-1 flex-col gap-6 py-2">
+      <span className="sr-only">正在加载对话…</span>
+      <div className="flex justify-end">
+        <div className="h-11 w-[52%] max-w-[420px] animate-pulse rounded-2xl bg-black/[0.055]" />
+      </div>
+      <div className="flex items-start gap-3">
+        <div className="h-7 w-7 shrink-0 animate-pulse rounded-full bg-black/[0.06]" />
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="h-3 w-28 animate-pulse rounded bg-black/[0.05]" />
+          <div className="h-4 w-[92%] animate-pulse rounded bg-black/[0.045]" />
+          <div className="h-4 w-[78%] animate-pulse rounded bg-black/[0.045]" />
+          <div className="h-4 w-[64%] animate-pulse rounded bg-black/[0.04]" />
+        </div>
+      </div>
+      <div className="flex justify-end">
+        <div className="h-11 w-[42%] max-w-[340px] animate-pulse rounded-2xl bg-black/[0.045]" />
+      </div>
+      <div className="flex items-start gap-3">
+        <div className="h-7 w-7 shrink-0 animate-pulse rounded-full bg-black/[0.045]" />
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="h-3 w-24 animate-pulse rounded bg-black/[0.04]" />
+          <div className="h-4 w-[85%] animate-pulse rounded bg-black/[0.04]" />
+          <div className="h-4 w-[70%] animate-pulse rounded bg-black/[0.035]" />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** 按需加载面板时的占位：画成页面骨架，不再盖一层整页白纱 */
 export function PageLoading() {

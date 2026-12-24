@@ -33,8 +33,20 @@ export const INPUT_HISTORY_LIMIT = 100;
 
 /** 主对话首屏只渲染最近这些轮次，更早的按需向上展开 */
 export const CHAT_RECENT_TURNS = 20;
+/** 手机端首屏轮次更少：切换 Bot 时一次挂载的长对话树更小，交互更跟手 */
+export const CHAT_MOBILE_RECENT_TURNS = 10;
 /** 每次向上加载的页数大小；与 /history 的单页上限一致 */
 export const CHAT_HISTORY_PAGE_SIZE = 20;
+
+/** 主对话首屏可见轮数（PC 20 轮，手机 10 轮） */
+export function initialVisibleTurnCount(): number {
+  return isMobileClient() ? CHAT_MOBILE_RECENT_TURNS : CHAT_RECENT_TURNS;
+}
+
+/** 本地向前展开历史时的步长（手机端小步展开，避免一次插入过多节点卡顿） */
+export function visibleTurnStep(): number {
+  return isMobileClient() ? CHAT_MOBILE_RECENT_TURNS : CHAT_HISTORY_PAGE_SIZE;
+}
 
 /** 手机 / 触屏设备：放宽流式合并间隔、关闭后台预热，把带宽与主线程留给当前对话 */
 export function isMobileClient(): boolean {

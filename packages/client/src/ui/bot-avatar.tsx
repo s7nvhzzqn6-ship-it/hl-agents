@@ -5,7 +5,7 @@
  * 这里只保留纯 SVG/动画部分，自己负责 React 生命周期与暂停策略。
  */
 
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { BOT_AVATAR_COLORS, type BotAvatarStyle } from "@hl/contracts";
 import { AVATAR_SHAPES } from "./avatar-shapes.ts";
 import { TB_EXPRESSIONS } from "./grokbot/data.js";
@@ -95,7 +95,7 @@ interface AvatarRunner {
   repaintStatic?: (() => void) | null;
 }
 
-export function BotAvatar({
+export const BotAvatar = memo(function BotAvatar({
   name,
   seed,
   avatar,
@@ -224,6 +224,6 @@ export function BotAvatar({
       }}
     />
   );
-}
+});
 
 export { DONE_TTL_MS, PHASE_LABEL as GROK_PHASE_LABEL };

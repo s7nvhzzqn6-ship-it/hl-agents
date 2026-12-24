@@ -337,8 +337,8 @@ export function Sidebar({
                   phase={displayPhaseOf(item)}
                   presence={botPresence(item, connection)}
                   rail
-                  onSelect={() => onSwitchBot(item.id)}
-                  onOpenSettings={() => onOpenBotSettings(item.id)}
+                  onSwitchBot={onSwitchBot}
+                  onOpenBotSettings={onOpenBotSettings}
                 />
               ))
             : !otherCollapsed
@@ -385,8 +385,8 @@ export function Sidebar({
                                   active={item.id === botId}
                                   phase={displayPhaseOf(item)}
                                   presence={botPresence(item, connection)}
-                                  onSelect={() => onSwitchBot(item.id)}
-                                  onOpenSettings={() => onOpenBotSettings(item.id)}
+                                  onSwitchBot={onSwitchBot}
+                                  onOpenBotSettings={onOpenBotSettings}
                                 />
                               ))
                             : null}
@@ -406,8 +406,8 @@ export function Sidebar({
                         active={item.id === botId}
                         phase={displayPhaseOf(item)}
                         presence={botPresence(item, connection)}
-                        onSelect={() => onSwitchBot(item.id)}
-                        onOpenSettings={() => onOpenBotSettings(item.id)}
+                        onSwitchBot={onSwitchBot}
+                        onOpenBotSettings={onOpenBotSettings}
                       />
                     ))
               : null}
