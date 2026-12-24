@@ -2177,6 +2177,136 @@ test("web: @mention delegation does not block the source conversation", async ()
   }
 });
 
+test("web: @mention to a busy target queues behind its current turn", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-queue-"));
+  const dataDir = path.join(workspace, "web");
+  let server: RunningWebServer | null = null;
+  try {
+    class QueueMentionProvider implements Provider {
+      readonly id = "queue-mention";
+      private targetCalls = 0;
+      private releaseFirstResolve: (() => void) | null = null;
+      private firstStartedResolve: (() => void) | null = null;
+      private readonly gate = new Promise<void>((resolve) => {
+        this.releaseFirstResolve = resolve;
+      });
+      readonly firstStarted = new Promise<void>((resolve) => {
+        this.firstStartedResolve = resolve;
+      });
+
+      releaseFirst(): void {
+        this.releaseFirstResolve?.();
+      }
+
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.includes("fact proposals")) {
+          yield { type: "text", delta: '{"facts":[]}' };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        if (system.includes("# 测试")) {
+          this.targetCalls += 1;
+          if (this.targetCalls === 1) {
+            this.firstStartedResolve?.();
+            await this.gate;
+            yield { type: "text", delta: "第一件任务完成" };
+            yield { type: "done", stopReason: "end" };
+            return;
+          }
+          yield { type: "text", delta: "队列补充任务完成" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
+        yield { type: "text", delta: "main ack" };
+        yield { type: "done", stopReason: "end" };
+      }
+    }
+
+    const provider = new QueueMentionProvider();
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const created = await fetch(server.url + "/api/bots", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "测试" }),
+    });
+    assert.equal(created.status, 201);
+    const target = (await created.json()) as { id: string };
+    const targetPath = "/api/bots/" + target.id;
+
+    const first = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "@测试 先做第一件", clientTurnId: "ct-mention-queue-1" }),
+    });
+    assert.equal(first.status, 202);
+    assert.equal(
+      ((await first.json()) as { deliveredTo?: string }).deliveredTo,
+      target.id,
+    );
+    await provider.firstStarted;
+
+    // 目标 Bot 正在执行第一件任务：再 @ 它补充信息不应报 TURN_BUSY，而是排进目标队列。
+    const second = await fetch(server.url + BOT + "/turns", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ input: "@测试 补充第二件", clientTurnId: "ct-mention-queue-2" }),
+    });
+    assert.equal(second.status, 202);
+    assert.equal(
+      ((await second.json()) as { deliveredTo?: string }).deliveredTo,
+      target.id,
+    );
+
+    let queuedSnap = await conversation(server, headers, targetPath);
+    assert.equal(queuedSnap.activeTurns?.length, 2, "两个提及任务都应进入目标任务列表");
+    assert.ok(
+      queuedSnap.activeTurns?.some(
+        (turn) => turn.queued === true && turn.user.content.includes("补充第二件"),
+      ),
+      "第二条提及应显示为目标 Bot 的排队任务",
+    );
+
+    provider.releaseFirst();
+    const targetDone = await waitForTurns(server, headers, 2, targetPath);
+    assert.match(targetDone.turns[0]?.assistant?.content ?? "", /第一件任务完成/);
+    assert.match(targetDone.turns[1]?.assistant?.content ?? "", /队列补充任务完成/);
+    const targetTurns = targetDone.turns as Array<{ forwardedBy?: string }>;
+    assert.equal(targetTurns[0]?.forwardedBy, "main");
+    assert.equal(targetTurns[1]?.forwardedBy, "main", "排队后的委派轮仍保留来源");
+
+    let shadowDone = false;
+    for (let attempt = 0; attempt < 100 && !shadowDone; attempt += 1) {
+      const snap = (await conversation(server, headers)) as unknown as {
+        turns: Array<{
+          forwardedTo?: string;
+          status: string;
+          assistant?: { content: string };
+        }>;
+      };
+      const cards = snap.turns.filter((turn) => turn.forwardedTo === target.id);
+      if (
+        cards.length === 2 &&
+        cards.every((turn) => turn.status === "done") &&
+        cards.some((turn) => (turn.assistant?.content ?? "").includes("第一件任务完成")) &&
+        cards.some((turn) => (turn.assistant?.content ?? "").includes("队列补充任务完成"))
+      ) {
+        shadowDone = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(shadowDone, "两条委派结果都应回填到来源对话的影子 Turn");
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("web: @mention delegation returns summary with downloadable files", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-files-"));
   const dataDir = path.join(workspace, "web");

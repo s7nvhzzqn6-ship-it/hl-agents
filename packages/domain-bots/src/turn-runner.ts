@@ -438,6 +438,7 @@ async function launchNextQueued(ctx: Ctx, state: ConversationState): Promise<voi
     try {
       await ctx.startTurn(state.record.botId, next.text, next.clientTurnId, {
         resumeQueuedTurnId: next.turn.id,
+        ...(next.forwardedBy ? { forwardedBy: next.forwardedBy } : {}),
         ...(next.silent ? { silent: true } : {}),
         ...(next.background ? { background: true } : {}),
         ...(next.kind ? { kind: next.kind } : {}),
@@ -469,6 +470,8 @@ async function launchNextQueued(ctx: Ctx, state: ConversationState): Promise<voi
           errorCode: "START_FAILED",
           seq,
         }));
+        // 排队中的委派/提及启动失败时也要回填来源，不能让它一直挂在 running 等超时。
+        if (turn.forwardedBy) await ctx.completeDelegationBackfill(turn);
       }
       ctx.logger?.({
         event: "web.queued.start.error",

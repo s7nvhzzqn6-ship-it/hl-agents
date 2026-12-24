@@ -256,12 +256,17 @@ export const turnStart = {
     if (this.hasOwnRunningTurn(from)) {
       throw new HttpError(409, "TURN_BUSY", "bot is already running a turn");
     }
-    if (target.record.turns.some((turn) => turn.status === "running")) {
-      throw new HttpError(409, "TURN_BUSY", "target bot is already running a turn");
+    // 目标 Bot 正忙时不再拒绝：把转发任务排进它的队列，当前任务结束后自动执行并回填影子 Turn。
+    const targetBusy =
+      target.queuedTurns.length > 0 ||
+      target.record.turns.some(
+        (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued,
+      );
+    if (!targetBusy) {
+      this.preemptConsolidation(target);
+      await this.maybeCheckpoint(target);
+      await this.maybeCompact(target);
     }
-    this.preemptConsolidation(target);
-    await this.maybeCheckpoint(target);
-    await this.maybeCompact(target);
 
     const now = Date.now();
     const turnId = "turn-" + randomUUID();
@@ -317,6 +322,8 @@ export const turnStart = {
     try {
       const started = await this.startTurn(targetId, input, clientTurnId, {
         forwardedBy: fromBotId,
+        // 目标忙碌时走队列；空闲时 forceNew 也只是立即创建本轮，不改变行为。
+        forceNew: targetBusy,
       });
       const targetDefinition = await this.registry.get(targetId).catch(() => null);
       this.delegationBackfill.pending.set(started.turnId, {
@@ -514,6 +521,7 @@ export const turnStart = {
       options.taskName = resumeEntry.taskName;
       options.channel = resumeEntry.channel;
       options.voiceCallId = resumeEntry.voiceCallId;
+      options.forwardedBy = resumeEntry.forwardedBy;
     }
     if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
@@ -581,7 +589,12 @@ export const turnStart = {
     if (runningTurn?.silent && !options.forceNew && !resumeEntry && !options.steerTurnId) {
       throw new HttpError(409, "TURN_BUSY", "bot is running a silent background task", true, 5);
     }
-    if (runningTurn && (options.forceNew || options.background || options.silent) && !resumeEntry) {
+    // 委派/提及轮绝不能被当成普通插话（steer）混进目标当前轮：即使目标在检查后瞬间变忙也要排队。
+    if (
+      runningTurn &&
+      (options.forceNew || options.forwardedBy || options.background || options.silent) &&
+      !resumeEntry
+    ) {
       // 显式新任务：先建成独立任务块，等当前执行轮结束后再启动，避免同一个 runtime 被两轮同时改写。
       if (state.queuedTurns.length >= 8) {
         throw new HttpError(429, "RATE_LIMITED", "too many queued turns for this bot", true, 5);
@@ -595,6 +608,7 @@ export const turnStart = {
         status: "running",
         queued: true,
         startedAt: now,
+        ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
         ...(options.silent ? { silent: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
         ...(options.taskName ? { taskName: options.taskName } : {}),
@@ -622,6 +636,7 @@ export const turnStart = {
       state.queuedTurns.push({
         turn: queuedTurn,
         clientTurnId, text, attachments, attachmentContent,
+        ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
         ...(options.silent ? { silent: true } : {}),
         ...(options.background ? { background: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),

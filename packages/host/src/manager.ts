@@ -2875,9 +2875,12 @@ export class BotManager {
     const target = await this.findDelegateTarget(fromBotId, toRaw);
     if (!target) throw new Error("target bot not found: " + toRaw);
     const targetState = await this.ensureState(target.id);
-    if (targetState.record.turns.some((turn) => turn.status === "running")) {
-      throw new Error("target bot is busy: " + target.name);
-    }
+    // 目标正忙时委托任务排进目标队列，等当前任务结束后自动执行并回填，不再直接报错。
+    const targetBusy =
+      targetState.queuedTurns.length > 0 ||
+      targetState.record.turns.some(
+        (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued,
+      );
     const pendingForFrom = [...this.delegationBackfill.pending.values()].filter(
       (entry) => entry.kind === "tool" && entry.fromBotId === fromBotId,
     );
@@ -2938,6 +2941,7 @@ export class BotManager {
     try {
       started = await this.startTurn(target.id, task, clientTurnId, {
         forwardedBy: fromBotId,
+        forceNew: targetBusy,
       });
       await this.delegationLedger.updateTarget(delegationId, started.turnId);
     } catch (error) {
@@ -2946,16 +2950,19 @@ export class BotManager {
       throw error;
     }
 
+    const targetTurnId = started.turnId;
     const timer = setTimeout(() => {
-      const pending = this.delegationBackfill.pending.get(started.turnId);
+      const pending = this.delegationBackfill.pending.get(targetTurnId);
       if (!pending || pending.kind !== "tool") return;
       this.logger?.({
         event: "web.delegate.timeout",
         fromBotId,
         targetId: pending.targetId,
-        turnId: started.turnId,
+        turnId: targetTurnId,
       });
-      void this.cancel(pending.targetId).catch(() => undefined);
+      // 只取消本次委派对应的 Turn：目标可能正忙，本任务还在队列里，
+      // 不带 turnId 的 cancel 会误杀目标当前正在执行的无关任务。
+      void this.cancel(pending.targetId, targetTurnId).catch(() => undefined);
     }, DELEGATION_TIMEOUT_MS);
     timer.unref?.();
 
@@ -3514,6 +3521,7 @@ export class BotManager {
         status: "interrupted",
         seq,
       }));
+      await this.completeDelegationBackfill(turn);
       return turn.id;
     }
     const turn = turnId
@@ -3564,6 +3572,7 @@ export class BotManager {
         status: "interrupted",
         seq,
       }));
+      await this.completeDelegationBackfill(turn);
       return turn.id;
     }
     const turn = turnId
