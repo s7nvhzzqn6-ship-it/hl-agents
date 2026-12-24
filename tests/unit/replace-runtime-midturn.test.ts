@@ -165,8 +165,8 @@ test("replaceRuntime：自己的 Turn 进行中不换 runtime，结束后用跑�
     const runtimeDuring = state.runtime;
     assert.equal(
       containsToken(state.record.messages, USER_TOKEN),
-      false,
-      "进行中的用户消息还只在 runtime 里，record.messages 尚未写回",
+      true,
+      "进行中的用户消息应实时同步到 record.messages，避免中断时丢失进度",
     );
     assert.equal(containsToken(runtimeDuring.snapshotMessages(), USER_TOKEN), true);
 
