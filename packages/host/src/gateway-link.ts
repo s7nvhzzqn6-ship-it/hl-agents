@@ -1,0 +1,237 @@
+/**
+ * Host → Gateway 出站连接：
+ * - 使用 hostId + hostSecret 订阅 /api/host/events SSE（不暴露入站端口）
+ * - 周期性 POST /api/host/heartbeat 上报在线状态
+ * - 断线自动指数退避重连
+ *
+ * 只负责传输与认证；事件交给 onEvent（后续接主 Bot 私聊助手会话）。
+ */
+import type { GatewayHostEvent } from "@hl/contracts";
+
+export type GatewayLinkStatus = "stopped" | "connecting" | "connected" | "reconnecting";
+
+export interface GatewayLinkOptions {
+  url: string;
+  hostId: string;
+  hostSecret: string;
+  heartbeatMs?: number;
+  reconnectMs?: number;
+  maxReconnectMs?: number;
+  onEvent?: (event: GatewayHostEvent) => void;
+  onStatus?: (status: GatewayLinkStatus) => void;
+  logger?: (event: Record<string, unknown>) => void;
+  fetchImpl?: typeof fetch;
+}
+
+export class GatewayLink {
+  private readonly baseUrl: string;
+  private readonly hostId: string;
+  private readonly hostSecret: string;
+  private readonly heartbeatMs: number;
+  private readonly reconnectMs: number;
+  private readonly maxReconnectMs: number;
+  private readonly onEvent?: (event: GatewayHostEvent) => void;
+  private readonly onStatus?: (status: GatewayLinkStatus) => void;
+  private readonly logger?: (event: Record<string, unknown>) => void;
+  private readonly fetchImpl: typeof fetch;
+
+  private status: GatewayLinkStatus = "stopped";
+  private running = false;
+  private abort: AbortController | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectWake: (() => void) | null = null;
+  private attempt = 0;
+
+  constructor(options: GatewayLinkOptions) {
+    this.baseUrl = options.url.trim().replace(/\/$/, "");
+    this.hostId = options.hostId;
+    this.hostSecret = options.hostSecret;
+    this.heartbeatMs = Math.max(2000, options.heartbeatMs ?? 30_000);
+    this.reconnectMs = Math.max(100, options.reconnectMs ?? 1000);
+    this.maxReconnectMs = Math.max(this.reconnectMs, options.maxReconnectMs ?? 30_000);
+    this.onEvent = options.onEvent;
+    this.onStatus = options.onStatus;
+    this.logger = options.logger;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  get state(): GatewayLinkStatus {
+    return this.status;
+  }
+
+  private setStatus(next: GatewayLinkStatus): void {
+    if (this.status === next) return;
+    this.status = next;
+    try {
+      this.onStatus?.(next);
+    } catch {
+      // 回调异常不影响连接
+    }
+  }
+
+  start(): void {
+    if (this.running) return;
+    if (!this.baseUrl || !this.hostId || !this.hostSecret) {
+      this.logger?.({ event: "gateway.link.invalid", reason: "missing url/hostId/hostSecret" });
+      return;
+    }
+    this.running = true;
+    this.attempt = 0;
+    this.setStatus("connecting");
+    void this.sendHeartbeat();
+    void this.run();
+  }
+
+  stop(): void {
+    this.running = false;
+    this.stopHeartbeat();
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectWake?.();
+    this.reconnectWake = null;
+    this.abort?.abort();
+    this.abort = null;
+    this.setStatus("stopped");
+  }
+
+  private headers(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      "x-host-id": this.hostId,
+      "x-host-secret": this.hostSecret,
+      ...extra,
+    };
+  }
+
+  private async sendHeartbeat(): Promise<void> {
+    try {
+      const res = await this.fetchImpl(this.baseUrl + "/api/host/heartbeat", {
+        method: "POST",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(10_000),
+      });
+      await res.text().catch(() => undefined);
+      if (!res.ok) {
+        this.logger?.({ event: "gateway.link.heartbeat.failed", status: res.status, hostId: this.hostId });
+      }
+    } catch {
+      // Gateway 暂时不可达：SSE 重连会继续尝试
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.running) void this.sendHeartbeat();
+    }, this.heartbeatMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.reconnectWake = resolve;
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.reconnectWake = null;
+        resolve();
+      }, ms);
+      this.reconnectTimer.unref?.();
+    });
+  }
+
+  private async consume(body: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (this.running) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          this.handleBlock(block);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // 已取消/断开
+      }
+    }
+  }
+
+  private handleBlock(block: string): void {
+    let event = "message";
+    const data: string[] = [];
+    for (const line of block.split("\n")) {
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+    }
+    if (data.length === 0) return;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(data.join("\n"));
+    } catch {
+      this.logger?.({ event: "gateway.link.bad_event", eventName: event });
+      return;
+    }
+    if (!payload || typeof payload !== "object" || typeof (payload as { type?: unknown }).type !== "string") {
+      return;
+    }
+    try {
+      this.onEvent?.(payload as GatewayHostEvent);
+    } catch (error) {
+      this.logger?.({ event: "gateway.link.handler_error", error: String(error) });
+    }
+  }
+
+  private async run(): Promise<void> {
+    while (this.running) {
+      const controller = new AbortController();
+      this.abort = controller;
+      try {
+        const res = await this.fetchImpl(this.baseUrl + "/api/host/events", {
+          method: "GET",
+          headers: this.headers({ accept: "text/event-stream" }),
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          const text = await res.text().catch(() => "");
+          throw new Error(`gateway event stream failed: ${res.status} ${text.slice(0, 120)}`);
+        }
+        this.attempt = 0;
+        this.setStatus("connected");
+        this.startHeartbeat();
+        await this.consume(res.body);
+      } catch (error) {
+        if (this.running && !(error instanceof Error && error.name === "AbortError")) {
+          this.logger?.({ event: "gateway.link.disconnected", error: String(error) });
+        }
+      } finally {
+        this.stopHeartbeat();
+        this.abort = null;
+      }
+      if (!this.running) break;
+      this.setStatus("reconnecting");
+      const delay = Math.min(this.maxReconnectMs, this.reconnectMs * 2 ** Math.min(this.attempt, 5));
+      this.attempt += 1;
+      await this.sleep(delay);
+    }
+    if (this.status !== "stopped") this.setStatus("stopped");
+  }
+}

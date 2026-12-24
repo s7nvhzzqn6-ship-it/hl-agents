@@ -103,6 +103,23 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 - `POST /api/hosts/:id/desktop-control` `{ userId }`（仅 Host owner）
 - `POST /api/host/heartbeat`（Header `x-host-id` / `x-host-secret`）
 
+## 云端部署与 Host 接入
+
+Gateway 可以独立部署在远端云服务器（Caddy HTTPS → `127.0.0.1:2077`），本地桌面 Host 只需要出站连接：
+
+```bash
+# Host 进程环境变量（desktop 后续改为登录向导自动写入）
+HL_GATEWAY_URL=https://<云服务器>:2026
+HL_GATEWAY_HOST_ID=alice-pc
+HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
+```
+
+- Host 使用 `GatewayLink` 主动连接 `/api/host/events`（SSE）并定时心跳 `/api/host/heartbeat`
+- 不要求云端入站连接 Host；Host 不暴露新端口
+- 断线自动指数退避重连；手机/其他电脑通过 Gateway 的用户级 SSE 实时同步
+- 纯 IP + 自签 CA 时，桌面端 Node/Electron 需要信任该根证书（`NODE_EXTRA_CA_CERTS` 或后续桌面 CA 配置）
+- Gateway 数据目录需持久化并备份（账号、好友、私聊、Host 注册表）
+
 ## 当前状态与后续阶段
 
 当前代码完成了**阶段 0 + 阶段 1 的 Gateway 后端基础**：
@@ -112,6 +129,7 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 - 纯文字私聊、未读/已读、幂等发送、多设备 SSE 同步
 - Host 注册、邀请、主电脑归属、唯一桌面控制用户校验
 - 私聊 Bot 授权策略（默认 `off`）、主电脑出站事件通道、Bot 代发与草稿权限校验
+- Host 运行时出站连接 Gateway：`GatewayLink` SSE + 心跳 + 自动重连（`startWebServer({ gateway })` 或 `HL_GATEWAY_*` 环境变量）
 
 后续阶段：
 

@@ -5,6 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import { brotliCompress, gzip, gzipSync, constants as zlibConstants } from "node:zlib";
 import { WebSocketServer, type WebSocket } from "ws";
+import { GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Provider } from "@hl/ai";
@@ -120,6 +121,8 @@ export interface WebServerOptions {
    */
   remoteBaseUrl?: string;
   staticDir?: string;
+  /** 出站连接 Gateway：登录账号/好友/私聊/主机隧道（也支持 HL_GATEWAY_* 环境变量） */
+  gateway?: GatewayLinkOptions;
   logger?: (event: Record<string, unknown>) => void;
   /** 启动时自动拉起已信任启用的 Windows 通知助手 */
   autoStartBridge?: boolean;
@@ -135,6 +138,8 @@ export interface RunningWebServer {
   manager: BotManager;
   /** 运行时更新云端映射地址（加入 Host 白名单并用于配对链接） */
   setRemoteBaseUrl: (url: string) => void;
+  /** 出站 Gateway 连接（配置了 gateway 或 HL_GATEWAY_* 时存在） */
+  gatewayLink?: GatewayLink;
   close: () => Promise<void>;
 }
 
@@ -554,6 +559,20 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     void connectors.startBridgeHelper(bridgeUrl).catch(() => undefined);
   }
 
+  const gatewayConfig: GatewayLinkOptions | undefined =
+    options.gateway ??
+    (() => {
+      const url = process.env.HL_GATEWAY_URL?.trim();
+      const hostId = process.env.HL_GATEWAY_HOST_ID?.trim();
+      const hostSecret = process.env.HL_GATEWAY_HOST_SECRET?.trim();
+      if (!url || !hostId || !hostSecret) return undefined;
+      return { url, hostId, hostSecret };
+    })();
+  const gatewayLink = gatewayConfig
+    ? new GatewayLink({ ...gatewayConfig, logger: gatewayConfig.logger ?? options.logger })
+    : undefined;
+  gatewayLink?.start();
+
   return {
     port: actualPort,
     url,
@@ -567,7 +586,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       if (next) auth.addAllowedHost(next.replace(/^https?:\/\//i, ""));
       remoteBaseUrl = next;
     },
+    ...(gatewayLink ? { gatewayLink } : {}),
     close: async () => {
+      gatewayLink?.stop();
       connectors.stopBridgeHelper();
       manager.setBackfillDeliveryHook(null);
       unsubscribePushEvents();
