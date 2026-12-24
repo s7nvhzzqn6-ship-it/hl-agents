@@ -3155,6 +3155,14 @@ export const OtherBotRow = memo(function OtherBotRow({
         <div className="min-w-0 flex-1 pr-[40px] md:pr-0">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[14px] font-medium">{item.name}</span>
+            {item.deployment?.ownerNodeId || item.deployment?.connectionId ? (
+              <span
+                className="shrink-0 rounded-full bg-[var(--surface-2)] px-1.5 py-px text-[10px] text-[var(--text-3)]"
+                title={item.deployment.ownerNodeId ? "部署在远端节点" : "部署在远端主机"}
+              >
+                远端
+              </span>
+            ) : null}
             <UnreadBadge count={item.unread} />
           </div>
           <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">

@@ -1,0 +1,248 @@
+import { useMemo, useState } from "react";
+import type { BotSummary } from "@hl/contracts";
+import { BotAvatar } from "../../bot-avatar.tsx";
+import { BotIcon, MessageSquareIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "../../icons.tsx";
+import { Badge, Button, PageContent } from "../ui/controls.tsx";
+import { PageHeader } from "../primitives.tsx";
+import {
+  botPresence,
+  displayPhaseOf,
+  presenceDotClass,
+  presenceLabel,
+  statusLabel,
+  type Connection,
+} from "../helpers.ts";
+
+function formatLastActive(value: string): string {
+  const ts = Date.parse(value);
+  if (!Number.isFinite(ts)) return "—";
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return "刚刚活跃";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  try {
+    return new Date(ts).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+  } catch {
+    return "—";
+  }
+}
+
+function BotCard({
+  bot,
+  connection,
+  active,
+  onOpenAgent,
+  onOpenChat,
+  onOpenAgentSettings,
+}: {
+  bot: BotSummary;
+  connection: Connection;
+  active: boolean;
+  onOpenAgent: (botId: string) => void;
+  onOpenChat: (botId: string) => void;
+  onOpenAgentSettings: (botId: string) => void;
+}) {
+  const phase = displayPhaseOf(bot);
+  const presence = botPresence(bot, connection);
+  return (
+    <article
+      className={
+        "group flex flex-col rounded-[var(--radius-lg)] border bg-[var(--surface-1)] p-4 transition-colors " +
+        (active
+          ? "border-[color-mix(in_srgb,var(--accent)_40%,var(--hairline))]"
+          : "border-[var(--hairline)] hover:bg-[var(--surface-2)]")
+      }
+    >
+      <button
+        type="button"
+        onClick={() => onOpenAgent(bot.id)}
+        className="flex min-w-0 items-start gap-3 text-left"
+      >
+        <div className="relative shrink-0">
+          <BotAvatar
+            name={bot.name}
+            seed={bot.id}
+            avatar={bot.avatar}
+            phase={phase}
+            size={40}
+            animated={active}
+          />
+          <span
+            title={presenceLabel(presence)}
+            className={
+              "presence-ring absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full " +
+              presenceDotClass(presence)
+            }
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="truncate text-[14px] font-semibold text-[var(--text-1)]">{bot.name}</span>
+            {bot.primary || bot.id === "main" ? <Badge tone="accent">主 Bot</Badge> : null}
+            {bot.unread > 0 ? <Badge tone="accent">{bot.unread} 未读</Badge> : null}
+          </div>
+          <div className="mt-1 line-clamp-2 text-[12px] leading-5 text-[var(--text-3)]">
+            {bot.currentActivity?.title || bot.purpose || (bot.group?.trim() ? `分组：${bot.group}` : "暂无任务描述")}
+          </div>
+        </div>
+      </button>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline)] pt-3 text-[11.5px] text-[var(--text-3)]">
+        <span className="inline-flex items-center gap-1.5">
+          <span className={"status-dot " + presenceDotClass(presence)} />
+          {statusLabel(phase)}
+        </span>
+        <span>·</span>
+        <span>{formatLastActive(bot.lastActiveAt)}</span>
+        {bot.queuedTasks ? <Badge tone="warning">排队 {bot.queuedTasks}</Badge> : null}
+        {bot.activeTasks ? <Badge tone="accent">运行 {bot.activeTasks}</Badge> : null}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="primary" onClick={() => onOpenChat(bot.id)}>
+          <MessageSquareIcon size={13} />
+          对话
+        </Button>
+        <Button size="sm" variant="secondary" onClick={() => onOpenAgent(bot.id)}>
+          概览
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => onOpenAgentSettings(bot.id)}>
+          <SettingsIcon size={13} />
+          设置
+        </Button>
+      </div>
+    </article>
+  );
+}
+
+export function AgentsPage({
+  bots,
+  activeBotId,
+  connection,
+  onOpenAgent,
+  onOpenChat,
+  onOpenAgentSettings,
+  onCreateBot,
+}: {
+  bots: BotSummary[];
+  activeBotId: string;
+  connection: Connection;
+  onOpenAgent: (botId: string) => void;
+  onOpenChat: (botId: string) => void;
+  onOpenAgentSettings: (botId: string) => void;
+  onCreateBot: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const primary = bots.find((bot) => bot.primary || bot.id === "main") ?? bots[0];
+  const others = bots.filter((bot) => bot.id !== primary?.id);
+  const search = query.trim().toLowerCase();
+  const filtered = search
+    ? others.filter(
+        (bot) =>
+          bot.name.toLowerCase().includes(search) ||
+          bot.id.toLowerCase().includes(search) ||
+          (bot.group ?? "").toLowerCase().includes(search),
+      )
+    : others;
+  const grouped = useMemo(() => {
+    const map = new Map<string, BotSummary[]>();
+    for (const bot of filtered) {
+      const key = bot.group?.trim() || "未分组";
+      map.set(key, [...(map.get(key) ?? []), bot]);
+    }
+    return [...map.entries()].sort(([a], [b]) => {
+      if (a === "未分组") return 1;
+      if (b === "未分组") return -1;
+      return a.localeCompare(b, "zh-CN");
+    });
+  }, [filtered]);
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="agents-hub">
+      <PageHeader
+        icon={<BotIcon size={16} />}
+        title="智能体"
+        subtitle="所有 Bot 的概览、运行状态与独立配置。"
+        actions={
+          <Button variant="primary" onClick={onCreateBot}>
+            <PlusIcon size={14} />
+            新建 Bot
+          </Button>
+        }
+      />
+      <PageContent>
+        <div className="mb-5 flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1">
+            <SearchIcon
+              size={13}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
+            />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索 Bot 名称、ID 或分组…"
+              aria-label="搜索智能体"
+              spellCheck={false}
+              className="field h-8 w-full rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] pl-8 pr-8 text-[12px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:outline-none"
+            />
+            {query ? (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="清除搜索"
+                className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-[var(--text-3)] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+              >
+                <XIcon size={11} />
+              </button>
+            ) : null}
+          </div>
+          <span className="text-[12px] text-[var(--text-3)]">{bots.length} 个 Bot</span>
+        </div>
+
+        {primary ? (
+          <section className="mb-6">
+            <h2 className="mb-2 text-[11.5px] font-semibold tracking-[0.02em] text-[var(--text-3)]">
+              主 Bot
+            </h2>
+            <BotCard
+              bot={primary}
+              connection={connection}
+              active={primary.id === activeBotId}
+              onOpenAgent={onOpenAgent}
+              onOpenChat={onOpenChat}
+              onOpenAgentSettings={onOpenAgentSettings}
+            />
+          </section>
+        ) : null}
+
+        {grouped.length === 0 ? (
+          <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--hairline-strong)] px-4 py-10 text-center text-[12px] text-[var(--text-3)]">
+            {search ? "没有匹配的 Bot" : "还没有其他 Bot，点击右上角「新建 Bot」开始。"}
+          </p>
+        ) : (
+          grouped.map(([group, items]) => (
+            <section key={group} className="mb-6 last:mb-0">
+              <h2 className="mb-2 flex items-center gap-2 text-[11.5px] font-semibold tracking-[0.02em] text-[var(--text-3)]">
+                {group}
+                <span className="rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium">
+                  {items.length}
+                </span>
+              </h2>
+              <div className="grid gap-3 md:grid-cols-2">
+                {items.map((bot) => (
+                  <BotCard
+                    key={bot.id}
+                    bot={bot}
+                    connection={connection}
+                    active={bot.id === activeBotId}
+                    onOpenAgent={onOpenAgent}
+                    onOpenChat={onOpenChat}
+                    onOpenAgentSettings={onOpenAgentSettings}
+                  />
+                ))}
+              </div>
+            </section>
+          ))
+        )}
+      </PageContent>
+    </div>
+  );
+}

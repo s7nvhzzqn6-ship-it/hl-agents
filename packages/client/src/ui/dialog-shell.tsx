@@ -74,6 +74,7 @@ export function DialogShell({
   wide = false,
   fill = false,
   resizeKey,
+  presentation = "dialog",
 }: {
   title: string;
   subtitle: string;
@@ -89,9 +90,12 @@ export function DialogShell({
   fill?: boolean;
   /** 缩放尺寸的持久化 key；默认按标题区分 */
   resizeKey?: string;
+  /** dialog = 浮层（兼容旧入口）；page = 整页路由（Hermes 重构后的默认形态） */
+  presentation?: "dialog" | "page";
 }) {
+  const isPage = presentation === "page";
   const panelRef = useRef<HTMLDivElement | null>(null);
-  useDialogLayer(true, onClose, panelRef);
+  useDialogLayer(!isPage, onClose, panelRef);
   const resize = useDialogResize({
     storageKey: "hl.dialog.size." + (resizeKey ?? title),
     defaultWidth: fill ? 1024 : wide ? 768 : 672,
@@ -109,6 +113,113 @@ export function DialogShell({
   const resizeStyle = resize.getStyle();
   const transform = [resizeStyle.transform, drag.style.transform].filter(Boolean).join(" ");
 
+  const panel = (
+    <div
+      ref={panelRef}
+      tabIndex={-1}
+      role={isPage ? "region" : "dialog"}
+      aria-modal={isPage ? undefined : "true"}
+      aria-label={title}
+      data-presentation={presentation}
+      className={
+        isPage
+          ? "relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[var(--canvas)]"
+          : "sheet desktop-no-drag relative flex flex-col overflow-hidden " +
+            (fill ? "max-h-[98dvh] max-w-[min(96vw,1400px)]" : "max-h-[98dvh] max-w-[96vw]")
+      }
+      style={isPage ? undefined : { ...resizeStyle, ...drag.style, ...(transform ? { transform } : {}) }}
+      onPointerDown={
+        isPage
+          ? undefined
+          : (event) => {
+              // 窄屏禁用标题栏拖拽：触摸拖动会吞掉滚动手势，且没有桌面那样的大屏空间。
+              if (window.innerWidth > 640 && isDragHandle(event)) drag.startDrag(event);
+            }
+      }
+      onDoubleClick={
+        isPage
+          ? undefined
+          : (event) => {
+              if (isDragHandle(event)) {
+                event.stopPropagation();
+                drag.reset();
+              }
+            }
+      }
+    >
+      {/* 固定头部：标题 + Tab + 关闭 */}
+      <div
+        className={
+          (isPage ? "desktop-drag " : "") +
+          "shrink-0 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-5 pb-3 " +
+          (isPage ? "pt-3" : "pt-4")
+        }
+      >
+        <div className={isPage ? "mx-auto flex w-full max-w-5xl items-start gap-3" : "flex items-start gap-3"}>
+          <span className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-md)] bg-[var(--surface-2)] text-[var(--text-2)]">
+            <SettingsIcon size={17} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[18px] font-semibold tracking-tight text-[var(--text-1)]">{title}</h2>
+            <p className="mt-0.5 text-[12.5px] text-[var(--text-3)]">{subtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="dialog-close-icon desktop-no-drag"
+            title={isPage ? "返回" : "关闭"}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+        {tabs && tabs.length > 0 ? (
+          <div
+            className={"segmented mt-3 " + (isPage ? "mx-auto w-full max-w-5xl" : "")}
+            role="tablist"
+            aria-label={title}
+          >
+            {tabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.key}
+                onClick={() => onTab?.(tab.key)}
+                className={
+                  "segmented-item shrink-0 whitespace-nowrap px-3 py-1.5 text-[12px] font-medium transition " +
+                  (activeTab === tab.key ? "segmented-item-active" : "")
+                }
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      {/* 内容区独立滚动 */}
+      <div
+        className={
+          fill
+            ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+            : "thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-5"
+        }
+      >
+        {children}
+      </div>
+      {footer ? (
+        <div className="shrink-0 border-t border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3 sm:px-5">
+          {footer}
+        </div>
+      ) : null}
+      {isPage ? null : <ResizeHandles startResize={resize.startResize} reset={resize.reset} />}
+    </div>
+  );
+
+  if (isPage) return panel;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
       <button
@@ -117,87 +228,7 @@ export function DialogShell({
         onClick={onClose}
         className="absolute inset-0 bg-black/30 backdrop-blur-sm"
       />
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className={
-          "sheet desktop-no-drag relative flex flex-col overflow-hidden " +
-          (fill ? "max-h-[98dvh] max-w-[min(96vw,1400px)]" : "max-h-[98dvh] max-w-[96vw]")
-        }
-        style={{ ...resizeStyle, ...drag.style, ...(transform ? { transform } : {}) }}
-        onPointerDown={(event) => {
-          // 窄屏禁用标题栏拖拽：触摸拖动会吞掉滚动手势，且没有桌面那样的大屏空间。
-          if (window.innerWidth > 640 && isDragHandle(event)) drag.startDrag(event);
-        }}
-        onDoubleClick={(event) => {
-          if (isDragHandle(event)) {
-            event.stopPropagation();
-            drag.reset();
-          }
-        }}
-      >
-        {/* 固定头部：标题 + Tab + 关闭 */}
-        <div className="shrink-0 border-b border-black/[0.07] bg-white/95 px-5 pb-3 pt-4">
-          <div className="flex items-start gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-black/[0.03] text-zinc-600">
-              <SettingsIcon size={17} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <h2 className="text-[20px] font-semibold tracking-tight text-zinc-900">{title}</h2>
-              <p className="mt-0.5 text-[13px] text-zinc-500">{subtitle}</p>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭"
-              className="dialog-close-icon desktop-no-drag"
-              title="关闭"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <path d="M6 6l12 12M18 6L6 18" />
-              </svg>
-            </button>
-          </div>
-          {tabs && tabs.length > 0 ? (
-            <div className="segmented mt-3" role="tablist" aria-label={title}>
-              {tabs.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab.key}
-                  onClick={() => onTab?.(tab.key)}
-                  className={
-                    "segmented-item shrink-0 whitespace-nowrap px-3 py-1.5 text-[12px] font-medium transition " +
-                    (activeTab === tab.key ? "segmented-item-active" : "")
-                  }
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-        {/* 内容区独立滚动 */}
-        <div
-          className={
-            fill
-              ? "flex min-h-0 flex-1 flex-col overflow-hidden"
-              : "thin-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-5"
-          }
-        >
-          {children}
-        </div>
-        {footer ? (
-          <div className="shrink-0 border-t border-black/[0.07] bg-white/95 px-4 py-3 sm:px-5">
-            {footer}
-          </div>
-        ) : null}
-        <ResizeHandles startResize={resize.startResize} reset={resize.reset} />
-      </div>
+      {panel}
     </div>
   );
 }

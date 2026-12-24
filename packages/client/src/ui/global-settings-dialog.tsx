@@ -11,6 +11,8 @@ import type {
 import { MODEL_PROVIDER_PRESETS, providerSupportsImages, type ModelProvider } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { preloadPage, type PageKey } from "./app/chunk-preload.ts";
+import { useAppearance, type AccentPreset, type DensityMode, type ShellMode } from "./app/appearance.ts";
+import { Segmented } from "./app/ui/controls.tsx";
 import {
   loadVoiceSettings,
   saveVoiceSettings,
@@ -64,6 +66,7 @@ const NOOP = (): void => undefined;
 
 export type SettingsSection =
   | "general"
+  | "appearance"
   | "gateway"
   | "models"
   | "usage"
@@ -99,6 +102,7 @@ const SETTINGS_NAV_GROUPS: Array<{
     label: "常用",
     items: [
       { key: "general", label: "通用" },
+      { key: "appearance", label: "外观" },
       { key: "gateway", label: "Gateway 账号" },
       { key: "models", label: "模型" },
       { key: "computer", label: "电脑操作" },
@@ -153,6 +157,10 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
   general: {
     title: "通用设置",
     subtitle: "默认模型、运行默认值、工作区与界面偏好；大部分改动保存后对新 Bot 生效。",
+  },
+  appearance: {
+    title: "外观",
+    subtitle: "切换新壳/经典界面、界面密度与强调色；这些偏好仅保存在本机。",
   },
   gateway: {
     title: "Gateway 账号",
@@ -230,11 +238,15 @@ export function GlobalSettingsDialog({
   initialSection = "general",
   proactiveVersion = 0,
   proactiveBotId = "main",
+  presentation = "dialog",
+  onSectionChange,
 }: {
   meta: WebMeta;
   onClose: () => void;
   onLogout: () => void;
   onChanged: () => void;
+  presentation?: "dialog" | "page";
+  onSectionChange?: (section: SettingsSection) => void;
   /** 收件箱里点「查看回复」：关掉设置并打开对应 Bot 的历史定位到该 turn */
   onOpenInboxTurn?: (botId: string, turnId?: string) => void;
   /** 打开时落在哪一分区。保管库 / Skills / MCP / 连接器 / 收件箱留在本窗口右侧。 */
@@ -365,6 +377,7 @@ export function GlobalSettingsDialog({
     setSection(next);
     setError(null);
     setVisitedSections((current) => (current.has(next) ? current : new Set(current).add(next)));
+    onSectionChange?.(next);
   }
 
   async function patch(input: Parameters<typeof api.updateSettings>[0]): Promise<boolean> {
@@ -802,6 +815,7 @@ export function GlobalSettingsDialog({
       subtitle="模型、能力、远程连接与本机数据"
       onClose={onClose}
       fill
+      presentation={presentation}
     >
       <div className="settings-body flex min-h-0 flex-1 flex-row">
         <nav className="settings-nav thin-scroll" aria-label="设置分区">
@@ -1072,6 +1086,9 @@ export function GlobalSettingsDialog({
               </section>
             </>
           ) : null}
+
+          {/* 外观与界面密度 */}
+          {section === "appearance" ? <AppearanceSection /> : null}
 
           {/* 通用配置 */}
           {section === "general" ? (
@@ -1897,6 +1914,97 @@ export function GlobalSettingsDialog({
       </div>
     ) : null}
     </>
+  );
+}
+
+const ACCENT_OPTIONS: Array<{ value: AccentPreset; label: string; color: string }> = [
+  { value: "warm", label: "暖铜", color: "#9a5b2e" },
+  { value: "teal", label: "青绿", color: "#0f766e" },
+  { value: "indigo", label: "靛蓝", color: "#4f46e5" },
+  { value: "rose", label: "玫红", color: "#be123c" },
+];
+
+function AppearanceSection() {
+  const appearance = useAppearance();
+  return (
+    <div className="space-y-4">
+      <section className="rounded-[var(--radius-lg)] border border-[var(--hairline)] bg-[var(--surface-1)] p-4">
+        <div className="text-[13px] font-semibold text-[var(--text-1)]">界面</div>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--text-3)]">
+          Hermes 式新壳把功能收进七个一级分区；如果新壳影响当前工作，可随时切回经典界面。
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Segmented<ShellMode>
+            ariaLabel="界面模式"
+            value={appearance.shell}
+            onChange={appearance.setShell}
+            options={[
+              { value: "redesign", label: "Hermes 工作台" },
+              { value: "classic", label: "经典界面" },
+            ]}
+          />
+        </div>
+        <p className="mt-2 text-[11.5px] text-[var(--text-3)]">
+          也可以在地址后加 <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 font-mono">?shell=classic</code> 临时回到经典界面。
+        </p>
+      </section>
+
+      <section className="rounded-[var(--radius-lg)] border border-[var(--hairline)] bg-[var(--surface-1)] p-4">
+        <div className="text-[13px] font-semibold text-[var(--text-1)]">界面密度</div>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--text-3)]">
+          Simple 只保留导航、Bot 侧栏与对话；Advanced 额外提供右侧工作区分屏、Bot 面板与更多顶栏动作。执行进度与工具调用细节在两种模式下都可用。
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Segmented<DensityMode>
+            ariaLabel="界面密度"
+            value={appearance.density}
+            onChange={appearance.setDensity}
+            options={[
+              { value: "simple", label: "Simple · 简洁", title: "清爽聊天工作台" },
+              { value: "advanced", label: "Advanced · 完整", title: "显示工作区与执行面板" },
+            ]}
+          />
+        </div>
+      </section>
+
+      <section className="rounded-[var(--radius-lg)] border border-[var(--hairline)] bg-[var(--surface-1)] p-4">
+        <div className="text-[13px] font-semibold text-[var(--text-1)]">强调色</div>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--text-3)]">
+          只影响选中项、主按钮与少量高亮；界面骨架保持中性暖灰。
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {ACCENT_OPTIONS.map((option) => {
+            const active = appearance.accent === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => appearance.setAccent(option.value)}
+                aria-pressed={active}
+                className={
+                  "inline-flex items-center gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-[12px] transition-colors " +
+                  (active
+                    ? "border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface-1))] text-[var(--text-1)]"
+                    : "border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--text-2)] hover:bg-[var(--surface-2)]")
+                }
+              >
+                <span
+                  className="flex h-4 w-4 items-center justify-center rounded-full text-white"
+                  style={{ backgroundColor: option.color }}
+                >
+                  {active ? <CheckIcon size={10} /> : null}
+                </span>
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <p className="text-[11.5px] leading-5 text-[var(--text-3)]">
+        浅色 / 深色 / 跟随系统仍在「通用设置」里切换。
+      </p>
+    </div>
   );
 }
 

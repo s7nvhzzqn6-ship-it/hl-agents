@@ -605,15 +605,25 @@ export function GatewayPanel({
   onClose,
   onOpenFriends,
   onOpenDm,
+  embedded = false,
 }: {
   social: GatewaySocialController;
   view: GatewayPanelView;
   onClose: () => void;
   onOpenFriends: () => void;
   onOpenDm: (friend: FriendContactView) => void;
+  /** 嵌入「连接」页面时铺满内容区，不再作为整屏覆盖层。 */
+  embedded?: boolean;
 }) {
   return (
-    <div className="fixed inset-0 z-[85] flex flex-col overflow-hidden bg-[var(--surface-1)]">
+    <div
+      className={
+        embedded
+          ? "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)]"
+          : "fixed inset-0 z-[85] flex flex-col overflow-hidden bg-[var(--surface-1)]"
+      }
+      data-testid={embedded ? "connections-hub" : undefined}
+    >
       <PageHeader
         icon={<SparkleIcon size={16} />}
         title={view.kind === "dm" ? (view.friend.remark || view.friend.user.name) : "好友与私聊"}
@@ -642,7 +652,7 @@ export function GatewayPanel({
             </>
           ) : null
         }
-        onClose={onClose}
+        onClose={embedded ? undefined : onClose}
         maxWidth="max-w-4xl"
       />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

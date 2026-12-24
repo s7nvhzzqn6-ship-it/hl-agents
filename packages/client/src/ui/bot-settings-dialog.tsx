@@ -49,6 +49,7 @@ export function BotSettingsDialog({
   onLifecycleChange,
   onOpenMcp,
   onOpenConnectors,
+  presentation = "dialog",
 }: {
   botId: string;
   initialTab?: BotSettingsTab;
@@ -57,6 +58,7 @@ export function BotSettingsDialog({
   onLifecycleChange?: (botId: string, status: string) => void;
   onOpenMcp: () => void;
   onOpenConnectors: () => void;
+  presentation?: "dialog" | "page";
 }) {
   const [view, setView] = useState<BotSettingsView | null>(null);
   const [name, setName] = useState("");
@@ -77,6 +79,9 @@ export function BotSettingsDialog({
   const [error, setError] = useState<string | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [tab, setTab] = useState<BotSettingsTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   // 若 Bot 的 ui.settingsTabs 裁剪掉了当前 Tab，自动落到第一个可见 Tab。
   useEffect(() => {
     if (!view) return;
@@ -821,6 +826,7 @@ export function BotSettingsDialog({
       tabs={visibleSettingsTabs(view?.ui).map((t) => ({ key: t.key, label: t.label }))}
       activeTab={tab}
       onTab={(key) => setTab(key as typeof tab)}
+      presentation={presentation}
     >
       {!view && loadError ? (
         <div className="mb-4 flex items-center gap-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-[12px] text-rose-700">

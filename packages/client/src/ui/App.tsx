@@ -4,7 +4,16 @@ import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
-import { ArrowDownIcon, ClockIcon, ListChecksIcon, MenuIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, SearchIcon, SparkleIcon } from "./icons.tsx";
+import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, LayersIcon, LinkIcon, ListChecksIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
+import { useAppearance } from "./app/appearance.ts";
+import {
+  NAV_DESTINATIONS,
+  destinationOfPage,
+  type NavDestination,
+} from "./app/navigation.ts";
+import { NavRail } from "./app/shell/nav-rail.tsx";
+import { ContextSidebar } from "./app/shell/context-sidebar.tsx";
+import { ShellTitlebar } from "./app/shell/shell-titlebar.tsx";
 import { VoiceCallOverlay } from "./voice-call/voice-call-overlay.tsx";
 
 import {
@@ -25,11 +34,11 @@ import {
   statusDotClass,
   type PendingSend,
 } from "./app/helpers.ts";
-import { dialogChunks, pageChunks, panelChunks, preloadDialog, preloadPage, preloadPanel, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
+import { pageChunks, panelChunks, preloadDialog, preloadPage, preloadPanel, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
-import { SearchDialog } from "./search-dialog.tsx";
+import { SearchDialog, type CommandAction } from "./search-dialog.tsx";
 import { ShortcutHelpDialog } from "./shortcut-help-dialog.tsx";
 import {
   AuthRequired,
@@ -43,6 +52,7 @@ import {
   TurnBlock,
 } from "./app/components.tsx";
 import type { BotSettingsTab } from "./bot-settings-dialog.tsx";
+import type { SettingsSection } from "./global-settings-dialog.tsx";
 import { INITIAL_WORKSPACE_TABS, type TabKind, type WorkspaceTab } from "./app/workspace-tabs.ts";
 import { clearViewCache } from "./app/view-cache.ts";
 import { clearConversationCache } from "./app/conversation-cache.ts";
@@ -91,12 +101,30 @@ const WorkflowsPage = memo(lazy(() =>
 const PluginsPage = memo(lazy(() =>
   pageChunks.plugins().then((module) => ({ default: module.PluginsPage })),
 ));
-const GlobalSettingsDialog = lazy(() =>
-  dialogChunks.settings().then((module) => ({ default: module.GlobalSettingsDialog })),
-);
-const BotSettingsDialog = lazy(() =>
-  dialogChunks.botSettings().then((module) => ({ default: module.BotSettingsDialog })),
-);
+const SettingsPage = memo(lazy(() =>
+  pageChunks.settings().then((module) => ({ default: module.GlobalSettingsDialog })),
+));
+const AgentSettingsPage = memo(lazy(() =>
+  pageChunks.agentSettings().then((module) => ({ default: module.BotSettingsDialog })),
+));
+const AgentsPage = memo(lazy(() =>
+  pageChunks.agents().then((module) => ({ default: module.AgentsPage })),
+));
+const AgentOverviewPage = memo(lazy(() =>
+  pageChunks.agent().then((module) => ({ default: module.AgentOverviewPage })),
+));
+const ConnectionsPage = memo(lazy(() =>
+  pageChunks.connections().then((module) => ({ default: module.ConnectionsPage })),
+));
+const CapabilitiesPage = memo(lazy(() =>
+  pageChunks.capabilities().then((module) => ({ default: module.CapabilitiesPage })),
+));
+const LibraryPage = memo(lazy(() =>
+  pageChunks.library().then((module) => ({ default: module.LibraryPage })),
+));
+const RoutinesPage = memo(lazy(() =>
+  pageChunks.routines().then((module) => ({ default: module.RoutinesPage })),
+));
 // 右侧重面板按需加载：终端(xterm)、产物渲染器、代码高亮都不再进入首屏主包
 const WorkspacePanel = memo(lazy(() =>
   panelChunks.workspace().then((module) => ({ default: module.WorkspacePanel })),
@@ -108,7 +136,43 @@ const BrowserPanel = lazy(() =>
   panelChunks.browser().then((module) => ({ default: module.BrowserPanel })),
 );
 
+const SETTINGS_SECTION_KEYS = new Set<SettingsSection>([
+  "general",
+  "appearance",
+  "gateway",
+  "models",
+  "usage",
+  "logs",
+  "data",
+  "vault",
+  "skills",
+  "mcp",
+  "connectors",
+  "computer",
+  "voice",
+  "wechat",
+  "pwa",
+  "inbox",
+  "archived",
+  "templates",
+  "remote",
+  "remoteHosts",
+  "remoteBots",
+  "about",
+]);
+const BOT_SETTINGS_TAB_KEYS = new Set<BotSettingsTab>([
+  "general",
+  "tools",
+  "skills",
+  "connectors",
+  "mcp",
+  "codeAgent",
+  "soul",
+  "learning",
+]);
+
 export function App() {
+  const appearance = useAppearance();
   const [meta, setMeta] = useState<WebMeta | null>(null);
   const [bots, setBots] = useState<BotSummary[]>([]);
   /** 合并 Bot 列表刷新：内容没变时保持引用不变，避免流式期间整页重复渲染 */
@@ -155,11 +219,10 @@ export function App() {
     const query = params.toString();
     window.history.replaceState(null, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
   }, [social.status, social.friends]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<"general" | "mcp" | "connectors" | "inbox" | "voice">("general");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
-  const [botSettingsId, setBotSettingsId] = useState<string | null>(null);
+  const [agentSettingsBotId, setAgentSettingsBotId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
   /** 当前整屏页面；null 表示显示对话 */
   const [activePage, setActivePage] = useState<PageKey | null>(null);
@@ -420,7 +483,10 @@ export function App() {
 
   // ---- 路由：hash 镜像「能力页」，支持深链分享与浏览器前进/后退 ----
   // 只同步 page 维度；弹窗与右侧面板维持既有 state 行为，避免路由状态机过度膨胀。
-  const routePage = useRoute().page;
+  const route = useRoute();
+  const routePage = route.page;
+  const routeArg = route.dialogArg;
+  const routeTab = route.dialogTab;
   useEffect(() => {
     const p =
       routePage && Object.prototype.hasOwnProperty.call(pageChunks, routePage)
@@ -428,7 +494,21 @@ export function App() {
         : null;
     setActivePage(p);
     if (p) setVisitedPages((current) => (current.has(p) ? current : new Set(current).add(p)));
-  }, [routePage]);
+    if (p === "settings") {
+      const section =
+        routeArg && SETTINGS_SECTION_KEYS.has(routeArg as SettingsSection)
+          ? (routeArg as SettingsSection)
+          : "general";
+      setSettingsSection(section);
+    } else if (p === "agentSettings") {
+      setAgentSettingsBotId(routeArg ?? null);
+      const tab =
+        routeTab && BOT_SETTINGS_TAB_KEYS.has(routeTab as BotSettingsTab)
+          ? (routeTab as BotSettingsTab)
+          : "general";
+      setBotSettingsTab(tab);
+    }
+  }, [routePage, routeArg, routeTab]);
 
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
@@ -656,6 +736,15 @@ export function App() {
     return () => media.removeEventListener("change", apply);
   }, [meta?.uiTheme]);
 
+  // Simple 密度只保留对话：切回简洁模式时收起右侧重面板
+  useEffect(() => {
+    if (appearance.density !== "simple") return;
+    setWorkspaceOpen(false);
+    setArtifactWindowOpen(false);
+    setBrowserOpen(false);
+    void browserBridge?.close();
+  }, [appearance.density, browserBridge]);
+
   // Cmd / Ctrl + K 唤起全局搜索；Cmd / Ctrl + / 打开快捷键帮助
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -677,8 +766,8 @@ export function App() {
     botId,
     botIdRef,
     authRequired,
-    settingsOpen,
-    botSettingsId,
+    settingsOpen: activePage === "settings",
+    botSettingsId: activePage === "agentSettings" ? agentSettingsBotId : null,
     setError,
   });
 
@@ -879,15 +968,17 @@ export function App() {
   }
 
   useEffect(() => {
-    if (!settingsOpen) return;
+    if (activePage !== "settings") return;
     const onKey = (event: KeyboardEvent): void => {
-      // 模型编辑、MCP / Skills 详情会在捕获阶段 preventDefault，只关自己那一层
+      // 模型编辑、MCP / Skills 详情会先处理 Escape；有模态浮层时不把整页设置一起关掉
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      setSettingsOpen(false);
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      setActivePage(null);
+      navigate({ page: null, dialog: null, panel: null });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [settingsOpen]);
+  }, [activePage]);
 
   // 「更多」菜单：点外部或 Escape 关闭，Escape 后焦点回到触发按钮
   useEffect(() => {
@@ -966,8 +1057,6 @@ export function App() {
     !searchOpen &&
     !helpOpen &&
     !botPanelOpen &&
-    !settingsOpen &&
-    !botSettingsId &&
     !creatingBot &&
     activePage === null &&
     !approval;
@@ -1305,21 +1394,50 @@ export function App() {
    * 先确保目标面板的 chunk 就绪，再切换视图。
    * 这样切换瞬间当前界面（对话或设置弹窗）一直在，不会露出整页白色占位。
    */
-  async function openPage(page: PageKey): Promise<void> {
+  async function openPage(page: PageKey, arg?: string, tab?: string): Promise<void> {
     const seq = ++navSeqRef.current;
+    sidebar.closeDrawer();
     await preloadPage(page).catch(() => undefined);
     if (seq !== navSeqRef.current) return;
     setVisitedPages((current) => (current.has(page) ? current : new Set(current).add(page)));
     setCheckpointOpen(false);
     setActivePage(page);
+    if (page === "settings") {
+      setSettingsSection(
+        arg && SETTINGS_SECTION_KEYS.has(arg as SettingsSection)
+          ? (arg as SettingsSection)
+          : "general",
+      );
+    } else if (page === "agentSettings") {
+      setAgentSettingsBotId(arg ?? null);
+      setBotSettingsTab(
+        tab && BOT_SETTINGS_TAB_KEYS.has(tab as BotSettingsTab)
+          ? (tab as BotSettingsTab)
+          : "general",
+      );
+    }
     // 写入 hash：[page] 深链；前进/后退由 route effect 反向同步 state。
-    navigate({ page, dialog: null, panel: null });
+    navigate({ page, dialog: null, panel: null, dialogArg: arg, dialogTab: tab });
     setMoreOpen(false);
-    setSettingsOpen(false);
-    setBotSettingsId(null);
   }
 
-  const reservedSidebarWidth = sidebar.rail ? 60 : sidebar.sidebarWidth;
+  const destination = destinationOfPage(activePage);
+  const redesignShell = appearance.shell === "redesign";
+  const sidebarHidden = redesignShell && destination === "settings";
+  const contextSidebarVisible =
+    redesignShell &&
+    !sidebarHidden &&
+    destination !== "chats" &&
+    destination !== "agents";
+  const reservedSidebarWidth =
+    (redesignShell ? 52 : 0) +
+    (sidebarHidden
+      ? 0
+      : contextSidebarVisible
+        ? 244
+        : sidebar.rail
+          ? 60
+          : sidebar.sidebarWidth);
 
   /** 常驻页面的回调保持稳定，避免父级无关状态变化把整页重新渲染 */
   const closeActivePage = useCallback(() => {
@@ -1357,31 +1475,57 @@ export function App() {
     else if (hit.kind === "workflow") void openPage("workflows");
   }
 
-  async function openSettings(
-    section: "general" | "mcp" | "connectors" | "inbox" | "voice" = "general",
-  ): Promise<void> {
-    const seq = ++navSeqRef.current;
-    sidebar.closeDrawer();
-    await preloadDialog("settings").catch(() => undefined);
-    if (seq !== navSeqRef.current) return;
-    closePages();
-    setBotSettingsId(null);
-    setSettingsSection(section);
-    setSettingsOpen(true);
+  async function openSettings(section: SettingsSection = "general"): Promise<void> {
+    await openPage("settings", section);
   }
 
   async function openBotSettings(
     botSettingsBotId: string,
     tab: BotSettingsTab = "general",
   ): Promise<void> {
-    const seq = ++navSeqRef.current;
+    await openPage("agentSettings", botSettingsBotId, tab);
+  }
+
+  function openAgentOverview(targetBotId: string): void {
+    void openPage("agent", targetBotId);
+  }
+
+  function openBotChat(targetBotId: string): void {
+    if (targetBotId !== botId) switchBot(targetBotId);
+    else {
+      closeActivePage();
+      sidebar.closeDrawer();
+    }
+  }
+
+  function openHistoryForBot(targetBotId: string): void {
+    if (targetBotId !== botId) switchBot(targetBotId);
+    closeActivePage();
+    openHistory();
+  }
+
+  function openWorkspaceForBot(targetBotId: string): void {
+    if (targetBotId !== botId) switchBot(targetBotId);
+    setWorkspaceMode(true);
+    setArtifactWindowOpen(false);
+    closeBrowserPanel();
+    responsiveCollapsedRef.current = null;
+    setWorkspaceOpen(true);
+    closeActivePage();
     sidebar.closeDrawer();
-    await preloadDialog("botSettings").catch(() => undefined);
-    if (seq !== navSeqRef.current) return;
-    setActivePage(null);
-    setSettingsOpen(false);
-    setBotSettingsTab(tab);
-    setBotSettingsId(botSettingsBotId);
+  }
+
+  function navigateDestination(next: NavDestination): void {
+    sidebar.closeDrawer();
+    if (next === "chats") {
+      closeActivePage();
+      return;
+    }
+    if (next === "settings") {
+      void openSettings("general");
+      return;
+    }
+    void openPage(next);
   }
 
   /** 悬停/聚焦时先取 chunk，点击时通常已在缓存里 */
@@ -1502,8 +1646,6 @@ export function App() {
     clearConversationCache();
     clearConversationSync();
     setAuthRequired(true);
-    setSettingsOpen(false);
-    setBotSettingsId(null);
     void social.refresh();
   }
 
@@ -1674,9 +1816,125 @@ export function App() {
     );
   }
 
+  const destinationIcon: Record<NavDestination, React.ReactNode> = {
+    chats: <MessageSquareIcon size={13} />,
+    agents: <BotIcon size={13} />,
+    connections: <LinkIcon size={13} />,
+    capabilities: <LayersIcon size={13} />,
+    library: <BookIcon size={13} />,
+    routines: <RepeatIcon size={13} />,
+    settings: <SettingsIcon size={13} />,
+  };
+  const commandActions: CommandAction[] = [
+    ...NAV_DESTINATIONS.map((entry) => ({
+      id: `nav:${entry.id}`,
+      label: `前往${entry.label}`,
+      description: entry.description,
+      group: "导航",
+      icon: destinationIcon[entry.id],
+      keywords: `go navigate ${entry.id}`,
+      onSelect: () => navigateDestination(entry.id),
+    })),
+    {
+      id: "agent:overview",
+      label: `查看 ${bot.name} 概览`,
+      description: "状态、工作目录与最近对话",
+      group: "当前 Bot",
+      icon: <BotIcon size={13} />,
+      onSelect: () => openAgentOverview(botId),
+    },
+    {
+      id: "agent:settings",
+      label: `打开 ${bot.name} 配置`,
+      description: "模型、工具、技能、人格与自学习",
+      group: "当前 Bot",
+      icon: <SettingsIcon size={13} />,
+      onSelect: () => void openBotSettings(botId),
+    },
+    ...(appearance.density === "advanced"
+      ? [
+          {
+            id: "workspace:open",
+            label: "打开右侧工作区",
+            description: "文件、终端、浏览器与远程桌面",
+            group: "当前 Bot",
+            icon: <PanelRightIcon size={13} />,
+            onSelect: toggleWorkspacePanel,
+          },
+        ]
+      : []),
+    ...bots.map((entry) => ({
+      id: `bot:${entry.id}`,
+      label: `切换到 ${entry.name}`,
+      description: `${entry.primary || entry.id === "main" ? "主 Bot" : entry.group?.trim() || "未分组"} · ${statusLabel(displayPhaseOf(entry))}`,
+      group: "切换 Bot",
+      icon: <BotIcon size={13} />,
+      keywords: `${entry.id} ${entry.group ?? ""}`,
+      onSelect: () => openBotChat(entry.id),
+    })),
+    {
+      id: "settings:appearance",
+      label: "设置外观与界面密度",
+      description: "Hermes / 经典界面、Simple / Advanced、强调色",
+      group: "设置",
+      icon: <SlidersIcon size={13} />,
+      onSelect: () => void openSettings("appearance"),
+    },
+    {
+      id: "settings:models",
+      label: "设置模型与供应商",
+      description: "模型池、API Key 与默认模型",
+      group: "设置",
+      icon: <SettingsIcon size={13} />,
+      onSelect: () => void openSettings("models"),
+    },
+    {
+      id: "settings:gateway",
+      label: "Gateway 账号与绑定",
+      description: "尚未连接 Gateway 也可本地使用",
+      group: "设置",
+      icon: <LinkIcon size={13} />,
+      onSelect: () => void openSettings("gateway"),
+    },
+    {
+      id: "agents:new",
+      label: "新建 Bot",
+      description: "选择头像、名称与分组，创建新的 Agent",
+      group: "动作",
+      icon: <SparkleIcon size={13} />,
+      onSelect: () => setCreatingBot(true),
+    },
+  ];
+  const agentSettingsTargetId = agentSettingsBotId ?? botId;
+  const overviewTargetId =
+    activePage === "agent" && routeArg && bots.some((entry) => entry.id === routeArg)
+      ? routeArg
+      : botId;
+  const overviewTarget = bots.find((entry) => entry.id === overviewTargetId) ?? bot;
+
   return (
-    <div className="app-shell relative flex h-[100dvh] w-full overflow-hidden text-zinc-900">
-      <Sidebar
+    <div
+      className="app-shell relative flex h-[100dvh] w-full overflow-hidden text-zinc-900"
+      data-shell={appearance.shell}
+      data-density={appearance.density}
+    >
+      {redesignShell ? (
+        <NavRail destination={destination} onNavigate={navigateDestination} />
+      ) : null}
+      {redesignShell && destination === "settings" ? null : redesignShell && contextSidebarVisible ? (
+        <ContextSidebar
+          destination={destination}
+          activePage={activePage}
+          sidebar={sidebar}
+          bot={bot}
+          connection={connection}
+          onOpenPage={(page) => void openPage(page)}
+          onOpenSettings={(section) => void openSettings(section)}
+          onOpenWorkspace={() => openWorkspaceForBot(botId)}
+          onOpenAgentOverview={openAgentOverview}
+        />
+      ) : (
+        <Sidebar
         sidebar={sidebar}
         bots={bots}
         botId={botId}
@@ -1697,6 +1955,7 @@ export function App() {
           setGatewayPanel({ kind: "dm", friend });
         }}
       />
+      )}
 
       <main className="relative flex min-w-0 flex-1 flex-col">
         <PwaInstallBanner />
@@ -1762,7 +2021,34 @@ export function App() {
             </div>
           </div>
         ) : null}
+        {redesignShell ? (
+          <ShellTitlebar
+            destination={destination}
+            activePage={activePage}
+            bot={bot}
+            density={appearance.density}
+            showSidebarMenu={!sidebarHidden}
+            onOpenSidebar={() => sidebar.openDrawer()}
+            voiceCallReady={voiceCallReady}
+            onVoiceCall={() => void openVoiceCall()}
+            onOpenSearch={() => setSearchOpen(true)}
+            onOpenHistory={(turnId) => openHistory(turnId)}
+            botPanelOpen={botPanelOpen}
+            onToggleBotPanel={toggleBotPanel}
+            onOpenPage={(page) => void openPage(page)}
+            onOpenCheckpoints={() => {
+              closePages();
+              setCheckpointOpen(true);
+            }}
+            onOpenSettings={() => void openSettings()}
+            onOpenAgentOverview={() => openAgentOverview(botId)}
+            workspaceOpen={workspaceOpen}
+            onToggleWorkspace={toggleWorkspacePanel}
+          />
+        ) : null}
+        <div className={redesignShell ? "flex min-h-0 min-w-0 flex-1" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
         <div className={activePage !== null || checkpointOpen ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+        {redesignShell ? null : (
         <header className="titlebar desktop-drag flex shrink-0 items-center gap-2 px-3 sm:px-5">
           <button
             type="button"
@@ -1997,6 +2283,7 @@ export function App() {
             </>
           )}
         </header>
+        )}
 
         <div className="relative min-h-0 flex-1">
           <div
@@ -2131,6 +2418,109 @@ export function App() {
             />
           </div>
         ) : null}
+        {visitedPages.has("settings") ? (
+          <div className={activePage === "settings" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <SettingsPage
+              meta={meta}
+              presentation="page"
+              initialSection={settingsSection}
+              onSectionChange={(section) =>
+                navigate({ page: "settings", dialog: null, panel: null, dialogArg: section })
+              }
+              onClose={closeActivePage}
+              onLogout={() => void logout()}
+              onChanged={() => void refreshAfterSettings()}
+              proactiveVersion={proactiveVersion}
+              proactiveBotId={bots.find((entry) => entry.primary === true || entry.id === "main")?.id ?? "main"}
+              onOpenInboxTurn={(entryBotId, turnId) => {
+                if (entryBotId !== botId) switchBot(entryBotId);
+                openHistory(turnId);
+              }}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("agentSettings") ? (
+          <div className={activePage === "agentSettings" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <AgentSettingsPage
+              botId={agentSettingsTargetId}
+              initialTab={botSettingsTab}
+              presentation="page"
+              onClose={closeActivePage}
+              onSaved={() => void refreshAfterSettings()}
+              onLifecycleChange={(changedId, status) => {
+                void refreshAfterSettings();
+                if (status === "retired" && changedId === botId) {
+                  switchBot("main");
+                }
+              }}
+              onOpenMcp={() => void openSettings("mcp")}
+              onOpenConnectors={() => void openSettings("connectors")}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("agents") ? (
+          <div className={activePage === "agents" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <AgentsPage
+              bots={bots}
+              activeBotId={botId}
+              connection={connection}
+              onOpenAgent={openAgentOverview}
+              onOpenChat={openBotChat}
+              onOpenAgentSettings={(targetId) => void openBotSettings(targetId)}
+              onCreateBot={() => setCreatingBot(true)}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("agent") ? (
+          <div className={activePage === "agent" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <AgentOverviewPage
+              bot={overviewTarget}
+              connection={connection}
+              onOpenChat={openBotChat}
+              onOpenSettings={(targetId) => void openBotSettings(targetId)}
+              onOpenHistory={openHistoryForBot}
+              onOpenWorkspace={openWorkspaceForBot}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("connections") ? (
+          <div className={activePage === "connections" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <ConnectionsPage social={social} />
+          </div>
+        ) : null}
+        {visitedPages.has("capabilities") ? (
+          <div className={activePage === "capabilities" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <CapabilitiesPage
+              bot={bot}
+              onOpenPage={(page) => void openPage(page)}
+              onOpenSettings={(section) => void openSettings(section)}
+              onOpenAgentOverview={openAgentOverview}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("library") ? (
+          <div className={activePage === "library" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <LibraryPage
+              bot={bot}
+              artifactCount={allArtifacts.length}
+              onOpenPage={(page) => void openPage(page)}
+              onOpenWorkspace={() => openWorkspaceForBot(botId)}
+              onOpenAgentOverview={openAgentOverview}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("routines") ? (
+          <div className={activePage === "routines" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <RoutinesPage
+              bot={bot}
+              tasksVersion={tasksVersion}
+              onOpenPage={(page) => void openPage(page)}
+              onOpenSettings={(section) => void openSettings(section)}
+              onOpenAgentOverview={openAgentOverview}
+              onOpenBot={openBotChat}
+            />
+          </div>
+        ) : null}
         {visitedPages.has("knowledge") ? (
           <div className={activePage === "knowledge" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <KnowledgePage
@@ -2218,6 +2608,7 @@ export function App() {
           </div>
         ) : null}
         </Suspense>
+        </div>
       </main>
 
       {botPanelOpen ? (
@@ -2344,46 +2735,6 @@ export function App() {
         </div>
       ) : null}
 
-      <Suspense fallback={<PageLoading />}>
-      {settingsOpen ? (
-        <GlobalSettingsDialog
-          meta={meta}
-          initialSection={settingsSection}
-          onClose={() => setSettingsOpen(false)}
-          onLogout={() => void logout()}
-          onChanged={() => void refreshAfterSettings()}
-          proactiveVersion={proactiveVersion}
-          proactiveBotId={bots.find((bot) => bot.primary === true || bot.id === "main")?.id ?? "main"}
-          onOpenInboxTurn={(entryBotId, turnId) => {
-            // 回复正文在 log.jsonl 里（conversation.json 只留最近几轮），
-            // 所以打开历史对话框并定位到该 turn，而不是跳到可能为空的对话页。
-            if (entryBotId !== botId) switchBot(entryBotId);
-            openHistory(turnId);
-          }}
-        />
-      ) : null}
-      {botSettingsId ? (
-        <BotSettingsDialog
-          botId={botSettingsId}
-          initialTab={botSettingsTab}
-          onClose={() => setBotSettingsId(null)}
-          onSaved={() => void refreshAfterSettings()}
-          onLifecycleChange={(changedId, status) => {
-            void refreshAfterSettings();
-            if (status === "retired" && changedId === botId) {
-              // 当前 Bot 被归档：切回主 Bot，避免后续请求全部 404
-              switchBot("main");
-            }
-          }}
-          onOpenMcp={() => {
-            void openSettings("mcp");
-          }}
-          onOpenConnectors={() => {
-            void openSettings("connectors");
-          }}
-        />
-      ) : null}
-      </Suspense>
       {creatingBot ? (
         <CreateBotDialog
           groups={botGroupOptions}
@@ -2411,6 +2762,7 @@ export function App() {
         activeBotId={botId}
         onClose={() => setSearchOpen(false)}
         onSelect={openSearchHit}
+        actions={commandActions}
       />
       <ShortcutHelpDialog
         open={helpOpen}

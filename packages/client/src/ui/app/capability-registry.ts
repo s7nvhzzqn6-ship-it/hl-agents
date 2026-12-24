@@ -17,6 +17,16 @@ export interface PageCapability {
 }
 
 export const PAGE_CAPABILITIES = [
+  // Hermes 式一级导航页
+  { key: "agents", label: "智能体", loader: () => import("./pages/agents-page.tsx"), preload: true },
+  { key: "agent", label: "Agent 概览", loader: () => import("./pages/agent-overview-page.tsx"), preload: false },
+  { key: "agentSettings", label: "Agent 配置", loader: () => import("../bot-settings-dialog.tsx"), preload: false },
+  { key: "connections", label: "连接", loader: () => import("./pages/connections-page.tsx"), preload: false },
+  { key: "capabilities", label: "能力", loader: () => import("./pages/capabilities-page.tsx"), preload: true },
+  { key: "library", label: "资源库", loader: () => import("./pages/library-page.tsx"), preload: true },
+  { key: "routines", label: "例行任务", loader: () => import("./pages/routines-page.tsx"), preload: true },
+  { key: "settings", label: "设置", loader: () => import("../global-settings-dialog.tsx"), preload: true },
+  // 原有能力页
   { key: "knowledge", label: "知识库", loader: () => import("../knowledge-panel.tsx"), preload: false },
   { key: "memory", label: "记忆", loader: () => import("../memory-panel.tsx"), preload: false },
   { key: "vault", label: "保管库", loader: () => import("../vault-panel.tsx"), preload: true },

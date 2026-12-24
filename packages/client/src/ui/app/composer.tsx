@@ -436,7 +436,7 @@ export function Composer({
                           ? "语音通话（未配置，点击前往设置）"
                           : "语音通话"
                       }
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:h-11 max-sm:w-11 text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full max-sm:hidden text-zinc-600 transition hover:bg-black/[0.06] hover:text-zinc-900"
                     >
                       <MicIcon size={17} />
                     </button>
