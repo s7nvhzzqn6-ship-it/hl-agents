@@ -4,7 +4,7 @@ import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
-import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, LayersIcon, LinkIcon, ListChecksIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
+import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, LayersIcon, LinkIcon, ListChecksIcon, LockIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
 import { useAppearance } from "./app/appearance.ts";
 import { DebugOverlay } from "./app/debug.tsx";
 import { useMobileViewportKeyboard } from "./app/mobile-viewport.ts";
@@ -121,9 +121,6 @@ const SettingsPage = memo(lazy(() =>
 const AgentSettingsPage = memo(lazy(() =>
   pageChunks.agentSettings().then((module) => ({ default: module.BotSettingsDialog })),
 ));
-const AssistantPage = memo(lazy(() =>
-  pageChunks.assistant().then((module) => ({ default: module.AssistantPage })),
-));
 const AgentsPage = memo(lazy(() =>
   pageChunks.agents().then((module) => ({ default: module.AgentsPage })),
 ));
@@ -139,8 +136,17 @@ const CapabilitiesPage = memo(lazy(() =>
 const LibraryPage = memo(lazy(() =>
   pageChunks.library().then((module) => ({ default: module.LibraryPage })),
 ));
+const DocumentsPage = memo(lazy(() =>
+  pageChunks.documents().then((module) => ({ default: module.DocumentsPage })),
+));
+const SitesPage = memo(lazy(() =>
+  pageChunks.sites().then((module) => ({ default: module.SitesPage })),
+));
 const RoutinesPage = memo(lazy(() =>
   pageChunks.routines().then((module) => ({ default: module.RoutinesPage })),
+));
+const WebJobsPage = memo(lazy(() =>
+  pageChunks.webjobs().then((module) => ({ default: module.WebJobsPage })),
 ));
 const ConnectionPage = memo(lazy(() =>
   pageChunks.gateway().then((module) => ({ default: module.ConnectionPage })),
@@ -171,6 +177,7 @@ const SETTINGS_SECTION_KEYS = new Set<SettingsSection>([
   "data",
   "computer",
   "voice",
+  "safety",
   "runtime",
   "desktop",
   "archived",
@@ -185,6 +192,7 @@ const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   data: "数据备份",
   computer: "电脑操作",
   voice: "语音通话",
+  safety: "助手安全",
   runtime: "运行环境",
   desktop: "桌面端",
   archived: "已归档 Bot",
@@ -583,6 +591,11 @@ export function App() {
   const routeArg = route.dialogArg;
   const routeTab = route.dialogTab;
   useEffect(() => {
+    // 旧「我的助理」整页入口已拆入现有分区：旧深链回到当前助理对话。
+    if (routePage === "assistant") {
+      navigate({ page: null, dialog: null, panel: null }, true);
+      return;
+    }
     // 旧设置深链（settings&a=inbox / skills / gateway …）重定向到新的一级分区页面
     const legacyTarget =
       routePage === "settings" && routeArg ? LEGACY_SETTINGS_PAGE_REDIRECT[routeArg] : undefined;
@@ -1616,7 +1629,6 @@ export function App() {
     redesignShell &&
     !sidebarHidden &&
     destination !== "chats" &&
-    destination !== "assistant" &&
     destination !== "agents";
   const reservedSidebarWidth =
     (redesignShell ? 52 : 0) +
@@ -2017,7 +2029,6 @@ export function App() {
 
   const destinationIcon: Record<NavDestination, React.ReactNode> = {
     chats: <MessageSquareIcon size={13} />,
-    assistant: <SparkleIcon size={13} />,
     agents: <BotIcon size={13} />,
     connections: <LinkIcon size={13} />,
     capabilities: <LayersIcon size={13} />,
@@ -2263,6 +2274,7 @@ export function App() {
               setCheckpointOpen(true);
             }}
             onOpenAgentOverview={() => openAgentOverview(botId)}
+            onOpenSafety={() => void openSettings("safety")}
             workspaceOpen={workspaceOpen}
             onToggleWorkspace={toggleWorkspacePanel}
           />
@@ -2440,12 +2452,11 @@ export function App() {
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => void openPage("assistant")}
-                    {...warmPage("assistant")}
+                    onClick={() => void openSettings("safety")}
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
                   >
-                    <SparkleIcon size={14} className="text-zinc-400" />
-                    我的助理
+                    <LockIcon size={14} className="text-zinc-400" />
+                    助手安全
                   </button>
                   <button
                     type="button"
@@ -2695,21 +2706,6 @@ export function App() {
             />
           </div>
         ) : null}
-        {visitedPages.has("assistant") ? (
-          <div className={activePage === "assistant" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-            <AssistantPage
-              bots={bots}
-              activeBotId={botId}
-              onOpenBotChat={openBotChat}
-              onOpenAgentOverview={openAgentOverview}
-              onOpenAgentSettings={(targetId) => void openBotSettings(targetId)}
-              onCreateBot={() => {
-                setGatewayPanel(null);
-                setCreatingBot(true);
-              }}
-            />
-          </div>
-        ) : null}
         {visitedPages.has("agents") ? (
           <div className={activePage === "agents" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <AgentsPage
@@ -2781,6 +2777,16 @@ export function App() {
             />
           </div>
         ) : null}
+        {visitedPages.has("documents") ? (
+          <div className={activePage === "documents" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <DocumentsPage onClose={closeActivePage} />
+          </div>
+        ) : null}
+        {visitedPages.has("sites") ? (
+          <div className={activePage === "sites" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <SitesPage bots={bots} activeBotId={botId} onClose={closeActivePage} />
+          </div>
+        ) : null}
         {visitedPages.has("routines") ? (
           <div className={activePage === "routines" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <RoutinesPage
@@ -2790,6 +2796,11 @@ export function App() {
               onOpenAgentOverview={openAgentOverview}
               onOpenBot={openBotChat}
             />
+          </div>
+        ) : null}
+        {visitedPages.has("webjobs") ? (
+          <div className={activePage === "webjobs" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <WebJobsPage bots={bots} activeBotId={botId} onClose={closeActivePage} />
           </div>
         ) : null}
         {visitedPages.has("inbox") ? (

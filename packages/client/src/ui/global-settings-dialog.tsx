@@ -27,6 +27,7 @@ import { desktopBridge } from "./desktop-bridge.ts";
 import { t } from "./i18n/index.ts";
 const UsageSection = lazy(() => import("./global-settings/usage-section.tsx").then((m) => ({ default: m.UsageSection })));
 const LogsSection = lazy(() => import("./global-settings/logs-section.tsx").then((m) => ({ default: m.LogsSection })));
+const SafetySection = lazy(() => import("./app/pages/assistant/safety-panel.tsx").then((m) => ({ default: m.SafetySection })));
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
   CheckIcon,
@@ -49,6 +50,7 @@ export type SettingsSection =
   | "data"
   | "computer"
   | "voice"
+  | "safety"
   | "runtime"
   | "desktop"
   | "archived"
@@ -69,6 +71,7 @@ const SETTINGS_NAV_GROUPS: Array<{
       { key: "models", label: "模型" },
       { key: "computer", label: "电脑操作" },
       { key: "voice", label: "语音通话" },
+      { key: "safety", label: "助手安全" },
       { key: "runtime", label: "运行环境" },
       { key: "desktop", label: "桌面端" },
     ],
@@ -118,6 +121,10 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
   voice: {
     title: "语音通话",
     subtitle: "配置实时语音服务、语音识别与合成；密钥只保存在本机，音频不落盘。",
+  },
+  safety: {
+    title: "助手安全",
+    subtitle: "配置哪些操作直接允许、需要确认或禁止；查看助手活动审计，并可在需要时紧急停止。",
   },
   runtime: {
     title: "运行环境",
@@ -894,6 +901,9 @@ export function GlobalSettingsDialog({
           {section === "voice" ? (
             <VoiceSection active={section === "voice"} onChanged={onChanged} />
           ) : null}
+
+          {/* 助手安全（动作策略、活动审计、紧急停止） */}
+          {section === "safety" ? <SafetySection /> : null}
 
           {/* 运行环境（bash/WSL、搜索、向量检索、无头浏览器、自进化、历史保留） */}
           {section === "runtime" ? <RuntimeSection /> : null}

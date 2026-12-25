@@ -46,6 +46,12 @@ export function RoutinesPage({
             onClick={() => onOpenPage("workflows")}
           />
           <HubCard
+            icon={<RepeatIcon size={17} />}
+            title="网页任务"
+            description="多步骤网页操作持久化记录步骤、检查点与人工接管状态。"
+            onClick={() => onOpenPage("webjobs")}
+          />
+          <HubCard
             icon={<InboxIcon size={17} />}
             title="收件箱"
             description="查看主动建议、待处理回复与失败提醒。"

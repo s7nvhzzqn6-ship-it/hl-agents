@@ -34,7 +34,7 @@ export function CurrentBotBanner({
           onClick={onOpen}
           className="shrink-0 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-1.5 text-[12px] text-[var(--text-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
         >
-          Agent 概览
+          助理概览
         </button>
       ) : null}
     </div>

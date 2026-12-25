@@ -9,7 +9,6 @@ import type { PageKey } from "./chunk-preload.ts";
 
 export type NavDestination =
   | "chats"
-  | "assistant"
   | "agents"
   | "connections"
   | "capabilities"
@@ -25,8 +24,7 @@ export interface NavDestinationMeta {
 
 export const NAV_DESTINATIONS: readonly NavDestinationMeta[] = [
   { id: "chats", label: "对话", description: "当前 Bot 的工作台" },
-  { id: "assistant", label: "我的助理", description: "助理团队、文档、网页任务与活动安全" },
-  { id: "agents", label: "智能体", description: "所有 Bot、概览与配置" },
+  { id: "agents", label: "助理团队", description: "主 Bot 与专职助理、配置与状态" },
   { id: "connections", label: "连接", description: "远端节点与连接配置" },
   { id: "capabilities", label: "能力", description: "技能、MCP、连接器与插件" },
   { id: "library", label: "资源库", description: "知识、记忆、保管库与产物" },
@@ -39,10 +37,9 @@ export const DESTINATION_LABEL: Record<NavDestination, string> = Object.fromEntr
 ) as Record<NavDestination, string>;
 
 export const PAGE_LABELS: Record<PageKey, string> = {
-  assistant: "我的助理",
-  agents: "智能体",
-  agent: "Agent 概览",
-  agentSettings: "Agent 配置",
+  agents: "助理团队",
+  agent: "助理概览",
+  agentSettings: "助理配置",
   connections: "好友与私聊",
   gateway: "Gateway 账号",
   pwa: "手机端与通知",
@@ -57,10 +54,13 @@ export const PAGE_LABELS: Record<PageKey, string> = {
   library: "资源库总览",
   knowledge: "知识库",
   memory: "记忆",
+  documents: "文档",
   vault: "保管库",
+  sites: "站点与手册",
   routines: "例行任务总览",
   scheduled: "定时任务",
   workflows: "工作流",
+  webjobs: "网页任务",
   inbox: "收件箱",
   settings: "设置",
 };
@@ -86,13 +86,25 @@ const CAPABILITY_PAGES = new Set<PageKey>([
   "plugins",
 ]);
 
-const LIBRARY_PAGES = new Set<PageKey>(["library", "knowledge", "memory", "vault"]);
+const LIBRARY_PAGES = new Set<PageKey>([
+  "library",
+  "knowledge",
+  "memory",
+  "documents",
+  "vault",
+  "sites",
+]);
 
-const ROUTINE_PAGES = new Set<PageKey>(["routines", "scheduled", "workflows", "inbox"]);
+const ROUTINE_PAGES = new Set<PageKey>([
+  "routines",
+  "scheduled",
+  "workflows",
+  "webjobs",
+  "inbox",
+]);
 
 export function destinationOfPage(page: PageKey | null): NavDestination {
   if (!page) return "chats";
-  if (page === "assistant") return "assistant";
   if (page === "agents" || page === "agent" || page === "agentSettings") return "agents";
   if (CONNECTION_PAGES.has(page)) return "connections";
   if (CAPABILITY_PAGES.has(page)) return "capabilities";
@@ -173,8 +185,10 @@ const LIBRARY_ITEMS: ContextNavGroup[] = [
     items: [
       { id: "library", label: "资源库总览", page: "library", overview: true },
       { id: "knowledge", label: "知识库", description: "当前 Bot 的长期知识文档", page: "knowledge" },
-      { id: "memory", label: "记忆", description: "长期事实、MEMORY 与时间线", page: "memory" },
-      { id: "vault", label: "保管库", description: "密钥、Token 与账号信息", page: "vault" },
+      { id: "memory", label: "记忆", description: "长期事实、每日记录与时间线", page: "memory" },
+      { id: "documents", label: "文档", description: "Word/Excel/PDF/Markdown 文档与版本", page: "documents" },
+      { id: "vault", label: "保管库", description: "密钥、Token 与账号凭据", page: "vault" },
+      { id: "sites", label: "站点与手册", description: "站点账号引用与操作手册", page: "sites" },
       { id: "workspace", label: "产物与工作区", description: "在右侧打开工作区", action: "workspace" },
     ],
   },
@@ -186,6 +200,7 @@ const ROUTINE_ITEMS: ContextNavGroup[] = [
       { id: "routines", label: "例行总览", page: "routines", overview: true },
       { id: "scheduled", label: "定时任务", description: "按计划自动执行", page: "scheduled" },
       { id: "workflows", label: "工作流", description: "多步骤任务编排", page: "workflows" },
+      { id: "webjobs", label: "网页任务", description: "多步网页操作与人工接管", page: "webjobs" },
       { id: "inbox", label: "收件箱", description: "主动建议与待处理消息", page: "inbox" },
     ],
   },
