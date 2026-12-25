@@ -127,6 +127,71 @@ export function createConnectWindow(
   return win;
 }
 
+/** Gateway 远程客户端登录 / 选择电脑窗口（本地页面，使用完整桌面 preload） */
+export function createRemoteWindow(preloadPath: string, pagePath: string): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 720,
+    height: 820,
+    minWidth: 560,
+    minHeight: 520,
+    resizable: true,
+    maximizable: false,
+    show: false,
+    title: "连接其他电脑 · HL Agents",
+    backgroundColor: "#fbfbfd",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  attachGuards(win, new Set<string>());
+  win.once("ready-to-show", () => win.show());
+  void win.loadFile(pagePath);
+  return win;
+}
+
+/**
+ * Gateway 远程客户端主窗口：加载远端 Host 提供的工作台（经 Gateway 用户入口）。
+ * 使用系统原生边框 + 最小 preload，避免 Gateway 登录/等待页在无边框窗口里缺少窗口控制，
+ * 也避免把本机文件/Gateway 绑定能力暴露给远端页面。
+ */
+export function createRemoteAppWindow(
+  baseUrl: string,
+  preloadPath: string,
+  iconPath?: string,
+  hideFromCapture = true,
+): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    title: WINDOW_TITLE,
+    frame: true,
+    autoHideMenuBar: true,
+    ...(iconPath ? { icon: iconPath } : {}),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#fbfbfd",
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  attachGuards(win, new Set<string>([new URL(baseUrl).origin]));
+  win.setContentProtection(hideFromCapture);
+  win.once("ready-to-show", () => {
+    if (iconPath && process.platform === "win32") win.setIcon(iconPath);
+    win.show();
+  });
+  return win;
+}
+
 /**
  * 桌面悬浮远程桌面窗：置顶、无边框、可缩放，加载带 ?overlay=desktop 的精简视图。
  * 关键是 setContentProtection(true)：Windows 下等价于 WDA_EXCLUDEFROMCAPTURE，

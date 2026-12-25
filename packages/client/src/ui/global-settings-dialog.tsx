@@ -1145,16 +1145,22 @@ export function GlobalSettingsDialog({
               <section className="flex items-center justify-between rounded-xl bg-black/[0.03] p-4">
                 <div>
                   <div className="text-[12px] text-zinc-700">本机认证</div>
-                  <p className="mt-0.5 text-[12px] text-zinc-500">退出后需要重新使用 Gateway 账号登录</p>
+                  <p className="mt-0.5 text-[12px] text-zinc-500">
+                    {meta.gatewayMode === false
+                      ? "本地匿名模式，无需账号密码"
+                      : "退出后需要重新使用 Gateway 账号登录"}
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onLogout}
-                  className="flex items-center gap-1.5 rounded-lg border border-black/10 px-2.5 py-1.5 text-[12px] text-zinc-600 transition hover:border-rose-400/30 hover:text-rose-600"
-                >
-                  <LogOutIcon size={12} />
-                  退出
-                </button>
+                {meta.gatewayMode === false ? null : (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    className="flex items-center gap-1.5 rounded-lg border border-black/10 px-2.5 py-1.5 text-[12px] text-zinc-600 transition hover:border-rose-400/30 hover:text-rose-600"
+                  >
+                    <LogOutIcon size={12} />
+                    退出
+                  </button>
+                )}
               </section>
             </>
           ) : null}

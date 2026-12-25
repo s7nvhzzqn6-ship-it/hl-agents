@@ -3,6 +3,7 @@ import path from "node:path";
 import { app, session } from "electron";
 import type { DesktopPreferences } from "@hl/contracts";
 import { normalizeDesktopPreferences } from "./preferences.ts";
+export { DEFAULT_REMOTE_ENTRY_URL, parseRemoteEntryUrl } from "./connection-mode.ts";
 
 export interface DesktopGatewayConfig {
   /** Gateway 根地址，如 https://111.228.50.55:2025 */
@@ -16,10 +17,23 @@ export interface DesktopGatewayConfig {
   caCertPath?: string;
 }
 
+export type DesktopConnectionMode = "local" | "gateway-host" | "gateway-client";
+
+export interface DesktopRemoteClientConfig {
+  /** Gateway 用户入口根地址（2026 或反向代理地址），用于远程客户端打开远端 Host 工作台 */
+  entryUrl: string;
+  /** 用户入口 HTTPS 自签证书的根 CA 路径 */
+  caCertPath?: string;
+}
+
 export interface ClientConfig {
   hostUrl?: string;
+  /** 桌面端运行形态；旧配置缺失时按 hostUrl / gateway 配置推断 */
+  connectionMode?: DesktopConnectionMode;
   /** Gateway 统一账号 / 主机连接配置，由主进程持久化 */
   gateway?: DesktopGatewayConfig;
+  /** Gateway 远程客户端（连接账号名下的其他电脑）配置 */
+  remoteClient?: DesktopRemoteClientConfig;
   /** 桌面端本机偏好（截屏保护、内置浏览器代理等） */
   preferences?: DesktopPreferences;
 }
@@ -42,6 +56,13 @@ export async function readClientConfig(): Promise<ClientConfig> {
     const parsed = JSON.parse(raw) as ClientConfig;
     const out: ClientConfig = {};
     if (typeof parsed?.hostUrl === "string") out.hostUrl = parsed.hostUrl;
+    if (
+      parsed?.connectionMode === "local" ||
+      parsed?.connectionMode === "gateway-host" ||
+      parsed?.connectionMode === "gateway-client"
+    ) {
+      out.connectionMode = parsed.connectionMode;
+    }
     if (parsed?.preferences && typeof parsed.preferences === "object") {
       out.preferences = normalizeDesktopPreferences(parsed.preferences);
     }
@@ -54,6 +75,18 @@ export async function readClientConfig(): Promise<ClientConfig> {
         if (typeof raw.endpoint === "string" && raw.endpoint.trim()) gateway.endpoint = raw.endpoint.trim();
         if (typeof raw.caCertPath === "string" && raw.caCertPath.trim()) gateway.caCertPath = raw.caCertPath.trim();
         out.gateway = gateway;
+      }
+    }
+    if (parsed?.remoteClient && typeof parsed.remoteClient === "object") {
+      const raw = parsed.remoteClient as Partial<DesktopRemoteClientConfig>;
+      if (typeof raw.entryUrl === "string" && raw.entryUrl.trim()) {
+        const remoteClient: DesktopRemoteClientConfig = {
+          entryUrl: raw.entryUrl.trim().replace(/\/+$/, ""),
+        };
+        if (typeof raw.caCertPath === "string" && raw.caCertPath.trim()) {
+          remoteClient.caCertPath = raw.caCertPath.trim();
+        }
+        out.remoteClient = remoteClient;
       }
     }
     return out;

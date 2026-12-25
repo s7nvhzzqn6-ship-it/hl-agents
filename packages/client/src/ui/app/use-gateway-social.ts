@@ -53,8 +53,8 @@ export interface GatewaySocialController {
   updateBotPolicy: (conversationId: string, input: { mode?: BotDmMode; allowBotReplies?: boolean }) => Promise<void>;
 }
 
-export function useGatewaySocial(): GatewaySocialController {
-  const [status, setStatus] = useState<GatewaySocialStatus>("loading");
+export function useGatewaySocial(enabled = true): GatewaySocialController {
+  const [status, setStatus] = useState<GatewaySocialStatus>(enabled ? "loading" : "unconfigured");
   const [user, setUser] = useState<User | null>(null);
   const [privacy, setPrivacy] = useState<FriendPrivacyView | null>(null);
   const [friends, setFriends] = useState<FriendContactView[]>([]);
@@ -66,10 +66,28 @@ export function useGatewaySocial(): GatewaySocialController {
   const [error, setError] = useState<string | null>(null);
   const [eventVersion, setEventVersion] = useState(0);
   const aliveRef = useRef(true);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const stateRef = useRef({ friends: [] as FriendContactView[], groups: [] as FriendGroupView[], conversations: [] as DmConversationView[], user: null as User | null });
   stateRef.current = { friends, groups, conversations, user };
 
+  const clearSocial = useCallback(() => {
+    setUser(null);
+    setFriends([]);
+    setGroups([]);
+    setIncoming([]);
+    setOutgoing([]);
+    setConversations([]);
+    setBlocks([]);
+    setPrivacy(null);
+    setError(null);
+  }, []);
+
   const refresh = useCallback(async () => {
+    if (!enabledRef.current) {
+      setStatus("unconfigured");
+      return;
+    }
     try {
       const [me, friendData, requests, conversationsData, blockData] = await Promise.all([
         gatewayApi.me(),
@@ -120,11 +138,19 @@ export function useGatewaySocial(): GatewaySocialController {
 
   useEffect(() => {
     aliveRef.current = true;
+    if (!enabled) {
+      clearSocial();
+      setStatus("unconfigured");
+      return () => {
+        aliveRef.current = false;
+      };
+    }
+    setStatus("loading");
     void refresh();
     return () => {
       aliveRef.current = false;
     };
-  }, [refresh]);
+  }, [enabled, clearSocial, refresh]);
 
   // Gateway 用户级 SSE：事件到达时拉取最新好友/会话列表
   useEffect(() => {

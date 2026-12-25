@@ -43,6 +43,7 @@ export async function buildMain() {
   await mkdir(DIST_DIR, { recursive: true });
   await copyFile(path.join(PACKAGE_DIR, "static/connect.html"), path.join(DIST_DIR, "connect.html"));
   await copyFile(path.join(PACKAGE_DIR, "static/setup.html"), path.join(DIST_DIR, "setup.html"));
+  await copyFile(path.join(PACKAGE_DIR, "static/remote.html"), path.join(DIST_DIR, "remote.html"));
 
   await build({
     ...common,
@@ -85,6 +86,14 @@ export async function buildMain() {
     ...common,
     entryPoints: ["src/preload.ts"],
     outfile: "dist/preload.cjs",
+    format: "cjs",
+  });
+
+  // 远端 Gateway 客户端窗口的最小安全桥（只暴露连接管理、通知与主题）
+  await build({
+    ...common,
+    entryPoints: ["src/remote-preload.ts"],
+    outfile: "dist/remote-preload.cjs",
     format: "cjs",
   });
 }

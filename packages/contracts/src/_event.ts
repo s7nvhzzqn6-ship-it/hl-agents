@@ -13,6 +13,8 @@ export interface WebMeta {
   uiFontSize?: UiFontSize;
   uiTheme?: UiTheme;
   model: string;
+  /** 当前 Host 是否配置了 Gateway 统一账号；本地匿名模式为 false，界面不展示任何 Gateway 功能 */
+  gatewayMode?: boolean;
   /** 自动摘要阈值（字符数），输入框的模型面板里展示 */
   maxContextChars?: number;
   host: {

@@ -27,12 +27,14 @@ test("旧本地认证已移除：本地设备模式 loopback 自动为 owner，�
     server = await start(dir);
     const base = server.url.replace(/\/$/, "");
 
-    // loopback 自动作为本机 owner
+    // loopback 自动作为本机 owner；本地匿名模式在 meta 中明确标记无 Gateway
     const me = await fetch(base + "/api/auth/me");
     assert.equal(me.status, 200);
     const meBody = await me.json() as { principal: { userId: string; role: string } };
     assert.equal(meBody.principal.userId, "local-owner");
     assert.equal(meBody.principal.role, "owner");
+    const meta = await (await fetch(base + "/api/meta")).json() as { gatewayMode?: boolean };
+    assert.equal(meta.gatewayMode, false);
 
     // 旧本地登录 / 改密 / 用户管理 / bootstrap 全部 404
     for (const [method, pathname] of [

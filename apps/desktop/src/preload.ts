@@ -36,6 +36,19 @@ contextBridge.exposeInMainWorld("hlDesktop", {
     user?: { name: string; role: string };
   }> => ipcRenderer.invoke("hl:setup-test-gateway", input),
   connectExisting: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("hl:connect-existing"),
+  /** 打开 Gateway 远程客户端登录 / 选择电脑窗口 */
+  openRemoteClient: (): Promise<{ ok: boolean; message?: string }> =>
+    ipcRenderer.invoke("hl:remote-open"),
+  /** 仅远程客户端登录/选电脑窗口使用的控制接口 */
+  remoteClient: {
+    status: (): Promise<unknown> => ipcRenderer.invoke("hl:remote-status"),
+    login: (input: unknown): Promise<unknown> => ipcRenderer.invoke("hl:remote-login", input),
+    selectHost: (hostId: string): Promise<unknown> =>
+      ipcRenderer.invoke("hl:remote-select-host", hostId),
+    logout: (): Promise<unknown> => ipcRenderer.invoke("hl:remote-logout"),
+    useLocal: (): Promise<unknown> => ipcRenderer.invoke("hl:remote-use-local"),
+    close: (): Promise<unknown> => ipcRenderer.invoke("hl:remote-close"),
+  },
   /** 让窗口边框与页面内主题保持一致 */
   setTheme: (source: "light" | "dark" | "system"): void =>
     ipcRenderer.send("hl:set-theme", source),

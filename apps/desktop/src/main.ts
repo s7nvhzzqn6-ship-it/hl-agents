@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
@@ -27,12 +27,15 @@ import { autoUpdater } from "electron-updater";
 import type { NsisUpdater } from "electron-updater";
 import type { DesktopPreferences, HostEvent } from "@hl/contracts";
 import {
+  DEFAULT_REMOTE_ENTRY_URL,
   connectToHost,
   parseHostInput,
+  parseRemoteEntryUrl,
   probeHost,
   readClientConfig,
   writeClientConfig,
   type DesktopGatewayConfig,
+  type DesktopRemoteClientConfig,
 } from "./client.ts";
 import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
 import {
@@ -41,14 +44,23 @@ import {
   normalizeDesktopPreferences,
 } from "./preferences.ts";
 import { saveSetupConfig } from "./setup.ts";
-import { createAppWindow, createConnectWindow, createDesktopOverlay, createSetupWindow } from "./windows.ts";
+import {
+  createAppWindow,
+  createConnectWindow,
+  createDesktopOverlay,
+  createRemoteAppWindow,
+  createRemoteWindow,
+  createSetupWindow,
+} from "./windows.ts";
 import { extractOpenFilePaths } from "./open-file.ts";
 import { browserController, type BrowserBounds } from "./browser-view.ts";
 
 const DIST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONNECT_PAGE = path.join(DIST_DIR, "connect.html");
 const SETUP_PAGE = path.join(DIST_DIR, "setup.html");
+const REMOTE_PAGE = path.join(DIST_DIR, "remote.html");
 const PRELOAD = path.join(DIST_DIR, "preload.cjs");
+const REMOTE_PRELOAD = path.join(DIST_DIR, "remote-preload.cjs");
 const WINDOW_TITLE = "HL Agents";
 
 /** 开发模式：界面走 Vite（热更新），仅内嵌模式有效 */
@@ -394,8 +406,21 @@ async function verifyGatewayAccount(input: {
   throw new Error(message);
 }
 
+function clearGatewayEnv(): void {
+  delete process.env.HL_GATEWAY_URL;
+  delete process.env.HL_GATEWAY_HOST_ID;
+  delete process.env.HL_GATEWAY_HOST_SECRET;
+  delete process.env.HL_GATEWAY_HOST_ENDPOINT;
+}
+
 async function loadGatewayConfig(): Promise<void> {
-  const saved = (await readClientConfig()).gateway;
+  const savedConfig = await readClientConfig();
+  // 显式本地匿名模式：不连接 Gateway，也不自动写入默认 Gateway 地址。
+  if (savedConfig.connectionMode === "local") {
+    clearGatewayEnv();
+    return;
+  }
+  const saved = savedConfig.gateway;
   const env = {
     url: process.env.HL_GATEWAY_URL?.trim(),
     hostId: process.env.HL_GATEWAY_HOST_ID?.trim(),
@@ -413,10 +438,7 @@ async function loadGatewayConfig(): Promise<void> {
     };
     if (JSON.stringify(saved) !== JSON.stringify(next)) await writeClientConfig({ gateway: next });
   }
-  // 未配置 Gateway 时默认连接内置 Gateway，无需首次手工填写地址和证书
-  if (!saved?.url && !env.url) {
-    await saveGatewayConfig({ url: DEFAULT_GATEWAY_URL });
-  }
+  // 未配置 Gateway 时保持本地匿名模式；不再自动补默认 Gateway 地址。
   let config = (await readClientConfig()).gateway;
   if (config?.url && !config.caCertPath) {
     const ca = await ensureGatewayCaCert(config.url);
@@ -425,12 +447,375 @@ async function loadGatewayConfig(): Promise<void> {
       config = (await readClientConfig()).gateway;
     }
   }
-  if (!config?.url) return;
+  if (!config?.url) {
+    clearGatewayEnv();
+    return;
+  }
   if (!process.env.HL_GATEWAY_URL) process.env.HL_GATEWAY_URL = config.url;
   if (!process.env.HL_GATEWAY_HOST_ID && config.hostId) process.env.HL_GATEWAY_HOST_ID = config.hostId;
   if (!process.env.HL_GATEWAY_HOST_SECRET && config.hostSecret) process.env.HL_GATEWAY_HOST_SECRET = config.hostSecret;
   if (!process.env.HL_GATEWAY_HOST_ENDPOINT && config.endpoint) process.env.HL_GATEWAY_HOST_ENDPOINT = config.endpoint;
   if (!process.env.NODE_EXTRA_CA_CERTS && config.caCertPath) process.env.NODE_EXTRA_CA_CERTS = config.caCertPath;
+}
+
+interface RemoteHostView {
+  id: string;
+  name: string;
+  role: string;
+  isHome: boolean;
+  online: boolean;
+}
+
+interface RemotePortalStatus {
+  configured: boolean;
+  entryUrl?: string;
+  defaultEntryUrl: string;
+  loggedIn: boolean;
+  user?: { id?: string; name: string; role: string };
+  hosts?: RemoteHostView[];
+  selectedHostId?: string | null;
+  online?: boolean;
+  trafficLimited?: boolean;
+  error?: string;
+}
+
+interface PortalResponse {
+  status: number;
+  ok: boolean;
+  json: Record<string, unknown> | null;
+  text: string;
+}
+
+function portalErrorText(payload: Record<string, unknown> | null, text: string, status: number): string {
+  const err = payload?.error as { code?: unknown; message?: unknown } | undefined;
+  if (typeof err?.message === "string" && err.message) return err.message;
+  if (status === 401) return "用户名或密码错误";
+  if (status === 429) return "登录或请求过于频繁，请稍后再试";
+  if (status === 503) return "Gateway 暂时不可用";
+  return text.slice(0, 200) || "Gateway 请求失败（HTTP " + status + "）";
+}
+
+function portalRequest(
+  baseUrl: string,
+  pathname: string,
+  body?: Record<string, unknown>,
+): Promise<PortalResponse> {
+  const target = baseUrl.replace(/\/+$/, "") + pathname;
+  return session.defaultSession
+    .fetch(target, {
+      method: body === undefined ? "GET" : "POST",
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      credentials: "include",
+    })
+    .then(async (res) => {
+      const text = await res.text().catch(() => "");
+      let json: Record<string, unknown> | null = null;
+      try {
+        const parsed = text ? JSON.parse(text) : null;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          json = parsed as Record<string, unknown>;
+        }
+      } catch {
+        json = null;
+      }
+      return { status: res.status, ok: res.ok, json, text };
+    });
+}
+
+function setRemoteTrust(entryUrl: string, caFile: string): void {
+  try {
+    const url = new URL(entryUrl);
+    remoteTrust =
+      url.protocol === "https:" && caFile && existsSync(caFile)
+        ? { hostname: url.hostname.toLowerCase(), caFile }
+        : null;
+  } catch {
+    remoteTrust = null;
+  }
+}
+
+/** 为 Gateway 用户入口准备并可持久化 CA 证书（自签纯 IP 部署自动下载/TOFU 抓取） */
+async function ensureRemoteTrust(entryUrl: string, explicitCa?: string): Promise<string> {
+  let caFile = typeof explicitCa === "string" ? explicitCa.trim() : "";
+  if (caFile && !existsSync(caFile)) throw new Error("CA 证书文件不存在：" + caFile);
+  const url = new URL(entryUrl);
+  if (!caFile && url.protocol === "https:") {
+    const config = await readClientConfig();
+    const saved =
+      config.remoteClient?.entryUrl === entryUrl ? config.remoteClient.caCertPath?.trim() ?? "" : "";
+    if (saved && existsSync(saved)) caFile = saved;
+  }
+  if (!caFile && url.protocol === "https:") {
+    caFile = (await ensureGatewayCaCert(entryUrl)) || "";
+    if (!caFile) caFile = (await captureGatewayCertificate(entryUrl)) || "";
+  }
+  setRemoteTrust(entryUrl, caFile);
+  return caFile;
+}
+
+async function clearRemoteStorage(entryUrl: string, includeCookies: boolean): Promise<void> {
+  try {
+    const origin = new URL(entryUrl).origin;
+    const storages: Array<
+      "cookies" | "filesystem" | "indexdb" | "localstorage" | "shadercache" | "serviceworkers" | "cachestorage"
+    > = ["filesystem", "indexdb", "localstorage", "shadercache", "serviceworkers", "cachestorage"];
+    if (includeCookies) storages.push("cookies");
+    await session.defaultSession.clearStorageData({ origin, storages });
+    if (!includeCookies) await session.defaultSession.clearCache();
+  } catch {
+    // 清理失败不阻塞 Host 切换；页面仍会重新加载
+  }
+}
+
+async function configuredRemoteEntry(): Promise<string> {
+  const config = await readClientConfig();
+  const raw = config.remoteClient?.entryUrl ?? process.env.HL_GATEWAY_ENTRY_URL?.trim() ?? "";
+  if (!raw) return "";
+  const parsed = parseRemoteEntryUrl(raw);
+  return parsed.ok ? parsed.url : "";
+}
+
+async function remotePortalStatus(baseUrl?: string): Promise<RemotePortalStatus> {
+  const config = await readClientConfig();
+  const raw = baseUrl ?? config.remoteClient?.entryUrl ?? process.env.HL_GATEWAY_ENTRY_URL?.trim() ?? "";
+  if (!raw) {
+    return {
+      configured: false,
+      defaultEntryUrl: DEFAULT_REMOTE_ENTRY_URL,
+      loggedIn: false,
+    };
+  }
+  const parsed = parseRemoteEntryUrl(raw);
+  if (!parsed.ok) {
+    return {
+      configured: false,
+      defaultEntryUrl: DEFAULT_REMOTE_ENTRY_URL,
+      loggedIn: false,
+      error: parsed.message,
+    };
+  }
+  const entryUrl = parsed.url;
+  try {
+    const ca = await ensureRemoteTrust(
+      entryUrl,
+      config.remoteClient?.entryUrl === entryUrl ? config.remoteClient.caCertPath : undefined,
+    );
+    if (config.remoteClient?.entryUrl === entryUrl && ca && !config.remoteClient.caCertPath) {
+      await writeClientConfig({ remoteClient: { ...config.remoteClient, caCertPath: ca } });
+    }
+    const res = await portalRequest(entryUrl, "/portal-api/state");
+    if (res.status === 401 || res.status === 403) {
+      return {
+        configured: true,
+        entryUrl,
+        defaultEntryUrl: DEFAULT_REMOTE_ENTRY_URL,
+        loggedIn: false,
+      };
+    }
+    if (!res.ok || !res.json) {
+      return {
+        configured: true,
+        entryUrl,
+        defaultEntryUrl: DEFAULT_REMOTE_ENTRY_URL,
+        loggedIn: false,
+        error: portalErrorText(res.json, res.text, res.status),
+      };
+    }
+    const payload = res.json;
+    const rawUser = payload.user as Record<string, unknown> | null | undefined;
+    const user =
+      rawUser && typeof rawUser === "object" && typeof rawUser.name === "string"
+        ? {
+            ...(typeof rawUser.id === "string" ? { id: rawUser.id } : {}),
+            name: rawUser.name,
+            role: typeof rawUser.role === "string" ? rawUser.role : "member",
+          }
+        : undefined;
+    const hosts = Array.isArray(payload.hosts)
+      ? (payload.hosts as Array<Record<string, unknown>>)
+          .filter((item) => item && typeof item.id === "string" && typeof item.name === "string")
+          .map((item) => ({
+            id: String(item.id),
+            name: String(item.name),
+            role: typeof item.role === "string" ? item.role : "member",
+            isHome: item.isHome === true,
+            online: item.online === true,
+          }))
+      : [];
+    return {
+      configured: true,
+      entryUrl,
+      defaultEntryUrl: DEFAULT_REMOTE_ENTRY_URL,
+      loggedIn: true,
+      ...(user ? { user } : {}),
+      hosts,
+      selectedHostId: typeof payload.selectedHostId === "string" ? payload.selectedHostId : null,
+      online: payload.online === true,
+      trafficLimited: payload.trafficLimited === true,
+    };
+  } catch (error) {
+    return {
+      configured: true,
+      entryUrl,
+      defaultEntryUrl: DEFAULT_REMOTE_ENTRY_URL,
+      loggedIn: false,
+      error: gatewayErrorText(error),
+    };
+  }
+}
+
+function openRemoteSelector(): void {
+  if (remoteWindow && !remoteWindow.isDestroyed()) {
+    remoteWindow.show();
+    remoteWindow.focus();
+    return;
+  }
+  const win = createRemoteWindow(PRELOAD, REMOTE_PAGE);
+  remoteWindow = win;
+  win.on("closed", () => {
+    if (remoteWindow === win) remoteWindow = null;
+  });
+}
+
+function openRemoteMain(entryUrl: string): void {
+  remoteClientMode = true;
+  activeHostUrl = entryUrl;
+  const win = createRemoteAppWindow(entryUrl, REMOTE_PRELOAD, APP_ICON, desktopPreferences.hideFromCapture);
+  mainWindow = win;
+  win.on("close", (event) => {
+    if (!quitting && tray && remoteClientMode) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+  void win.loadURL(entryUrl.replace(/\/+$/, "") + "/");
+}
+
+async function activateRemoteClient(entryUrl: string): Promise<void> {
+  const parsed = parseRemoteEntryUrl(entryUrl);
+  if (!parsed.ok) throw new Error(parsed.message);
+  const config = await readClientConfig();
+  const ca = await ensureRemoteTrust(parsed.url, config.remoteClient?.caCertPath);
+  await writeClientConfig({
+    connectionMode: "gateway-client",
+    remoteClient: { entryUrl: parsed.url, ...(ca ? { caCertPath: ca } : {}) },
+  });
+  remoteClientMode = true;
+  // 换电脑/换账号前清掉同一 Gateway origin 的页面缓存（保留登录与选中 Host cookie）。
+  await clearRemoteStorage(parsed.url, false);
+  // 先开新主窗口，再关旧窗口，避免关闭过程中出现零窗口导致应用退出。
+  const oldRemote = remoteWindow;
+  remoteWindow = null;
+  const oldSetup = setupWindow;
+  setupWindow = null;
+  const previousMain = mainWindow;
+  mainWindow = null;
+  openRemoteMain(parsed.url);
+  if (oldRemote && !oldRemote.isDestroyed()) oldRemote.close();
+  if (oldSetup && !oldSetup.isDestroyed()) oldSetup.close();
+  if (previousMain && !previousMain.isDestroyed()) previousMain.destroy();
+  if (embeddedHost) {
+    unsubscribeNotifications?.();
+    unsubscribeNotifications = null;
+    const closing = embeddedHost;
+    embeddedHost = null;
+    await closing.close().catch(() => undefined);
+  }
+}
+
+async function remoteLogin(input: {
+  entryUrl?: unknown;
+  username?: unknown;
+  password?: unknown;
+  caCertPath?: unknown;
+}): Promise<{ ok: boolean; message?: string; status?: RemotePortalStatus }> {
+  const config = await readClientConfig();
+  const parsed = parseRemoteEntryUrl(
+    typeof input.entryUrl === "string" && input.entryUrl.trim()
+      ? input.entryUrl
+      : config.remoteClient?.entryUrl ?? DEFAULT_REMOTE_ENTRY_URL,
+  );
+  if (!parsed.ok) return { ok: false, message: parsed.message };
+  const username = typeof input.username === "string" ? input.username.trim() : "";
+  const password = typeof input.password === "string" ? input.password : "";
+  if (!username || !password) return { ok: false, message: "请填写 Gateway 账号和密码" };
+  const explicitCa = typeof input.caCertPath === "string" ? input.caCertPath.trim() : "";
+  try {
+    const ca = await ensureRemoteTrust(parsed.url, explicitCa || undefined);
+    if (new URL(parsed.url).protocol === "https:" && !ca) {
+      return { ok: false, message: "Gateway 证书校验失败，无法建立安全连接" };
+    }
+    const res = await portalRequest(parsed.url, "/portal-api/login", { username, password });
+    if (!res.ok || !res.json) {
+      return { ok: false, message: portalErrorText(res.json, res.text, res.status) };
+    }
+    const remoteClient: DesktopRemoteClientConfig = {
+      entryUrl: parsed.url,
+      ...(ca ? { caCertPath: ca } : {}),
+    };
+    await writeClientConfig({ remoteClient });
+    const status = await remotePortalStatus(parsed.url);
+    return { ok: true, status };
+  } catch (error) {
+    return { ok: false, message: gatewayErrorText(error) };
+  }
+}
+
+async function remoteSelectHost(hostIdRaw: unknown): Promise<{ ok: boolean; message?: string }> {
+  const hostId = typeof hostIdRaw === "string" ? hostIdRaw.trim() : "";
+  if (!hostId) return { ok: false, message: "缺少目标电脑 ID" };
+  const entry = await configuredRemoteEntry();
+  if (!entry) return { ok: false, message: "尚未配置 Gateway 用户入口" };
+  try {
+    const config = await readClientConfig();
+    await ensureRemoteTrust(entry, config.remoteClient?.caCertPath);
+    const res = await portalRequest(entry, "/portal-api/select-host", { hostId });
+    if (!res.ok) {
+      return { ok: false, message: portalErrorText(res.json, res.text, res.status) };
+    }
+    await activateRemoteClient(entry);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: gatewayErrorText(error) };
+  }
+}
+
+async function remoteLogout(): Promise<{ ok: boolean; status?: RemotePortalStatus }> {
+  const entry = await configuredRemoteEntry();
+  if (entry) {
+    try {
+      await portalRequest(entry, "/portal-api/logout", {});
+    } catch {
+      // Gateway 不可达时仍清理本机登录态
+    }
+    await clearRemoteStorage(entry, true);
+  }
+  return { ok: true, status: await remotePortalStatus(entry || undefined) };
+}
+
+async function runRemote(): Promise<void> {
+  remoteClientMode = true;
+  const config = await readClientConfig();
+  const raw = config.remoteClient?.entryUrl ?? process.env.HL_GATEWAY_ENTRY_URL?.trim() ?? "";
+  if (!raw) {
+    openRemoteSelector();
+    return;
+  }
+  const parsed = parseRemoteEntryUrl(raw);
+  if (!parsed.ok) {
+    openRemoteSelector();
+    return;
+  }
+  const status = await remotePortalStatus(parsed.url);
+  if (status.loggedIn && status.online && status.selectedHostId && !status.trafficLimited) {
+    openRemoteMain(parsed.url);
+  } else {
+    openRemoteSelector();
+  }
 }
 
 /**
@@ -445,7 +830,12 @@ let embeddedHost: EmbeddedHostClient | null = null;
 let mainWindow: BrowserWindow | null = null;
 let connectWindow: BrowserWindow | null = null;
 let setupWindow: BrowserWindow | null = null;
+let remoteWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
+/** 当前进程处于 Gateway 远程客户端模式（包含登录/选电脑窗口与远端主窗口） */
+let remoteClientMode = false;
+/** Chromium 网络栈信任的用户入口自签证书信息（只对匹配 host/port 且由指定 CA 签发的证书放行） */
+let remoteTrust: { hostname: string; caFile: string } | null = null;
 /** 桌面端本机偏好；默认值兼容旧 HL_DESKTOP_ALLOW_CAPTURE / HL_BROWSER_PROXY 环境变量 */
 let desktopPreferences: DesktopPreferences = defaultDesktopPreferences();
 
@@ -518,7 +908,7 @@ if (customUserData) app.setPath("userData", customUserData);
 // 窗口边框跟随系统；页面内的浅色/深色由设置里的 uiTheme 控制
 nativeTheme.themeSource = "system";
 
-type Mode = "setup" | "embedded" | "client";
+type Mode = "setup" | "embedded" | "client" | "remote";
 
 /** 本机是否有可用的 hl 配置（有则可以直接内嵌 host） */
 function hasLocalConfig(): boolean {
@@ -530,9 +920,17 @@ function hasLocalConfig(): boolean {
 
 async function resolveMode(): Promise<Mode> {
   const explicit = process.env.HL_DESKTOP_MODE;
+  if (explicit === "remote" || explicit === "gateway-client") return "remote";
   if (explicit === "client" || explicit === "embedded") return explicit;
   if (process.env.HL_DESKTOP_HOST_URL) return "client";
-  if ((await readClientConfig()).hostUrl) return "client";
+  const saved = await readClientConfig();
+  if (saved.hostUrl) return "client";
+  if (saved.connectionMode === "gateway-client" || process.env.HL_GATEWAY_ENTRY_URL?.trim()) {
+    return "remote";
+  }
+  if (saved.connectionMode === "local" || saved.connectionMode === "gateway-host") return "embedded";
+  // 旧配置兼容：已有 Gateway 地址视为统一账号本机 Host；否则有本地模型配置则本地匿名模式。
+  if (saved.gateway?.url) return "embedded";
   // 有本地配置就自带 host；首次启动先配置本地模型，或从设置页连接已有 host。
   return hasLocalConfig() ? "embedded" : "setup";
 }
@@ -552,6 +950,8 @@ function currentUiBaseUrl(): string | null {
 
 /** 打开/切换桌面悬浮远程桌面窗（Skydive 风格的置顶小窗）。 */
 function toggleDesktopOverlay(): void {
+  // 远程客户端模式没有本机 Host 的浏览器/桌面控制状态，不展示本机 overlay。
+  if (remoteClientMode) return;
   const existing = overlayWindow;
   if (existing && !existing.isDestroyed()) {
     if (existing.isVisible()) existing.hide();
@@ -598,6 +998,15 @@ function showMainWindow(): void {
     connect.focus();
     return;
   }
+  if (remoteClientMode) {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.getURL().startsWith(activeHostUrl)) {
+      mainWindow.show();
+      mainWindow.focus();
+      return;
+    }
+    openRemoteSelector();
+    return;
+  }
   if (embeddedHost && embeddedUrl) {
     openMain(embeddedUrl, devUiUrl ? devUiUrl + "/" : embeddedUrl + "/", Boolean(devUiUrl));
     return;
@@ -624,7 +1033,7 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
   });
   win.on("closed", () => {
     browserController.unbindWindow(win);
-    mainWindow = null;
+    if (mainWindow === win) mainWindow = null;
   });
   void win.loadURL(targetUrl);
   // 首次启动时用户可能先双击文件再完成连接；host 就绪后继续处理排队文件
@@ -684,6 +1093,8 @@ async function processPendingFiles(): Promise<void> {
 
 /** 系统文件关联 / 命令行传入的文件统一从这里进入 */
 function queueOpenFiles(paths: string[]): void {
+  // 远程客户端模式不导入本机文件到远端工作区（避免路径/大文件误传）；可用工作区上传。
+  if (remoteClientMode) return;
   if (paths.length === 0) return;
   for (const filePath of paths) {
     if (!processedFiles.has(filePath) && !pendingFilePaths.includes(filePath)) pendingFilePaths.push(filePath);
@@ -1119,6 +1530,7 @@ async function bootstrap(): Promise<void> {
   const mode = await resolveMode();
   if (mode === "setup") openSetup();
   else if (mode === "client") await runClient();
+  else if (mode === "remote") await runRemote();
   else await runEmbedded();
 }
 
@@ -1414,6 +1826,8 @@ ipcMain.handle("hl:save-setup", async (event, input: unknown) => {
           ? payload.workspace
           : "~/.hl/workspace",
     });
+    // 明确记录本次初始化选择的运行模式：未连接 Gateway 就是本地匿名模式，不再自动补默认 Gateway。
+    await writeClientConfig({ connectionMode: gatewayUrl ? "gateway-host" : "local" });
     if (gatewayUrl) {
       const saved = await saveGatewayConfig({
         url: gatewayUrl,
@@ -1421,9 +1835,11 @@ ipcMain.handle("hl:save-setup", async (event, input: unknown) => {
       });
       if (!saved.ok) throw new Error(saved.message || "Gateway 配置无效");
       await loadGatewayConfig();
+    } else {
+      clearGatewayEnv();
     }
     await runEmbedded(
-      gatewayUsername && gatewayPassword
+      gatewayUrl && gatewayUsername && gatewayPassword
         ? { username: gatewayUsername, password: gatewayPassword }
         : undefined,
     );
@@ -1445,6 +1861,102 @@ ipcMain.handle("hl:connect-existing", async (event) => {
   if (win && !win.isDestroyed()) win.close();
   openConnect("");
   return { ok: true };
+});
+
+// ---- Gateway 远程客户端（连接账号名下的其他电脑）----
+
+function remoteWindowSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
+  return Boolean(remoteWindow && !remoteWindow.isDestroyed() && event.sender.id === remoteWindow.webContents.id);
+}
+
+ipcMain.handle("hl:remote-open", async (event) => {
+  const fromSetup = Boolean(setupWindow && !setupWindow.isDestroyed() && event.sender.id === setupWindow.webContents.id);
+  const fromMain = mainWindowSender(event);
+  if (!fromSetup && !fromMain) return { ok: false, message: "非法请求" };
+  if (fromSetup && setupWindow && !setupWindow.isDestroyed()) {
+    const win = setupWindow;
+    setupWindow = null;
+    win.close();
+  }
+  openRemoteSelector();
+  return { ok: true };
+});
+
+ipcMain.handle("hl:remote-status", async (event) => {
+  if (!remoteWindowSender(event) && !mainWindowSender(event)) {
+    return { configured: false, defaultEntryUrl: DEFAULT_REMOTE_ENTRY_URL, loggedIn: false };
+  }
+  return await remotePortalStatus();
+});
+
+ipcMain.handle("hl:remote-login", async (event, input: unknown) => {
+  if (!remoteWindowSender(event)) return { ok: false, message: "非法请求" };
+  const raw = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  return await remoteLogin({
+    entryUrl: raw.entryUrl,
+    username: raw.username,
+    password: raw.password,
+    caCertPath: raw.caCertPath,
+  });
+});
+
+ipcMain.handle("hl:remote-select-host", async (event, hostId: unknown) => {
+  if (!remoteWindowSender(event)) return { ok: false, message: "非法请求" };
+  return await remoteSelectHost(hostId);
+});
+
+ipcMain.handle("hl:remote-selector-open", async (event) => {
+  if (!remoteClientMode || !mainWindowSender(event)) return { ok: false, message: "非法请求" };
+  openRemoteSelector();
+  return { ok: true };
+});
+
+ipcMain.handle("hl:remote-logout", async (event) => {
+  const fromSelector = remoteWindowSender(event);
+  const fromRemoteMain = remoteClientMode && mainWindowSender(event) && !fromSelector;
+  if (!fromSelector && !fromRemoteMain) return { ok: false, message: "非法请求" };
+  const result = await remoteLogout();
+  if (fromRemoteMain) {
+    setTimeout(() => {
+      const old = mainWindow;
+      mainWindow = null;
+      openRemoteSelector();
+      if (old && !old.isDestroyed()) old.destroy();
+    }, 120);
+  }
+  return result;
+});
+
+ipcMain.handle("hl:remote-use-local", async (event) => {
+  const fromSelector = remoteWindowSender(event);
+  const fromRemoteMain = remoteClientMode && mainWindowSender(event) && !fromSelector;
+  if (!fromSelector && !fromRemoteMain) return { ok: false, message: "非法请求" };
+  await writeClientConfig({ connectionMode: "local" });
+  // 重启回本机匿名模式：不保留本机 Host 绑定/登录要求，也不删除已有的 Gateway 配置记录。
+  setTimeout(() => hardQuit(true), 120);
+  return { ok: true };
+});
+
+ipcMain.handle("hl:remote-close", async (event) => {
+  if (!remoteWindowSender(event)) return { ok: false, message: "非法请求" };
+  const win = remoteWindow;
+  remoteWindow = null;
+  if (win && !win.isDestroyed()) win.close();
+  return { ok: true };
+});
+
+ipcMain.on("hl:notify", (event, payload: unknown) => {
+  if (!remoteClientMode || !mainWindowSender(event) || !Notification.isSupported()) return;
+  const raw = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const title = typeof raw.title === "string" ? raw.title.slice(0, 120) : WINDOW_TITLE;
+  const body = typeof raw.body === "string" ? raw.body.slice(0, 500) : "";
+  try {
+    const notification = new Notification({ title: title || WINDOW_TITLE, body });
+    notification.on("click", showMainWindow);
+    notification.show();
+  } catch {
+    // 通知失败不影响主流程
+  }
 });
 
 // ---- Gateway 统一账号配置（桌面端设置）----
@@ -1528,7 +2040,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("window-all-closed", () => {
-    if (!tray || quitting || !embeddedHost) app.quit();
+    if (!tray || quitting || (!embeddedHost && !remoteClientMode)) app.quit();
   });
 
   app.on("activate", showMainWindow);
@@ -1544,6 +2056,40 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(async () => {
+    // 远程客户端访问自签 HTTPS Gateway：只对当前配置的用户入口 host/port，
+    // 且仅当服务器证书确由已保存的 CA 签发时放行；其他情况沿用 Chromium 默认校验。
+    session.defaultSession.setCertificateVerifyProc((request, callback) => {
+      const acceptChromiumResult = (): void => {
+        callback(request.verificationResult === "OK" ? 0 : -2);
+      };
+      const trust = remoteTrust;
+      if (!trust || String(request.hostname ?? "").toLowerCase() !== trust.hostname) {
+        acceptChromiumResult();
+        return;
+      }
+      try {
+        const caPem = readFileSync(trust.caFile, "utf8");
+        const blocks = caPem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+        const leafData = (request.certificate as { data?: string } | undefined)?.data;
+        if (leafData && blocks.length > 0) {
+          const leaf = new X509Certificate(leafData);
+          for (const block of blocks) {
+            try {
+              const ca = new X509Certificate(block);
+              if (leaf.checkIssued(ca) && leaf.verify(ca.publicKey)) {
+                callback(0);
+                return;
+              }
+            } catch {
+              // 尝试 CA 链中的下一张证书
+            }
+          }
+        }
+      } catch {
+        // 证书解析失败时沿用 Chromium 校验结果
+      }
+      acceptChromiumResult();
+    });
     // 桌面键鼠操作需要辅助功能权限。开发模式没有独立 .app 图标可手动授权，
     // 用 Electron 官方 API 让系统弹出授权窗；用户允许后，本进程及其 spawn 的
     // CGEvent helper 才能注入键鼠（否则 osascript 报 1002、CGEvent 被静默丢弃）。

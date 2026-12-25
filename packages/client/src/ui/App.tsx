@@ -193,6 +193,9 @@ const CONNECTION_PAGE_KEYS: readonly ConnectionPageKey[] = [
   "remoteHosts",
   "remoteBots",
 ];
+function isGatewayOnlyPage(page: PageKey | null): boolean {
+  return page === "gateway" || page === "pwa" || page === "connections";
+}
 const BOT_SETTINGS_TAB_KEYS = new Set<BotSettingsTab>([
   "general",
   "tools",
@@ -223,6 +226,7 @@ export function App() {
   const appearance = useAppearance();
   useMobileViewportKeyboard();
   const [meta, setMeta] = useState<WebMeta | null>(null);
+  const gatewayEnabled = meta ? meta.gatewayMode !== false : false;
   const [bots, setBots] = useState<BotSummary[]>([]);
   /** 合并 Bot 列表刷新：内容没变时保持引用不变，避免流式期间整页重复渲染 */
   const applyBots = useCallback(
@@ -251,7 +255,7 @@ export function App() {
   );
   const autoReadPendingRef = useRef(false);
   const sidebar = useSidebar();
-  const social = useGatewaySocial();
+  const social = useGatewaySocial(gatewayEnabled);
   const [deepLinkTarget, setDeepLinkTarget] = useState<DeepLinkTarget>(() =>
     parseDeepLinkTarget(new URLSearchParams(window.location.search), 0),
   );
@@ -699,13 +703,28 @@ export function App() {
     botIdRef.current = botId;
   }, [botId]);
 
-  // iOS PWA 启动/回前台：请求持久化存储、对齐推送订阅（pushsubscriptionchange 在 iOS 上不可靠）
+  // iOS PWA 启动/回前台：请求持久化存储；推送订阅只在 Gateway 恰好启用时同步。
   useEffect(() => {
     try {
       void navigator.storage?.persist?.().catch(() => undefined);
     } catch {
       // 忽略不支持的环境
     }
+  }, []);
+
+  // 本地匿名模式的 Host 不返回 Gateway 功能：把遗留深链（gateway/pwa/friends）重定向到远端节点页。
+  useEffect(() => {
+    if (!meta || gatewayEnabled) return;
+    if (!isGatewayOnlyPage(activePage)) return;
+    const next: PageKey = "remoteHosts";
+    setVisitedPages((current) => (current.has(next) ? current : new Set(current).add(next)));
+    setActivePage(next);
+    navigate({ page: next, dialog: null, panel: null }, true);
+  }, [meta, gatewayEnabled, activePage]);
+
+  // 登录成功后（含冷启动后登录）对齐一次推送订阅；本地匿名模式不请求 Gateway 推送。
+  useEffect(() => {
+    if (!gatewayEnabled || authRequired || !meta) return;
     void syncPushSubscription();
     const onResume = (): void => {
       if (document.visibilityState === "visible") void syncPushSubscription();
@@ -716,13 +735,7 @@ export function App() {
       document.removeEventListener("visibilitychange", onResume);
       window.removeEventListener("online", onResume);
     };
-  }, []);
-
-  // 登录成功后（含冷启动后登录）再对齐一次推送订阅；5 分钟内重复调用会被节流
-  useEffect(() => {
-    if (authRequired || !meta) return;
-    void syncPushSubscription();
-  }, [authRequired, meta]);
+  }, [gatewayEnabled, authRequired, meta]);
 
   // 待审批数显示到主屏图标角标（不支持角标的环境静默忽略）
   useEffect(() => {
@@ -1558,6 +1571,7 @@ export function App() {
    * 这样切换瞬间当前界面（对话或设置弹窗）一直在，不会露出整页白色占位。
    */
   async function openPage(page: PageKey, arg?: string, tab?: string): Promise<void> {
+    if (!gatewayEnabled && isGatewayOnlyPage(page)) page = "remoteHosts";
     const seq = ++navSeqRef.current;
     sidebar.closeDrawer();
     await preloadPage(page).catch(() => undefined);
@@ -1688,6 +1702,10 @@ export function App() {
     }
     if (next === "settings") {
       void openSettings("general");
+      return;
+    }
+    if (next === "connections" && !gatewayEnabled) {
+      void openPage("remoteHosts");
       return;
     }
     void openPage(next);
@@ -2057,14 +2075,18 @@ export function App() {
       icon: <SettingsIcon size={13} />,
       onSelect: () => void openSettings("models"),
     },
-    {
-      id: "connection:gateway",
-      label: "打开 Gateway 账号",
-      description: "地址、证书与 Host 绑定；尚未连接 Gateway 也可本地使用",
-      group: "连接",
-      icon: <LinkIcon size={13} />,
-      onSelect: () => void openPage("gateway"),
-    },
+    ...(gatewayEnabled
+      ? [
+          {
+            id: "connection:gateway",
+            label: "打开 Gateway 账号",
+            description: "地址、证书与 Host 绑定；尚未连接 Gateway 也可本地使用",
+            group: "连接",
+            icon: <LinkIcon size={13} />,
+            onSelect: () => void openPage("gateway"),
+          },
+        ]
+      : []),
     {
       id: "agents:new",
       label: "新建 Bot",
@@ -2100,6 +2122,7 @@ export function App() {
             sidebar={sidebar}
             bot={bot}
             connection={connection}
+            gatewayEnabled={gatewayEnabled}
             onOpenPage={(page) => void openPage(page)}
             onOpenWorkspace={() => openWorkspaceForBot(botId)}
             onOpenAgentOverview={openAgentOverview}
@@ -2122,6 +2145,7 @@ export function App() {
         }}
         warmSettings={warmDialog("settings")}
         social={social}
+        gatewayEnabled={gatewayEnabled}
         onOpenGatewayFriends={() => {
           sidebar.closeDrawer();
           if (redesignShell) void openPage("connections");
@@ -2136,7 +2160,7 @@ export function App() {
       )}
 
       <main className="relative flex min-w-0 flex-1 flex-col">
-        <PwaInstallBanner />
+        {gatewayEnabled ? <PwaInstallBanner /> : null}
         {error ? (
           <div className="pointer-events-none absolute inset-x-0 top-2 z-[90] flex justify-center px-3 sm:px-6">
             <div
@@ -2668,7 +2692,7 @@ export function App() {
             />
           </div>
         ) : null}
-        {visitedPages.has("connections") ? (
+        {gatewayEnabled && visitedPages.has("connections") ? (
           <div className={activePage === "connections" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <ConnectionsPage
               social={social}
@@ -2677,7 +2701,7 @@ export function App() {
           </div>
         ) : null}
         {CONNECTION_PAGE_KEYS.map((pageKey) =>
-          visitedPages.has(pageKey) ? (
+          (gatewayEnabled || (pageKey !== "gateway" && pageKey !== "pwa")) && visitedPages.has(pageKey) ? (
             <div
               key={pageKey}
               className={activePage === pageKey ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
@@ -2824,7 +2848,7 @@ export function App() {
         ) : null}
         </Suspense>
         </div>
-        {gatewayPanel ? (
+        {gatewayEnabled && gatewayPanel ? (
           <Suspense fallback={null}>
           <GatewayPanel
             social={social}
