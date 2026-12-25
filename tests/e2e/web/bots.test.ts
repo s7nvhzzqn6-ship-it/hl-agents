@@ -97,8 +97,15 @@ test("web: stable prefix survives turns and tool steps", async () => {
     assert.equal(dynamicIndexes.length, 1);
     const dynamicMessage = last[dynamicIndexes[0]!]!;
     assert.equal(dynamicMessage.role, "user");
+    assert.equal(dynamicIndexes[0], last.length - 1, "动态上下文只追加在请求末尾");
     assert.ok(dynamicMessage.content.includes("user.job"));
-    assert.ok(dynamicMessage.content.includes("再说一次"));
+    // 上一回合发送过的历史消息在新回合保持原样，才能复用前缀缓存
+    assert.deepEqual(
+      provider.requests[1]!.messages.slice(0, 3),
+      provider.requests[2]!.messages.slice(0, 3),
+    );
+    assert.equal(last.at(-2)?.content, "再说一次");
+    assert.equal(last.some((message) => message.content.startsWith("以下是系统注入的上下文") && message.content.includes("再说一次")), false);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

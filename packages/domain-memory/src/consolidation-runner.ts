@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { Provider } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { Provider, UsageCall } from "@hl/ai";
 import type { SkillAuthor } from "@hl/harness";
 import type { HostEvent, TurnView } from "@hl/contracts";
 import { DEFAULT_BOT_ID, type BotRegistry } from "@hl/domain-bots";
@@ -60,7 +61,7 @@ import type { ModelEntry } from "@hl/domain-bots";
 import { applyProactiveItem, enqueueProactiveIfDue } from "@hl/domain-intelligence";
 import type { ProactiveStore } from "@hl/domain-intelligence";
 import type { InboxStore } from "@hl/domain-bots";
-import type { UsageStore } from "@hl/domain-observability";
+import { recordModelUsage, type UsageStore } from "@hl/domain-observability";
 
 /** 自动归档的内存节流：每 Bot 最多每 24h 触发一次，重启后重置可接受。 */
 const AUTO_ARCHIVE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -394,6 +395,15 @@ async function applyRememberItem(
     entry.model,
     { userText: payload.userText, activeFacts: active },
     signal,
+    (usage, at) => {
+      void recordModelUsage(ctx.usage, {
+        at,
+        botId: state.record.botId,
+        model: entry.name,
+        source: "turn",
+        usage,
+      });
+    },
   );
   let changed = false;
   for (const proposal of proposals) {
@@ -642,12 +652,25 @@ async function applyReflectItemInner(
     }
     const entry = ctx.modelEntry(knownModel ? configuredModel : state.profile.model);
     const provider = ctx.providerFor(entry);
+    const recordReflectCall = (call: UsageCall): void => {
+      void recordModelUsage(ctx.usage, {
+        at: call.at,
+        botId,
+        model: call.model,
+        source: "reflect",
+        usage: call.usage,
+      });
+    };
 
     // 轻度诊断：结构化事实 + 最小判定，AI 决定是否升级深度复盘。
-    const light = await lightDiagnosis({ provider, model: entry.model, signal }, trace, screen);
+    const light = await lightDiagnosis(
+      { provider, model: entry.model, modelName: entry.name, signal, onUsage: recordReflectCall },
+      trace,
+      screen,
+    );
     const decision = routeDepth({ screen, light, trace });
     routes.push(decision.route);
-    let usage = { ...light.usage };
+    let usage = light.usage;
     let result: Awaited<ReturnType<typeof reflectTrace>> | null = null;
     const fixtures = await ctx.learning.listCorrectionFixtures(botId, 20).catch(() => []);
 
@@ -691,6 +714,8 @@ async function applyReflectItemInner(
           botId,
           provider,
           model: entry.model,
+          modelName: entry.name,
+          onUsage: recordReflectCall,
           knowledge: ctx.knowledge,
           signal,
           toolOutput: (callId) => ctx.toolOutput(botId, callId),
@@ -703,10 +728,7 @@ async function applyReflectItemInner(
         },
         trace,
       );
-      usage = {
-        inputTokens: usage.inputTokens + result.usage.inputTokens,
-        outputTokens: usage.outputTokens + result.usage.outputTokens,
-      };
+      usage = mergeUsage(usage, result.usage);
       // 深度复盘没有任何写入 → 降级为轻度记录，避免坏经验污染。
       const final = finalizeDepth({ routed: "deep", wrote: result.written.length > 0 || result.rules.length > 0 || result.preferences.length > 0 });
       if (final.route) routes.push(final.route);
@@ -715,16 +737,6 @@ async function applyReflectItemInner(
     const writes: DiagnosisWrite[] = [];
     for (const written of result?.written ?? []) writes.push({ kind: "knowledge", id: written.id });
     const selfAssessment = result?.selfAssessment || undefined;
-    await ctx.usage
-      .record({
-        at: Date.now(),
-        botId,
-        model: entry.name,
-        source: "reflect",
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-      })
-      .catch(() => undefined);
     await ctx.learning
       .recordReflectUsage(botId, usage)
       .catch((error) => {

@@ -1,6 +1,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { Usage } from "@hl/ai";
+import { cacheMissOf, cacheReadOf, normalizeUsage } from "@hl/ai";
+import type { Usage, UsageCall } from "@hl/ai";
 import type {
   ContextUsageView,
   UsageBreakdownView,
@@ -20,8 +21,9 @@ export interface UsageRecordInput {
   source: UsageSource;
   inputTokens: number;
   outputTokens: number;
+  /** 输入 token 中命中前缀缓存的部分（inputTokens 的子集） */
   cacheReadTokens?: number;
-  /** 供应商报告的未命中输入 token；优先于 input-cacheRead 推导 */
+  /** 未命中输入的 token；等价于 inputTokens - cacheReadTokens，仅作兼容与展示 */
   promptCacheMissTokens?: number;
 }
 
@@ -74,7 +76,6 @@ export function isPeakHour(at: number): boolean {
 
 /** 按输入/输出 token 与单价档计算费用（单位：填写的币种）。 */
 function tierCost(
-  inputTokens: number,
   outputTokens: number,
   cacheReadTokens: number,
   cacheMissTokens: number,
@@ -90,8 +91,8 @@ function tierCost(
 }
 
 /**
- * 单轮费用估算：未配置单价返回 null，不把 0 当成免费。
- * 命中部分按命中价计（缺省回落到未命中价）；填了 peak 档时按 at 自动选高峰/空闲价。
+ * 单次调用费用估算：未配置单价返回 null，不把 0 当成免费。
+ * 输入按 cacheRead 与 cacheMiss（总输入 - 命中）拆分计价；填了 peak 档时按 at 选档。
  */
 export function costOf(input: {
   inputTokens: number;
@@ -101,18 +102,66 @@ export function costOf(input: {
   at?: number;
   pricing?: UsagePricing;
 }): number | null {
-  const { inputTokens, outputTokens, pricing } = input;
+  const { pricing } = input;
   if (!pricing) return null;
-  const cacheRead = Math.min(finite(input.cacheReadTokens), finite(input.inputTokens));
-  // 优先使用供应商直接报告的未命中数；否则用总量减去命中数推导。
-  const reportedMiss = finite(input.promptCacheMissTokens);
-  const cacheMiss = reportedMiss > 0
-    ? Math.min(reportedMiss, Math.max(0, inputTokens - cacheRead))
-    : Math.max(0, inputTokens - cacheRead);
+  const usage = normalizeUsage({
+    inputTokens: input.inputTokens,
+    outputTokens: input.outputTokens,
+    ...(input.cacheReadTokens !== undefined ? { cacheReadTokens: input.cacheReadTokens } : {}),
+    ...(input.promptCacheMissTokens !== undefined
+      ? { promptCacheMissTokens: input.promptCacheMissTokens }
+      : {}),
+  });
+  const cacheRead = usage.cacheReadTokens ?? 0;
+  const cacheMiss = cacheMissOf(usage);
   const tier = pricing.peak && input.at !== undefined && isPeakHour(input.at)
     ? pricing.peak
     : pricing;
-  return tierCost(inputTokens, outputTokens, cacheRead, cacheMiss, tier);
+  return tierCost(usage.outputTokens, cacheRead, cacheMiss, tier);
+}
+
+/** 把一次模型调用的 usage 写入账本；后台/辅助调用共用，自动补齐缓存口径。 */
+export function recordModelUsage(
+  store: Pick<UsageStore, "record">,
+  input: {
+    botId: string;
+    model: string;
+    source: UsageSource;
+    usage: Usage;
+    at?: number;
+  },
+): Promise<void> {
+  const usage = normalizeUsage(input.usage);
+  return store
+    .record({
+      at: input.at ?? Date.now(),
+      botId: input.botId,
+      model: input.model,
+      source: input.source,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      ...(usage.cacheReadTokens !== undefined
+        ? { cacheReadTokens: usage.cacheReadTokens }
+        : {}),
+      ...(usage.promptCacheMissTokens !== undefined
+        ? { promptCacheMissTokens: usage.promptCacheMissTokens }
+        : {}),
+    })
+    .catch(() => undefined);
+}
+
+/** 写入单次 UsageCall（带实际模型名与调用时间），供 runtime/子代理统一记账。 */
+export function recordUsageCall(
+  store: Pick<UsageStore, "record">,
+  input: { botId: string; source: UsageSource; call: UsageCall },
+): Promise<void> {
+  return recordModelUsage(store, {
+    botId: input.botId,
+    model: input.call.model,
+    source: input.source,
+    usage: input.call.usage,
+    at: input.call.at,
+  });
 }
 
 function groupDigits(value: number): string {
@@ -153,23 +202,24 @@ export function formatTurnMeter(input: {
   const { usage, context } = input;
   const contextLimit = context.ceiling ?? context.limit;
   const estimatedTokens = Math.round(context.used / 1.28);
+  const inputTokens = finite(usage.inputTokens);
   const parts = [
     `第 ${Math.max(1, input.turn)} 轮`,
     `上下文 ${groupDigits(context.used)}/${groupDigits(contextLimit)} 字符 (${Math.round(context.ratio * 100)}%)`,
     `≈${groupDigits(estimatedTokens)} tokens`,
-    `累计 ${groupDigits(usage.inputTokens)} 输入 / ${groupDigits(usage.outputTokens)} 输出`,
+    `累计 ${groupDigits(inputTokens)} 输入 / ${groupDigits(usage.outputTokens)} 输出`,
   ];
-  if (usage.cacheReadTokens !== undefined) {
-    parts.push(`缓存命中 ${groupDigits(usage.cacheReadTokens)}`);
+  if (usage.cacheReadTokens !== undefined || usage.promptCacheMissTokens !== undefined) {
+    const hit = cacheReadOf(usage);
+    const miss = cacheMissOf(usage);
+    const rate = inputTokens > 0 ? Math.round((hit / inputTokens) * 100) : 0;
+    parts.push(`缓存命中 ${groupDigits(hit)}（${rate}%） / 未命中 ${groupDigits(miss)}`);
   }
   if (input.lastTurnUsage) {
     const lastIn = finite(input.lastTurnUsage.inputTokens);
     const lastOut = finite(input.lastTurnUsage.outputTokens);
-    const lastHit = finite(input.lastTurnUsage.cacheReadTokens);
-    const lastMiss =
-      input.lastTurnUsage.promptCacheMissTokens !== undefined
-        ? finite(input.lastTurnUsage.promptCacheMissTokens)
-        : Math.max(0, lastIn - lastHit);
+    const lastHit = cacheReadOf(input.lastTurnUsage);
+    const lastMiss = cacheMissOf(input.lastTurnUsage);
     parts.push(`上轮增量 +${groupDigits(lastIn)} 输入 / +${groupDigits(lastOut)} 输出`);
     parts.push(`上轮命中 ${groupDigits(lastHit)} / 未命中 ${groupDigits(lastMiss)}`);
   }
@@ -200,11 +250,8 @@ function parseLine(line: string): StoredUsage | null {
         ? raw.source
         : "turn";
     if (!at || !botId) return null;
-    return {
-      at,
-      botId,
-      model: model || "未标注",
-      source,
+    // 旧账本里的 inputTokens 已经包含缓存；读取时按统一口径归一化，不改写历史文件。
+    const usage = normalizeUsage({
       inputTokens: finite(raw.inputTokens),
       outputTokens: finite(raw.outputTokens),
       ...(raw.cacheReadTokens === undefined
@@ -213,6 +260,20 @@ function parseLine(line: string): StoredUsage | null {
       ...(raw.promptCacheMissTokens === undefined
         ? {}
         : { promptCacheMissTokens: finite(raw.promptCacheMissTokens) }),
+    });
+    return {
+      at,
+      botId,
+      model: model || "未标注",
+      source,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      ...(usage.cacheReadTokens !== undefined
+        ? { cacheReadTokens: usage.cacheReadTokens }
+        : {}),
+      ...(usage.promptCacheMissTokens !== undefined
+        ? { promptCacheMissTokens: usage.promptCacheMissTokens }
+        : {}),
     };
   } catch {
     return null;
@@ -243,10 +304,20 @@ export class UsageStore {
     const at = Number.isFinite(input.at) && input.at > 0 ? input.at : this.now().getTime();
     const botId = String(input.botId ?? "").slice(0, MAX_BOT_ID);
     const model = String(input.model ?? "").slice(0, MAX_MODEL) || "未标注";
-    const inputTokens = Math.max(0, Math.floor(input.inputTokens || 0));
-    const outputTokens = Math.max(0, Math.floor(input.outputTokens || 0));
-    const cacheReadTokens = Math.max(0, Math.floor(input.cacheReadTokens || 0));
-    const promptCacheMissTokens = Math.max(0, Math.floor(input.promptCacheMissTokens || 0));
+    const usage = normalizeUsage({
+      inputTokens: input.inputTokens,
+      outputTokens: input.outputTokens,
+      ...(input.cacheReadTokens !== undefined
+        ? { cacheReadTokens: input.cacheReadTokens }
+        : {}),
+      ...(input.promptCacheMissTokens !== undefined
+        ? { promptCacheMissTokens: input.promptCacheMissTokens }
+        : {}),
+    });
+    const inputTokens = usage.inputTokens;
+    const outputTokens = usage.outputTokens;
+    const cacheReadTokens = usage.cacheReadTokens ?? 0;
+    const promptCacheMissTokens = usage.promptCacheMissTokens ?? 0;
     if (!botId || inputTokens + outputTokens === 0) return Promise.resolve();
     const line = JSON.stringify({
       at,

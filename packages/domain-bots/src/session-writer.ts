@@ -1,4 +1,5 @@
-import type { Message, Provider, ReasoningEffort } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { Message, Provider, ReasoningEffort, Usage } from "@hl/ai";
 import { normalizeSessionState } from "./session-state.ts";
 import type { SessionState } from "./state-types.ts";
 import { formatForSummary } from "./compact.ts";
@@ -18,6 +19,8 @@ export async function updateSessionState(
   messages: readonly Message[],
   signal?: AbortSignal,
   reasoningEffort?: ReasoningEffort,
+  /** Writer 模型调用的 usage 回调（含调用时间），供宿主记账 */
+  onUsage?: (usage: Usage, at: number) => void,
 ): Promise<SessionState> {
   const transcript = formatForSummary(messages);
   if (!transcript.trim()) {
@@ -35,6 +38,8 @@ export async function updateSessionState(
   ].join("\n");
 
   let text = "";
+  let usage: Usage | undefined;
+  const callAt = Date.now();
   for await (const event of provider.complete({
     model,
     messages: [
@@ -59,7 +64,9 @@ export async function updateSessionState(
     signal,
   })) {
     if (event.type === "text") text += event.delta;
+    if (event.type === "usage") usage = mergeUsage(usage, event.usage);
   }
+  if (usage) onUsage?.(usage, callAt);
 
   const parsed = parseJsonObject(text);
   const next = normalizeSessionState(parsed);

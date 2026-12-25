@@ -3,7 +3,8 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { createProvider, ProviderError } from "@hl/ai";
-import type { Message, Provider, ReasoningEffort } from "@hl/ai";
+import { cacheMissOf, cacheReadOf } from "@hl/ai";
+import type { Message, Provider, ReasoningEffort, Usage } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
 import { createHarness, loadConfig, McpManager, redactSecrets, resetLocalOcrCache, resolveWorkspacePath, runtimeWorkspace, wslDistro, type BrowserControl, type BrowserRuntime, type ComputerInputControl, type SkillAuthor, type WorkspaceFs, CheckpointStore } from "@hl/harness";
 import { workspaceFsFor } from "@hl/harness";
@@ -31,10 +32,22 @@ import { ConnectorLibrary } from "@hl/domain-bots";
 import { StablePromptCache, RetrievalCache } from "@hl/domain-memory";
 import { searchHistory } from "@hl/domain-bots";
 import { ConsolidationStore } from "@hl/domain-memory";
-import { ImprovementLedgerStore, LearningStore, listTraces, similarRunsDigest, type LearningRecallHit } from "@hl/domain-intelligence";
+import {
+  ImprovementLedgerStore,
+  LearningStore,
+  listTraces,
+  similarRunsDigest,
+  type LearningRecallHit,
+} from "@hl/domain-intelligence";
 import { ProactiveStore } from "@hl/domain-intelligence";
 import { NotificationPreferenceStore } from "@hl/domain-intelligence";
-import { formatTurnMeter, type UsagePricing, UsageStore } from "@hl/domain-observability";
+import {
+  formatTurnMeter,
+  recordModelUsage,
+  type UsagePricing,
+  type UsageSource,
+  UsageStore,
+} from "@hl/domain-observability";
 import { DiagnosticsStore } from "@hl/domain-observability";
 import { DiagnosisStore } from "@hl/domain-intelligence";
 import { recallLessons } from "@hl/domain-intelligence";
@@ -1155,6 +1168,23 @@ export class BotManager {
     return this.modelEntry(name).pricing;
   }
 
+  /** 统一记账入口：辅助模型调用把 usage 落到同一本用量账。 */
+  recordUsage(input: {
+    botId: string;
+    model: string;
+    at?: number;
+    source?: UsageSource;
+    usage: Usage;
+  }): void {
+    void recordModelUsage(this.usage, {
+      botId: input.botId,
+      model: input.model,
+      source: input.source ?? "turn",
+      usage: input.usage,
+      ...(input.at !== undefined ? { at: input.at } : {}),
+    });
+  }
+
   /** 图像生成复用当前模型条目的接口配置；全局 key 只给默认供应商 */
   private imageConfigFor(entry: ModelEntry): {
     apiKey: string;
@@ -1236,29 +1266,37 @@ export class BotManager {
   private fallbackFor(
     primaryName?: string,
     sessionKey?: string,
-  ): { provider: Provider; model: string } | undefined {
+  ): { provider: Provider; model: string; name: string } | undefined {
     if (!this.fallbackModel || this.fallbackModel === primaryName) return undefined;
     const entry = this.models.find((model) => model.name === this.fallbackModel);
     if (!entry) return undefined;
-    return { provider: this.providerFor(entry, sessionKey), model: entry.model };
+    return {
+      provider: this.providerFor(entry, sessionKey),
+      model: entry.model,
+      name: entry.name,
+    };
   }
 
   /** 快模型解析：显式配置了快模型条目就用它，否则复用主模型（调用时关闭思考） */
   private fastFor(
     primaryName?: string,
     sessionKey?: string,
-  ): { provider: Provider; model: string } {
+  ): { provider: Provider; model: string; name: string } {
     const entry =
       (this.fastModel ? this.models.find((model) => model.name === this.fastModel) : undefined) ??
       this.modelEntry(primaryName ?? this.model);
-    return { provider: this.providerFor(entry, sessionKey), model: entry.model };
+    return {
+      provider: this.providerFor(entry, sessionKey),
+      model: entry.model,
+      name: entry.name,
+    };
   }
 
   /** 视觉快模型：显式快模型必须支持图片输入，否则回退到主模型（避免定位工具丢图） */
   private fastVisionFor(
     primaryName?: string,
     sessionKey?: string,
-  ): { provider: Provider; model: string } {
+  ): { provider: Provider; model: string; name: string } {
     const primaryEntry = this.modelEntry(primaryName ?? this.model);
     const fastEntry = this.fastModel
       ? this.models.find((model) => model.name === this.fastModel)
@@ -1268,7 +1306,11 @@ export class BotManager {
       (fastEntry.supportsImages ??
         providerSupportsImages(fastEntry.provider, fastEntry.model));
     const entry = fastEntry && fastSupportsImages ? fastEntry : primaryEntry;
-    return { provider: this.providerFor(entry, sessionKey), model: entry.model };
+    return {
+      provider: this.providerFor(entry, sessionKey),
+      model: entry.model,
+      name: entry.name,
+    };
   }
 
   private providerFor(entry: ModelEntry, sessionKey?: string): Provider {
@@ -3386,23 +3428,25 @@ export class BotManager {
       compactCeilingChars(limit, this.modelEntry(state.profile.model).contextWindow),
     );
     const used = system + tools + conversation;
-    const cacheRead = state.record.usage.cacheReadTokens;
-    const input = state.record.usage.inputTokens;
+    const usage = state.record.usage;
+    const hasCacheInfo =
+      usage.cacheReadTokens !== undefined || usage.promptCacheMissTokens !== undefined;
+    const cacheRead = cacheReadOf(usage);
+    const input = usage.inputTokens;
     return {
       used,
       limit,
       ceiling,
       ratio: Math.min(1, used / ceiling),
       breakdown: { system, tools, messages: conversation },
-      ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
-      ...(state.record.usage.promptCacheMissTokens !== undefined
-        ? { promptCacheMissTokens: state.record.usage.promptCacheMissTokens }
+      ...(hasCacheInfo
+        ? { cacheReadTokens: cacheRead, promptCacheMissTokens: cacheMissOf(usage) }
         : {}),
       ...(state.record.lastCompaction ? { lastCompaction: state.record.lastCompaction } : {}),
       ...(state.record.lastCompactionError
         ? { lastCompactionError: state.record.lastCompactionError }
         : {}),
-      ...(cacheRead !== undefined && input > 0 ? { cacheHitRatio: cacheRead / input } : {}),
+      ...(hasCacheInfo && input > 0 ? { cacheHitRatio: cacheRead / input } : {}),
     };
   }
 
@@ -3958,6 +4002,14 @@ export class BotManager {
         fresh,
         AbortSignal.timeout(60_000),
         "off",
+        (usage, at) =>
+          this.recordUsage({
+            botId: state.record.botId,
+            model: fast.name,
+            at,
+            source: "turn",
+            usage,
+          }),
       );
       state.sessionState = next;
       this.refreshRuntimeContext(state);
@@ -4014,6 +4066,15 @@ export class BotManager {
             summaryBefore,
             plan.head,
             AbortSignal.timeout(60_000),
+            [],
+            (usage, at) =>
+              this.recordUsage({
+                botId: state.record.botId,
+                model: fast.name,
+                at,
+                source: "turn",
+                usage,
+              }),
           );
           if (
             state.record.summary === summaryBefore &&
@@ -4065,6 +4126,15 @@ export class BotManager {
         state.record.summary ?? "",
         plan.head,
         AbortSignal.timeout(60_000),
+        [],
+        (usage, at) =>
+          this.recordUsage({
+            botId: state.record.botId,
+            model: entry.name,
+            at,
+            source: "turn",
+            usage,
+          }),
       );
       const after = messagesChars(plan.tail);
       state.record.summary = summary;
@@ -4175,6 +4245,14 @@ export class BotManager {
           plan.head,
           AbortSignal.timeout(60_000),
           mustKeep,
+          (usage, at) =>
+            this.recordUsage({
+              botId: state.record.botId,
+              model: entry.name,
+              at,
+              source: "turn",
+              usage,
+            }),
         );
       }
       state.record.summary = summary;

@@ -484,7 +484,11 @@ async function waitClosed(harness: VoiceHarness, timeoutMs = 8_000): Promise<{ c
 function lastUserContent(request?: CompletionRequest): string {
   const message = [...(request?.messages ?? [])]
     .reverse()
-    .find((entry) => entry.role === "user");
+    .find(
+      (entry) =>
+        entry.role === "user" &&
+        !(typeof entry.content === "string" && entry.content.startsWith("以下是系统注入的上下文")),
+    );
   if (typeof message?.content !== "string") return "";
   const marker = "\n\n用户问题：\n";
   const index = message.content.lastIndexOf(marker);

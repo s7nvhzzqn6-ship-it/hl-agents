@@ -28,12 +28,20 @@ export interface ToolSchema {
 }
 
 export interface Usage {
+  /** 总输入 token；已包含缓存命中部分，不是“未命中输入” */
   inputTokens: number;
   outputTokens: number;
-  /** 供应商报告的前缀缓存命中 token；DeepSeek prompt_cache_hit_tokens */
+  /** 输入前缀缓存命中的 token，是 inputTokens 的子集；DeepSeek prompt_cache_hit_tokens */
   cacheReadTokens?: number;
-  /** 未命中缓存的 prompt token；DeepSeek prompt_cache_miss_tokens */
+  /** 输入缓存未命中的 token；应与 inputTokens - cacheReadTokens 对齐 */
   promptCacheMissTokens?: number;
+}
+
+/** 一次模型调用按实际模型（模型条目名）与调用时间归属的用量 */
+export interface UsageCall {
+  model: string;
+  at: number;
+  usage: Usage;
 }
 
 export interface CompletionRequest {

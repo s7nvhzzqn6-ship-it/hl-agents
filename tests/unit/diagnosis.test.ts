@@ -13,6 +13,7 @@ import {
   deriveReason,
   deriveVerdict,
   finalizeDepth,
+  lightDiagnosis,
   makeDiagnosis,
   parseLightDiagnosis,
   routeDepth,
@@ -124,6 +125,51 @@ test("parseLightDiagnosis：缺字段落 failed，不猜 good", () => {
   const bad = parseLightDiagnosis("not json", { inputTokens: 0, outputTokens: 0 });
   assert.equal(bad.metrics[0]?.verdict, "failed");
   assert.equal(bad.recommendDeep, false);
+});
+
+test("lightDiagnosis：用量含缓存口径并回调实际模型条目名与时间", async () => {
+  const provider = {
+    id: "diag-provider",
+    async *complete() {
+      yield {
+        type: "text" as const,
+        delta: JSON.stringify({
+          verdict: "good",
+          reason: "正常",
+          metrics: [{ name: "result", verdict: "good", reason: "正常", evidence: {} }],
+          recommendDeep: false,
+          evidenceSufficient: false,
+        }),
+      };
+      yield {
+        type: "usage" as const,
+        usage: { inputTokens: 500, outputTokens: 50, cacheReadTokens: 300 },
+      };
+      yield { type: "done" as const, stopReason: "end" as const };
+    },
+  };
+  const calls: Array<{ model: string; at: number; usage: unknown }> = [];
+  const t = trace();
+  const diag = await lightDiagnosis(
+    {
+      provider,
+      model: "model-id",
+      modelName: "diag-model",
+      onUsage: (call) => calls.push(call),
+      signal: new AbortController().signal,
+    },
+    t,
+    screenTrace(t),
+  );
+  assert.deepEqual(diag.usage, {
+    inputTokens: 500,
+    outputTokens: 50,
+    cacheReadTokens: 300,
+    promptCacheMissTokens: 200,
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.model, "diag-model");
+  assert.ok((calls[0]?.at ?? 0) > 0);
 });
 
 test("双向路由：建议深度则升级，证据不足则降级", () => {

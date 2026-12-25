@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { ProviderError } from "@hl/ai";
+import { mergeUsage, normalizeUsage, ProviderError } from "@hl/ai";
 import type {
   ContentBlockDetail,
   ImageInput,
@@ -10,6 +10,7 @@ import type {
   StopReason,
   ToolCall,
   Usage,
+  UsageCall,
 } from "@hl/ai";
 import type { ToolContext, ToolResult } from "../types.ts";
 import { ToolRegistry } from "../tools/index.ts";
@@ -21,12 +22,21 @@ export type RunEvent =
   | { type: "thinking"; delta: string }
   | { type: "tool_call"; call: ToolCall }
   | { type: "tool_result"; call: ToolCall; result: ToolResult }
-  | { type: "done"; stopReason: StopReason; usage?: Usage }
+  | {
+      type: "done";
+      stopReason: StopReason;
+      usage?: Usage;
+      /** 本轮每次模型调用（含备用模型/子代理）的实际模型名、时间与用量 */
+      usageCalls?: UsageCall[];
+    }
   | {
       type: "error";
       message: string;
       code?: string;
       retryable?: boolean;
+      /** 本轮在失败前已经产生的用量；供账本仍按实际调用计费 */
+      usage?: Usage;
+      usageCalls?: UsageCall[];
       /** 内容审核命中的关键词；调用方据此从历史中清洗 */
       blockedKeyword?: string;
       /** 拦截详情（规则名/上游原因）；只给宿主写本地排查日志 */
@@ -38,9 +48,15 @@ export type RunEvent =
 export interface RuntimeOptions {
   provider: Provider;
   model: string;
+  /** 模型条目名（账单/单价按该名字查）；缺省用 model */
+  modelName?: string;
   /** 主模型请求失败且尚未输出内容时切换到的备用模型 */
   fallbackProvider?: Provider;
   fallbackModel?: string;
+  /** 备用模型的条目名；缺省用 fallbackModel */
+  fallbackModelName?: string;
+  /** 每次模型调用产生用量时回调（含实际模型条目名与调用时间） */
+  onUsage?: (call: UsageCall) => void;
   /** 同一模型的备用鉴权 Provider；主 key 返回 401 时切换，模型不变 */
   authFallbackProvider?: Provider;
   tools: ToolRegistry;
@@ -393,12 +409,19 @@ const COMPACT_ARG_MARKER = "\n…[参数已折叠]…\n";
 const MAX_STREAM_ACTIONS = 8;
 /** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
 const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
+/** 追加在请求末尾的本轮动态上下文消息前缀；不写入持久历史，保持前缀缓存稳定 */
+export const INJECTED_CONTEXT_PREFIX = "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n";
 
 export class AgentRuntime {
   private readonly provider: Provider;
   private model: string;
+  private readonly modelName: string;
   private readonly fallbackProvider: Provider | undefined;
   private readonly fallbackModel: string | undefined;
+  private readonly fallbackModelName: string | undefined;
+  private readonly onUsage: ((call: UsageCall) => void) | undefined;
+  /** 当前 run 的用量收集器；computer_task/fast-vision 等外部调用通过它并入主轮 */
+  private activeUsageRecorder: ((call: UsageCall) => void) | undefined;
   private readonly authFallbackProvider: Provider | undefined;
   private readonly tools: ToolRegistry;
   private readonly systemPrompt: string;
@@ -469,8 +492,11 @@ export class AgentRuntime {
   constructor(options: RuntimeOptions) {
     this.provider = options.provider;
     this.model = options.model;
+    this.modelName = options.modelName?.trim() || options.model;
     this.fallbackProvider = options.fallbackProvider;
     this.fallbackModel = options.fallbackModel;
+    this.fallbackModelName = options.fallbackModelName?.trim() || undefined;
+    this.onUsage = options.onUsage;
     this.authFallbackProvider = options.authFallbackProvider;
     this.tools = options.tools;
     this.systemPrompt = options.systemPrompt;
@@ -569,6 +595,11 @@ export class AgentRuntime {
   setModel(model: string): void {
     const next = model.trim();
     if (next) this.model = next;
+  }
+
+  /** 把子代理/外部模型调用并入当前正在执行的回合（没有活动回合时忽略）。 */
+  recordExternalUsage(call: UsageCall): void {
+    this.activeUsageRecorder?.(call);
   }
 
   setReasoningEffort(effort: ReasoningEffort | undefined): void {
@@ -784,11 +815,16 @@ export class AgentRuntime {
       yield { type: "done", stopReason: "end" };
       return;
     }
+    try {
+    // 旧工具回显只在回合开始时折叠一次；回合内重复改写历史会持续打掉前缀缓存。
+    this.pruneStaleToolResults();
     let toolCalls = 0;
     let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
+    const usageCalls: UsageCall[] = [];
     let hasUsage = false;
     let activeProvider = this.provider;
     let activeModel = this.model;
+    let activeModelName = this.modelName;
     let fallbackUsed = false;
     let authFallbackUsed = false;
     // 通用 400 保底：整轮只重建一次历史请求，避免畸形历史反复触发 400 又反复重试。
@@ -804,34 +840,37 @@ export class AgentRuntime {
     } else {
       this.turnReasoningEffort = undefined;
     }
-    const recordUsage = (usage: Usage): void => {
-      const cacheRead =
-        usage.cacheReadTokens !== undefined
-          ? (turnUsage.cacheReadTokens ?? 0) + usage.cacheReadTokens
-          : turnUsage.cacheReadTokens;
-      const cacheMiss =
-        usage.promptCacheMissTokens !== undefined
-          ? (turnUsage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens
-          : turnUsage.promptCacheMissTokens;
-      turnUsage = {
-        inputTokens: turnUsage.inputTokens + usage.inputTokens,
-        outputTokens: turnUsage.outputTokens + usage.outputTokens,
-        ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
-        ...(cacheMiss !== undefined ? { promptCacheMissTokens: cacheMiss } : {}),
-      };
+    const recordCall = (call: UsageCall): void => {
+      const usage = normalizeUsage(call.usage);
+      const model = call.model?.trim() || this.modelName;
+      const at =
+        typeof call.at === "number" && Number.isFinite(call.at) && call.at > 0
+          ? Math.floor(call.at)
+          : Date.now();
+      const normalized: UsageCall = { model, at, usage };
+      usageCalls.push(normalized);
+      turnUsage = mergeUsage(turnUsage, usage);
       hasUsage = true;
+      this.onUsage?.(normalized);
     };
+    const recordUsage = (usage: Usage, modelName = activeModelName, at = Date.now()): void => {
+      recordCall({ model: modelName, at, usage });
+    };
+    const usagePayload = (): { usage?: Usage; usageCalls?: UsageCall[] } => ({
+      ...(hasUsage ? { usage: turnUsage } : {}),
+      ...(usageCalls.length > 0 ? { usageCalls: [...usageCalls] } : {}),
+    });
+    this.activeUsageRecorder = recordCall;
 
     for (let step = 1; step <= this.maxSteps; step += 1) {
       if (signal.aborted) {
-        yield { type: "error", message: "aborted", code: "ABORTED" };
+        yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
         return;
       }
       this.flushDeferredContextMessages();
       this.drainQueuedUserMessages();
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
-      this.pruneStaleToolResults();
       // 弱模型经常把可批处理的步骤拆成多轮单发 bash，模型往返才是任务慢的主因。
       // 连续单发 bash ≥2 步时在本次请求里临时提示合批/并行/走技能批量流程（不写入历史）。
       const singleBash = lastStepCalls.length === 1 && lastStepCalls[0]?.name === "bash";
@@ -888,15 +927,15 @@ export class AgentRuntime {
           const parsed = self.streamActionLine?.(line);
           if (!parsed) return true;
           if (signal.aborted) {
-            yield { type: "error", message: "aborted", code: "ABORTED" };
+            yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
             return false;
           }
           if (streamedCount >= MAX_STREAM_ACTIONS || toolCalls + streamedCount >= self.maxToolCalls) {
-            yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
+            yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET", ...usagePayload() };
             return false;
           }
           if (self.userInterrupt && (await self.userInterrupt())) {
-            yield { type: "error", message: "用户已接管电脑操作", code: "INTERRUPTED" };
+            yield { type: "error", message: "用户已接管电脑操作", code: "INTERRUPTED", ...usagePayload() };
             return false;
           }
           const call: ToolCall = {
@@ -1066,6 +1105,7 @@ export class AgentRuntime {
               message: "上下文超出模型窗口，已压缩/截断仍失败。",
               code: "CONTEXT_OVERFLOW",
               retryable: false,
+              ...usagePayload(),
             };
             return;
           }
@@ -1111,6 +1151,7 @@ export class AgentRuntime {
             fallbackUsed = true;
             activeProvider = this.fallbackProvider;
             activeModel = this.fallbackModel?.trim() || this.model;
+            activeModelName = this.fallbackModelName ?? activeModel;
             attempt = 0;
             this.logger?.({ event: "provider.fallback", model: activeModel });
             continue;
@@ -1135,6 +1176,7 @@ export class AgentRuntime {
               ...(error instanceof ProviderError && Number.isFinite(error.status)
                 ? { httpStatus: error.status }
                 : {}),
+              ...usagePayload(),
             };
             return;
           }
@@ -1162,7 +1204,7 @@ export class AgentRuntime {
         ) {
           continue;
         }
-        yield { type: "done", stopReason: finish, usage: hasUsage ? turnUsage : undefined };
+        yield { type: "done", stopReason: finish, ...usagePayload() };
         return;
       }
 
@@ -1212,6 +1254,7 @@ export class AgentRuntime {
                 "请直接执行任务，或给出更明确的下一步指令。",
               code: "NO_PROGRESS",
               retryable: false,
+              ...usagePayload(),
             };
             return;
           }
@@ -1236,7 +1279,7 @@ export class AgentRuntime {
       ) {
         if (signal.aborted) {
           this.fillPending(calls, "ABORTED", "aborted");
-          yield { type: "error", message: "aborted", code: "ABORTED" };
+          yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
           return;
         }
         toolCalls += calls.length;
@@ -1292,13 +1335,13 @@ export class AgentRuntime {
           const call = calls[index];
           if (signal.aborted) {
             this.fillPending(calls.slice(index), "ABORTED", "aborted");
-            yield { type: "error", message: "aborted", code: "ABORTED" };
+            yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
             return;
           }
           if (toolCalls >= this.maxToolCalls) {
             this.fillPending(calls.slice(index), "TOOL_BUDGET", "tool call budget exceeded");
             yield* this.budgetSummary(activeProvider, activeModel, "TOOL_BUDGET", signal, recordUsage);
-            yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET" };
+            yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET", ...usagePayload() };
             return;
           }
           toolCalls += 1;
@@ -1334,12 +1377,15 @@ export class AgentRuntime {
     }
 
     if (signal.aborted) {
-      yield { type: "error", message: "aborted", code: "ABORTED" };
+      yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
       return;
     }
     // 步数用尽时先让模型收尾，把已完成的内容和产物说清楚，避免用户只看到“无回复”。
     yield* this.budgetSummary(activeProvider, activeModel, "MAX_STEPS", signal, recordUsage);
-    yield { type: "error", message: "max steps exceeded", code: "MAX_STEPS" };
+    yield { type: "error", message: "max steps exceeded", code: "MAX_STEPS", ...usagePayload() };
+    } finally {
+      this.activeUsageRecorder = undefined;
+    }
   }
 
   /**
@@ -1489,21 +1535,12 @@ export class AgentRuntime {
   private requestMessages(rebuild = false, shrinkFraction?: number): Message[] {
     const system = this.messages[0]?.role === "system" ? this.messages[0] : undefined;
     const userText = this.injectedUserText();
-    const applyUser = (messages: Message[], userIndex: number): Message[] => {
-      if (!userText) return messages;
-      const message = messages[userIndex];
-      if (!message || message.role !== "user") return messages;
-      const next = [...messages];
-      next[userIndex] = {
-        ...message,
-        content:
-          "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n" +
-          userText +
-          "\n\n用户问题：\n" +
-          message.content,
-      };
-      return next;
-    };
+    // 动态上下文只追加在请求末尾，不改写任何已持久化的历史消息：
+    // 上一回合发送过的前缀在下一回合仍保持字节一致，才能复用供应商的前缀缓存。
+    const appendInjected = (messages: Message[]): Message[] =>
+      userText
+        ? [...messages, { role: "user" as const, content: INJECTED_CONTEXT_PREFIX + userText }]
+        : messages;
     if (rebuild) {
       // 400/溢出保底：只保留 system + 当前轮 user，丢弃历史里可能畸形/超长的消息。
       const index = this.turnUserIndex;
@@ -1511,24 +1548,24 @@ export class AgentRuntime {
       let messages: Message[] = system ? [system] : [];
       if (current?.role === "user") messages.push(current);
       else messages.push({ role: "user", content: "" });
-      messages = applyUser(messages, messages.length - 1);
-      return normalizeToolMessageOrder(this.pruneHistoryImages(messages));
+      return appendInjected(
+        normalizeToolMessageOrder(this.pruneHistoryImages(messages)),
+      );
     }
     const fraction = shrinkFraction ?? this.shrinkFraction;
     let base: Message[];
-    let userIndex = this.turnUserIndex;
     if (fraction !== undefined && fraction < 1) {
-      const shifted = this.selectShrunkMessages(fraction);
-      base = shifted.messages;
-      userIndex = shifted.userIndex;
+      base = this.selectShrunkMessages(fraction).messages;
     } else {
       base = this.messages;
     }
-    let messages = applyUser(base, userIndex);
+    const messages = [...base];
     // 历史可能来自旧版本落盘数据：发出前兜底修复 tool_calls/tool 错位，
     // 保证上游看到的每一条 tool_call 都紧跟对应结果。
     const imageLimit = this.dropAllImages ? 0 : this.maxRequestImages;
-    return normalizeToolMessageOrder(this.pruneHistoryImages(messages, imageLimit));
+    return appendInjected(
+      normalizeToolMessageOrder(this.pruneHistoryImages(messages, imageLimit)),
+    );
   }
 
   /** 只给模型保留最近若干张图片；更早的图片消息降级为文字，避免每步重复发送 base64 图片 */

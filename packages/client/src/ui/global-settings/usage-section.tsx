@@ -265,16 +265,19 @@ export function UsageSection() {
     chart.length > 0
       ? Math.round(chart.reduce((sum, day) => sum + day.totalTokens, 0) / chart.length)
       : 0;
+  // inputTokens 已包含缓存命中部分：命中率 = 缓存读取 / 总输入，总 tokens = 输入 + 输出
+  const cacheRead = totals ? Math.min(totals.cacheReadTokens, totals.inputTokens) : 0;
   const cacheRate =
-    totals && totals.inputTokens + totals.cacheReadTokens > 0
-      ? Math.round((totals.cacheReadTokens / (totals.inputTokens + totals.cacheReadTokens)) * 100)
+    totals && totals.inputTokens > 0
+      ? Math.round((cacheRead / totals.inputTokens) * 100)
       : 0;
   const tokenParts = totals
     ? {
         input: totals.inputTokens,
-        cache: totals.cacheReadTokens,
+        cache: cacheRead,
+        miss: Math.max(0, totals.inputTokens - cacheRead),
         output: totals.outputTokens,
-        all: totals.inputTokens + totals.cacheReadTokens + totals.outputTokens,
+        all: totals.inputTokens + totals.outputTokens,
       }
     : null;
 
@@ -323,7 +326,7 @@ export function UsageSection() {
         <StatCard
           label="缓存命中率"
           value={totals ? `${cacheRate}%` : "…"}
-          hint="缓存读取 / 总输入"
+          hint="缓存命中 / 总输入（输入已含缓存）"
         />
       </div>
 
@@ -354,13 +357,13 @@ export function UsageSection() {
             <div className="flex h-2 overflow-hidden rounded-full bg-black/[0.05]">
               <div
                 className="bg-zinc-400/70"
-                style={{ width: (tokenParts.input / tokenParts.all) * 100 + "%" }}
-                title="输入"
+                style={{ width: (tokenParts.miss / tokenParts.all) * 100 + "%" }}
+                title="输入 · 未命中"
               />
               <div
                 className="bg-zinc-300"
                 style={{ width: (tokenParts.cache / tokenParts.all) * 100 + "%" }}
-                title="缓存读取"
+                title="输入 · 缓存命中"
               />
               <div
                 className="bg-zinc-700"
@@ -369,8 +372,7 @@ export function UsageSection() {
               />
             </div>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] tabular-nums text-zinc-500">
-              <span>输入 {formatTokens(tokenParts.input)}</span>
-              <span>缓存读取 {formatTokens(tokenParts.cache)}</span>
+              <span>输入 {formatTokens(tokenParts.input)}（未命中 {formatTokens(tokenParts.miss)} / 命中 {formatTokens(tokenParts.cache)}）</span>
               <span>输出 {formatTokens(tokenParts.output)}</span>
             </div>
           </div>

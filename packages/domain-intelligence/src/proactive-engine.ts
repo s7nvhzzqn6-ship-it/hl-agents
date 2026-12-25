@@ -1,6 +1,7 @@
-import type { Provider, Usage } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { Provider, ProviderEvent, Usage } from "@hl/ai";
 import type { HostEvent } from "@hl/contracts";
-import type { UsageStore } from "@hl/domain-observability";
+import { recordModelUsage, type UsageStore } from "@hl/domain-observability";
 import type { ConnectorCallInput } from "@hl/domain-bots";
 import { hasInstructionOverride, clipText } from "./learning-guard.ts";
 import { tryParseJsonObject } from "./json.ts";
@@ -318,6 +319,8 @@ export async function thinkProactively(
   model: string;
   inputTokens: number;
   outputTokens: number;
+  usage: Usage | undefined;
+  at: number;
 }> {
   const signals = await collectProactiveSignals(ctx, state);
   const empty = {
@@ -328,6 +331,8 @@ export async function thinkProactively(
     model: "",
     inputTokens: 0,
     outputTokens: 0,
+    usage: undefined,
+    at: 0,
   };
   if (signals.length === 0) return empty;
   // 外环思考可用独立模型（配置里指定）；空名回退到全局默认，便于用便宜模型跑后台审核。
@@ -335,9 +340,8 @@ export async function thinkProactively(
   const entry = ctx.modelEntry(config?.model ?? "");
   const provider = ctx.providerFor(entry);
   let text = "";
-  let tokens = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
+  let usage: Usage | undefined;
+  const callAt = Date.now();
   for await (const event of provider.complete({
     model: entry.model,
     messages: [
@@ -354,12 +358,12 @@ export async function thinkProactively(
   })) {
     if (event.type === "text") text += event.delta;
     else if (event.type === "usage") {
-      const usage = event.usage as Usage | undefined;
-      tokens += usageTokens(usage);
-      inputTokens += usage?.inputTokens ?? 0;
-      outputTokens += usage?.outputTokens ?? 0;
+      usage = mergeUsage(usage, event.usage as Usage | undefined);
     }
   }
+  const tokens = usageTokens(usage);
+  const inputTokens = usage?.inputTokens ?? 0;
+  const outputTokens = usage?.outputTokens ?? 0;
   const parsed = tryParseJsonObject(text);
   // context 可独立解析，不依赖 suggestions 字段是否存在。
   const contextPlan = parsed ? contextPlanFrom(parsed.context) : null;
@@ -377,6 +381,8 @@ export async function thinkProactively(
     model: entry.name,
     inputTokens,
     outputTokens,
+    usage,
+    at: callAt,
   };
 }
 
@@ -408,17 +414,14 @@ export async function applyProactiveItem(
       });
     }
     await ctx.proactive.finish(botId, result.tokens).catch(() => undefined);
-    if (result.model && result.tokens > 0) {
-      void ctx.usage
-        .record({
-          at: Date.now(),
-          botId,
-          model: result.model,
-          source: "proactive",
-          inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
-        })
-        .catch(() => undefined);
+    if (result.model && result.tokens > 0 && result.usage) {
+      void recordModelUsage(ctx.usage, {
+        at: result.at,
+        botId,
+        model: result.model,
+        source: "proactive",
+        usage: result.usage,
+      });
     }
     const added = await ctx.proactive.add(botId, result.drafts);
     if (added.length === 0) return 0;

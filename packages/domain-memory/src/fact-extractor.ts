@@ -1,4 +1,5 @@
-import type { Provider } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { Provider, Usage } from "@hl/ai";
 import { isValidFactKey, type FactRecord, type Volatility } from "./facts.ts";
 import { parseJsonObject } from "@hl/domain-intelligence";
 
@@ -25,6 +26,8 @@ export async function extractFactProposals(
   model: string,
   input: { userText: string; activeFacts: readonly FactRecord[] },
   signal?: AbortSignal,
+  /** 事实提取模型调用的 usage 回调（含调用时间），供宿主记账 */
+  onUsage?: (usage: Usage, at: number) => void,
 ): Promise<FactProposal[]> {
   const known = input.activeFacts
     .slice(0, 40)
@@ -32,6 +35,8 @@ export async function extractFactProposals(
     .join("\n");
 
   let text = "";
+  let usage: Usage | undefined;
+  const callAt = Date.now();
   for await (const event of provider.complete({
     model,
     messages: [
@@ -69,7 +74,9 @@ export async function extractFactProposals(
     signal,
   })) {
     if (event.type === "text") text += event.delta;
+    if (event.type === "usage") usage = mergeUsage(usage, event.usage);
   }
+  if (usage) onUsage?.(usage, callAt);
 
   const parsed = parseJsonObject(text);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];

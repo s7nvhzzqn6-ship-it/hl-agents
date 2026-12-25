@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { Provider } from "@hl/ai";
 import {
   LearningRuleStore,
   LearningStore,
@@ -12,6 +13,7 @@ import {
   enqueueProactiveIfDue,
   emptySessionState,
   normalizeProactiveConfig,
+  thinkProactively,
 } from "@hl/host";
 
 test("proactive config normalizes limits and unlimited budgets", () => {
@@ -233,6 +235,57 @@ test("idle main bot enqueues proactive thinking from worker signals immediately"
     worker.learningPhases.set("turn-worker", "queued");
     assert.equal(await enqueueProactiveIfDue(castCtx, main as never), false);
     assert.equal(queued.length, 0);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("proactive thinking 回报含缓存口径的 usage 与实际模型条目名", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-proactive-usage-"));
+  try {
+    const provider: Provider = {
+      id: "proactive-fake",
+      async *complete() {
+        yield { type: "text", delta: '{"suggestions":[]}' };
+        yield {
+          type: "usage",
+          usage: { inputTokens: 800, outputTokens: 40, cacheReadTokens: 600 },
+        };
+        yield { type: "done", stopReason: "end" };
+      },
+    };
+    const state = {
+      record: { botId: "main", turns: [] },
+      profile: { name: "主助手" },
+      sessionState: { ...emptySessionState(), currentTopic: "季度报告" },
+    };
+    const ctx = {
+      states: new Map([["main", state]]),
+      proactive: new ProactiveStore(root),
+      learning: new LearningStore(root),
+      learningRules: new LearningRuleStore(root),
+      inbox: { list: async () => [] },
+      modelEntry: () => ({
+        name: "proactive-model",
+        model: "model-id",
+        provider: "deepseek",
+        baseUrl: "http://fake",
+      }),
+      providerFor: () => provider,
+    };
+    const result = await thinkProactively(
+      ctx as unknown as Parameters<typeof thinkProactively>[0],
+      state as never,
+    );
+    assert.equal(result.model, "proactive-model");
+    assert.equal(result.tokens, 840);
+    assert.deepEqual(result.usage, {
+      inputTokens: 800,
+      outputTokens: 40,
+      cacheReadTokens: 600,
+      promptCacheMissTokens: 200,
+    });
+    assert.ok(result.at > 0);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

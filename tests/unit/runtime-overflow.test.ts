@@ -41,7 +41,7 @@ function runtimeWith(messages: Message[], provider: Provider, logger?: (e: Recor
   return runtime;
 }
 
-test("runtime: 摘要和动态上下文都注入当前 user 消息，system 前缀保持稳定", async () => {
+test("runtime: 摘要和动态上下文追加在请求末尾，不改写历史 user 消息，system 前缀稳定", async () => {
   const provider = new OverflowProvider(0);
   const runtime = runtimeWith(
     [
@@ -57,14 +57,19 @@ test("runtime: 摘要和动态上下文都注入当前 user 消息，system 前�
   }
   const request = provider.requests[0]!;
   const system = request.messages[0];
-  const currentUser = request.messages.at(-1);
+  const currentUser = request.messages.at(-2);
+  const injected = request.messages.at(-1);
   assert.equal(system?.role, "system");
   assert.equal(system?.content, "sys");
   assert.doesNotMatch(system?.content ?? "", /SUMMARY-MARKER|DYNAMIC-MARKER/);
   assert.equal(currentUser?.role, "user");
-  assert.match(currentUser?.content ?? "", /SUMMARY-MARKER/);
-  assert.match(currentUser?.content ?? "", /DYNAMIC-MARKER/);
-  assert.match(currentUser?.content ?? "", /新问题/);
+  assert.equal(currentUser?.content, "新问题");
+  assert.equal(injected?.role, "user");
+  assert.match(injected?.content ?? "", /以下是系统注入的上下文/);
+  assert.match(injected?.content ?? "", /SUMMARY-MARKER/);
+  assert.match(injected?.content ?? "", /DYNAMIC-MARKER/);
+  // 注入内容只存在于请求副本，不进入持久历史
+  assert.doesNotMatch(JSON.stringify(runtime.snapshotMessages()), /SUMMARY-MARKER|DYNAMIC-MARKER/);
 });
 
 test("runtime: CONTEXT_OVERFLOW 先丢图、再按比例收缩历史，最终成功", async () => {
@@ -129,8 +134,9 @@ test("runtime: 溢出时先执行宿主持久化压缩，再用压缩后的消�
   assert.match(provider.requests[1]!.messages.at(-1)?.content ?? "", /COMPACTED-SUMMARY/);
   assert.deepEqual(
     provider.requests[1]!.messages.filter((message) => message.role !== "system").map((message) => message.role),
-    ["user"],
+    ["user", "user"],
   );
+  assert.equal(provider.requests[1]!.messages.at(-2)?.content, "新问题");
 });
 
 test("runtime: 持续 CONTEXT_OVERFLOW 有上限并返回 CONTEXT_OVERFLOW 错误", async () => {

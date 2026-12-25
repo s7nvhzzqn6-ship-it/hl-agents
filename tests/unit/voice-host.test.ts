@@ -43,7 +43,11 @@ class WaitingProvider implements Provider {
     }
     const user = [...(request?.messages ?? [])]
       .reverse()
-      .find((message) => message.role === "user")?.content;
+      .find(
+        (message) =>
+          message.role === "user" &&
+          !(typeof message.content === "string" && message.content.startsWith("以下是系统注入的上下文")),
+      )?.content;
     if (typeof user === "string" && user.includes("等待")) {
       yield { type: "text", delta: "已生成一半" };
       const signal = request?.signal;

@@ -54,7 +54,13 @@ class GateProvider implements Provider {
     }
     const contents = request.messages.map((message) => message.content);
     this.seen.push(contents);
-    const user = [...request.messages].reverse().find((message) => message.role === "user");
+    const user = [...request.messages]
+      .reverse()
+      .find(
+        (message) =>
+          message.role === "user" &&
+          !(typeof message.content === "string" && message.content.startsWith("以下是系统注入的上下文")),
+      );
     const holdThis = !this.held && (user?.content ?? "").includes(USER_TOKEN);
     if (!holdThis) {
       yield { type: "text", delta: "next-reply" };

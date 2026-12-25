@@ -3,13 +3,29 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import type { CompletionRequest, Message, Provider, ProviderEvent } from "@hl/ai";
+import { INJECTED_CONTEXT_PREFIX } from "@hl/agent-core";
 import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { ServerEvent } from "@hl/contracts";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 export const BOT = "/api/bots/main";
+
+/** 注入的动态上下文只追加在请求末尾，不写入历史；测试按真实消息/工具结果判断。 */
+export function isInjectedContextMessage(message: Pick<Message, "role" | "content">): boolean {
+  return message.role === "user" && message.content.startsWith(INJECTED_CONTEXT_PREFIX);
+}
+
+export function lastRealMessage(messages: readonly Message[]): Message | undefined {
+  return [...messages].reverse().find((message) => !isInjectedContextMessage(message));
+}
+
+export function lastRealUser(messages: readonly Message[]): Message | undefined {
+  return [...messages]
+    .reverse()
+    .find((message) => message.role === "user" && !isInjectedContextMessage(message));
+}
 
 
 
@@ -294,8 +310,7 @@ export class RebuildProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
-    const input = lastUser?.content ?? "";
+    const input = lastRealUser(request.messages)?.content ?? "";
     if (input.includes("接下来做什么")) {
       this.rebuiltSystem = request.messages.map((message) => message.content).join("\n");
       const known = this.rebuiltSystem.includes("周五前交评审稿");
@@ -330,8 +345,20 @@ export class RememberProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
+    // 只记录当前回合的 user 消息与追加在尾部的动态上下文（不含更早历史）
+    const messages = request.messages;
+    let lastRealUserIndex = -1;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]!;
+      if (message.role === "user" && !isInjectedContextMessage(message)) {
+        lastRealUserIndex = index;
+        break;
+      }
+    }
     this.systems.push(
-      [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "",
+      (lastRealUserIndex >= 0 ? messages.slice(lastRealUserIndex) : messages)
+        .map((message) => message.content)
+        .join("\n"),
     );
     yield { type: "text", delta: "好的" };
     yield { type: "done", stopReason: "end" };
@@ -371,7 +398,7 @@ export class HistoryProvider implements Provider {
       return;
     }
 
-    const last = request.messages[request.messages.length - 1];
+    const last = lastRealMessage(request.messages);
     if (last?.role === "tool") {
       const content = last.content;
       let answer = "没有相关记录";
@@ -385,8 +412,7 @@ export class HistoryProvider implements Provider {
       return;
     }
 
-    const lastUser =
-      [...request.messages].reverse().find((message) => message.role === "user")?.content ?? "";
+    const lastUser = lastRealUser(request.messages)?.content ?? "";
     let query = "";
     if (lastUser.includes("代号") && /什么|？|\?/.test(lastUser)) query = "项目代号";
     else if (lastUser.includes("护照")) query = "护照号";

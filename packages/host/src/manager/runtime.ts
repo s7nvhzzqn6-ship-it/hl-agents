@@ -1,4 +1,4 @@
-import type { Provider, ReasoningEffort } from "@hl/ai";
+import type { Provider, ReasoningEffort, UsageCall } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
 import { NodeExecutorClient, NodeExecutorWorkspaceFs } from "../node-executor.ts";
 import {
@@ -140,7 +140,10 @@ export interface RuntimeCtx {
   /** 快模型条目的名字；空表示复用当前模型并关闭思考 */
   fastModel: string;
   /** 快模型 provider/model；视觉定位要求快模型支持图片，否则回退主模型 */
-  fastVisionFor(primaryName?: string, sessionKey?: string): { provider: Provider; model: string };
+  fastVisionFor(
+    primaryName?: string,
+    sessionKey?: string,
+  ): { provider: Provider; model: string; name: string };
   codeAgentRevision: number;
   metaHarness: ReturnType<typeof createHarness>;
   states: Map<string, ConversationState>;
@@ -196,7 +199,7 @@ export interface RuntimeCtx {
   fallbackFor(
     primaryName?: string,
     sessionKey?: string,
-  ): { provider: Provider; model: string } | undefined;
+  ): { provider: Provider; model: string; name: string } | undefined;
   /** 同一模型 + vault 备用 key 的 provider；401 时由 runtime 切换 */
   authFallbackFor(entry: ModelEntry, sessionKey?: string): Provider | undefined;
   providerFor(entry: ModelEntry, sessionKey?: string): Provider;
@@ -488,6 +491,11 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       skillRegistry,
     } = options;
     const entry = ctx.modelEntry(model);
+    // 主 runtime 在 harness 创建后才拿到实例；子代理/快模型的用量回调经它并入当前轮。
+    let mainRuntime: AgentRuntime | undefined;
+    const reportExternalUsage = (call: UsageCall): void => {
+      mainRuntime?.recordExternalUsage(call);
+    };
     // 电脑操作子代理可单独指定模型（computerModel）：默认沿用主模型；配置了就解析该条目，
     // 让子代理用更擅长多步 GUI 操作的模型，而主对话仍保持用户选的模型。
     const computerEntry =
@@ -632,7 +640,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           screenshotInWorkspace: workspaceEnv !== "remote",
           // 快模型视觉定位：远端桌面截图在远端落盘，暂不注入；本机 Windows/macOS/Linux 可用
           ...(workspaceEnv !== "remote"
-            ? { fastVision: ctx.fastVisionFor(model, botId) }
+            ? { fastVision: { ...ctx.fastVisionFor(model, botId), onUsage: reportExternalUsage } }
             : {}),
         }
       : undefined;
@@ -741,8 +749,11 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             computer: computerOptions,
             provider: computerProvider,
             model: computerEntry.model,
+            modelName: computerEntry.name,
             fallbackProvider: fallback?.provider,
             fallbackModel: fallback?.model,
+            ...(fallback ? { fallbackModelName: fallback.name } : {}),
+            onUsage: reportExternalUsage,
             authFallbackProvider,
             workspace: effectiveWorkspace,
             // 子代理独立完成桌面任务：步数/工具调用至少给到常用下限，配置更高时沿用 Bot 配置
@@ -852,8 +863,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         maxContextChars: contextChars,
       },
       provider: primaryProvider,
+      modelName: entry.name,
       fallbackProvider: fallback?.provider,
       fallbackModel: fallback?.model,
+      ...(fallback ? { fallbackModelName: fallback.name } : {}),
       authFallbackProvider,
       allowBash: ctx.allowBash,
       workspaceEnv: actualEnv,
@@ -978,6 +991,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     );
     const systemPrompt = ctx.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
     const harness = createHarness({ ...harnessOptions, systemPromptOverride: systemPrompt });
+    mainRuntime = harness.runtime;
     harness.runtime.setModel(entry.model);
     harness.runtime.setReasoningEffort(reasoningEffort);
     harness.runtime.setAdaptiveReasoning(adaptiveReasoning === true);

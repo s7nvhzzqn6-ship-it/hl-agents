@@ -96,6 +96,52 @@ test("DeepSeekProvider: parses text, thinking, tool calls and usage", async () =
   }
 });
 
+test("DeepSeekProvider: usage 归一化：命中不超过总输入，矛盾未命中按差值推导", async () => {
+  const server = createServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(
+      sse([
+        { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] },
+        {
+          choices: [],
+          usage: {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            prompt_cache_hit_tokens: 20,
+            prompt_cache_miss_tokens: 99,
+          },
+        },
+      ]),
+    );
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const provider = new DeepSeekProvider({
+      apiKey: "test-key",
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: "test-model",
+    });
+    const events: ProviderEvent[] = [];
+    for await (const event of provider.complete({
+      model: "test-model",
+      messages: [{ role: "user", content: "hi" }],
+      tools: [],
+    })) {
+      events.push(event);
+    }
+    const usage = events.find((event) => event.type === "usage");
+    assert.ok(usage?.type === "usage");
+    assert.equal(usage.usage.inputTokens, 10);
+    assert.equal(usage.usage.cacheReadTokens, 10);
+    assert.equal(usage.usage.promptCacheMissTokens, 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("DeepSeekProvider: reasoning effort maps to thinking and reasoning_effort", async () => {
   const bodies: Array<Record<string, unknown>> = [];
   const server = createServer((request, response) => {

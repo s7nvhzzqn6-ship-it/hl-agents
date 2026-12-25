@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ContentBlockDetail, ImageInput, Message } from "@hl/ai";
+import { cacheMissOf, cacheReadOf, mergeUsage, normalizeUsage } from "@hl/ai";
+import type { ContentBlockDetail, ImageInput, Message, Usage, UsageCall } from "@hl/ai";
 import type { AgentRuntime, RunEvent } from "@hl/agent-core";
 import type {
   ConversationMeta,
@@ -17,7 +18,13 @@ import type { RetrievalCache } from "@hl/domain-memory";
 import type { ConversationState } from "@hl/domain-bots";
 import type { LearningStore, TurnTrace } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
-import { costOf, type UsagePricing, type UsageStore } from "@hl/domain-observability";
+import {
+  costOf,
+  recordModelUsage,
+  recordUsageCall,
+  type UsagePricing,
+  type UsageStore,
+} from "@hl/domain-observability";
 import type { DiagnosticsStore } from "@hl/domain-observability";
 import { classifyErrorCode } from "@hl/domain-observability";
 import type { WorkspaceChangeEntry } from "@hl/domain-memory";
@@ -200,7 +207,8 @@ async function writeTurnMetric(
   const runtimeMessages = extra.messages ?? state.runtime.getMessages();
   const context = ctx.contextUsageOf(state);
   const inputTokens = usage?.inputTokens ?? 0;
-  const cacheReadTokens = usage?.cacheReadTokens ?? 0;
+  const cacheReadTokens = usage ? cacheReadOf(usage) : 0;
+  const cacheMissTokens = usage ? cacheMissOf(usage) : 0;
   await ctx.diagnostics.recordTurn({
     at: turn.endedAt ?? Date.now(),
     botId: turn.botId,
@@ -211,7 +219,7 @@ async function writeTurnMetric(
     inputTokens,
     outputTokens: usage?.outputTokens ?? 0,
     cacheReadTokens,
-    promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
+    promptCacheMissTokens: cacheMissTokens,
     cacheHitRatio: inputTokens > 0 ? cacheReadTokens / inputTokens : 0,
     context: {
       system: context.breakdown.system,
@@ -239,6 +247,66 @@ async function writeTurnMetric(
         }
       : {}),
     ...(meta ? { systemFingerprint: meta.system, toolsFingerprint: meta.tools } : {}),
+  });
+}
+
+/**
+ * 回合用量落账与归因：
+ * - 每次实际模型调用（含备用模型/子代理）按自己的模型条目名与调用时间写入账本并计费；
+ * - turn.usage / state.record.usage 只做汇总，不再按当前模型或结束时间重算；
+ * - 兼容没有 usageCalls 的旧/第三方 runtime：退回单条记录。
+ */
+async function applyTurnUsage(
+  ctx: Ctx,
+  state: ConversationState,
+  turn: TurnView,
+  usage?: Usage,
+  calls?: readonly UsageCall[],
+): Promise<void> {
+  const callList = (calls ?? []).filter((call) => Boolean(call?.usage));
+  let aggregate: Usage | undefined;
+  if (callList.length > 0) {
+    aggregate = mergeUsage(...callList.map((call) => call.usage));
+  } else if (usage) {
+    aggregate = normalizeUsage(usage);
+  }
+  if (!aggregate) return;
+  turn.usage = aggregate;
+  state.record.usage = mergeUsage(state.record.usage, aggregate);
+  if (callList.length > 0) {
+    for (const call of callList) {
+      await recordUsageCall(ctx.usage, { botId: turn.botId, source: "turn", call });
+    }
+    let cost: number | null = null;
+    for (const call of callList) {
+      const callCost = costOf({
+        inputTokens: call.usage.inputTokens,
+        outputTokens: call.usage.outputTokens,
+        cacheReadTokens: call.usage.cacheReadTokens,
+        promptCacheMissTokens: call.usage.promptCacheMissTokens,
+        at: call.at,
+        pricing: ctx.pricingOfModel(call.model),
+      });
+      if (callCost !== null) cost = (cost ?? 0) + callCost;
+    }
+    turn.cost = cost;
+    return;
+  }
+  const at = turn.endedAt ?? Date.now();
+  await recordModelUsage(ctx.usage, {
+    botId: turn.botId,
+    model: state.profile.model,
+    source: "turn",
+    usage: aggregate,
+    at,
+  });
+  turn.cost = costOf({
+    inputTokens: aggregate.inputTokens,
+    outputTokens: aggregate.outputTokens,
+    cacheReadTokens: aggregate.cacheReadTokens,
+    promptCacheMissTokens: aggregate.promptCacheMissTokens,
+    at,
+    pricing: ctx.pricingOfModel(state.profile.model),
   });
 }
 
@@ -889,34 +957,9 @@ export const turnRunner = {
         }
         if (event.type === "done") {
           terminal = true;
-          const usage = event.usage;
           if (turn.assistant) turn.assistant.deliveryStatus = "delivered";
-          if (usage) {
-            state.record.usage.inputTokens += usage.inputTokens;
-            state.record.usage.outputTokens += usage.outputTokens;
-            if (usage.cacheReadTokens !== undefined) {
-              state.record.usage.cacheReadTokens =
-                (state.record.usage.cacheReadTokens ?? 0) + usage.cacheReadTokens;
-            }
-            if (usage.promptCacheMissTokens !== undefined) {
-              state.record.usage.promptCacheMissTokens =
-                (state.record.usage.promptCacheMissTokens ?? 0) + usage.promptCacheMissTokens;
-            }
-            await this.usage
-              .record({
-                at: Date.now(),
-                botId: turn.botId,
-                model: state.profile.model,
-                source: "turn",
-                inputTokens: usage.inputTokens,
-                outputTokens: usage.outputTokens,
-                cacheReadTokens: usage.cacheReadTokens ?? 0,
-                ...(usage.promptCacheMissTokens !== undefined
-                  ? { promptCacheMissTokens: usage.promptCacheMissTokens }
-                  : {}),
-              })
-              .catch(() => undefined);
-          }
+          await applyTurnUsage(this, state, turn, event.usage, event.usageCalls);
+          const usage = turn.usage;
           const meta = this.runtimePromptMeta.get(state.runtime);
           const runtimeMessages = state.runtime.getMessages();
           this.logger?.({
@@ -930,11 +973,11 @@ export const turnRunner = {
             messages: runtimeMessages.length,
             systemFingerprint: meta?.system ?? "",
             toolsFingerprint: meta?.tools ?? "",
-            cacheReadTokens: usage?.cacheReadTokens ?? 0,
-            promptCacheMissTokens: usage?.promptCacheMissTokens ?? 0,
+            cacheReadTokens: usage ? cacheReadOf(usage) : 0,
+            promptCacheMissTokens: usage ? cacheMissOf(usage) : 0,
             cacheHitRatio:
-              usage && usage.cacheReadTokens !== undefined && usage.inputTokens > 0
-                ? usage.cacheReadTokens / usage.inputTokens
+              usage && usage.inputTokens > 0
+                ? cacheReadOf(usage) / usage.inputTokens
                 : 0,
           });
           const finishedPlan = finalizePlan(turn.plan);
@@ -946,17 +989,6 @@ export const turnRunner = {
           if (!turn.forwardedBy) await this.enqueueConsolidation(state, turn);
           turn.status = "done";
           turn.endedAt = Date.now();
-          turn.usage = usage;
-          turn.cost = usage
-            ? costOf({
-                inputTokens: usage.inputTokens,
-                outputTokens: usage.outputTokens,
-                cacheReadTokens: usage.cacheReadTokens,
-                promptCacheMissTokens: usage.promptCacheMissTokens,
-                at: turn.endedAt,
-                pricing: this.pricingOfModel(state.profile.model),
-              })
-            : undefined;
           state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
           state.record.updatedAt = new Date().toISOString();
           state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "done" };
@@ -1005,6 +1037,9 @@ export const turnRunner = {
         }
         if (event.type === "error") {
           terminal = true;
+          if (event.usage || event.usageCalls?.length) {
+            await applyTurnUsage(this, state, turn, event.usage, event.usageCalls);
+          }
           if (cleanInterrupted()) {
             await finalizeInterruptedTurn(this, state, turn, baseMessages);
             return;

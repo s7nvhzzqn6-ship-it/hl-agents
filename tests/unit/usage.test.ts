@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { costOf, formatTurnMeter, isPeakHour, UsageStore } from "@hl/host";
+import { cacheMissOf, cacheReadOf, mergeUsage, normalizeUsage } from "@hl/ai";
+import type { Provider } from "@hl/ai";
+import { costOf, createDmAssistant, formatTurnMeter, isPeakHour, UsageStore } from "@hl/host";
 
 test("usage store aggregates by day, model and bot with optional pricing", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-usage-"));
@@ -131,8 +133,8 @@ test("turn meter reports last-turn delta and cache hit/miss", () => {
     },
   });
   assert.match(meter, /上轮增量 \+2,000 输入 \/ \+150 输出/);
-  // 供应商直接报告的未命中数优先于 input - cacheRead 推导
-  assert.match(meter, /上轮命中 1,500 \/ 未命中 600/);
+  // 统一口径：未命中 = 总输入 - 缓存命中（不采信与总输入矛盾的供应商未命中数）
+  assert.match(meter, /上轮命中 1,500 \/ 未命中 500/);
 
   const derived = formatTurnMeter({
     turn: 2,
@@ -207,9 +209,192 @@ test("costOf prices cache hits separately and selects peak tier by call time", (
   const peak = costOf({ ...base, at: peakAt, pricing })!;
   assert.ok(Math.abs(peak - 0.001232) < 1e-12, "高峰档=" + peak);
 
-  // 供应商直接报告的未命中数优先
+  // 一致的供应商未命中数与推导结果相同
   const reported = costOf({ ...base, promptCacheMissTokens: 200, at: offAt, pricing })!;
   assert.ok(Math.abs(reported - off) < 1e-12);
+  // 矛盾的未命中数不能覆盖 input - cacheRead
+  const inconsistent = costOf({ ...base, promptCacheMissTokens: 999, at: offAt, pricing })!;
+  assert.ok(Math.abs(inconsistent - off) < 1e-12);
+});
+
+test("normalizeUsage：inputTokens 是总输入，cacheRead 是子集并自动推导未命中", () => {
+  assert.deepEqual(normalizeUsage({ inputTokens: 10, outputTokens: 5 }), {
+    inputTokens: 10,
+    outputTokens: 5,
+  });
+  assert.deepEqual(
+    normalizeUsage({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 7 }),
+    { inputTokens: 10, outputTokens: 5, cacheReadTokens: 7, promptCacheMissTokens: 3 },
+  );
+  // 命中不能超过总输入；负数/非有限值归零
+  assert.deepEqual(
+    normalizeUsage({
+      inputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: 99,
+      promptCacheMissTokens: 99,
+    }),
+    { inputTokens: 10, outputTokens: 2, cacheReadTokens: 10, promptCacheMissTokens: 0 },
+  );
+  assert.deepEqual(
+    normalizeUsage({ inputTokens: -5, outputTokens: Number.NaN, cacheReadTokens: -1 }),
+    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, promptCacheMissTokens: 0 },
+  );
+  // 只有未命中时反推命中
+  const missOnly = normalizeUsage({
+    inputTokens: 500,
+    outputTokens: 10,
+    promptCacheMissTokens: 100,
+  });
+  assert.equal(missOnly.cacheReadTokens, 400);
+  assert.equal(cacheMissOf(missOnly), 100);
+  assert.equal(cacheReadOf(missOnly), 400);
+
+  // 聚合：一部分调用没有缓存字段，不能把未报缓存的部分算成命中
+  const merged = mergeUsage(
+    { inputTokens: 100, outputTokens: 10, cacheReadTokens: 50 },
+    { inputTokens: 100, outputTokens: 20 },
+  );
+  assert.equal(merged.inputTokens, 200);
+  assert.equal(merged.outputTokens, 30);
+  assert.equal(merged.cacheReadTokens, 50);
+  assert.equal(merged.promptCacheMissTokens, 150);
+});
+
+test("usage store：缓存命中不重复计入总 tokens，旧账本读取时统一口径且不改写文件", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-usage-legacy-"));
+  try {
+    const at = new Date(2026, 0, 12, 10, 0, 0, 0).getTime();
+    const store = new UsageStore(root, () => new Date(at));
+    const dir = path.join(root, "usage");
+    await mkdir(dir, { recursive: true });
+    const legacy = [
+      // 旧格式：inputTokens 已含缓存，同时记录命中与未命中
+      {
+        at,
+        botId: "main",
+        model: "m",
+        source: "turn",
+        inputTokens: 1000,
+        outputTokens: 100,
+        cacheReadTokens: 800,
+        promptCacheMissTokens: 200,
+      },
+      // 不一致的旧记录：命中 900、未命中却写 500，按 input - 命中 = 100 处理
+      {
+        at,
+        botId: "main",
+        model: "m",
+        source: "turn",
+        inputTokens: 1000,
+        outputTokens: 50,
+        cacheReadTokens: 900,
+        promptCacheMissTokens: 500,
+      },
+      // 只记录了未命中 100：反推命中 400
+      {
+        at,
+        botId: "main",
+        model: "m",
+        source: "turn",
+        inputTokens: 500,
+        outputTokens: 10,
+        promptCacheMissTokens: 100,
+      },
+    ];
+    const raw = legacy.map((line) => JSON.stringify(line)).join("\n") + "\n";
+    await writeFile(path.join(dir, "2026-01.jsonl"), raw, "utf8");
+
+    const summary = await store.summary({
+      days: 1,
+      at,
+      prices: {
+        m: { inputPerMillion: 1, cacheReadPerMillion: 0.1, outputPerMillion: 2 },
+      },
+    });
+    assert.equal(summary.totals.inputTokens, 2500);
+    assert.equal(summary.totals.outputTokens, 160);
+    assert.equal(summary.totals.cacheReadTokens, 2100);
+    // 总 tokens = 输入 + 输出；缓存命中是输入的子集，不能加第二次
+    assert.equal(summary.totals.totalTokens, 2660);
+    // (200*1 + 800*0.1 + 100*2 + 100*1 + 900*0.1 + 50*2 + 100*1 + 400*0.1 + 10*2) / 1e6
+    assert.ok(
+      Math.abs((summary.totals.cost ?? 0) - 0.00093) < 1e-12,
+      "cost=" + summary.totals.cost,
+    );
+    // 旧文件保持原样，只读兼容
+    assert.equal(await readFile(path.join(dir, "2026-01.jsonl"), "utf8"), raw);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("dm assistant：私聊回复的模型调用用量交给宿主记账", async () => {
+  const provider: Provider = {
+    id: "dm-fake",
+    async *complete() {
+      yield { type: "text", delta: "收到" };
+      yield {
+        type: "usage",
+        usage: { inputTokens: 120, outputTokens: 8, cacheReadTokens: 100 },
+      };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const recorded: Array<{ botId: string; model: string; at: number; usage: unknown }> = [];
+  const posts: Array<{ url: string; body: unknown }> = [];
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    posts.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const assistant = createDmAssistant({
+    url: "http://gateway.invalid",
+    hostId: "host-1",
+    hostSecret: "secret",
+    provider,
+    model: "dm-model",
+    getBotId: () => "main-alice",
+    recordUsage: (input) => recorded.push(input),
+    fetchImpl,
+  });
+  const message = {
+    id: "m1",
+    conversationId: "c1",
+    senderType: "user" as const,
+    senderUserId: "alice",
+    content: "你好",
+    createdAt: Date.now(),
+  };
+  assistant({
+    type: "dm.message",
+    conversationId: "c1",
+    ownerUserId: "owner",
+    peerUserId: "alice",
+    botMode: "reply",
+    message,
+    conversation: {
+      id: "c1",
+      participants: [],
+      unread: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    },
+    recentMessages: [message],
+  });
+  for (let attempt = 0; attempt < 100 && posts.length === 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(posts.length, 1);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0]?.botId, "main-alice");
+  assert.equal(recorded[0]?.model, "dm-model");
+  assert.ok((recorded[0]?.at ?? 0) > 0);
+  assert.deepEqual(recorded[0]?.usage, {
+    inputTokens: 120,
+    outputTokens: 8,
+    cacheReadTokens: 100,
+    promptCacheMissTokens: 20,
+  });
 });
 
 test("costOf falls back to miss price when cache-hit price is absent", () => {

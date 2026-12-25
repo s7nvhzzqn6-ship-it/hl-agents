@@ -69,6 +69,36 @@ test("fact extractor: filters invalid proposals and reuses existing keys", async
   assert.match(provider.prompt, /user\.job = 做后端/);
 });
 
+test("fact extractor: 回报提取调用的 usage 与时间", async () => {
+  const provider: Provider = {
+    id: "usage-facts",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield {
+        type: "usage",
+        usage: { inputTokens: 300, outputTokens: 10, cacheReadTokens: 200 },
+      };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const calls: Array<{ usage: unknown; at: number }> = [];
+  await extractFactProposals(
+    provider,
+    "fake",
+    { userText: "记住我喜欢中文", activeFacts: [] },
+    undefined,
+    (usage, at) => calls.push({ usage, at }),
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.usage, {
+    inputTokens: 300,
+    outputTokens: 10,
+    cacheReadTokens: 200,
+    promptCacheMissTokens: 100,
+  });
+  assert.ok((calls[0]?.at ?? 0) > 0);
+});
+
 test("fact extractor: empty or malformed result is not an error", async () => {
   const empty = await extractFactProposals(
     new ScriptedFacts('{"facts":[]}'),

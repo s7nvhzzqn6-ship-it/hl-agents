@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
-import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import type { CompletionRequest, Provider, ProviderEvent, UsageCall } from "@hl/ai";
 import { ProviderError } from "@hl/ai";
 import { AgentRuntime, ToolRegistry, type Tool } from "@hl/agent-core";
 
@@ -50,6 +50,128 @@ test("runtime: 主模型失败且未输出时自动切到备用模型", async ()
   assert.equal(fallback.requests.length, 1);
   assert.equal(fallback.requests[0]?.model, "backup");
   assert.ok(texts.includes("from-fallback"), "应输出备用模型的文本");
+});
+
+class UsageThenFailProvider implements Provider {
+  readonly id = "usage-then-fail";
+  async *complete(): AsyncIterable<ProviderEvent> {
+    yield {
+      type: "usage",
+      usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 80 },
+    };
+    throw new ProviderError("unavailable", 503, true);
+  }
+}
+
+class FallbackUsageProvider implements Provider {
+  readonly id = "fallback-usage";
+  async *complete(): AsyncIterable<ProviderEvent> {
+    yield { type: "text", delta: "from-fallback" };
+    yield {
+      type: "usage",
+      usage: { inputTokens: 50, outputTokens: 5, cacheReadTokens: 40 },
+    };
+    yield { type: "done", stopReason: "end" };
+  }
+}
+
+test("runtime: 备用模型用量按实际模型条目名与调用时间分别记录", async () => {
+  const observed: UsageCall[] = [];
+  const runtime = new AgentRuntime({
+    provider: new UsageThenFailProvider(),
+    model: "primary-id",
+    modelName: "primary",
+    fallbackProvider: new FallbackUsageProvider(),
+    fallbackModel: "backup-id",
+    fallbackModelName: "backup",
+    onUsage: (call) => observed.push(call),
+    tools: new ToolRegistry(),
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 2,
+  });
+  let done: { usage?: unknown; usageCalls?: UsageCall[] } | undefined;
+  for await (const event of runtime.run("hello", new AbortController().signal)) {
+    if (event.type === "done") done = event;
+  }
+  assert.ok(done);
+  assert.deepEqual(observed.map((call) => call.model), ["primary", "backup"]);
+  assert.ok(observed.every((call) => call.at > 0));
+  assert.equal(observed[0]?.usage.cacheReadTokens, 80);
+  assert.equal(observed[0]?.usage.promptCacheMissTokens, 20);
+  assert.deepEqual(done.usage, {
+    inputTokens: 150,
+    outputTokens: 15,
+    cacheReadTokens: 120,
+    promptCacheMissTokens: 30,
+  });
+  assert.deepEqual(done.usageCalls?.map((call) => call.model), ["primary", "backup"]);
+});
+
+test("runtime: 外部子代理用量并入当前回合并带上调用时间", async () => {
+  let runtimeRef: AgentRuntime | undefined;
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "delegate_fake",
+    description: "delegate fake",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      runtimeRef?.recordExternalUsage({
+        model: "computer",
+        at: 1_234,
+        usage: { inputTokens: 7, outputTokens: 2, cacheReadTokens: 5 },
+      });
+      return { ok: true, content: "delegated" };
+    },
+  });
+  let calls = 0;
+  const provider: Provider = {
+    id: "tools",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      calls += 1;
+      if (calls === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "call-1", name: "delegate_fake", arguments: "{}" },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "usage", usage: { inputTokens: 10, outputTokens: 3 } };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const runtime = new AgentRuntime({
+    provider,
+    model: "main-id",
+    modelName: "main",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+  });
+  runtimeRef = runtime;
+  let done: { usage?: unknown; usageCalls?: UsageCall[] } | undefined;
+  for await (const event of runtime.run("hi", new AbortController().signal)) {
+    if (event.type === "done") done = event;
+  }
+  assert.ok(done);
+  assert.deepEqual(done.usage, {
+    inputTokens: 17,
+    outputTokens: 5,
+    cacheReadTokens: 5,
+    promptCacheMissTokens: 12,
+  });
+  assert.deepEqual(
+    done.usageCalls?.map((call) => ({ model: call.model, at: call.at })),
+    [
+      { model: "computer", at: 1_234 },
+      { model: "main", at: done.usageCalls?.[1]?.at },
+    ],
+  );
+  assert.ok((done.usageCalls?.[1]?.at ?? 0) > 0);
 });
 
 test("runtime: CONTENT_BLOCKED 透传错误码与命中词，且不重试", async () => {

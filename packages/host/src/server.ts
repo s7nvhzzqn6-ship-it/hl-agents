@@ -727,6 +727,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       provider: options.provider,
       model: options.config.model || "default",
       getBotId: (ownerUserId) => resolveMainBotIdForOwner(ownerUserId),
+      recordUsage: (input) =>
+        manager.recordUsage({ ...input, source: "turn" }),
       logger: options.gateway?.logger ?? options.logger,
     });
     activeGatewayLink = new GatewayLink({
