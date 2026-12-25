@@ -55,9 +55,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   });
 
   process.stdout.write("hl-web listening on " + server.url + "\n");
-  for (const url of server.lanUrls) {
-    process.stdout.write("lan: " + url + "\n");
-  }
 
   const shutdown = async (): Promise<void> => {
     await server.close();
@@ -82,9 +79,7 @@ function parseArgs(argv: string[]): CliOptions {
     else if (arg === "--no-bridge") options.noBridge = true;
     else if (arg === "--verbose") options.verbose = true;
     else if (arg === "--help" || arg === "-h") options.help = true;
-    else if (arg === "--lan") {
-      options.host = "0.0.0.0";
-    } else if (arg === "--host") {
+    else if (arg === "--host") {
       const next = argv[index + 1];
       if (!next) throw new ConfigError("--host requires an address");
       options.host = next;
@@ -119,7 +114,6 @@ function printHelp(): void {
     [
       "hl-web [options]",
       "",
-      "  --lan               listen on 0.0.0.0 (phone access on same network)",
       "  --host <addr>       listen address (default 127.0.0.1)",
       "  --port <n>          listen port (default 8787)",
       "  --public-url <url>  public base URL (reverse proxy / tunnel)",

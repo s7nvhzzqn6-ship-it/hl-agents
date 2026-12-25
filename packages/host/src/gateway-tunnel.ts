@@ -1,7 +1,7 @@
 /**
  * Host → Gateway 出站 HTTP/WebSocket 隧道。
  * Gateway 通过这条隧道将 2026 用户入口的轻量 HTTP/SSE/WebSocket 请求转发给本机 Host，
- * 不需要每台电脑/每个用户开放入站端口或修改 frp 映射。
+ * 不需要每台电脑/每个用户开放入站端口或配置端口映射。
  */
 import http from "node:http";
 import WebSocket from "ws";

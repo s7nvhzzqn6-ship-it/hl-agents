@@ -61,7 +61,6 @@ import { WorkflowStore } from "@hl/domain-automation";
 import { FactProposalStore } from "@hl/domain-memory";
 import { CredentialVault } from "@hl/domain-security";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "@hl/domain-observability";
-import { WechatGateway } from "./wechat-gateway.ts";
 import { PushService, type PushPayload, type RawPushSubscription } from "./push.ts";
 
 const DEFAULT_PORT = 8787;
@@ -90,12 +89,8 @@ export interface WebServerOptions {
     check: () => Promise<UpdateStatusView>;
     download: () => Promise<{ started: boolean; message?: string }>;
   };
-  /** 局域网访问开关：桌面端注入后可在设置页开启，需重启生效 */
-  lan?: {
-    enabled: boolean;
-    set: (enabled: boolean) => Promise<void>;
-    relaunch?: () => void;
-  };
+  /** 桌面端注入的应用重启回调；Web 版不提供时 /api/relaunch 返回 501 */
+  relaunch?: () => void;
   /** 配置与数据根目录：桌面端注入后可在设置页修改，需重启生效 */
   home?: {
     current: string;
@@ -120,11 +115,6 @@ export interface WebServerOptions {
   port?: number;
   host?: string;
   publicUrl?: string;
-  /**
-   * 云端映射（frp）对外地址。加入 Host 白名单。
-   * 与 publicUrl 不同：不影响桌面内部 loopback 访问。
-   */
-  remoteBaseUrl?: string;
   staticDir?: string;
   /** 出站连接 Gateway：登录账号/好友/私聊/主机隧道（也支持 HL_GATEWAY_* 环境变量） */
   gateway?: GatewayLinkOptions;
@@ -138,12 +128,8 @@ export interface WebServerOptions {
 export interface RunningWebServer {
   port: number;
   url: string;
-  /** 开启局域网监听时的手机可访问地址 */
-  lanUrls: string[];
   /** 宿主管理器；测试可调用 runSchedulerTick 等确定性接口 */
   manager: BotManager;
-  /** 运行时更新云端映射地址（加入 Host 白名单） */
-  setRemoteBaseUrl: (url: string) => void;
   /** 出站 Gateway 连接（配置了 gateway 或 HL_GATEWAY_* / 自动绑定后存在） */
   gatewayLink?: GatewayLink;
   /** 出站 HTTP 隧道（2026 用户入口经 Gateway 转发到本机 Host） */
@@ -215,8 +201,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       ...(options.publicUrl ? [options.publicUrl] : []),
     ],
     publicUrl: options.publicUrl,
-    secure: () =>
-      (options.publicUrl ?? remoteBaseUrl ?? options.remoteBaseUrl ?? "").startsWith("https://"),
+    secure: () => (options.publicUrl ?? "").startsWith("https://"),
   });
   await auth.init();
 
@@ -318,11 +303,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       return await getRemoteConnections().home(config);
     },
   });
-  // 云端映射地址加入 Host 白名单（配好后运行时可再更新）
-  let remoteBaseUrl = options.remoteBaseUrl?.trim().replace(/\/$/, "") ?? "";
-  if (remoteBaseUrl) {
-    auth.addAllowedHost(remoteBaseUrl);
-  }
   const store = new ConversationStore(dataDir);
   const settings = new SettingsStore(dataDir);
   // 启动期能力（向量检索/无头浏览器）在创建相关运行时前读取配置；缺省值兼容旧环境变量
@@ -477,20 +457,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   });
   void refreshNodeBots();
 
-  // 微信 iLink 网关：只读配置，启用且已绑定时自动恢复长轮询。失败不影响 host 主流程。
-  const wechat = new WechatGateway({
-    dataDir,
-    manager,
-    logger: options.logger,
-    defaultBotId: DEFAULT_BOT_ID,
-  });
-  await wechat.init();
-  await wechat.restore().catch((error) => {
-    options.logger?.({ channel: "wechat", event: "restore.failed", error: String(error) });
-  });
-  // 委派回填的 Turn 不发 run/turn.end 事件，网关靠这个钩子把结果投回微信
-  manager.setBackfillDeliveryHook((botId, text, status) => wechat.deliverBackfill(botId, text, status));
-
   // Web Push：PWA 锁屏/后台通知；只发通用文案，不含对话、命令或文件路径。
   const push = new PushService({ dataDir, logger: options.logger });
   await push.init();
@@ -577,13 +543,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/web/dist");
 
   let actualPort = options.port ?? DEFAULT_PORT;
-  const remoteInfo = (): { enabled: boolean; urls: string[] } => ({
-    enabled: lanIps.length > 0 || remoteBaseUrl.length > 0,
-    urls: [
-      ...lanIps.map((ip) => "http://" + ip + ":" + actualPort),
-      ...(remoteBaseUrl ? [remoteBaseUrl] : []),
-    ],
-  });
 
   const server = http.createServer((req, res) => {
     void handleRequest(req, res, {
@@ -597,11 +556,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       mcpServers,
       connectors,
       manager,
-      wechat,
       push,
       staticDir,
       publicUrl: options.publicUrl,
-      remote: remoteInfo,
       backupRoots: { dataDir, botsDir, skillsDir },
       gatewayUrl: gatewayBaseUrl,
       canUseDesktopControl,
@@ -615,7 +572,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       browserRuntime,
       version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
       updater: options.updater,
-      lan: options.lan,
+      relaunch: options.relaunch,
       home: options.home,
       logger: options.logger,
       refreshNodeBots,
@@ -688,10 +645,12 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   actualPort = typeof address === "object" && address ? address.port : port;
   const url = "http://" + host + ":" + actualPort;
   if (options.autoStartBridge === true) {
-    // 0.0.0.0 不是可连接的目标地址，局域网模式下用第一张网卡的地址。
+    // 0.0.0.0 不是可连接的目标地址，绑定通配地址时用第一张网卡地址。
     const bridgeUrl =
       options.publicUrl ??
-      (host === "0.0.0.0" || host === "::" ? remoteInfo().urls[0] ?? url : url);
+      (host === "0.0.0.0" || host === "::"
+        ? "http://" + (lanIps[0] ?? "127.0.0.1") + ":" + actualPort
+        : url);
     void connectors.startBridgeHelper(bridgeUrl).catch(() => undefined);
   }
 
@@ -939,15 +898,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const running: RunningWebServer = {
     port: actualPort,
     url,
-    lanUrls: remoteInfo().urls,
     manager,
-    setRemoteBaseUrl: (url: string) => {
-      const next = url.trim().replace(/\/$/, "");
-      if (remoteBaseUrl === next) return;
-      // 从白名单移除旧地址、加入新地址：简单做法是只增不删（旧地址留在白名单无害）
-      if (next) auth.addAllowedHost(next);
-      remoteBaseUrl = next;
-    },
     get gatewayLink() {
       return activeGatewayLink;
     },
@@ -958,9 +909,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       activeGatewayLink?.stop();
       activeTunnel?.stop();
       connectors.stopBridgeHelper();
-      manager.setBackfillDeliveryHook(null);
       unsubscribePushEvents();
-      await wechat.close().catch(() => undefined);
       for (const client of shellWss.clients) client.terminate();
       shellWss.close();
       for (const client of computerLiveWss.clients) client.terminate();
@@ -1055,18 +1004,16 @@ interface HandlerContext {
   mcpServers: McpServerStore;
   connectors: ConnectorLibrary;
   manager: BotManager;
-  wechat: WechatGateway;
   push: PushService;
   staticDir: string;
   publicUrl?: string;
-  remote: () => { enabled: boolean; urls: string[] };
   backupRoots: BackupRoots;
   /** 同源 /gateway-api 代理目标（可选） */
   gatewayUrl?: string;
   browserRuntime?: BrowserRuntime;
   version: string;
   updater?: WebServerOptions["updater"];
-  lan?: WebServerOptions["lan"];
+  relaunch?: () => void;
   home?: WebServerOptions["home"];
   logger?: WebServerOptions["logger"];
   /** 部署/撤回后同步节点 Bot 工作区映射（阶段 2b） */
@@ -1083,7 +1030,7 @@ interface HandlerContext {
   unbindGatewayHost?: (cookieHeader: string | undefined) => Promise<void>;
 }
 
-/** 判断到达 Host 的浏览器请求是否为 HTTPS（直连 TLS 或经 Caddy/frp 转发） */
+/** 判断到达 Host 的浏览器请求是否为 HTTPS（直连 TLS 或经 Caddy 等反向代理转发） */
 function requestIsHttps(req: http.IncomingMessage): boolean {
   const forwarded = req.headers["x-forwarded-proto"];
   const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded) ?? "";
@@ -1861,10 +1808,10 @@ async function handleRequest(
     }
   }
 
-  // 共享 Host 的普通成员不能访问 Host 级敏感资源（整机备份、保管库、连接器/插件/微信等）
+  // 共享 Host 的普通成员不能访问 Host 级敏感资源（整机备份、保管库、连接器等）
   if (
     ctx.isHostOwner &&
-    ["/api/backup", "/api/vault", "/api/connectors", "/api/plugins", "/api/wechat", "/api/remote-connections", "/api/remote-bot-templates"].some((prefix) => pathname === prefix || pathname.startsWith(prefix + "/"))
+    ["/api/backup", "/api/vault", "/api/connectors", "/api/plugins", "/api/remote-connections", "/api/remote-bot-templates"].some((prefix) => pathname === prefix || pathname.startsWith(prefix + "/"))
   ) {
     const principal = ctx.auth.authenticate(req.headers.cookie);
     const isOwner = await ctx.isHostOwner(principal).catch(() => false);
@@ -1897,24 +1844,17 @@ const ROUTE_DEFINITIONS: readonly RouteDefinition[] = [
   { id: "misc_3", domain: "misc", method: "GET", path: "/api/search", handler: routeHandler_misc_3 },
   { id: "misc_4", domain: "misc", method: "GET", path: "/api/host", handler: routeHandler_misc_4 },
   { id: "misc_5", domain: "misc", handler: routeHandler_misc_5 },
-  { id: "misc_6", domain: "misc", path: "/api/lan", handler: routeHandler_misc_6 },
   { id: "misc_7", domain: "misc", path: "/api/home", handler: routeHandler_misc_7 },
   { id: "misc_8", domain: "misc", path: "/api/directories", handler: routeHandler_misc_8 },
   { id: "misc_9", domain: "misc", path: "/api/relaunch", handler: routeHandler_misc_9 },
   { id: "misc_10", domain: "misc", path: "/api/events", handler: routeHandler_misc_10 },
   { id: "misc_11", domain: "misc", path: "/api/inbox", handler: routeHandler_misc_11 },
   { id: "misc_12", domain: "misc", path: "/api/inbox/read", handler: routeHandler_misc_12 },
-  { id: "misc_13", domain: "misc", path: "/api/remote", handler: routeHandler_misc_13 },
   { id: "misc_14", domain: "misc", handler: routeHandler_misc_14 },
   { id: "misc_15", domain: "misc", path: "/api/backup", handler: routeHandler_misc_15 },
   { id: "misc_16", domain: "misc", path: "/api/backup/restore", handler: routeHandler_misc_16 },
   { id: "misc_17", domain: "misc", path: "/api/usage", handler: routeHandler_misc_17 },
   { id: "misc_18", domain: "misc", path: "/api/diagnostics", handler: routeHandler_misc_18 },
-  { id: "wechat_19", domain: "wechat", path: "/api/wechat/status", handler: routeHandler_wechat_19 },
-  { id: "wechat_20", domain: "wechat", path: "/api/wechat/config", handler: routeHandler_wechat_20 },
-  { id: "wechat_21", domain: "wechat", path: "/api/wechat/login", handler: routeHandler_wechat_21 },
-  { id: "wechat_22", domain: "wechat", path: "/api/wechat/login/poll", handler: routeHandler_wechat_22 },
-  { id: "wechat_23", domain: "wechat", path: "/api/wechat/logout", handler: routeHandler_wechat_23 },
   { id: "computer_24", domain: "computer", path: "/api/computer/status", handler: routeHandler_computer_24 },
   { id: "computer_25", domain: "computer", path: "/api/computer/command", handler: routeHandler_computer_25 },
   { id: "computer_26", domain: "computer", path: "/api/computer/clear-stop", handler: routeHandler_computer_26 },
@@ -2088,35 +2028,6 @@ if (url.pathname === "/api/update/check" || url.pathname === "/api/update/downlo
   return false;
 }
 
-async function routeHandler_misc_6(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-if (url.pathname === "/api/lan") {
-  if (method === "GET") {
-    sendJson(res, 200, { supported: Boolean(ctx.lan), enabled: ctx.lan?.enabled ?? false });
-    return true;
-  }
-  if (method === "POST") {
-    if (!ctx.lan) {
-      throw new HttpError(
-        501,
-        "UNSUPPORTED",
-        "lan toggle is only available in the desktop app; start the web host with --lan",
-      );
-    }
-    const body = await readJson(req);
-    const enabled = body.enabled === true;
-    await ctx.lan.set(enabled);
-    sendJson(res, 200, {
-      supported: true,
-      enabled,
-      restartRequired: enabled !== ctx.lan.enabled,
-    });
-    return true;
-  }
-  throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-}
-  return false;
-}
-
 async function routeHandler_misc_7(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/home") {
   if (method === "GET") {
@@ -2168,10 +2079,10 @@ if (url.pathname === "/api/directories") {
 async function routeHandler_misc_9(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/relaunch") {
   if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  if (!ctx.lan?.relaunch) {
+  if (!ctx.relaunch) {
     throw new HttpError(501, "UNSUPPORTED", "relaunch is only available in the desktop app");
   }
-  ctx.lan.relaunch();
+  ctx.relaunch();
   sendJson(res, 200, { ok: true });
   return true;
 }
@@ -2221,24 +2132,6 @@ if (url.pathname === "/api/inbox/read") {
     return true;
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-}
-  return false;
-}
-
-async function routeHandler_misc_13(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-if (url.pathname === "/api/remote") {
-  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  const info = ctx.remote();
-  if (!info.enabled) {
-    sendJson(res, 200, { enabled: false, urls: [] });
-    return true;
-  }
-  // 旧的本地配对链接已移除：远程访问统一走 Gateway 用户入口
-  sendJson(res, 200, {
-    enabled: true,
-    urls: info.urls,
-  });
-  return true;
 }
   return false;
 }
@@ -2380,72 +2273,6 @@ if (url.pathname === "/api/diagnostics") {
       ...(since !== undefined ? { since } : {}),
     }),
   });
-  return true;
-}
-  return false;
-}
-
-async function routeHandler_wechat_19(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-if (url.pathname === "/api/wechat/status") {
-  if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  sendJson(res, 200, ctx.wechat.view());
-  return true;
-}
-  return false;
-}
-
-async function routeHandler_wechat_20(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-if (url.pathname === "/api/wechat/config") {
-  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  const body = await readJson(req);
-  const input: { enabled?: boolean; botId?: string; attachments?: boolean; splitReplies?: boolean } =
-    {};
-  if (typeof body.enabled === "boolean") input.enabled = body.enabled;
-  if (typeof body.botId === "string") input.botId = body.botId;
-  if (typeof body.attachments === "boolean") input.attachments = body.attachments;
-  if (typeof body.splitReplies === "boolean") input.splitReplies = body.splitReplies;
-  const result = await ctx.wechat.configure(input);
-  ctx.manager.emitHostEvent({ type: "wechat.changed", action: "configured" });
-  sendJson(res, 200, result);
-  return true;
-}
-  return false;
-}
-
-async function routeHandler_wechat_21(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-if (url.pathname === "/api/wechat/login") {
-  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  const qr = await ctx.wechat.startLogin();
-  ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
-  sendJson(res, 200, qr);
-  return true;
-}
-  return false;
-}
-
-async function routeHandler_wechat_22(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-if (url.pathname === "/api/wechat/login/poll") {
-  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  const body = await readJson(req);
-  if (typeof body.qrcode !== "string" || !body.qrcode) {
-    throw new HttpError(422, "INVALID_INPUT", "qrcode is required");
-  }
-  const result = await ctx.wechat.pollLogin(body.qrcode);
-  if (result.status === "confirmed") {
-    ctx.manager.emitHostEvent({ type: "wechat.changed", action: "login" });
-  }
-  sendJson(res, 200, result);
-  return true;
-}
-  return false;
-}
-
-async function routeHandler_wechat_23(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
-if (url.pathname === "/api/wechat/logout") {
-  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-  await ctx.wechat.logout();
-  ctx.manager.emitHostEvent({ type: "wechat.changed", action: "logout" });
-  sendJson(res, 200, ctx.wechat.view());
   return true;
 }
   return false;

@@ -271,7 +271,7 @@ https://:2025 {
 
 - Host 通过 `/api/host/self` / 心跳响应同步 Gateway 的 `ownerUserId` 与 `desktopControlUserId`
 - 只有 `desktopControlUserId` 可使用桌面/终端/语音/浏览器能力（HTTP 接口、WebSocket 升级与 Bot 运行时 `computer_*` / browser 工具同时受控）；切换控制用户后心跳同步并重建运行时
-- 共享 Host 的普通成员看不到 owner 的 Bot（既有 ownerUserId 隔离），且不能访问 Host 级敏感资源（`/api/backup`、`/api/vault`、`/api/connectors`、`/api/plugins`、`/api/wechat`、`/api/remote-connections`、`/api/remote-bot-templates`，返回 `403 HOST_OWNER_ONLY`）
+- 共享 Host 的普通成员看不到 owner 的 Bot（既有 ownerUserId 隔离），且不能访问 Host 级敏感资源（`/api/backup`、`/api/vault`、`/api/connectors`、`/api/plugins`、`/api/remote-connections`、`/api/remote-bot-templates`，返回 `403 HOST_OWNER_ONLY`）
 - 每个系统账号使用自己的 `~/.hl` 数据目录与 Host 身份文件（`<dataDir>/gateway-host.json`，0600）；「每系统账号一个 Host」是强隔离边界
 
 ### 安全与数据治理
@@ -294,7 +294,7 @@ https://:2025 {
 
 ## 云端运维清理（2026-12 已执行）
 
-- 2026/2025 均由 Caddy 直连本机 Gateway（2078/2077），不再依赖 frp；旧 `frps` 服务（1995/1996）已停止并禁用，桌面端 frp 配置已关闭（`desktop.json.frp.enabled=false`）
+- 2026/2025 均由 Caddy 直连本机 Gateway（2078/2077）；桌面端已移除 frp/远程连接配置，旧 `frps` 服务停止
 - Gateway 数据备份：`/var/lib/hl-gateway/backups/<时间戳>/`（启动自动快照 + 每 24 小时定时 + 保留最近 7 份；管理员 `POST /api/admin/backup` 可手动触发）
 - 健康监控：`hl-gateway-healthcheck.timer` 每 60 秒检查 `http://127.0.0.1:2077/api/health`，失败时自动重启 `hl-gateway`
 - 日志轮转：journald drop-in `/etc/systemd/journald.conf.d/hl-retention.conf` 限制 `SystemMaxUse=200M`、`MaxRetentionSec=14day`

@@ -1,6 +1,6 @@
 /**
  * Gateway ↔ Host 出站隧道：
- * - Host 主动用 WebSocket 连接 /api/host/tunnel（hostId + hostSecret 认证），不需要公网入站端口或每用户 frp 端口；
+ * - Host 主动用 WebSocket 连接 /api/host/tunnel（hostId + hostSecret 认证），不需要公网入站端口或每用户端口映射；
  * - Gateway 把用户的 HTTP / SSE / WebSocket 请求复用到对应 Host 的隧道上（流式请求/响应）；
  * - 隧道单连接多路复用，适合轻量 UI / API / 终端 / 远程桌面等交互流量，超限大文件需走直连。
  */

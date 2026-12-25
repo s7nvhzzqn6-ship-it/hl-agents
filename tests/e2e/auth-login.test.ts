@@ -16,7 +16,6 @@ async function start(dir: string, gatewayUrl?: string): Promise<RunningWebServer
     botsDir: path.join(dir, "bots"),
     skillsDir: path.join(dir, "skills"),
     port: 0,
-    remoteBaseUrl: "https://203.0.113.10:2026",
     ...(gatewayUrl ? { gatewayUrl } : {}),
   });
 }
@@ -50,12 +49,11 @@ test("旧本地认证已移除：本地设备模式 loopback 自动为 owner，�
       assert.equal(res.status, 404, method + " " + pathname);
     }
 
-    // 不再生成旧配对链接字段
-    const remote = await fetch(base + "/api/remote");
-    assert.equal(remote.status, 200);
-    const remoteBody = await remote.json() as Record<string, unknown>;
-    assert.equal("pairingUrls" in remoteBody, false);
-    assert.equal("expiresAt" in remoteBody, false);
+    // 远程连接（frp）/ 局域网 / 个人微信旧接口一并移除
+    for (const pathname of ["/api/remote", "/api/lan", "/api/wechat/status"]) {
+      const removed = await fetch(base + pathname);
+      assert.equal(removed.status, 404, pathname);
+    }
   } finally {
     await server?.close();
     await rm(dir, { recursive: true, force: true });

@@ -78,8 +78,6 @@ const PROBE_ENDPOINTS = [
   "/api/connectors",
   "/api/plugins",
   "/api/vault",
-  "/api/wechat/status",
-  "/api/lan",
   "/api/home",
 ];
 

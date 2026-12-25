@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { app, session } from "electron";
-import type { DesktopPreferences, FrpConfig } from "@hl/contracts";
+import type { DesktopPreferences } from "@hl/contracts";
 import { normalizeDesktopPreferences } from "./preferences.ts";
 
 export interface DesktopGatewayConfig {
@@ -18,8 +18,6 @@ export interface DesktopGatewayConfig {
 
 export interface ClientConfig {
   hostUrl?: string;
-  /** 云端映射（frp）配置，用户在界面填写，由主进程持久化 */
-  frp?: FrpConfig;
   /** Gateway 统一账号 / 主机连接配置，由主进程持久化 */
   gateway?: DesktopGatewayConfig;
   /** 桌面端本机偏好（截屏保护、内置浏览器代理等） */
@@ -44,7 +42,6 @@ export async function readClientConfig(): Promise<ClientConfig> {
     const parsed = JSON.parse(raw) as ClientConfig;
     const out: ClientConfig = {};
     if (typeof parsed?.hostUrl === "string") out.hostUrl = parsed.hostUrl;
-    if (parsed?.frp && typeof parsed.frp === "object") out.frp = parsed.frp;
     if (parsed?.preferences && typeof parsed.preferences === "object") {
       out.preferences = normalizeDesktopPreferences(parsed.preferences);
     }
@@ -65,12 +62,22 @@ export async function readClientConfig(): Promise<ClientConfig> {
   }
 }
 
-/** 合并写入：只更新传入字段，保留 frp 等其它配置 */
+/** 合并写入：只更新传入字段，保留其它配置（含旧版本遗留的未知字段） */
 export async function writeClientConfig(patch: ClientConfig): Promise<void> {
   try {
     const file = configPath();
     const current = await readClientConfig();
-    const merged: ClientConfig = { ...current, ...patch };
+    // 保留磁盘上当前版本不认识的顶层字段（例如旧版 frp 配置），避免升级后主动破坏用户数据
+    let existingRaw: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(await readFile(file, "utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existingRaw = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // 文件不存在或解析失败时从空对象开始
+    }
+    const merged: Record<string, unknown> = { ...existingRaw, ...current, ...patch };
     // 偏好对象按字段合并，避免只改一项时丢掉其它偏好；patch.preferences 省略即保留原值
     if (patch.preferences) {
       merged.preferences = normalizeDesktopPreferences({

@@ -22,7 +22,6 @@ function config(workspace: string) {
 async function start(options: {
   version?: string;
   updater?: WebServerOptions["updater"];
-  lan?: WebServerOptions["lan"];
 }): Promise<{ server: RunningWebServer; dir: string }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-api-"));
   const server = await startWebServer({
@@ -35,7 +34,6 @@ async function start(options: {
     port: 0,
     version: options.version,
     updater: options.updater,
-    lan: options.lan,
   });
   return { server, dir };
 }
@@ -62,35 +60,14 @@ test("host api: 版本号来自启动参数而不是硬编码", async () => {
   }
 });
 
-test("host api: 局域网开关透传并提示需要重启", async () => {
-  let applied = false;
-  const { server, dir } = await start({
-    lan: {
-      enabled: false,
-      set: async (enabled: boolean) => {
-        applied = enabled;
-      },
-    },
-  });
+test("host api: 远程连接相关旧接口已移除", async () => {
+  const { server, dir } = await start({});
   try {
     const headers = await authHeaders(server);
-    const before = (await (await fetch(server.url + "/api/lan", { headers })).json()) as {
-      supported: boolean;
-      enabled: boolean;
-    };
-    assert.equal(before.supported, true);
-    assert.equal(before.enabled, false);
-
-    const response = await fetch(server.url + "/api/lan", {
-      method: "POST",
-      headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify({ enabled: true }),
-    });
-    assert.equal(response.status, 200);
-    const after = (await response.json()) as { enabled: boolean; restartRequired: boolean };
-    assert.equal(after.enabled, true);
-    assert.equal(after.restartRequired, true);
-    assert.equal(applied, true);
+    for (const endpoint of ["/api/lan", "/api/remote", "/api/wechat/status"]) {
+      const response = await fetch(server.url + endpoint, { headers });
+      assert.equal(response.status, 404, endpoint);
+    }
   } finally {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

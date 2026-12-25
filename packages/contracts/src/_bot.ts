@@ -205,7 +205,7 @@ export interface BotMcpServerView {
   toolCount: number;
 }
 
-/** 微信 iLink（个人微信私聊）通道状态 */
+/** 每 Bot 可选择的模型/分组选项 */
 export interface BotOptionView {
   id: string;
   name: string;

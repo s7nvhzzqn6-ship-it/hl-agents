@@ -12,12 +12,11 @@
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具（`read/write/edit/bash`、`http_request`、`browser`、`web_search`、`workspace_search`、`image_generate` / `image_view`、`parallel`、`update_plan`）、远程工作区 SSH/SFTP 抽象、MCP / Skills / Connectors 客户端与电脑操作后端（`src/computer/`：本机 Windows PowerShell 脚本、远端 SSH Linux Python helper、21 个 `computer_*` 工具与门禁） |
 | `packages/contracts` | host 与 client 共享的 Bot、Memory、Schedule、Workflow、Computer、Voice 等类型与工具数据解析（原 `protocol`） |
-| `packages/wechat-ilink` | 微信 iLink Bot API 协议层：扫码登录、长轮询、发送、媒体加解密，零宿主依赖 |
-| `packages/host` | HTTP/SSE 服务、BotManager、记忆 / 知识库 / 自学习 / 主动思考、MCP、Skills、Connectors、定时任务、工作流、个人微信网关、用量与诊断存储；`src/voice/` 为语音通话会话状态机、WS 升级路由、级联/实时引擎与委托工具；`src/manager/` 存放按领域拆出的 API 门面层 |
+| `packages/host` | HTTP/SSE 服务、BotManager、记忆 / 知识库 / 自学习 / 主动思考、MCP、Skills、Connectors、定时任务、工作流、用量与诊断存储；`src/voice/` 为语音通话会话状态机、WS 升级路由、级联/实时引擎与委托工具；`src/manager/` 存放按领域拆出的 API 门面层 |
 | `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具、执行手配置与会话日志存储 |
 | `packages/client` | React UI：App、聊天、语音通话层（`ui/voice-call/`）、工作区面板（产物 / 浏览器 / 终端 / 远程桌面 / 审阅）、设置、记忆、知识库、技能、MCP、连接器、定时任务、工作流、收件箱与历史搜索 |
 | `apps/web` | Vite 静态站点壳 |
-| `apps/desktop` | Electron 桌面壳；有可用配置时内嵌 host 并启动独立进程，否则显示连接页；含内置浏览器桥接、文件打开关联与云端映射（frpc） |
+| `apps/desktop` | Electron 桌面壳；有可用配置时内嵌 host 并启动独立进程，否则显示连接页；含内置浏览器桥接与文件打开关联 |
 
 `packages/ai/src/providers/` 中 `openai-compatible.ts` 只放共享 SSE 客户端；`deepseek.ts`、`openai.ts`、`qwen.ts`、`kimi.ts`、`mimo.ts`、`claude.ts`、`google.ts`、`ollama.ts` 各放自己的请求差异；`createProvider()` 按 `ProviderKind` 选择适配器。
 
@@ -32,13 +31,13 @@
 
 `packages/client/src/ui/` 以 `App.tsx` 为壳：`ui/app/` 放通用展示组件、输入框与格式化工具，`ui/knowledge/`、`ui/mcp/`、`ui/code-agent/`、`ui/bot-settings/`、`ui/vault/`、`ui/global-settings/` 放对应面板的纯函数与子组件；`bot-avatar.tsx` 与 `avatar-shapes.ts` 是项目自研的声明式 SVG/CSS 头像系统。右侧工作区面板（`WorkspacePanel.tsx`、`BrowserPanel.tsx`、`terminal-panel.tsx`、`remote-desktop-panel.tsx` 等）与 `ArtifactPanel.tsx` 负责产物、浏览器、终端和远程桌面；面板本身只保留状态与编排；知识库、MCP、设置、Bot 配置、工作区子面板等通过 `React.lazy` 按需加载，首屏只带主对话壳。`ui/app/chunk-preload.ts` 集中登记这些 chunk，入口悬停/聚焦或 pointerdown 时预取，不做登录后全量空闲加载；`ui/app/view-cache.ts` 缓存面板上一次成功拉取的视图，二次进入先渲染缓存再后台刷新。
 
-依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + harness + agent-core + ai + code-agents + wechat-ilink`；`harness → protocol + agent-core + ai`。
+依赖方向：`client / desktop / web → protocol + host HTTP/SSE`；`host → protocol + harness + agent-core + ai + code-agents`；`harness → protocol + agent-core + ai`。
 
 ## 运行链路
 
 ### Web / 桌面
 
-1. `pnpm web` 启动 host，监听 `127.0.0.1:8787`；`--lan` 或 `HL_DESKTOP_LAN=1` 监听局域网。桌面端首次启动先写本地配置，再启动内嵌 host。
+1. `pnpm web` 启动 host，默认监听 `127.0.0.1:8787`。桌面端首次启动先写本地配置，再启动内嵌 host；手机等远程访问走 Gateway 用户入口。
 2. 连接 Gateway 后 REST 与 SSE 使用 Gateway 会话 cookie `hl_gw_session`；未连接 Gateway 的本地设备模式仅接受本机 loopback 并自动作为本机 owner。
 3. React 客户端通过 `/api/events`（SSE）接收 Bot、Turn、Approval、MCP、连接器与定时任务事件，通过 REST 读取和修改状态。
 4. `BotManager.startTurn` 组装上下文、注入工具、调用 Provider、执行工具并广播事件。同一批 `tool_calls` 中只读/幂等工具与显式 `parallelSafe` 的 `bash` 由 `AgentRuntime` 并发执行，写操作与需审批工具仍串行，结果消息按调用顺序写回；`parallel` 工具提供 PTC 风格的多子调用并发入口（最多 8 个）。工具默认直接执行；只有显式启用审批回调时才通过 `approval.requested` 等待用户确认。挂了执行手的 Bot 仍保留 `read/write/edit/bash`，由角色提示词引导编码任务优先走 `code_task`，不做代码层强制移除。主模型失败且尚未输出内容时自动降级到备用模型；模型条目可引用保管库备用 Key，401 时自动切换重试。上游内容审核/网关拦截（HTTP 400）时按改写规则做同义改写并重试一次。
@@ -58,7 +57,6 @@ host 数据默认在 `~/.hl/web`：
 - `mcp.json`、`mcp.d/`、`mcp-catalog.json`：MCP 配置
 - `code-agents/<botId>/`：执行手会话 `session.json` 与分 provider 的运行日志（`pi.log` / `codebuddy.log`，自动轮转）；`code-agents/configs/`：执行手全局配置
 - `vault/`：保管库密文、条目与提案
-- `wechat/`：个人微信凭证与设置
 - `connectors/`：连接器受管包、本地扫描目录与 manifest
 - `usage/`：按天模型用量账本；`metrics/`：按轮 token/缓存指标与错误计数（`turns-*.jsonl`、`errors-*.jsonl`）
 - `guard-rewrite.json`：内容审核拦截后的同义改写规则（可用 `HL_GUARD_REWRITE_CONFIG` 覆盖路径）

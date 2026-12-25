@@ -21,7 +21,6 @@
     "@hl/domain-security": "workspace:*",
     "@hl/harness": "workspace:*",
     "@hl/orchestration": "workspace:*",
-    "@hl/wechat-ilink": "workspace:*",
     "@openuidev/lang-core": "^1.3.0",
     "croner": "^11.0.1",
     "fflate": "^0.8.2",

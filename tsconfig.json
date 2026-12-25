@@ -30,8 +30,7 @@
       "@hl/orchestration": ["./packages/orchestration/src/index.ts"],
       "@hl/client": ["./packages/client/src/index.ts"],
       "@hl/client/core": ["./packages/client/src/core/index.ts"],
-      "@hl/client/ui": ["./packages/client/src/ui/index.ts"],
-      "@hl/wechat-ilink": ["./packages/wechat-ilink/src/index.ts"]
+      "@hl/client/ui": ["./packages/client/src/ui/index.ts"]
     }
   },
   "include": ["packages/*/src/**/*.ts", "apps/desktop/src/**/*.ts", "tests/**/*.ts"],

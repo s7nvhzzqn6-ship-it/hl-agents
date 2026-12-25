@@ -67,5 +67,3 @@ export * from "./gateway-tunnel.ts";
 export * from "./gateway-host-identity.ts";
 export * from "./dm-assistant.ts";
 export * from "@hl/domain-bots";
-export { WechatGateway, splitReplyIntoMessages } from "./wechat-gateway.ts";
-export type { WechatManager, WechatSettings } from "./wechat-gateway.ts";

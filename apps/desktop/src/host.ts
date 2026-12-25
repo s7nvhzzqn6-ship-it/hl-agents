@@ -97,7 +97,6 @@ export async function startEmbeddedHost(options: {
     allowMissingApiKey: true,
   });
   await ensureWorkspace(config);
-  const lanEnabled = config.lan === true || process.env.HL_DESKTOP_LAN === "1";
   const provider = createProvider({
     provider: config.provider ?? "deepseek",
     apiKey: config.apiKey,
@@ -119,8 +118,6 @@ export async function startEmbeddedHost(options: {
     browserControl: options.browserControl,
     computerInputControl: options.computerInputControl,
     port: parsePort(),
-    // 手机扫码连接需要 host 监听局域网；默认仍只绑 loopback，显式 opt-in 才开放
-    ...(lanEnabled ? { host: "0.0.0.0" } : {}),
     // 开发模式页面由 Vite 提供；生产模式由 host 直接托管构建产物
     staticDir: options.devUiUrl ? undefined : resolveUiDist(),
     // 便携/冒烟场景可把会话数据指到别处
@@ -130,18 +127,8 @@ export async function startEmbeddedHost(options: {
     autoStartBridge: process.platform === "win32",
     version: options.version,
     updater: options.updater,
-    // 云端映射地址：加入 Host 白名单（不改变内部 loopback 访问）
-    ...(process.env.HL_DESKTOP_REMOTE_URL
-      ? { remoteBaseUrl: process.env.HL_DESKTOP_REMOTE_URL }
-      : {}),
-    lan: {
-      enabled: lanEnabled,
-      set: async (enabled: boolean) => {
-        await writeConfigValue({ lan: enabled });
-      },
-      // 重启必须回到主进程执行；utilityProcess 启动时总会传入该回调
-      relaunch: options.relaunch ?? (() => undefined),
-    },
+    // 重启必须回到主进程执行；utilityProcess 启动时总会传入该回调
+    relaunch: options.relaunch ?? (() => undefined),
     home: {
       current: config.home ?? home,
       defaultPath: path.join(os.homedir(), ".hl"),

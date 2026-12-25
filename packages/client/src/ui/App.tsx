@@ -178,9 +178,7 @@ const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
 };
 const CONNECTION_PAGE_KEYS: readonly ConnectionPageKey[] = [
   "gateway",
-  "wechat",
   "pwa",
-  "remote",
   "remoteHosts",
   "remoteBots",
 ];

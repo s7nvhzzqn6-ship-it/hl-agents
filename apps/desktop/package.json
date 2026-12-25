@@ -59,11 +59,6 @@
         "to": "apps/web/dist"
       },
       {
-        "from": "resources/bin",
-        "to": "bin",
-        "filter": ["frpc-*"]
-      },
-      {
         "from": "resources/icon.ico",
         "to": "icon.ico"
       },

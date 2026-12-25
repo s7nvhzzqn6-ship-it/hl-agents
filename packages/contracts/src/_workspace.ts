@@ -102,12 +102,6 @@ export interface RemoteConnectionTestResult {
   shell?: string;
 }
 
-/** 电脑操作运行模式：disabled 不注册工具；readonly 仅观测；manual 需 /computer 批准；auto 自由调用 */
-export interface RemoteInfo {
-  enabled: boolean;
-  urls: string[];
-}
-
 /** 桌面端自动更新的检查结果；Web 版返回 unsupported */
 export interface UpdateStatusView {
   status: "latest" | "available" | "unsupported" | "error";
@@ -116,55 +110,12 @@ export interface UpdateStatusView {
   message?: string;
 }
 
-/** 局域网访问开关状态；supported=false 表示当前运行形态（Web）不支持切换 */
-export interface LanInfo {
-  supported: boolean;
-  enabled: boolean;
-  restartRequired?: boolean;
-}
-
 /** 配置与数据根目录（home）；supported=false 表示只能通过环境变量 HL_HOME 修改 */
 export interface HomeInfo {
   supported: boolean;
   current: string;
   defaultPath?: string;
   restartRequired?: boolean;
-}
-
-/**
- * 云端映射（frp）配置。用户在桌面端「远程连接」界面填写，
- * 由 Electron 主进程保存到 desktop.json，不写入任何用户可编辑的配置文件。
- */
-export interface FrpConfig {
-  /** 是否启用云端映射 */
-  enabled: boolean;
-  /** frps 服务器地址（IP 或域名） */
-  serverAddr: string;
-  /** frps 控制端口 */
-  serverPort: number;
-  /** 连接令牌，与服务端 auth.token 一致 */
-  token: string;
-  /** 映射到云端的远程端口 */
-  remotePort: number;
-  /**
-   * 云端对外访问地址（加入 host 的 Host 白名单）。
-   * 例如 http://111.228.50.55:1996 或 https://hl.example.com
-   */
-  publicUrl: string;
-}
-
-/** 云端映射（frp）运行状态 */
-export interface FrpStatus {
-  /** 当前形态是否支持（Web 端为 false） */
-  supported: boolean;
-  /** 是否已配置并启用 */
-  enabled: boolean;
-  /** stopped=未连接 / starting=连接中 / running=已连接 / error=出错 */
-  state: "stopped" | "starting" | "running" | "error";
-  /** 状态说明或错误原因 */
-  message?: string;
-  /** 当前使用的配置（令牌以脱敏形式返回） */
-  config?: FrpConfig;
 }
 
 /** 目录选择器：单个子目录条目，path 可直接回填到工作区输入框 */

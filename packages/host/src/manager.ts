@@ -516,8 +516,6 @@ export class BotManager {
   private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
   /** 持久化委派账本（阶段 3）：先登记后启动、重启恢复、deadline 扫描 */
   private readonly delegationLedger: DelegationLedger;
-  /** 外部通道（如个人微信）注册的回填结果投递回调，由 server 装配 */
-  private backfillDeliveryHook: ((botId: string, text: string, status: string) => void) | null = null;
   /**
    * 节点 Bot 子进程执行器配置工厂（阶段 2b），由 server 装配。
    * 返回 null 表示该 Bot 部署在本机；返回配置时 runtime 把工具/FS 路由到节点。
@@ -554,10 +552,6 @@ export class BotManager {
     return await this.nodeExecutorFactory?.(botId) ?? null;
   }
 
-  /** 注册回填结果到外部通道的投递回调；同一时刻只有一个消费者。 */
-  setBackfillDeliveryHook(hook: ((botId: string, text: string, status: string) => void) | null): void {
-    this.backfillDeliveryHook = hook;
-  }
   /** 工具发起的 Bot 间委派边（防 A→B→A 死锁） */
   private readonly activeDelegations = new Set<string>();
   /** destructive 工具待审批请求 */
@@ -3146,7 +3140,6 @@ export class BotManager {
       collectDelegationFiles: (targetId, turn) => this.collectDelegationFiles(targetId, turn),
       appendTurnEnd: (state, turn) => this.appendTurnEnd(state as ConversationState, turn),
       broadcastHost: (event) => this.broadcastHost(event),
-      onBackfillDelivered: (botId, text, status) => this.backfillDeliveryHook?.(botId, text, status),
       broadcast: (state, make) => this.broadcast(state as ConversationState, make),
       metaOf: (state) => this.metaOf(state as ConversationState),
       activeTurnOf: (state) => this.activeTurnOf(state as ConversationState),

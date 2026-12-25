@@ -48,7 +48,7 @@ export function canReceiveHostEvent(
   const role = principal.role ?? "viewer";
   if (role === "owner" || role === "admin") return true;
   const type = event.type;
-  if (/^(user|node|capability|plugin|mcp|vault|skill|connector|wechat|proposal|code_agent\.install)/.test(type)) return false;
+  if (/^(user|node|capability|plugin|mcp|vault|skill|connector|proposal|code_agent\.install)/.test(type)) return false;
   const botId = hostEventBotId(event);
   return Boolean(botId && visibleBotIds?.has(botId));
 }

@@ -35,7 +35,6 @@ import {
   type DesktopGatewayConfig,
 } from "./client.ts";
 import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
-import { frpManager, normalizeFrpConfig } from "./frp.ts";
 import {
   defaultDesktopPreferences,
   mergeDesktopPreferencesPatch,
@@ -432,15 +431,6 @@ async function loadGatewayConfig(): Promise<void> {
   if (!process.env.HL_GATEWAY_HOST_SECRET && config.hostSecret) process.env.HL_GATEWAY_HOST_SECRET = config.hostSecret;
   if (!process.env.HL_GATEWAY_HOST_ENDPOINT && config.endpoint) process.env.HL_GATEWAY_HOST_ENDPOINT = config.endpoint;
   if (!process.env.NODE_EXTRA_CA_CERTS && config.caCertPath) process.env.NODE_EXTRA_CA_CERTS = config.caCertPath;
-}
-
-/** 把 frp 配置注入管理器；云端地址写入环境变量，供内嵌 host 加入 Host 白名单 */
-async function loadFrpConfig(): Promise<void> {
-  const saved = await readClientConfig();
-  frpManager.configure(saved.frp ?? null);
-  const remoteUrl = frpManager.publicUrl();
-  if (remoteUrl) process.env.HL_DESKTOP_REMOTE_URL = remoteUrl;
-  else delete process.env.HL_DESKTOP_REMOTE_URL;
 }
 
 /**
@@ -1033,9 +1023,8 @@ async function finishConnect(baseUrl: string): Promise<void> {
 }
 
 async function runEmbedded(autoLogin?: { username: string; password: string }): Promise<void> {
-  // 恢复 Gateway 连接配置（账号统一 + 主机心跳），并加载 frp 云端地址
+  // 恢复 Gateway 连接配置（账号统一 + 主机心跳）
   await loadGatewayConfig();
-  await loadFrpConfig();
   const host = await startEmbeddedHostProcess({
     devUiUrl,
     version: app.getVersion(),
@@ -1066,10 +1055,7 @@ async function runEmbedded(autoLogin?: { username: string; password: string }): 
     },
   });
   embeddedHost = host;
-  // 拿到 host 实际端口后启动 frpc（端口占用时会是随机端口，必须以实际值为准）
-  frpManager.setLocalPort(host.port);
-  // 局域网模式下 host.url 是 http://0.0.0.0:<port>，不能用于本机请求和 Host 校验；
-  // 桌面内部一律走 loopback，手机可访问的地址由 /api/remote 单独提供。
+  // 桌面内部一律走 loopback；手机等远程访问统一走 Gateway 用户入口。
   const localUrl = "http://127.0.0.1:" + host.port;
   embeddedUrl = localUrl;
   // 首次初始化向导已拿到账号密码：直接通过本机 Host 登录并写入会话 cookie，主窗口打开即已登录
@@ -1523,84 +1509,6 @@ ipcMain.handle("hl:gateway-reset", async (event) => {
   return { ok: true };
 });
 
-// ---- 云端映射（frp）----
-
-ipcMain.handle("hl:frp-status", () => frpManager.status());
-
-// 每个渲染进程只保留一个 frp 状态订阅，避免设置页反复开关累积 listener
-const frpStatusSubscriptions = new Map<number, () => void>();
-function unsubscribeFrpStatus(webContentsId: number): void {
-  frpStatusSubscriptions.get(webContentsId)?.();
-  frpStatusSubscriptions.delete(webContentsId);
-}
-
-const frpDestroyedHooks = new Set<number>();
-ipcMain.on("hl:frp-subscribe", (event) => {
-  const id = event.sender.id;
-  unsubscribeFrpStatus(id);
-  const unsubscribe = frpManager.onStatus((status) => {
-    if (!event.sender.isDestroyed()) event.sender.send("hl:frp-status-changed", status);
-  });
-  frpStatusSubscriptions.set(id, unsubscribe);
-  if (!frpDestroyedHooks.has(id)) {
-    frpDestroyedHooks.add(id);
-    event.sender.once("destroyed", () => {
-      unsubscribeFrpStatus(id);
-      frpDestroyedHooks.delete(id);
-    });
-  }
-});
-
-ipcMain.on("hl:frp-unsubscribe", (event) => {
-  unsubscribeFrpStatus(event.sender.id);
-});
-
-ipcMain.handle("hl:frp-save", async (event, input: unknown) => {
-  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) {
-    return { ok: false, message: "非法请求" };
-  }
-  // 令牌脱敏显示后界面回传为空，此时沿用已保存的完整令牌，避免用户重复填写
-  const raw = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-  const saved = (await readClientConfig()).frp ?? null;
-  let candidate: unknown = input;
-  if (typeof raw.token !== "string" || !raw.token.trim()) {
-    if (saved?.token) candidate = { ...raw, token: saved.token };
-  }
-  const normalized = normalizeFrpConfig(candidate);
-  if (!normalized) {
-    return { ok: false, message: "请填写有效的服务器地址、端口与令牌" };
-  }
-  try {
-    await writeClientConfig({ frp: normalized });
-    frpManager.configure(normalized);
-    // 运行期同步 Host 白名单，无需重启应用
-    if (embeddedHost) {
-      await embeddedHost
-        .setRemoteBaseUrl(normalized.enabled ? normalized.publicUrl : "")
-        .catch(() => undefined);
-    }
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) };
-  }
-});
-
-ipcMain.handle("hl:frp-reconnect", async (event) => {
-  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) {
-    return { ok: false, message: "非法请求" };
-  }
-  await frpManager.start();
-  return { ok: true };
-});
-
-ipcMain.handle("hl:frp-disconnect", async (event) => {
-  if (!mainWindow || event.sender.id !== mainWindow.webContents.id) {
-    return { ok: false, message: "非法请求" };
-  }
-  frpManager.stop();
-  return { ok: true };
-});
-
 // macOS 在 ready 之前就可能派发 open-file，必须先注册监听
 app.on("open-file", (event, filePath) => {
   event.preventDefault();
@@ -1630,7 +1538,6 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     quitting = true;
     globalShortcut.unregisterAll();
-    frpManager.dispose();
     const closing = embeddedHost;
     embeddedHost = null;
     void closing.close().finally(() => app.quit());

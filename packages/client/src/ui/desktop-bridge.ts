@@ -3,8 +3,6 @@ import type {
   BrowserSpaceView,
   DesktopPreferences,
   DesktopPreferencesPatch,
-  FrpConfig,
-  FrpStatus,
 } from "@hl/contracts";
 
 export interface BrowserBounds {
@@ -92,14 +90,6 @@ export interface DesktopBridge {
   overlay?: {
     toggle: () => void;
     close: () => void;
-  };
-  /** 云端映射（frp）：配置走 IPC 存到主进程，用户不接触配置文件 */
-  frp?: {
-    status: () => Promise<FrpStatus>;
-    save: (config: FrpConfig) => Promise<{ ok: boolean; message?: string }>;
-    reconnect: () => Promise<{ ok: boolean }>;
-    disconnect: () => Promise<{ ok: boolean }>;
-    subscribe: (callback: (status: FrpStatus) => void) => () => void;
   };
   /** Gateway 统一账号与本机 Host 绑定（仅桌面端可配置） */
   gateway?: {

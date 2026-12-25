@@ -14,8 +14,6 @@ import type {
   CheckpointListView,
   CheckpointView,
   CheckpointRestoreView,
-  WechatQrStart,
-  WechatStatusView,
   CodeAgentConfigView,
   CodeAgentProviderView,
   CodeAgentProvidersView,
@@ -41,7 +39,6 @@ import type {
   LearningTraceDetailView,
   LearningView,
   HomeInfo,
-  LanInfo,
   MemoryEpisodesView,
   MemoryFactsView,
   ProactiveConfigView,
@@ -52,7 +49,6 @@ import type {
   McpImportSourceView,
   McpServerView,
   McpTestResultView,
-  RemoteInfo,
   RemoteConnection,
   RemoteConnectionTestResult,
   RemoteConnectionView,
@@ -1238,34 +1234,10 @@ export const api = {
       { method: "POST" },
     ),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
-  wechatStatus: (): Promise<WechatStatusView> => request<WechatStatusView>("/api/wechat/status"),
-  wechatConfigure: (input: {
-    enabled?: boolean;
-    botId?: string;
-    attachments?: boolean;
-    splitReplies?: boolean;
-  }): Promise<WechatStatusView> =>
-    request<WechatStatusView>("/api/wechat/config", {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
-  wechatLogin: (): Promise<WechatQrStart> =>
-    request<WechatQrStart>("/api/wechat/login", { method: "POST" }),
-  wechatPollLogin: (qrcode: string): Promise<{ status: string }> =>
-    request<{ status: string }>("/api/wechat/login/poll", {
-      method: "POST",
-      body: JSON.stringify({ qrcode }),
-    }),
-  wechatLogout: (): Promise<WechatStatusView> =>
-    request<WechatStatusView>("/api/wechat/logout", { method: "POST" }),
-  remote: (): Promise<RemoteInfo> => request<RemoteInfo>("/api/remote"),
   updateCheck: (): Promise<UpdateStatusView> =>
     request<UpdateStatusView>("/api/update/check", { method: "POST" }),
   updateDownload: (): Promise<{ started: boolean; message?: string }> =>
     request<{ started: boolean; message?: string }>("/api/update/download", { method: "POST" }),
-  lan: (): Promise<LanInfo> => request<LanInfo>("/api/lan"),
-  setLan: (enabled: boolean): Promise<LanInfo> =>
-    request<LanInfo>("/api/lan", { method: "POST", body: JSON.stringify({ enabled }) }),
   home: (): Promise<HomeInfo> => request<HomeInfo>("/api/home"),
   setHome: (newPath: string): Promise<HomeInfo> =>
     request<HomeInfo>("/api/home", { method: "POST", body: JSON.stringify({ path: newPath }) }),

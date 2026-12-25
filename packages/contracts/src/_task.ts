@@ -2,6 +2,7 @@
  * 统一任务视图（阶段 4）：把回合、委派、定时、工作流、远端节点等运行态归一为单一事实源。
  * 由回合状态机派生并持久化，通过 task.changed 增量推送。
  */
+/** wechat/remote 仅保留用于历史任务的只读兼容展示；新任务不再产生这两个来源 */
 export type TaskKind = "chat" | "delegation" | "schedule" | "workflow" | "wechat" | "remote";
 export type TaskStatus =
   | "waiting"

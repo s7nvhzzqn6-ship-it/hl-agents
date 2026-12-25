@@ -592,7 +592,7 @@ export class HostStore {
     return this.homeHostId(userId) === hostId;
   }
 
-  /** 由 Host 隧道使用 hostSecret 更新在线状态（后续接入真实 frp/Gateway 时复用） */
+  /** 由 Host 隧道使用 hostSecret 更新在线状态 */
   async heartbeat(
     hostId: string,
     hostSecret: string,

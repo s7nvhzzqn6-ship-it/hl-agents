@@ -38,7 +38,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        // 把 Markdown、OpenUI 渲染链路与二维码库拆出去，避免主 chunk 过大
+        // 把 Markdown 与 OpenUI 渲染链路拆出去，避免主 chunk 过大
         manualChunks: (id) => {
           // Vite 动态加载预加载助手：单独成块，避免落在按需加载的 OpenUI chunk 里被主包静态引用
           if (id.includes("vite/preload-helper")) return "runtime";
@@ -46,7 +46,6 @@ export default defineConfig({
           // React 运行时必须独立成块：否则按需加载的 OpenUI chunk 会吸走 React，
           // 主包反过来静态依赖 OpenUI chunk，懒加载失效、首屏又变回加载整包。
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
-          if (id.includes("qrcode")) return "qrcode";
           if (/@openuidev|\/zod@|\/zod\//.test(id)) return "openui";
           // 代码高亮单独成块：首屏没有围栏代码块时不下载，也不拖慢主 Markdown 解析
           if (/rehype-highlight|lowlight|highlight\.js/.test(id)) return "highlight";

@@ -19,6 +19,7 @@ const KIND_LABEL: Record<TaskView["kind"], string> = {
   delegation: "委派",
   schedule: "定时",
   workflow: "工作流",
+  // wechat 仅用于历史任务只读兼容展示
   wechat: "微信",
   remote: "远端",
 };

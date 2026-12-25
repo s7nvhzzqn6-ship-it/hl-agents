@@ -38,6 +38,7 @@ function statusOf(turn: TurnView): TaskView["status"] {
 function kindOf(turn: TurnView): TaskView["kind"] {
   if (turn.forwardedBy || turn.forwardedTo) return "delegation";
   if (turn.kind === "scheduled") return "schedule";
+  // 历史个人微信任务兼容展示（功能已移除，不再产生新的 wx- 前缀任务）
   if (turn.clientTurnId?.startsWith("wx-")) return "wechat";
   if (turn.clientTurnId?.startsWith("wf-")) return "workflow";
   return "chat";

@@ -256,7 +256,7 @@
 
 ### 运行环境与安全要求
 
-- **HTTPS / 安全上下文**：`getUserMedia` 与 `AudioWorklet` 仅在安全上下文可用。`http://localhost`、`http://127.0.0.1` 与 Electron 桌面端可用；通过局域网 IP + HTTP 访问（含 `pnpm web:lan` 直连）时浏览器会禁用麦克风，需在前方加 HTTPS 反向代理或隧道（如 Tailscale/Caddy/Cloudflare Tunnel），或在桌面端内打开。
+- **HTTPS / 安全上下文**：`getUserMedia` 与 `AudioWorklet` 仅在安全上下文可用。`http://localhost`、`http://127.0.0.1` 与 Electron 桌面端可用；通过局域网 IP + HTTP 直连时浏览器会禁用麦克风，需使用 HTTPS（如 Gateway 用户入口或其它 HTTPS 反向代理/隧道），或在桌面端内打开。
 - **CSP**：静态页 CSP 为 `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob:; worker-src 'self' blob:`。WebSocket 同源连接与 AudioWorklet（`voice-worklet-*.js`，构建进 `apps/web/dist/assets/`）均满足。
 - **Electron**：`apps/desktop/src/main.ts` 为默认 session 设置权限处理器，只对受信 host 来源放行 `media`（麦克风/摄像头 API 中的麦克风请求），其他权限与来源拒绝。macOS 打包配置含 `NSMicrophoneUsageDescription`。
 - **隐私**：麦克风 PCM 只在通话期间经本机 Host 转发给用户配置的 STT/Realtime 上游；不写入磁盘、不写日志、不保留录音。只有转写文本作为普通 Turn/消息进入会话历史（`channel: "voice"` 标识）。挂断后停止采集并释放音频资源。

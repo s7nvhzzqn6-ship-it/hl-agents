@@ -22,7 +22,6 @@ workspace: .
 max_steps: 16
 max_tool_calls: 32               # 默认 32
 max_context_chars: 200000        # 默认 200000
-# lan: true                      # 桌面端内嵌 host 监听局域网
 ```
 
 - `api_key` 必须位于 workspace 之外，否则启动拒绝；推荐 `api_key_env`。
@@ -63,7 +62,7 @@ max_context_chars: 200000        # 默认 200000
 - `hostName`：host 显示名；`uiFontSize`：界面字号（`sm` / `md` / `lg`）；`uiTheme`：界面主题（`light` / `dark` / `system`）。
 - `remoteConnections`：远端 SSH 连接列表（凭证只存保管库引用，见 README「远端工作区（SSH）」）。
 - `computer`：电脑操作设置（`mode` / `aiCanChangeMode` / `toolMode` / `defaultScale` / `typingIntervalMs` / `scrollUnits` / `stopHotkey` / `takeoverMinutes` / `takeoverMessage` / `approveObserve` / `cdpPort`），字段与默认值见 [COMPUTER.md](COMPUTER.md)；`PATCH /api/settings` 对其采用部分更新与严格校验。
-- 「远程连接」：显示局域网地址（不再生成一次性配对链接/二维码，手机请使用 Gateway 用户入口）；桌面端另有「云端映射 (frp)」配置（本地桌面配置由桌面端保存到 userData）。
+- `runtime`：运行环境与后台任务设置（bash/WSL、本地 OCR、无头浏览器、搜索端点、向量检索、后台自进化与历史保留）；`embeddingApiKey` 只保存在宿主，接口只返回 `hasEmbeddingApiKey`。
 
 ## 3. 每 Bot 设置
 
@@ -116,7 +115,6 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `DEEPSEEK_API_KEY` | host / 桌面端默认 key 来源 |
 | `HL_HOME` | 配置与数据根目录兜底（默认 `~/.hl`，配置里的 `home` 优先） |
 | `HL_CONFIG` | 显式指定本地配置文件路径（跳过默认查找顺序） |
-| `HL_DESKTOP_LAN=1` | 桌面内嵌 host 监听局域网 |
 | `HL_DESKTOP_ALLOW_CAPTURE=1` | 兼容兜底：允许截屏/录屏拍到桌面窗口；界面开关为「桌面端 → 截屏时自动隐藏窗口」（默认开启隐藏） |
 | `HL_DESKTOP_BASH=0` | 兼容兜底：关闭 bash 工具；界面开关为「运行环境 → 启用 bash 工具」 |
 | `HL_BASH_PATH` | 兼容兜底：Windows 上 bash 工具使用的 Git Bash 路径；界面在「运行环境」 |

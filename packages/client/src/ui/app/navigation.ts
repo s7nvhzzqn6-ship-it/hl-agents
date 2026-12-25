@@ -25,7 +25,7 @@ export interface NavDestinationMeta {
 export const NAV_DESTINATIONS: readonly NavDestinationMeta[] = [
   { id: "chats", label: "对话", description: "当前 Bot 的工作台" },
   { id: "agents", label: "智能体", description: "所有 Bot、概览与配置" },
-  { id: "connections", label: "连接", description: "Gateway、好友、微信与远端" },
+  { id: "connections", label: "连接", description: "Gateway、好友、手机端与远端节点" },
   { id: "capabilities", label: "能力", description: "技能、MCP、连接器与插件" },
   { id: "library", label: "资源库", description: "知识、记忆、保管库与产物" },
   { id: "routines", label: "例行任务", description: "定时任务、工作流与任务中心" },
@@ -42,9 +42,7 @@ export const PAGE_LABELS: Record<PageKey, string> = {
   agentSettings: "Agent 配置",
   connections: "好友与私聊",
   gateway: "Gateway 账号",
-  wechat: "个人微信",
   pwa: "手机端与通知",
-  remote: "远程连接",
   remoteHosts: "远端主机 (SSH)",
   remoteBots: "远端 Bot 实例",
   capabilities: "能力总览",
@@ -71,9 +69,7 @@ export function pageLabel(page: PageKey | null): string | null {
 const CONNECTION_PAGES = new Set<PageKey>([
   "connections",
   "gateway",
-  "wechat",
   "pwa",
-  "remote",
   "remoteHosts",
   "remoteBots",
 ]);
@@ -111,9 +107,7 @@ export const LEGACY_SETTINGS_PAGE_REDIRECT: Record<string, PageKey> = {
   inbox: "inbox",
   templates: "templates",
   gateway: "gateway",
-  wechat: "wechat",
   pwa: "pwa",
-  remote: "remote",
   remoteHosts: "remoteHosts",
   remoteBots: "remoteBots",
 };
@@ -145,14 +139,12 @@ const CONNECTION_ITEMS: ContextNavGroup[] = [
     label: "账号与通道",
     items: [
       { id: "gateway", label: "Gateway 账号", description: "地址、证书与 Host 绑定", page: "gateway" },
-      { id: "wechat", label: "个人微信", description: "iLink 通道与消息通知", page: "wechat" },
       { id: "pwa", label: "手机端与通知", description: "PWA、推送与锁屏通知", page: "pwa" },
     ],
   },
   {
     label: "远程与节点",
     items: [
-      { id: "remote", label: "远程连接", description: "云端映射与局域网访问", page: "remote" },
       { id: "remoteHosts", label: "远端主机", description: "SSH 主机连接", page: "remoteHosts" },
       { id: "remoteBots", label: "远端 Bot 实例", description: "部署与运行状态", page: "remoteBots" },
     ],

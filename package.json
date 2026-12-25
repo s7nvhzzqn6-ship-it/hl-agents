@@ -24,7 +24,6 @@
     "demo:mcp": "node examples/mcp-demo-server.mjs --selftest",
     "test": "node ./scripts/run-tests.mjs",
     "test:serial": "node ./scripts/run-tests.mjs --serial",
-    "web:lan": "node --import ./scripts/workspace-ts-loader.mjs packages/host/bin/hl-web.mjs --lan",
     "desktop": "pnpm --dir apps/desktop dev",
     "desktop:build": "pnpm --dir apps/desktop build",
     "desktop:start": "pnpm --dir apps/desktop start",
@@ -54,7 +53,6 @@
     "@hl/domain-auth": "workspace:*",
     "@hl/domain-observability": "workspace:*",
     "@hl/capabilities": "workspace:*",
-    "@hl/orchestration": "workspace:*",
-    "@hl/wechat-ilink": "workspace:*"
+    "@hl/orchestration": "workspace:*"
   }
 }

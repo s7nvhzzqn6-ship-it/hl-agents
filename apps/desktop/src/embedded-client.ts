@@ -31,7 +31,6 @@ export interface EmbeddedHostClient {
   inboxView(): Promise<InboxView>;
   workflowsView(): Promise<WorkflowsView>;
   scheduledTasksView(): Promise<ScheduledTasksView>;
-  setRemoteBaseUrl(url: string): Promise<void>;
 }
 
 export function startEmbeddedHostProcess(options: {
@@ -192,6 +191,5 @@ export function startEmbeddedHostProcess(options: {
     inboxView: () => rpc<InboxView>("inboxView"),
     workflowsView: () => rpc<WorkflowsView>("workflowsView"),
     scheduledTasksView: () => rpc<ScheduledTasksView>("scheduledTasksView"),
-    setRemoteBaseUrl: (url: string) => rpc<void>("setRemoteBaseUrl", url),
   }));
 }

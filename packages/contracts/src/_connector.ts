@@ -66,30 +66,3 @@ export interface ConnectorView {
   botCount: number;
 }
 
-/** 每 Bot 可选择的 MCP server（只含全局启用的） */
-export type WechatStateStatus =
-  | "disabled"
-  | "unbound"
-  | "connecting"
-  | "connected"
-  | "expired"
-  | "error";
-
-export interface WechatStatusView {
-  enabled: boolean;
-  botId: string;
-  attachments: boolean;
-  /** 是否把一个 Turn 的回复按段落拆成多条消息 */
-  splitReplies: boolean;
-  status: WechatStateStatus;
-  botName?: string;
-  accountId?: string;
-  userId?: string;
-  lastError?: string;
-}
-
-export interface WechatQrStart {
-  qrcode: string;
-  qrcodeImgContent: string;
-}
-
