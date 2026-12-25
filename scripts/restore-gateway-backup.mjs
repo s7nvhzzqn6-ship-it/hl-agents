@@ -91,7 +91,24 @@ async function listBackups(backupRoot) {
 async function atomicWrite(file, data) {
   const temp = `${file}.${process.pid}.restore.tmp`;
   await writeFile(temp, data, { mode: 0o600 });
-  await rename(temp, file);
+  // Windows 上目标文件被短暂打开时 rename 会抛 EPERM/EBUSY，退避重试
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(temp, file);
+      return;
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : undefined;
+      if (!["EPERM", "EBUSY", "EACCES"].includes(code) || attempt >= 11) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(200, 10 * (attempt + 1))));
+    }
+  }
+}
+
+function manifestEntries(manifest) {
+  if (!manifest || typeof manifest !== "object") return [];
+  if (Array.isArray(manifest.entries)) return manifest.entries;
+  if (Array.isArray(manifest.files)) return manifest.files.map((name) => ({ name }));
+  return [];
 }
 
 async function main() {
@@ -112,14 +129,20 @@ async function main() {
     return;
   }
   if (backups.length === 0) throw new Error(`没有可用备份：${backupRoot}`);
+  // latest 只从 manifest 完整且至少有一个文件的备份里选，避免选中备份中断留下的空目录
+  const usable = backups.filter((backup) => manifestEntries(backup.manifest).length > 0);
   const selected = options.backup === "latest"
-    ? backups[0]
+    ? usable[0]
     : backups.find((backup) => backup.id === options.backup);
-  if (!selected) throw new Error(`找不到备份：${options.backup}`);
+  if (!selected) {
+    throw new Error(
+      options.backup === "latest"
+        ? `没有可用备份（最新目录缺少有效 manifest）：${backupRoot}`
+        : `找不到备份：${options.backup}`,
+    );
+  }
   const manifest = selected.manifest;
-  const entries = Array.isArray(manifest?.entries)
-    ? manifest.entries
-    : (Array.isArray(manifest?.files) ? manifest.files : []).map((name) => ({ name }));
+  const entries = manifestEntries(manifest);
   if (entries.length === 0) throw new Error(`备份 manifest 为空：${selected.dir}`);
 
   const verified = [];

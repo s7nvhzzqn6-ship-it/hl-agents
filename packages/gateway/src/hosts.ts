@@ -726,7 +726,9 @@ export class HostStore {
    * - 从其他共享 Host 移除该用户成员关系，并回退其桌面控制权；
    * - 返回用于断开隧道/入口连接的 Host ID 列表。
    */
-  async cleanupUser(userId: string): Promise<{ deletedHostIds: string[]; touchedHostIds: string[] }> {
+  async cleanupUser(
+    userId: string,
+  ): Promise<{ deletedHostIds: string[]; touchedHostIds: string[]; affectedUserIds: string[] }> {
     const deletedHostIds = this.state.hosts
       .filter((entry) => entry.ownerUserId === userId)
       .map((entry) => entry.id);
@@ -735,20 +737,35 @@ export class HostStore {
       .filter((entry) => entry.userId === userId && !deletedSet.has(entry.hostId))
       .map((entry) => entry.hostId);
     const touchedHostIds = [...new Set([...deletedHostIds, ...leftHostIds])];
+    // 主电脑被删除的其他用户：清理后需要重算在线态，否则好友侧可能残留 online
+    const affectedUserIds = new Set<string>();
+    let changed = false;
     if (deletedSet.size > 0) {
       this.state.hosts = this.state.hosts.filter((entry) => !deletedSet.has(entry.id));
       this.state.members = this.state.members.filter((entry) => !deletedSet.has(entry.hostId));
       this.state.invites = this.state.invites.filter((entry) => !deletedSet.has(entry.hostId));
       for (const [uid, hid] of Object.entries(this.state.homes)) {
-        if (deletedSet.has(hid)) delete this.state.homes[uid];
+        if (!deletedSet.has(hid)) continue;
+        if (uid !== userId) affectedUserIds.add(uid);
+        delete this.state.homes[uid];
+        changed = true;
+      }
+      changed = true;
+    }
+    const membersBefore = this.state.members.length;
+    this.state.members = this.state.members.filter((entry) => entry.userId !== userId);
+    if (this.state.members.length !== membersBefore) changed = true;
+    for (const host of this.state.hosts) {
+      if (host.desktopControlUserId === userId) {
+        host.desktopControlUserId = host.ownerUserId;
+        changed = true;
       }
     }
-    this.state.members = this.state.members.filter((entry) => entry.userId !== userId);
-    for (const host of this.state.hosts) {
-      if (host.desktopControlUserId === userId) host.desktopControlUserId = host.ownerUserId;
+    if (this.state.homes[userId] !== undefined) {
+      delete this.state.homes[userId];
+      changed = true;
     }
-    delete this.state.homes[userId];
-    if (touchedHostIds.length > 0) await this.persist();
-    return { deletedHostIds, touchedHostIds };
+    if (changed) await this.persist();
+    return { deletedHostIds, touchedHostIds, affectedUserIds: [...affectedUserIds] };
   }
 }

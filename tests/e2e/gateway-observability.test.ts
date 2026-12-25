@@ -50,6 +50,29 @@ test("Gateway 审计日志、运行指标、结构化访问日志与备份校验
       body: { username: "alice", password: "alice-pass", role: "member" },
     });
     assert.equal(created.status, 201);
+
+    // 邀请接受接口的路径段是 token，访问日志必须脱敏
+    const aliceLogin = await api(base, "POST", "/api/auth/login", {
+      body: { username: "alice", password: "alice-pass" },
+    });
+    const aliceCookie = cookieOf(aliceLogin.res);
+    const invite = await api(base, "POST", "/api/friend-invites", { cookie: aliceCookie, body: {} });
+    assert.equal(invite.status, 201);
+    const inviteToken = invite.body.invite.token as string;
+    const accepted = await api(base, "POST", `/api/friend-invites/${inviteToken}/accept`, { cookie: adminCookie });
+    assert.equal(accepted.status, 200);
+    assert.ok(
+      logs.every((event) => !JSON.stringify(event).includes(inviteToken)),
+      "访问日志不应包含邀请 token",
+    );
+    assert.ok(
+      logs.some(
+        (event) =>
+          event.event === "gateway.access" &&
+          event.path === "/api/friend-invites/:token/accept",
+      ),
+    );
+
     const host = await api(base, "POST", "/api/hosts", {
       cookie: adminCookie,
       body: { id: "admin-pc", name: "管理员电脑", platform: "win32" },

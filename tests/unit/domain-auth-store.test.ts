@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -109,4 +109,49 @@ test("isLocked: 未来截止为锁定，过去为未锁定", () => {
   assert.equal(isLocked(Date.now() + 1000), true);
   assert.equal(isLocked(Date.now() - 1000), false);
   assert.equal(isLocked(undefined), false);
+});
+
+test("UserStore: users.json 损坏时隔离并从最近备份恢复", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-auth-"));
+  try {
+    const store = new UserStore(dir);
+    await store.load();
+    await store.createUser("alice", "pw123", "owner");
+    const backupDir = path.join(dir, "backups", "2026-01-01T00-00-00-000Z");
+    await mkdir(backupDir, { recursive: true });
+    await writeFile(path.join(backupDir, "users.json"), await readFile(path.join(dir, "users.json")));
+    await writeFile(path.join(dir, "users.json"), "{broken", "utf8");
+    const recovered = new UserStore(dir);
+    await recovered.load();
+    assert.equal(recovered.list()[0]?.name, "alice");
+    const files = await readdir(dir);
+    assert.ok(files.some((name) => name.startsWith("users.json.corrupt-")));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("UserStore: users.json 损坏且无备份时拒绝启动", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-auth-"));
+  try {
+    await writeFile(path.join(dir, "users.json"), "{broken", "utf8");
+    const store = new UserStore(dir);
+    await assert.rejects(() => store.load(), /损坏且没有可用备份/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("SessionStore: sessions.json 损坏且无备份时隔离并以空会话启动", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-auth-"));
+  try {
+    await writeFile(path.join(dir, "sessions.json"), "{broken", "utf8");
+    const store = new SessionStore(dir);
+    await store.load();
+    assert.equal(store.listForUser("u1").length, 0);
+    const files = await readdir(dir);
+    assert.ok(files.some((name) => name.startsWith("sessions.json.corrupt-")));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

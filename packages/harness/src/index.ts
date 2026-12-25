@@ -52,7 +52,15 @@ export type { VaultInjectInput, ResolvedVault, RunScriptToolOptions } from "./to
 export { disposeWslSessions } from "./tools/index.ts";
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
-export { atomicWriteJson, renameWithRetry } from "./storage/index.ts";
+export {
+  atomicWriteJson,
+  CorruptStateError,
+  JsonPersistQueue,
+  loadJsonState,
+  renameWithRetry,
+  type JsonLoadResult,
+  type StateLogger,
+} from "./storage/index.ts";
 export {
   ComputerError,
   captureComputerFrame,

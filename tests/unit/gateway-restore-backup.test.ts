@@ -61,3 +61,43 @@ test("restore-gateway-backup: 校验 sha256 后恢复，并保留恢复前副本
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("restore-gateway-backup: latest 跳过缺少 manifest 的不完整备份目录", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gw-restore-latest-"));
+  try {
+    const dataDir = path.join(dir, "data");
+    const validId = "2026-01-01T00-00-00-000Z";
+    const validDir = path.join(dataDir, "backups", validId);
+    await mkdir(validDir, { recursive: true });
+    const restoredData = Buffer.from(JSON.stringify({ ok: true }), "utf8");
+    await writeFile(path.join(validDir, "gateway-social.json"), restoredData);
+    await writeFile(
+      path.join(validDir, "manifest.json"),
+      JSON.stringify({
+        id: validId,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        reason: "manual",
+        files: ["gateway-social.json"],
+        entries: [
+          {
+            name: "gateway-social.json",
+            size: restoredData.length,
+            sha256: createHash("sha256").update(restoredData).digest("hex"),
+          },
+        ],
+      }),
+      "utf8",
+    );
+    // 更新的目录是备份中断留下的空目录（没有 manifest）
+    await mkdir(path.join(dataDir, "backups", "2026-01-02T00-00-00-000Z"), { recursive: true });
+
+    const { stdout } = await execFileAsync(process.execPath, [SCRIPT, "--data-dir", dataDir, "--backup", "latest"], {
+      cwd: process.cwd(),
+    });
+    assert.match(stdout, new RegExp(`已从备份 ${validId}`));
+    const restored = JSON.parse(await readFile(path.join(dataDir, "gateway-social.json"), "utf8"));
+    assert.equal(restored.ok, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

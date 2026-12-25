@@ -597,6 +597,23 @@ export class SocialStore {
   ): Promise<FriendInviteView> {
     this.accounts.requireUserById(userId);
     const now = Date.now();
+    // 清理过期/撤销超过 7 天的邀请，避免状态文件无限增长
+    const retentionMs = 7 * 24 * 60 * 60 * 1000;
+    this.state.friendInvites = this.state.friendInvites.filter((entry) => {
+      if (entry.expiresAt <= now - retentionMs) return false;
+      if (entry.revokedAt !== undefined && entry.revokedAt <= now - retentionMs) return false;
+      return true;
+    });
+    const activeInvites = this.state.friendInvites.filter(
+      (entry) =>
+        entry.ownerUserId === userId &&
+        entry.revokedAt === undefined &&
+        entry.expiresAt > now &&
+        entry.usedCount < entry.maxUses,
+    ).length;
+    if (activeInvites >= 50) {
+      throw new HttpError(409, "TOO_MANY_INVITES", "进行中的好友邀请过多，请先撤销部分邀请");
+    }
     const ttl = Math.max(5 * 60_000, Math.min(input.expiresInMs ?? 7 * 24 * 60 * 60 * 1000, 30 * 24 * 60 * 60 * 1000));
     const maxUsesRaw = input.maxUses ?? 20;
     const maxUses = Number.isFinite(maxUsesRaw) ? Math.max(1, Math.min(Math.floor(maxUsesRaw), 100)) : 20;

@@ -138,7 +138,14 @@ export interface GatewayOptions {
   sessionTtlMs?: number;
   /** 会话滑动续期最小间隔（毫秒）；默认 12 小时，测试可设 0 */
   sessionRenewMinIntervalMs?: number;
+  /** 服务版本号（健康检查与运行指标展示）；缺省读 HL_VERSION 或 0.0.0 */
+  version?: string;
   logger?: (event: Record<string, unknown>) => void;
+}
+
+/** 访问日志脱敏：邀请接受接口的路径段就是邀请 token，不能明文写入日志 */
+function redactAccessPath(pathname: string): string {
+  return pathname.replace(/^(\/api\/(?:friend|host)-invites\/)[^/]+(\/accept)$/, "$1:token$2");
 }
 
 export interface RunningGateway {
@@ -219,6 +226,7 @@ function requireRole(value: unknown): UserRole {
 
 export async function startGateway(options: GatewayOptions): Promise<RunningGateway> {
   await mkdir(options.dataDir, { recursive: true, mode: 0o700 });
+  const version = options.version ?? process.env.HL_VERSION ?? "0.0.0";
   const accounts = new GatewayAccounts({
     dataDir: options.dataDir,
     secure: options.secure ?? options.publicUrl?.startsWith("https://") ?? false,
@@ -284,6 +292,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   await backups.init();
   const loginLimiter = new LoginRateLimiter();
   const friendRequestLimiter = new RateLimiter(30, 60 * 60_000, "FRIEND_REQUEST_RATE_LIMITED", "好友请求发送过于频繁，请稍后再试");
+  const friendInviteLimiter = new RateLimiter(20, 60 * 60_000, "FRIEND_INVITE_RATE_LIMITED", "创建好友邀请过于频繁，请稍后再试");
   const dmSendLimiter = new RateLimiter(120, 60_000, "DM_RATE_LIMITED", "消息发送过于频繁，请稍后再试");
   const hostNotifyLimiter = new RateLimiter(60, 60_000, "HOST_NOTIFY_RATE_LIMITED", "通知发送过于频繁，请稍后再试");
   const hostRegisterLimiter = new RateLimiter(20, 60 * 60_000, "HOST_CREATE_RATE_LIMITED", "创建电脑次数过多，请稍后再试");
@@ -436,7 +445,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             scope: "main",
             requestId,
             method,
-            path: pathname,
+            path: redactAccessPath(pathname),
             status: res.statusCode,
             durationMs: Date.now() - startedAt,
           });
@@ -462,7 +471,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, {
           ok: true,
-          version: "0.0.10",
+          version,
           service: "hl-gateway",
           needsBootstrap: accounts.bootstrapTokenValue !== null,
         });
@@ -718,6 +727,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             teardownHost(hostId, "host owner deleted");
           }
           for (const hostId of hostCleanup.touchedHostIds) presence?.evaluateHost(hostId);
+          // 主电脑被删除的其他用户：home 映射已清理，需要逐个重算在线态并广播离线
+          for (const affectedUserId of hostCleanup.affectedUserIds) presence?.evaluate(affectedUserId);
           await recordAudit(req, {
             action: "user.delete",
             actorUserId: actor.id,
@@ -768,6 +779,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
       if (method === "POST" && pathname === "/api/friend-invites") {
         const user = requireUser(req);
+        friendInviteLimiter.consume(user.id);
         const body = await readJson(req);
         const invite = await social.createFriendInvite(user.id, {
           ...(typeof body.expiresInMs === "number" ? { expiresInMs: body.expiresInMs } : {}),
@@ -1119,7 +1131,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, {
           ok: true,
           service: "hl-gateway",
-          version: "0.0.10",
+          version,
           uptimeSeconds: Math.floor(process.uptime()),
           node: process.version,
           memory: {
@@ -1668,7 +1680,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
               scope: "entry",
               requestId,
               method,
-              path: pathname,
+              path: redactAccessPath(pathname),
               status: res.statusCode,
               durationMs: Date.now() - startedAt,
             });

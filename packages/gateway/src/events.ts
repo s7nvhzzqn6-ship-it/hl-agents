@@ -115,6 +115,8 @@ export class GatewayEvents {
   private readonly clients = new Map<string, Set<ServerResponse>>();
   private readonly replay = new Map<string, Array<{ id: number; event: GatewayEvent }>>();
   private readonly maxReplay: number;
+  private readonly maxReplayTotal: number;
+  private replayTotal = 0;
   private readonly onChange?: (userId: string) => void;
   private sequence = 0;
 
@@ -122,6 +124,8 @@ export class GatewayEvents {
     this.onChange = options.onChange;
     const parsed = Number(process.env.HL_GATEWAY_SSE_REPLAY_SIZE || 200);
     this.maxReplay = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 200;
+    const parsedTotal = Number(process.env.HL_GATEWAY_SSE_REPLAY_TOTAL || 5000);
+    this.maxReplayTotal = Number.isFinite(parsedTotal) && parsedTotal > 0 ? Math.floor(parsedTotal) : 5000;
   }
 
   private notify(userId: string): void {
@@ -197,10 +201,17 @@ export class GatewayEvents {
   publish(userId: string, event: GatewayEvent): void {
     this.sequence += 1;
     const id = this.sequence;
+    // 重新插入以维持 LRU 顺序：最近有事件的用户排在 Map 末尾，内存超限时先淘汰最久未活跃用户的旧事件
     const buffer = this.replay.get(userId) ?? [];
+    this.replay.delete(userId);
     buffer.push({ id, event });
-    if (buffer.length > this.maxReplay) buffer.splice(0, buffer.length - this.maxReplay);
+    this.replayTotal += 1;
+    if (buffer.length > this.maxReplay) {
+      const removed = buffer.splice(0, buffer.length - this.maxReplay).length;
+      this.replayTotal -= removed;
+    }
     this.replay.set(userId, buffer);
+    this.trimReplay();
     const set = this.clients.get(userId);
     if (!set) return;
     for (const res of [...set]) {
@@ -217,8 +228,24 @@ export class GatewayEvents {
     for (const userId of new Set(userIds)) this.publish(userId, event);
   }
 
+  /** 全局补发缓存超过上限时，从最久未活跃用户的旧事件开始淘汰 */
+  private trimReplay(): void {
+    while (this.replayTotal > this.maxReplayTotal) {
+      const oldest = this.replay.entries().next().value as
+        | [string, Array<{ id: number; event: GatewayEvent }>]
+        | undefined;
+      if (!oldest) break;
+      const [oldestUser, oldestBuffer] = oldest;
+      oldestBuffer.shift();
+      this.replayTotal -= 1;
+      if (oldestBuffer.length === 0) this.replay.delete(oldestUser);
+    }
+  }
+
   /** 删除用户时清理其事件补发缓存 */
   clearReplay(userId: string): void {
+    const buffer = this.replay.get(userId);
+    if (buffer) this.replayTotal -= buffer.length;
     this.replay.delete(userId);
   }
 

@@ -103,6 +103,18 @@ test("好友邀请链接与主电脑迁移", async () => {
     assert.equal(rejected.status, 409);
     assert.equal(rejected.body.error.code, "INVITE_REVOKED");
 
+    // 创建邀请限流：同一用户每小时最多 20 次
+    let limited = false;
+    for (let index = 0; index < 25; index += 1) {
+      const res = await api(base, "POST", "/api/friend-invites", { cookie: bob.cookie, body: {} });
+      if (res.status === 429) {
+        limited = true;
+        assert.equal(res.body.error.code, "FRIEND_INVITE_RATE_LIMITED");
+        break;
+      }
+    }
+    assert.equal(limited, true);
+
     // 主电脑迁移：admin 注册两台电脑，可显式把 homeHostId 切到第二台
     const hostA = await api(base, "POST", "/api/hosts", {
       cookie: admin,

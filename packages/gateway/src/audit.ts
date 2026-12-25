@@ -48,6 +48,9 @@ export class GatewayAuditLog {
   private readonly logger?: GatewayLogger;
   private readonly maxEntries: number;
   private entries: AuditEntry[] = [];
+  private persistTimer: NodeJS.Timeout | null = null;
+  private scheduled: Promise<void> | null = null;
+  private waiters: Array<() => void> = [];
 
   constructor(dataDir: string, logger?: GatewayLogger) {
     this.file = path.join(dataDir, "gateway-audit.json");
@@ -94,7 +97,32 @@ export class GatewayAuditLog {
     if (this.entries.length > this.maxEntries) {
       this.entries = this.entries.slice(this.entries.length - this.maxEntries);
     }
-    await this.persist();
+    await this.schedulePersist();
+  }
+
+  /** 合并短时间内的多条审计写入：50ms 窗口内的记录共用一次全量落盘，避免每次登录都重写整份文件 */
+  private schedulePersist(): Promise<void> {
+    if (this.scheduled) return this.scheduled;
+    this.scheduled = new Promise<void>((resolve) => {
+      this.waiters.push(resolve);
+      if (this.persistTimer) return;
+      this.persistTimer = setTimeout(() => {
+        this.persistTimer = null;
+        void this.flushScheduled();
+      }, 50);
+      this.persistTimer.unref?.();
+    });
+    return this.scheduled;
+  }
+
+  private async flushScheduled(): Promise<void> {
+    const waiters = this.waiters.splice(0);
+    this.scheduled = null;
+    try {
+      await this.persist();
+    } finally {
+      for (const resolve of waiters) resolve();
+    }
   }
 
   private async persist(): Promise<void> {
@@ -109,8 +137,13 @@ export class GatewayAuditLog {
     return this.entries.length;
   }
 
-  flush(): Promise<void> {
-    return this.writer.flush();
+  async flush(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (this.scheduled) await this.flushScheduled();
+    await this.writer.flush();
   }
 
   list(options: { limit?: number; action?: string; actorUserId?: string; targetId?: string } = {}): AuditEntry[] {

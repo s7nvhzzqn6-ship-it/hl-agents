@@ -3,10 +3,9 @@
  * 用户名大小写不敏感；密码哈希由 password.ts 提供。
  */
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { User, UserRecord, UserRole } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
+import { atomicWriteJson, loadJsonState } from "@hl/harness";
 import { DEFAULT_LOCKOUT, hashPassword, isLocked, nextLockUntil, verifyPassword, type LockoutPolicy } from "./password.ts";
 
 const DEFAULT_ROLES: UserRole[] = ["owner", "admin", "member", "viewer"];
@@ -22,21 +21,14 @@ export class UserStore {
   }
 
   async load(): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as unknown;
-      if (!Array.isArray(raw)) throw new Error("users.json 不是数组");
-      this.users = new Map(
-        raw
-          .filter((u): u is UserRecord => Boolean(u && typeof u === "object" && typeof (u as UserRecord).id === "string"))
-          .map((u) => [u.id, u]),
+    // 损坏时隔离原文件并尝试从最近备份恢复；没有可用备份则抛错拒绝以空数据启动
+    const loaded = await loadJsonState<UserRecord[]>(this.file, (raw) => {
+      if (!Array.isArray(raw)) return null;
+      return raw.filter(
+        (u): u is UserRecord => Boolean(u && typeof u === "object" && typeof (u as UserRecord).id === "string"),
       );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-        this.users = new Map();
-        return;
-      }
-      throw new Error(`用户数据文件损坏，拒绝以空数据启动：${this.file}（${String(error)}）`);
-    }
+    });
+    this.users = new Map((loaded.data ?? []).map((u) => [u.id, u]));
   }
 
   private writeChain: Promise<void> = Promise.resolve();

@@ -7,6 +7,7 @@
  */
 import os from "node:os";
 import path from "node:path";
+import pkg from "../package.json" with { type: "json" };
 import { startGateway } from "../src/index.ts";
 
 const dataDir = process.env.HL_GATEWAY_DATA?.trim() || path.join(os.homedir(), ".hl", "gateway");
@@ -19,6 +20,9 @@ const gateway = await startGateway({
   dataDir,
   port,
   host,
+  version: pkg.version,
+  // 结构化 JSON 日志输出到 stdout（systemd/journald 收集）：访问日志、心跳超时、持久化失败等
+  logger: (event) => console.log(JSON.stringify(event)),
   ...(publicUrl ? { publicUrl } : {}),
   ...(entryPort !== undefined ? { entryPort, entryHost } : {}),
 });

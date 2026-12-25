@@ -3,10 +3,9 @@
  * cookie 只携带随机 token，服务端按 token 查 Session → User。
  */
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Session, SessionRecord } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
+import { atomicWriteJson, CorruptStateError, loadJsonState } from "@hl/harness";
 
 const DEFAULT_MAX_SESSIONS = 100;
 
@@ -22,18 +21,20 @@ export class SessionStore {
 
   async load(): Promise<void> {
     try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as unknown;
-      if (!Array.isArray(raw)) throw new Error("sessions.json 不是数组");
-      this.sessions = new Map(
-        raw
-          .filter((s): s is SessionRecord => Boolean(s && typeof s === "object" && typeof (s as SessionRecord).id === "string"))
-          .map((s) => [s.id, s]),
-      );
+      // 损坏时隔离原文件并尝试从最近备份恢复
+      const loaded = await loadJsonState<SessionRecord[]>(this.file, (raw) => {
+        if (!Array.isArray(raw)) return null;
+        return raw.filter(
+          (s): s is SessionRecord => Boolean(s && typeof s === "object" && typeof (s as SessionRecord).id === "string"),
+        );
+      });
+      this.sessions = new Map((loaded.data ?? []).map((s) => [s.id, s]));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      // 会话丢失最多让用户重新登录，不阻塞整个服务启动；其它 IO 错误照常抛出
+      if (error instanceof CorruptStateError) {
         this.sessions = new Map();
       } else {
-        throw new Error(`会话数据文件损坏，拒绝以空数据启动：${this.file}（${String(error)}）`);
+        throw error;
       }
     }
     await this.pruneExpired();

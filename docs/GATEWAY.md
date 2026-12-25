@@ -52,6 +52,7 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 | `HL_GATEWAY_MAX_HOSTS_PER_USER` | `5` | 每个账号可注册的 Host 数量上限 |
 | `HL_GATEWAY_AUDIT_MAX_ENTRIES` | `2000` | 审计日志保留条数上限 |
 | `HL_GATEWAY_SSE_REPLAY_SIZE` | `200` | 每用户 SSE 事件补发缓存条数（按 `Last-Event-ID` 补发） |
+| `HL_GATEWAY_SSE_REPLAY_TOTAL` | `5000` | 全部用户 SSE 补发缓存总条数上限（超出按 LRU 淘汰最久未活跃用户的旧事件） |
 | `HL_GATEWAY_BOT_REPLY_COOLDOWN_MS` | `0` | 主 Bot 自动回复默认冷却毫秒数（会话可通过 `botCooldownMs` 覆盖） |
 | `HL_GATEWAY_BOT_REPLY_DAILY_LIMIT` | `0` | 主 Bot 每日自动回复默认条数上限（会话可通过 `botDailyLimit` 覆盖） |
 | `HL_GATEWAY_MAX_UPLOAD_BYTES` | `67108864` | 单个 HTTP 请求体上限（64MB） |
