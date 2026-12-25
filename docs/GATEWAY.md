@@ -51,6 +51,9 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 | `HL_GATEWAY_USER_DAILY_TRAFFIC_LIMIT_MB` | `0` | 单用户每日中转流量上限（MB；`0` 表示不单独限制） |
 | `HL_GATEWAY_MAX_HOSTS_PER_USER` | `5` | 每个账号可注册的 Host 数量上限 |
 | `HL_GATEWAY_AUDIT_MAX_ENTRIES` | `2000` | 审计日志保留条数上限 |
+| `HL_GATEWAY_SSE_REPLAY_SIZE` | `200` | 每用户 SSE 事件补发缓存条数（按 `Last-Event-ID` 补发） |
+| `HL_GATEWAY_BOT_REPLY_COOLDOWN_MS` | `0` | 主 Bot 自动回复默认冷却毫秒数（会话可通过 `botCooldownMs` 覆盖） |
+| `HL_GATEWAY_BOT_REPLY_DAILY_LIMIT` | `0` | 主 Bot 每日自动回复默认条数上限（会话可通过 `botDailyLimit` 覆盖） |
 | `HL_GATEWAY_MAX_UPLOAD_BYTES` | `67108864` | 单个 HTTP 请求体上限（64MB） |
 
 ## 网页控制台
@@ -105,6 +108,9 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - `GET /api/friend-groups` / `POST /api/friend-groups` `{ name }`
 - `PATCH /api/friend-groups/:id` `{ name }` / `DELETE /api/friend-groups/:id`
 - `POST /api/friend-groups/reorder` `{ groupIds }`
+- `POST /api/friend-invites` `{ expiresInMs?, maxUses? }` → `{ invite }`（一次性返回 token；`requestPolicy=link-only` 时通过该邀请链接加好友）
+- `GET /api/friend-invites` / `DELETE /api/friend-invites/:id`
+- `POST /api/friend-invites/:token/accept`
 - `GET/PATCH /api/me/privacy`
 
 私聊：
@@ -114,8 +120,11 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - `GET /api/dm/conversations/:id/messages?limit=&before=`
 - `POST /api/dm/conversations/:id/messages` `{ content, clientMessageId? }`
 - `POST /api/dm/conversations/:id/read` `{ messageId? }`
-- `PATCH /api/dm/conversations/:id/bot-policy` `{ mode?: "off"|"listen"|"draft"|"reply", allowBotReplies?: boolean }`
-- `GET /api/events`（SSE：好友请求、接受、私聊消息、已读、Bot 草稿等用户级事件）
+- `GET /api/dm/conversations?includeArchived=1`（默认隐藏归档与软删除会话）
+- `PATCH /api/dm/conversations/:id/prefs` `{ muted?, archived? }`
+- `DELETE /api/dm/conversations/:id`（当前用户软删除会话，新消息到达自动恢复）
+- `PATCH /api/dm/conversations/:id/bot-policy` `{ mode?, allowBotReplies?, botCooldownMs?, botDailyLimit? }`
+- `GET /api/events`（SSE：带 `Last-Event-ID` 时按事件序号补发断线期间事件；缓存不足推送 `gateway.resync`）
 
 主电脑 Host 通道（出站 SSE/HTTP，Header 认证）：
 
@@ -133,6 +142,7 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - `GET /api/hosts` → `{ hosts, homeHostId }`
 - `POST /api/hosts` `{ id?, name, platform?, version?, endpoint?, makeHome? }` → `{ host, hostSecret }`（`hostSecret` 只返回一次）
 - `GET/PATCH /api/hosts/:id`
+- `POST /api/hosts/:id/home`（把当前用户可访问的电脑设为主电脑 homeHostId）
 - `POST /api/hosts/:id/invites` `{ role?, expiresInMs? }`
 - `POST /api/host-invites/:token/accept`
 - `PATCH /api/hosts/:id/members/:userId` `{ role }`

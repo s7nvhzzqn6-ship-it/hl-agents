@@ -69,6 +69,11 @@ export class JsonPersistQueue {
     this.chain = run.catch(() => undefined);
     return run;
   }
+
+  /** 等待队列中所有已提交写盘完成（服务优雅关闭/测试清理用） */
+  flush(): Promise<void> {
+    return this.chain;
+  }
 }
 
 function backupsRoot(file: string, backupDir?: string): string | undefined {

@@ -132,6 +132,10 @@ export class GatewayPushHub {
     await this.writer.persist([...this.subscriptions.values()]);
   }
 
+  flush(): Promise<void> {
+    return this.writer.flush();
+  }
+
   status(userId: string): { publicKey: string; subscriptionCount: number } {
     let subscriptionCount = 0;
     for (const entry of this.subscriptions.values()) {

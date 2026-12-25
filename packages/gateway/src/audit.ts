@@ -109,6 +109,10 @@ export class GatewayAuditLog {
     return this.entries.length;
   }
 
+  flush(): Promise<void> {
+    return this.writer.flush();
+  }
+
   list(options: { limit?: number; action?: string; actorUserId?: string; targetId?: string } = {}): AuditEntry[] {
     const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
     const out: AuditEntry[] = [];

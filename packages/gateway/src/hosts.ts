@@ -147,6 +147,10 @@ export class HostStore {
     await this.writer.persist(this.state);
   }
 
+  flush(): Promise<void> {
+    return this.writer.flush();
+  }
+
   private memberOf(hostId: string, userId: string): HostMemberRecord | undefined {
     return this.state.members.find((entry) => entry.hostId === hostId && entry.userId === userId);
   }
@@ -300,6 +304,17 @@ export class HostStore {
     if (!hostId) return undefined;
     if (!this.memberOf(hostId, userId)) return undefined;
     return hostId;
+  }
+
+  /** 把当前用户可访问的某台 Host 设为新的主电脑（homeHostId） */
+  async setHomeHost(userId: string, hostId: string): Promise<GatewayHostView> {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
+    const member = this.memberOf(hostId, userId);
+    if (!member) throw new HttpError(403, "FORBIDDEN", "不是该主机成员");
+    this.state.homes[userId] = hostId;
+    await this.persist();
+    return this.view(host, userId, member.role);
   }
 
   /** 注册一台主机；每个系统账号一个 Host 实例。返回一次性的 hostSecret 供后续隧道认证 */

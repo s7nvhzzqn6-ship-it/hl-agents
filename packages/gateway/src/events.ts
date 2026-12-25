@@ -113,10 +113,15 @@ export class GatewayHostEvents {
 
 export class GatewayEvents {
   private readonly clients = new Map<string, Set<ServerResponse>>();
+  private readonly replay = new Map<string, Array<{ id: number; event: GatewayEvent }>>();
+  private readonly maxReplay: number;
   private readonly onChange?: (userId: string) => void;
+  private sequence = 0;
 
   constructor(options: GatewayEventsOptions = {}) {
     this.onChange = options.onChange;
+    const parsed = Number(process.env.HL_GATEWAY_SSE_REPLAY_SIZE || 200);
+    this.maxReplay = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 200;
   }
 
   private notify(userId: string): void {
@@ -127,7 +132,22 @@ export class GatewayEvents {
     }
   }
 
-  subscribe(userId: string, res: ServerResponse): () => void {
+  private formatEvent(id: number, event: GatewayEvent): string {
+    return `id: ${id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+  }
+
+  private parseLastEventId(value: string | number | undefined): number | undefined {
+    if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+    if (typeof value !== "string" || !value.trim()) return undefined;
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+  }
+
+  /**
+   * 订阅用户事件流。携带 Last-Event-ID 时先补发该位置之后的缓存事件；
+   * 如果缓存已无法覆盖（事件太旧或服务重启导致序列断层），先推送 gateway.resync 提示客户端主动拉取一次状态。
+   */
+  subscribe(userId: string, res: ServerResponse, lastEventId?: string | number): () => void {
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -135,6 +155,21 @@ export class GatewayEvents {
       "X-Accel-Buffering": "no",
     });
     res.write(": connected\n\n");
+    const lastId = this.parseLastEventId(lastEventId);
+    if (lastId !== undefined) {
+      const buffer = this.replay.get(userId) ?? [];
+      if (lastId > this.sequence) {
+        res.write(`event: gateway.resync\ndata: ${JSON.stringify({ reason: "unknown_sequence", latestId: this.sequence })}\n\n`);
+      } else {
+        const oldest = buffer[0]?.id;
+        if (oldest !== undefined && oldest > lastId + 1) {
+          res.write(`event: gateway.resync\ndata: ${JSON.stringify({ reason: "history_unavailable", latestId: this.sequence })}\n\n`);
+        }
+        for (const item of buffer) {
+          if (item.id > lastId) res.write(this.formatEvent(item.id, item.event));
+        }
+      }
+    }
     let set = this.clients.get(userId);
     if (!set) {
       set = new Set();
@@ -160,21 +195,31 @@ export class GatewayEvents {
   }
 
   publish(userId: string, event: GatewayEvent): void {
+    this.sequence += 1;
+    const id = this.sequence;
+    const buffer = this.replay.get(userId) ?? [];
+    buffer.push({ id, event });
+    if (buffer.length > this.maxReplay) buffer.splice(0, buffer.length - this.maxReplay);
+    this.replay.set(userId, buffer);
     const set = this.clients.get(userId);
     if (!set) return;
-    const data = JSON.stringify(event);
     for (const res of [...set]) {
       if (res.writableEnded || res.destroyed) {
         set.delete(res);
         continue;
       }
-      res.write(`event: ${event.type}\ndata: ${data}\n\n`);
+      res.write(this.formatEvent(id, event));
     }
     if (set.size === 0) this.clients.delete(userId);
   }
 
   publishMany(userIds: Iterable<string>, event: GatewayEvent): void {
     for (const userId of new Set(userIds)) this.publish(userId, event);
+  }
+
+  /** 删除用户时清理其事件补发缓存 */
+  clearReplay(userId: string): void {
+    this.replay.delete(userId);
   }
 
   /** 用户会话被撤销时关闭其所有 SSE 长连接，避免旧连接继续持有在线态 */

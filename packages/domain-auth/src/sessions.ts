@@ -41,6 +41,10 @@ export class SessionStore {
 
   private writeChain: Promise<void> = Promise.resolve();
 
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
+
   private async persist(): Promise<void> {
     const snapshot = JSON.parse(JSON.stringify([...this.sessions.values()])) as unknown;
     const run = this.writeChain.then(async () => {

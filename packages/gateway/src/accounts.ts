@@ -219,6 +219,10 @@ export class GatewayAccounts {
     await this.sessions.revokeAllForUser(userId);
   }
 
+  async flush(): Promise<void> {
+    await Promise.allSettled([this.users.flush(), this.sessions.flush()]);
+  }
+
   user(id: string): User | undefined {
     return this.users.get(id);
   }

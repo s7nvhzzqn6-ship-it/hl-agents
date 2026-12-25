@@ -104,6 +104,25 @@ export interface FriendPrivacyView {
   showOnline: boolean;
 }
 
+export interface FriendInviteView {
+  id: string;
+  token: string;
+  expiresAt: number;
+  maxUses: number;
+  createdAt: number;
+}
+
+export interface FriendInviteSummary {
+  id: string;
+  createdBy: string;
+  createdAt: number;
+  expiresAt: number;
+  maxUses: number;
+  usedCount: number;
+  status: "pending" | "used" | "expired" | "revoked";
+  revokedAt?: number;
+}
+
 export interface DmMessageView {
   id: string;
   conversationId: string;
@@ -125,6 +144,10 @@ export interface DmBotPolicyView {
   allowBotReplies: boolean;
   /** 对方是否允许我方主 Bot 自动回复 */
   peerAllowsBotReplies: boolean;
+  /** 主 Bot 自动回复最小间隔（毫秒；未配置按默认策略） */
+  botCooldownMs?: number;
+  /** 主 Bot 每 UTC 日最多自动回复条数（未配置按默认策略） */
+  botDailyLimit?: number;
 }
 
 export interface DmConversationView {
@@ -134,6 +157,10 @@ export interface DmConversationView {
   unread: number;
   createdAt: number;
   updatedAt: number;
+  /** 当前请求者是否静音该会话（静音后不推送离线通知） */
+  muted?: boolean;
+  /** 当前请求者是否归档该会话（默认列表隐藏） */
+  archived?: boolean;
   /** 当前请求者视角的主 Bot 私聊授权状态 */
   botPolicy?: DmBotPolicyView;
 }

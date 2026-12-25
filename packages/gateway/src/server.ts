@@ -387,7 +387,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     });
     for (const participant of conversation.participants) {
       if (participant.id === ownerUserId) continue;
-      if (events.subscriberCount(participant.id) === 0) {
+      if (events.subscriberCount(participant.id) === 0 && !dm.isMuted(participant.id, conversation.id)) {
         void push.notifyUsers([participant.id], {
           title: "hl · 新消息",
           body: String(result.message.content).slice(0, 120),
@@ -705,6 +705,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           if (!target) throw new HttpError(404, "USER_NOT_FOUND", "用户不存在");
           if (target.role === "owner") throw new HttpError(409, "CANNOT_DELETE", "不能删除 owner 账号");
           events.closeUser(targetId);
+          events.clearReplay(targetId);
           const hostCleanup = await hosts.cleanupUser(targetId);
           await Promise.all([
             social.cleanupUser(targetId),
@@ -763,6 +764,40 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const found = social.searchByHandle(user.id, url.searchParams.get("handle") ?? "");
         if (!found) throw new HttpError(404, "USER_NOT_FOUND", "未找到可添加的用户");
         sendJson(res, 200, { user: found });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/friend-invites") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const invite = await social.createFriendInvite(user.id, {
+          ...(typeof body.expiresInMs === "number" ? { expiresInMs: body.expiresInMs } : {}),
+          ...(typeof body.maxUses === "number" ? { maxUses: body.maxUses } : {}),
+        });
+        sendJson(res, 201, { invite });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/friend-invites") {
+        const user = requireUser(req);
+        sendJson(res, 200, { invites: social.listFriendInvites(user.id) });
+        return;
+      }
+      const friendInviteAccept = /^\/api\/friend-invites\/([^/]+)\/accept$/.exec(pathname);
+      if (method === "POST" && friendInviteAccept) {
+        const user = requireUser(req);
+        const friend = await social.acceptFriendInvite(user.id, decodeURIComponent(friendInviteAccept[1]!));
+        const ownerId = friend.user.id;
+        events.publish(ownerId, {
+          type: "friend.accepted",
+          friend: social.listFriends(ownerId).find((entry) => entry.user.id === user.id) ?? friend,
+        });
+        sendJson(res, 200, { friend });
+        return;
+      }
+      const friendInviteMatch = /^\/api\/friend-invites\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && friendInviteMatch) {
+        const user = requireUser(req);
+        const invite = await social.revokeFriendInvite(user.id, decodeURIComponent(friendInviteMatch[1]!));
+        sendJson(res, 200, { invite });
         return;
       }
 
@@ -926,7 +961,28 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
       if (method === "GET" && pathname === "/api/dm/conversations") {
         const user = requireUser(req);
-        sendJson(res, 200, { conversations: dm.listConversations(user.id) });
+        const includeArchived = url.searchParams.get("includeArchived") === "1" || url.searchParams.get("includeArchived") === "true";
+        sendJson(res, 200, { conversations: dm.listConversations(user.id, { includeArchived }) });
+        return;
+      }
+      const dmPrefs = /^\/api\/dm\/conversations\/([^/]+)\/prefs$/.exec(pathname);
+      if (method === "PATCH" && dmPrefs) {
+        const user = requireUser(req);
+        const conversationId = decodeURIComponent(dmPrefs[1]!);
+        const body = await readJson(req);
+        const conversation = await dm.updateConversationPrefs(user.id, conversationId, {
+          ...(typeof body.muted === "boolean" ? { muted: body.muted } : {}),
+          ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
+        });
+        sendJson(res, 200, { conversation });
+        return;
+      }
+      const dmConversationMatch = /^\/api\/dm\/conversations\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && dmConversationMatch) {
+        const user = requireUser(req);
+        const conversationId = decodeURIComponent(dmConversationMatch[1]!);
+        await dm.deleteConversationForUser(user.id, conversationId);
+        sendJson(res, 200, { ok: true });
         return;
       }
       const dmMessages = /^\/api\/dm\/conversations\/([^/]+)\/messages$/.exec(pathname);
@@ -959,7 +1015,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
               conversationId,
               message: result.message,
             });
-            if (events.subscriberCount(recipientId) === 0) {
+            if (events.subscriberCount(recipientId) === 0 && !dm.isMuted(recipientId, conversationId)) {
               void push.notifyUsers([recipientId], {
                 title: "hl · 新消息",
                 body: `${user.name}: ${String(result.message.content).slice(0, 120)}`,
@@ -1198,6 +1254,22 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { host });
         return;
       }
+      const hostHome = /^\/api\/hosts\/([^/]+)\/home$/.exec(pathname);
+      if (method === "POST" && hostHome) {
+        const user = requireUser(req);
+        const hostId = decodeURIComponent(hostHome[1]!);
+        const host = await hosts.setHomeHost(user.id, hostId);
+        presence.evaluate(user.id);
+        await recordAudit(req, {
+          action: "host.set_home",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host",
+          targetId: hostId,
+        });
+        sendJson(res, 200, { host: liveHost(host), homeHostId: hostId });
+        return;
+      }
       const hostRotate = /^\/api\/hosts\/([^/]+)\/rotate-secret$/.exec(pathname);
       if (method === "POST" && hostRotate) {
         const user = requireUser(req);
@@ -1342,6 +1414,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           ...(typeof body.allowBotReplies === "boolean"
             ? { allowBotReplies: body.allowBotReplies }
             : {}),
+          ...(typeof body.botCooldownMs === "number" ? { botCooldownMs: body.botCooldownMs } : {}),
+          ...(typeof body.botDailyLimit === "number" ? { botDailyLimit: body.botDailyLimit } : {}),
         });
         sendJson(res, 200, { conversation });
         return;
@@ -1455,7 +1529,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         });
         const draftConversation = dm.getConversation(ownerUserId, conversationId);
         const draftPeer = draftConversation.participants.find((participant) => participant.id !== ownerUserId);
-        if (events.subscriberCount(ownerUserId) === 0) {
+        if (events.subscriberCount(ownerUserId) === 0 && !dm.isMuted(ownerUserId, conversationId)) {
           void push.notifyUsers([ownerUserId], {
             title: "hl · 主 Bot 草稿",
             body: content.slice(0, 120),
@@ -1470,7 +1544,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       // ---- 用户事件 SSE ----
       if (method === "GET" && pathname === "/api/events") {
         const user = requireUser(req);
-        events.subscribe(user.id, res);
+        const header = req.headers["last-event-id"];
+        const lastEventId =
+          (Array.isArray(header) ? header[0] : header) ??
+          url.searchParams.get("lastEventId") ??
+          undefined;
+        events.subscribe(user.id, res, lastEventId);
         return;
       }
 
@@ -1862,6 +1941,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const closingMain = new Promise<void>((resolve) => server.close(() => resolve()));
       (server as { closeAllConnections?: () => void }).closeAllConnections?.();
       await closingMain;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await Promise.allSettled([
+        accounts.flush(),
+        audit.flush(),
+        social.flush(),
+        dm.flush(),
+        hosts.flush(),
+        push.flush(),
+      ]);
     },
   };
 }
