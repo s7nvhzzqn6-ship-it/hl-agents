@@ -277,6 +277,8 @@ export function App() {
       // 新壳：好友与私聊归属「连接」分区，不再弹旧的全屏覆盖层
       void openPage("connections", friend.user.id);
     } else {
+      // 旧壳好友面板是独立覆盖层：先收起当前整屏页，避免关闭设置后露出另一层
+      closePages();
       setGatewayPanel({ kind: "dm", friend });
     }
     setPendingDmPeerId(null);
@@ -593,7 +595,11 @@ export function App() {
         ? (routePage as PageKey)
         : null;
     setActivePage(p);
-    if (p) setVisitedPages((current) => (current.has(p) ? current : new Set(current).add(p)));
+    if (p) {
+      setVisitedPages((current) => (current.has(p) ? current : new Set(current).add(p)));
+      // 打开设置等整屏页面时收起旧版好友/私聊覆盖层，避免它继续压在页面上方
+      setGatewayPanel(null);
+    }
     if (p === "settings") {
       const section =
         routeArg && SETTINGS_SECTION_KEYS.has(routeArg as SettingsSection)
@@ -1430,6 +1436,7 @@ export function App() {
   function closePages(): void {
     navSeqRef.current += 1;
     setActivePage(null);
+    setGatewayPanel(null);
     navigate({ page: null, dialog: null, panel: null });
   }
 
@@ -1577,6 +1584,7 @@ export function App() {
     if (!gatewayEnabled && isGatewayOnlyPage(page)) page = "remoteHosts";
     const seq = ++navSeqRef.current;
     sidebar.closeDrawer();
+    setGatewayPanel(null);
     await preloadPage(page).catch(() => undefined);
     if (seq !== navSeqRef.current) return;
     setVisitedPages((current) => (current.has(page) ? current : new Set(current).add(page)));
@@ -2153,13 +2161,21 @@ export function App() {
         gatewayEnabled={gatewayEnabled}
         onOpenGatewayFriends={() => {
           sidebar.closeDrawer();
-          if (redesignShell) void openPage("connections");
-          else setGatewayPanel({ kind: "friends" });
+          if (redesignShell) {
+            void openPage("connections");
+          } else {
+            closePages();
+            setGatewayPanel({ kind: "friends" });
+          }
         }}
         onOpenGatewayDm={(friend: FriendContactView) => {
           sidebar.closeDrawer();
-          if (redesignShell) void openPage("connections", friend.user.id);
-          else setGatewayPanel({ kind: "dm", friend });
+          if (redesignShell) {
+            void openPage("connections", friend.user.id);
+          } else {
+            closePages();
+            setGatewayPanel({ kind: "dm", friend });
+          }
         }}
       />
       )}
