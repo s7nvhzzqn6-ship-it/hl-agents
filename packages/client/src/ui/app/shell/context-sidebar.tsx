@@ -139,6 +139,11 @@ export function ContextSidebar({
               </div>
             </div>
           ))}
+          {destination === "connections" && !gatewayEnabled ? (
+            <div className="mx-2 mt-2 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-2)] px-2.5 py-2 text-[11.5px] leading-4 text-[var(--text-3)]">
+              当前为本地匿名模式：好友、私聊与手机端连接需要 Gateway 账号模式。可在桌面端「设置 → 桌面端」切回 Gateway 本机 Host 模式。
+            </div>
+          ) : null}
         </div>
 
         <div className="mt-auto border-t border-[var(--hairline)] p-3">

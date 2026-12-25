@@ -2062,18 +2062,14 @@ export function App() {
       icon: <SettingsIcon size={13} />,
       onSelect: () => void openBotSettings(botId),
     },
-    ...(appearance.density === "advanced"
-      ? [
-          {
-            id: "workspace:open",
-            label: "打开右侧工作区",
-            description: "文件、终端、浏览器与远程桌面",
-            group: "当前 Bot",
-            icon: <PanelRightIcon size={13} />,
-            onSelect: toggleWorkspacePanel,
-          },
-        ]
-      : []),
+    {
+      id: "workspace:open",
+      label: "打开右侧工作区",
+      description: "文件、终端、浏览器与远程桌面",
+      group: "当前 Bot",
+      icon: <PanelRightIcon size={13} />,
+      onSelect: toggleWorkspacePanel,
+    },
     ...bots.map((entry) => ({
       id: `bot:${entry.id}`,
       label: `切换到 ${entry.name}`,

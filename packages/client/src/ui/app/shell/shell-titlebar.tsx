@@ -338,7 +338,7 @@ export function ShellTitlebar({
             </div>
           ) : null}
         </div>
-        {density === "advanced" && !workspaceOpen ? (
+        {!workspaceOpen ? (
           <button
             type="button"
             data-testid="toggle-workspace-panel"
