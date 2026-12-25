@@ -318,22 +318,24 @@ function LocalGatewaySection() {
         </div>
       </section>
 
-      <section className="rounded-2xl bg-black/[0.04] p-4">
-        <div className="text-[13px] font-medium text-zinc-900">连接我的其他电脑</div>
-        <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-          切换为 Gateway 远程客户端：登录账号后选择在线的电脑，在桌面端直接操作那台电脑的 Bot、工作区与终端。
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => void desktopBridge()?.openRemoteClient?.()}
-            disabled={busy !== null}
-            className={ghostBtnCls}
-          >
-            以远程客户端登录其他电脑…
-          </button>
-        </div>
-      </section>
+      {desktopBridge()?.openRemoteClient ? (
+        <section className="rounded-2xl bg-black/[0.04] p-4">
+          <div className="text-[13px] font-medium text-zinc-900">连接我的其他电脑</div>
+          <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+            切换为 Gateway 远程客户端：登录账号后选择在线的电脑，在桌面端直接操作那台电脑的 Bot、工作区与终端。
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void desktopBridge()?.openRemoteClient?.()}
+              disabled={busy !== null}
+              className={ghostBtnCls}
+            >
+              以远程客户端登录其他电脑…
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {error ? <p className="text-[12px] text-red-600">{error}</p> : null}
       {notice ? <p className="text-[12px] text-emerald-600">{notice}</p> : null}
@@ -391,7 +393,7 @@ function RemoteGatewaySection({
     }
   }
 
-  async function useLocal(): Promise<void> {
+  async function switchToLocal(): Promise<void> {
     if (!remote.useLocal) return;
     if (!window.confirm("切回本机本地匿名模式？需要重启桌面端，远端电脑上的 Bot 与数据不会受影响。")) return;
     setBusy("local");
@@ -454,7 +456,7 @@ function RemoteGatewaySection({
             {busy === "logout" ? "退出中…" : "退出登录"}
           </button>
           {remote.useLocal ? (
-            <button type="button" onClick={() => void useLocal()} disabled={busy !== null} className={ghostBtnCls}>
+            <button type="button" onClick={() => void switchToLocal()} disabled={busy !== null} className={ghostBtnCls}>
               {busy === "local" ? "切换中…" : "切回本机本地匿名模式"}
             </button>
           ) : null}

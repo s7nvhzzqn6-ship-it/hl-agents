@@ -107,6 +107,12 @@ function gatewayCaCertFile(): string {
   return path.join(home, "gateway-ca.crt");
 }
 
+/** 远程客户端用户入口（2026）的 CA 单独存放，避免与本地 Gateway（2025）的 CA 互相覆盖 */
+function remoteEntryCaCertFile(): string {
+  const home = process.env.HL_HOME ?? path.join(os.homedir(), ".hl");
+  return path.join(home, "gateway-entry-ca.crt");
+}
+
 async function saveGatewayConfig(input: { url?: unknown; caCertPath?: unknown }): Promise<{ ok: boolean; message?: string; changedUrl?: boolean }> {
   const parsed = parseGatewayUrl(input.url);
   if (!parsed.ok) return { ok: false, message: parsed.message };
@@ -200,8 +206,8 @@ function gatewayRequest(
   });
 }
 
-/** 首次连接自签 HTTPS Gateway 时，记录服务器证书到 ~/.hl/gateway-ca.crt（TOFU）。 */
-async function captureGatewayCertificate(baseUrl: string): Promise<string> {
+/** 首次连接自签 HTTPS Gateway 时，记录服务器证书到指定 CA 文件（默认 ~/.hl/gateway-ca.crt，TOFU）。 */
+async function captureGatewayCertificate(baseUrl: string, file = gatewayCaCertFile()): Promise<string> {
   const target = new URL(baseUrl);
   if (target.protocol !== "https:") return "";
   const pem = await new Promise<string>((resolve, reject) => {
@@ -238,7 +244,6 @@ async function captureGatewayCertificate(baseUrl: string): Promise<string> {
     req.on("error", reject);
     req.end();
   });
-  const file = gatewayCaCertFile();
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   await writeFile(file, pem, { mode: 0o600 });
   return file;
@@ -273,17 +278,17 @@ function httpsGetText(target: URL, requestPath: string): Promise<string> {
   });
 }
 
-/** 从 Gateway 下载 CA 根证书；校验其确实签发当前服务器证书后保存到 ~/.hl/gateway-ca.crt。 */
-async function ensureGatewayCaCert(baseUrl: string): Promise<string | undefined> {
+/** 从 Gateway 下载 CA 根证书；校验其确实签发当前服务器证书后保存到指定 CA 文件。 */
+async function ensureGatewayCaCert(baseUrl: string, file = gatewayCaCertFile()): Promise<string | undefined> {
   try {
-    return await tryDownloadGatewayCaCert(baseUrl);
+    return await tryDownloadGatewayCaCert(baseUrl, file);
   } catch {
     // 网络不可用或证书异常时静默失败，由调用方回退（不影响启动与登录）
     return undefined;
   }
 }
 
-async function tryDownloadGatewayCaCert(baseUrl: string): Promise<string | undefined> {
+async function tryDownloadGatewayCaCert(baseUrl: string, file = gatewayCaCertFile()): Promise<string | undefined> {
   const target = new URL(baseUrl);
   if (target.protocol !== "https:") return undefined;
   const prefix = target.pathname.replace(/\/+$/, "");
@@ -326,7 +331,6 @@ async function tryDownloadGatewayCaCert(baseUrl: string): Promise<string | undef
       const ca = new X509Certificate(match[0]);
       // 必须是 CA 证书且签名验证当前服务器证书，避免下载到不可信内容
       if (!ca.ca || !leaf.checkIssued(ca) || !leaf.verify(ca.publicKey)) continue;
-      const file = gatewayCaCertFile();
       await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
       await writeFile(file, match[0] + "\n", { mode: 0o600 });
       return file;
@@ -523,16 +527,56 @@ function portalRequest(
     });
 }
 
+/**
+ * 远程客户端访问自签 HTTPS Gateway：只对当前配置的用户入口 hostname，
+ * 且仅当服务器证书确由已保存的 CA 签发时放行；其他情况沿用 Chromium 的校验结果（-3）。
+ */
+function installCertificateVerifyProc(): void {
+  session.defaultSession.setCertificateVerifyProc((request, callback) => {
+    const trust = remoteTrust;
+    if (!trust || String(request.hostname ?? "").toLowerCase() !== trust.hostname) {
+      callback(-3);
+      return;
+    }
+    try {
+      const caPem = readFileSync(trust.caFile, "utf8");
+      const blocks = caPem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+      const leafData = (request.certificate as { data?: string } | undefined)?.data;
+      if (leafData && blocks.length > 0) {
+        const leaf = new X509Certificate(leafData);
+        for (const block of blocks) {
+          try {
+            const ca = new X509Certificate(block);
+            if (leaf.checkIssued(ca) && leaf.verify(ca.publicKey)) {
+              callback(0);
+              return;
+            }
+          } catch {
+            // 尝试 CA 链中的下一张证书
+          }
+        }
+      }
+    } catch {
+      // 证书解析失败时沿用 Chromium 校验结果
+    }
+    callback(-3);
+  });
+}
+
 function setRemoteTrust(entryUrl: string, caFile: string): void {
+  let next: { hostname: string; caFile: string } | null = null;
   try {
     const url = new URL(entryUrl);
-    remoteTrust =
-      url.protocol === "https:" && caFile && existsSync(caFile)
-        ? { hostname: url.hostname.toLowerCase(), caFile }
-        : null;
+    if (url.protocol === "https:" && caFile && existsSync(caFile)) {
+      next = { hostname: url.hostname.toLowerCase(), caFile };
+    }
   } catch {
-    remoteTrust = null;
+    next = null;
   }
+  const changed = next?.hostname !== remoteTrust?.hostname || next?.caFile !== remoteTrust?.caFile;
+  remoteTrust = next;
+  // Chromium 会缓存证书校验结果；信任目标变化后重新安装校验回调以清掉旧缓存
+  if (changed && app.isReady()) installCertificateVerifyProc();
 }
 
 /** 为 Gateway 用户入口准备并可持久化 CA 证书（自签纯 IP 部署自动下载/TOFU 抓取） */
@@ -547,8 +591,9 @@ async function ensureRemoteTrust(entryUrl: string, explicitCa?: string): Promise
     if (saved && existsSync(saved)) caFile = saved;
   }
   if (!caFile && url.protocol === "https:") {
-    caFile = (await ensureGatewayCaCert(entryUrl)) || "";
-    if (!caFile) caFile = (await captureGatewayCertificate(entryUrl)) || "";
+    const caFileTarget = remoteEntryCaCertFile();
+    caFile = (await ensureGatewayCaCert(entryUrl, caFileTarget)) || "";
+    if (!caFile) caFile = (await captureGatewayCertificate(entryUrl, caFileTarget)) || "";
   }
   setRemoteTrust(entryUrl, caFile);
   return caFile;
@@ -557,9 +602,10 @@ async function ensureRemoteTrust(entryUrl: string, explicitCa?: string): Promise
 async function clearRemoteStorage(entryUrl: string, includeCookies: boolean): Promise<void> {
   try {
     const origin = new URL(entryUrl).origin;
+    // 保留 localstorage：远端 Host UI 的外观/侧栏/对话框尺寸等本机偏好也存在这里，切电脑不应重置
     const storages: Array<
-      "cookies" | "filesystem" | "indexdb" | "localstorage" | "shadercache" | "serviceworkers" | "cachestorage"
-    > = ["filesystem", "indexdb", "localstorage", "shadercache", "serviceworkers", "cachestorage"];
+      "cookies" | "filesystem" | "indexdb" | "shadercache" | "serviceworkers" | "cachestorage"
+    > = ["filesystem", "indexdb", "shadercache", "serviceworkers", "cachestorage"];
     if (includeCookies) storages.push("cookies");
     await session.defaultSession.clearStorageData({ origin, storages });
     if (!includeCookies) await session.defaultSession.clearCache();
@@ -601,8 +647,14 @@ async function remotePortalStatus(baseUrl?: string): Promise<RemotePortalStatus>
       entryUrl,
       config.remoteClient?.entryUrl === entryUrl ? config.remoteClient.caCertPath : undefined,
     );
-    if (config.remoteClient?.entryUrl === entryUrl && ca && !config.remoteClient.caCertPath) {
-      await writeClientConfig({ remoteClient: { ...config.remoteClient, caCertPath: ca } });
+    if (
+      ca &&
+      config.remoteClient?.caCertPath !== ca &&
+      (config.remoteClient?.entryUrl === entryUrl || !config.remoteClient?.entryUrl)
+    ) {
+      await writeClientConfig({
+        remoteClient: { ...(config.remoteClient ?? {}), entryUrl, caCertPath: ca },
+      });
     }
     const res = await portalRequest(entryUrl, "/portal-api/state");
     if (res.status === 401 || res.status === 403) {
@@ -757,7 +809,8 @@ async function remoteLogin(input: {
       entryUrl: parsed.url,
       ...(ca ? { caCertPath: ca } : {}),
     };
-    await writeClientConfig({ remoteClient });
+    // 登录成功即记住远程客户端模式：即使还没选电脑（例如目标电脑都离线），重启后也回到选电脑窗口
+    await writeClientConfig({ connectionMode: "gateway-client", remoteClient });
     const status = await remotePortalStatus(parsed.url);
     return { ok: true, status };
   } catch (error) {
@@ -925,10 +978,10 @@ async function resolveMode(): Promise<Mode> {
   if (process.env.HL_DESKTOP_HOST_URL) return "client";
   const saved = await readClientConfig();
   if (saved.hostUrl) return "client";
-  if (saved.connectionMode === "gateway-client" || process.env.HL_GATEWAY_ENTRY_URL?.trim()) {
-    return "remote";
-  }
+  if (process.env.HL_GATEWAY_ENTRY_URL?.trim()) return "remote";
+  // 显式选择的本地/本机 Host 模式优先于历史 remoteClient 配置（切回本地后不保留远程模式）
   if (saved.connectionMode === "local" || saved.connectionMode === "gateway-host") return "embedded";
+  if (saved.connectionMode === "gateway-client" || saved.remoteClient?.entryUrl) return "remote";
   // 旧配置兼容：已有 Gateway 地址视为统一账号本机 Host；否则有本地模型配置则本地匿名模式。
   if (saved.gateway?.url) return "embedded";
   // 有本地配置就自带 host；首次启动先配置本地模型，或从设置页连接已有 host。
@@ -2056,40 +2109,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(async () => {
-    // 远程客户端访问自签 HTTPS Gateway：只对当前配置的用户入口 host/port，
-    // 且仅当服务器证书确由已保存的 CA 签发时放行；其他情况沿用 Chromium 默认校验。
-    session.defaultSession.setCertificateVerifyProc((request, callback) => {
-      const acceptChromiumResult = (): void => {
-        callback(request.verificationResult === "OK" ? 0 : -2);
-      };
-      const trust = remoteTrust;
-      if (!trust || String(request.hostname ?? "").toLowerCase() !== trust.hostname) {
-        acceptChromiumResult();
-        return;
-      }
-      try {
-        const caPem = readFileSync(trust.caFile, "utf8");
-        const blocks = caPem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
-        const leafData = (request.certificate as { data?: string } | undefined)?.data;
-        if (leafData && blocks.length > 0) {
-          const leaf = new X509Certificate(leafData);
-          for (const block of blocks) {
-            try {
-              const ca = new X509Certificate(block);
-              if (leaf.checkIssued(ca) && leaf.verify(ca.publicKey)) {
-                callback(0);
-                return;
-              }
-            } catch {
-              // 尝试 CA 链中的下一张证书
-            }
-          }
-        }
-      } catch {
-        // 证书解析失败时沿用 Chromium 校验结果
-      }
-      acceptChromiumResult();
-    });
+    installCertificateVerifyProc();
     // 桌面键鼠操作需要辅助功能权限。开发模式没有独立 .app 图标可手动授权，
     // 用 Electron 官方 API 让系统弹出授权窗；用户允许后，本进程及其 spawn 的
     // CGEvent helper 才能注入键鼠（否则 osascript 报 1002、CGEvent 被静默丢弃）。

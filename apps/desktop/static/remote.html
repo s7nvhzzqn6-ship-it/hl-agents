@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
     <title>连接其他电脑 · HL Agents</title>
     <style>
       :root {
@@ -364,30 +368,37 @@
 
       refreshBtn.addEventListener("click", () => {
         void (async () => {
-          const status = await bridge.status();
-          if (status && status.loggedIn) renderHosts(status);
-          else if (status) renderLogin(status, status.error || "");
+          if (!bridge) return;
+          try {
+            const status = await bridge.status();
+            if (status && status.loggedIn) renderHosts(status);
+            else if (status) renderLogin(status, status.error || "");
+          } catch (error) {
+            setNote(hostNote, String(error && error.message ? error.message : error), "error");
+          }
         })();
       });
 
       logoutBtn.addEventListener("click", async () => {
-        if (busy) return;
+        if (busy || !bridge) return;
         busy = true;
         logoutBtn.disabled = true;
         try {
           await bridge.logout();
           const status = await bridge.status();
           if (status) renderLogin(status, "");
+        } catch (error) {
+          setNote(hostNote, String(error && error.message ? error.message : error), "error");
         } finally {
           busy = false;
           logoutBtn.disabled = false;
         }
       });
 
-      document.getElementById("closeLoginBtn").addEventListener("click", () => void bridge.close());
-      document.getElementById("closeHostBtn").addEventListener("click", () => void bridge.close());
-      document.getElementById("localModeBtn").addEventListener("click", () => void bridge.useLocal());
-      document.getElementById("useLocalLoginBtn").addEventListener("click", () => void bridge.useLocal());
+      document.getElementById("closeLoginBtn").addEventListener("click", () => void bridge?.close());
+      document.getElementById("closeHostBtn").addEventListener("click", () => void bridge?.close());
+      document.getElementById("localModeBtn").addEventListener("click", () => void bridge?.useLocal());
+      document.getElementById("useLocalLoginBtn").addEventListener("click", () => void bridge?.useLocal());
 
       void loadStatus();
     </script>
