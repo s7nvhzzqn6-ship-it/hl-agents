@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
+import { startWebServer, type RunningWebServer } from "@hl/host";
+import { FakeProvider } from "../fixtures/fake-provider.ts";
 
 async function withGateway(fn: (gateway: RunningGateway, base: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gateway-presence-"));
@@ -235,6 +237,66 @@ test("Gateway 在线状态：用户/主电脑连接驱动 online，隐私 showOn
 
     await closeSse(bobEvents3);
     await closeSse(aliceEvents);
+  });
+});
+
+test("Gateway 同源代理：关闭 /gateway-api/api/events SSE 后释放在线订阅，不再残留在线态", async () => {
+  await withGateway(async (gateway, base) => {
+    const s = await setup(base, gateway);
+    const dir = await mkdtemp(path.join(os.tmpdir(), "hl-presence-proxy-"));
+    let host: RunningWebServer | undefined;
+    try {
+      host = await startWebServer({
+        config: {
+          apiKey: "fake",
+          baseUrl: "http://fake",
+          model: "fake",
+          workspace: path.join(dir, "workspace"),
+          maxSteps: 4,
+          maxToolCalls: 4,
+          configPath: null,
+        },
+        provider: new FakeProvider([]),
+        allowBash: false,
+        dataDir: path.join(dir, "data"),
+        botsDir: path.join(dir, "bots"),
+        skillsDir: path.join(dir, "skills"),
+        port: 0,
+        gatewayUrl: base,
+      });
+      const hostBase = host.url.replace(/\/$/, "");
+      // Host 登录绑定给其他账号，避免 Bob 自身的主电脑影响在线判定
+      const bind = await api(hostBase, "POST", "/api/auth/login", {
+        body: { username: "admin", password: "admin-pass" },
+      });
+      assert.equal(bind.status, 200);
+
+      const before = await api(base, "GET", "/api/friends", { cookie: s.alice });
+      assert.equal(before.body.friends[0].online, false);
+
+      // Bob 经 Host 同源代理订阅 Gateway 用户事件流；先建立 Alice 事件流以接收在线态变化
+      const aliceEvents = await openSse(base, "/api/events", { cookie: s.alice });
+      const proxied = await openSse(hostBase, "/gateway-api/api/events", { cookie: s.bob });
+      await waitForEvent(
+        aliceEvents,
+        "friend.presence",
+        (data) => data.userId === s.bobMe.id && data.online === true,
+      );
+
+      // 模拟关闭页面/刷新导致 SSE 断开；Host 代理必须同时断开上游连接
+      await closeSse(proxied);
+      await waitForEvent(
+        aliceEvents,
+        "friend.presence",
+        (data) => data.userId === s.bobMe.id && data.online === false,
+      );
+      const after = await api(base, "GET", "/api/friends", { cookie: s.alice });
+      assert.equal(after.body.friends[0].online, false);
+      await closeSse(aliceEvents);
+    } finally {
+      await host?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   });
 });
 
