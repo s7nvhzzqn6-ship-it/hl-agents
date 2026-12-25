@@ -247,6 +247,16 @@ export class DmStore {
     return this.view(conversation, userId);
   }
 
+  /** 查找已存在的一对一会话（不创建）；不存在或已不是好友/被拉黑时返回 null */
+  findConversationBetween(userId: string, peerUserId: string): DmConversationView | null {
+    if (userId === peerUserId) return null;
+    const [userA, userB] = pair(userId, peerUserId);
+    const conversation = this.state.conversations.find(
+      (entry) => entry.userA === userA && entry.userB === userB,
+    );
+    return conversation ? this.view(conversation, userId) : null;
+  }
+
   listConversations(userId: string): DmConversationView[] {
     return this.state.conversations
       .filter((conversation) => conversation.userA === userId || conversation.userB === userId)

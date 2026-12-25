@@ -123,13 +123,28 @@ function FriendRow({
   }
   return (
     <div className="flex items-center gap-2.5 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5">
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--text-2)]">
+      <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--text-2)]">
         {initials(name)}
+        {friend.online ? (
+          <span
+            aria-label="在线"
+            title="在线"
+            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface-1)] bg-[var(--success)]"
+          />
+        ) : null}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span className="truncate text-[13px] font-medium text-[var(--text-1)]">{name}</span>
           {friend.remark ? <span className="truncate text-[11px] text-[var(--text-3)]">@{friend.user.name}</span> : null}
+          {friend.online ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--success)_28%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-1.5 py-0.5 text-[10.5px] text-[var(--success)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+              在线
+            </span>
+          ) : (
+            <span className="shrink-0 rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-3)]">离线</span>
+          )}
           {friend.pinned ? <span className="rounded-full bg-[var(--surface-2)] px-1.5 text-[10.5px] text-[var(--text-3)]">置顶</span> : null}
         </div>
         <div className="mt-0.5 truncate text-[11.5px] text-[var(--text-3)]">
@@ -823,7 +838,10 @@ function DmView({
   const [openError, setOpenError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const friendId = friend.user.id;
-  const displayName = friend.remark || friend.user.name;
+  // 在线状态/备注会随 friend.presence 刷新 friends 列表变化，始终取最新好友视图
+  const liveFriend = social.friends.find((entry) => entry.user.id === friendId) ?? friend;
+  const displayName = liveFriend.remark || friend.user.name;
+  const online = liveFriend.online;
 
   useEffect(() => {
     let cancelled = false;
@@ -912,7 +930,13 @@ function DmView({
         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface-2)] text-[12px] font-semibold text-[var(--text-2)]">{initials(displayName)}</span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[14px] font-semibold text-[var(--text-1)]">{displayName}</div>
-          <div className="truncate text-[11.5px] text-[var(--text-3)]">@{friend.user.name}{friend.remark ? "" : ""}</div>
+          <div className="truncate text-[11.5px] text-[var(--text-3)]">
+            @{friend.user.name}
+            <span className="ml-1.5 inline-flex items-center gap-1 align-middle">
+              <span className={"h-1.5 w-1.5 rounded-full " + (online ? "bg-[var(--success)]" : "bg-zinc-400/70")} />
+              <span className={online ? "text-[var(--success)]" : ""}>{online ? "在线" : "离线"}</span>
+            </span>
+          </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           <span className="text-[11.5px] text-[var(--text-3)]">主 Bot</span>

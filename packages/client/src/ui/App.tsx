@@ -40,7 +40,6 @@ import { prefetchData } from "./app/prefetch-data.ts";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import type { CommandAction } from "./search-dialog.tsx";
 import {
-  AuthRequired,
   BootScreen,
   CompactionNotice,
   ConversationSkeleton,
@@ -66,6 +65,9 @@ import type { GatewayPanelView } from "./gateway-panel.tsx";
 import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate } from "./app/router.tsx";
+const AuthRequired = lazy(() =>
+  import("./auth-required.tsx").then((module) => ({ default: module.AuthRequired })),
+);
 const CheckpointPage = lazy(() =>
   import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointPage })),
 );
@@ -1699,14 +1701,16 @@ export function App() {
 
   if (authRequired) {
     return (
-      <AuthRequired
-        onRetry={() => {
-          setAuthRequired(false);
-          void loadInitial();
-          // 统一账号后 Host 登录即 Gateway 登录：刷新好友/私聊状态，避免重复登录
-          void social.refresh();
-        }}
-      />
+      <Suspense fallback={null}>
+        <AuthRequired
+          onRetry={() => {
+            setAuthRequired(false);
+            void loadInitial();
+            // 统一账号后 Host 登录即 Gateway 登录：刷新好友/私聊状态，避免重复登录
+            void social.refresh();
+          }}
+        />
+      </Suspense>
     );
   }
 

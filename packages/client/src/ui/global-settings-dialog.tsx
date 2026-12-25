@@ -16,7 +16,7 @@ import {
   type VoiceSettings,
 } from "./app/helpers.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
-import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
+import { DialogShell, Toggle, useDialogLayer } from "./dialog-shell.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
 import { DesktopSection } from "./global-settings/desktop-section.tsx";
 import { RuntimeSection } from "./global-settings/runtime-section.tsx";
@@ -93,7 +93,7 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
   },
   appearance: {
     title: "外观",
-    subtitle: "切换新壳/经典界面、界面密度与强调色；这些偏好仅保存在本机。",
+    subtitle: "切换新壳/经典界面、界面密度、强调色与回复底部用量脚注；这些偏好仅保存在本机。",
   },
   models: {
     title: "模型",
@@ -1477,6 +1477,22 @@ function AppearanceSection() {
               { value: "simple", label: "Simple · 简洁", title: "清爽聊天工作台" },
               { value: "advanced", label: "Advanced · 完整", title: "显示工作区与执行面板" },
             ]}
+          />
+        </div>
+      </section>
+
+      <section className="rounded-[var(--radius-lg)] border border-[var(--hairline)] bg-[var(--surface-1)] p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-[var(--text-1)]">对话用量脚注</div>
+            <p className="mt-1 text-[12px] leading-5 text-[var(--text-3)]">
+              控制每轮回复底部是否显示输入/输出 token、缓存命中率与预估费用（默认关闭）。关闭后仍保留本轮耗时与执行步数，不影响后台记账与用量统计。
+            </p>
+          </div>
+          <Toggle
+            checked={appearance.showTurnUsage}
+            label="显示 token 与费用"
+            onChange={appearance.setShowTurnUsage}
           />
         </div>
       </section>

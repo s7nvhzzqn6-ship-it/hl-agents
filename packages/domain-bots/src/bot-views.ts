@@ -94,6 +94,9 @@ interface Ctx {
   buildAutomationTools(botId: string): Tool[];
   buildAdminTools(): Tool[];
   buildDiagnosticsTools(botId: string): Tool[];
+  /** 该 Bot 是否为当前归属账号的主 Bot（Gateway 社交工具只给主 Bot） */
+  isPrimaryBot(botId: string): boolean;
+  buildGatewayTools(botId: string): Tool[];
 }
 
 /** 侧栏头像只吃「现在在做什么」；完成/失败展示交给客户端结合 lastTurn 处理 */
@@ -173,6 +176,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     ...ctx.buildAutomationTools(botId),
     ...(botId === DEFAULT_BOT_ID ? ctx.buildAdminTools() : []),
     ...(botId === DEFAULT_BOT_ID ? ctx.buildDiagnosticsTools(botId) : []),
+    ...(ctx.isPrimaryBot(botId) ? ctx.buildGatewayTools(botId) : []),
   ];
   const extra = collaboration.map((tool) => ({
     name: tool.name,

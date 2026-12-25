@@ -924,6 +924,7 @@ function renderFriendRow(friend) {
     <div class="friend-info">
       <div class="friend-name-line">
         <span class="friend-name">${esc(display)}</span>
+        ${friend.online ? `<span class="badge" style="display:inline-flex;align-items:center;gap:4px"><span style="width:6px;height:6px;border-radius:9999px;background:#10b981;display:inline-block"></span>在线</span>` : `<span class="badge" style="opacity:.65">离线</span>`}
         ${friend.remark ? `<span class="friend-handle">@${esc(friend.user.name)}</span>` : ""}
         ${friend.pinned ? `<span class="badge badge-accent">${icon("pin", 10)}置顶</span>` : ""}
         ${friend.user.role !== "member" ? `<span class="badge badge-${roleTone(friend.user.role)}">${esc(roleLabel(friend.user.role))}</span>` : ""}
@@ -2377,7 +2378,7 @@ function connectEvents() {
       if (S.page === "dm" && S.dmConvId) await ensureConversationMessages(S.dmConvId);
       if (S.me) render();
     });
-  for (const name of ["friend.request", "friend.accepted", "friend.removed", "friend.blocked"]) {
+  for (const name of ["friend.request", "friend.accepted", "friend.removed", "friend.blocked", "friend.presence"]) {
     sse.addEventListener(name, reloadSocial);
   }
   for (const name of ["dm.message", "dm.read"]) {

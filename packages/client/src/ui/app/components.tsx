@@ -15,7 +15,7 @@ import {
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { showToolDataList, type BotAvatarStyle, type BotSummary, type ContextUsageView, type PlanView, type ToolDataView, type ToolView, type TurnView } from "@hl/contracts";
-import { api, ApiError } from "../../core/index.ts";
+import { api } from "../../core/index.ts";
 import { BotAvatar, type BotAvatarPhase } from "../bot-avatar.tsx";
 import { BrandMark } from "../brand.tsx";
 import {
@@ -55,6 +55,7 @@ import {
   type DelegationDetailView,
 } from "./delegation-detail.ts";
 import { OpenUIBlock, ToolDataBlock } from "./openui-lazy.tsx";
+import { useShowTurnUsage } from "./appearance.ts";
 const TurnDetailsDialog = lazy(() => import("./dialogs.tsx").then((module) => ({ default: module.TurnDetailsDialog })));
 
 /** 回复正文中的工作区图片/视频：像文章插图一样嵌在文字中间 */
@@ -1014,7 +1015,8 @@ function TurnBlockView({
   const failed = turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted";
   const streaming = active || turn.status === "running";
   const duration = turnDurationText(turn);
-  const metaText = turnMetaText(turn);
+  const showTurnUsage = useShowTurnUsage();
+  const metaText = turnMetaText(turn, showTurnUsage);
   const runningTool = streaming
     ? [...turn.tools].reverse().find((tool) => tool.state === "running")
     : undefined;
@@ -1388,7 +1390,7 @@ function TurnBlockView({
           ) : null}
 
           {metaText ? (
-            <div className="mt-2 text-[11.5px] leading-5 text-zinc-400" aria-label="本轮耗时与用量">
+            <div className="mt-2 text-[11.5px] leading-5 text-zinc-400" aria-label="本轮耗时、用量与步数">
               {metaText}
             </div>
           ) : null}
@@ -1578,21 +1580,30 @@ function turnUsageText(turn: TurnView): string | null {
         ? "费用 未配置单价"
         : `费用约 ${turn.cost.toFixed(4)}`,
   );
-  return `本轮 ${parts.join(" · ")}`;
+  return parts.join(" · ");
+}
+
+function turnStepsText(turn: TurnView): string | null {
+  if (typeof turn.steps !== "number" || !Number.isFinite(turn.steps)) return null;
+  return `执行步数 ${Math.max(0, Math.round(turn.steps))}`;
 }
 
 /**
- * 回复底部脚注：把本轮耗时放在最前面，用户一眼能看到这次任务花了多久；
- * 后面再附 token / 缓存 / 费用信息。
+ * 回复底部脚注：本轮耗时放最前，用户一眼能看到这次任务花了多久；
+ * 用量与费用可在外观设置里关闭，执行步数始终保留在最后。
  */
-function turnMetaText(turn: TurnView): string | null {
+function turnMetaText(turn: TurnView, showTurnUsage: boolean): string | null {
   const duration = turnDurationText(turn);
-  const usage = turnUsageText(turn);
-  if (!duration && !usage) return null;
-  if (duration && usage) {
-    return `本轮耗时 ${duration} · ${usage.replace(/^本轮\s*/, "")}`;
+  const usage = showTurnUsage ? turnUsageText(turn) : null;
+  const steps = turnStepsText(turn);
+  const details: string[] = [];
+  if (usage) details.push(usage);
+  if (steps) details.push(steps);
+  if (duration && details.length > 0) {
+    return `本轮耗时 ${duration} · ${details.join(" · ")}`;
   }
-  return duration ? `本轮耗时 ${duration}` : usage;
+  if (duration) return `本轮耗时 ${duration}`;
+  return details.length > 0 ? details.join(" · ") : null;
 }
 
 /** 弹窗通用行为：锁定页面滚动、Esc 关闭、打开时聚焦、关闭后恢复焦点 */
@@ -1912,57 +1923,6 @@ export function EmptyState({
   );
 }
 
-export function AuthRequired({ onRetry }: { onRetry: () => void }) {
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!username.trim() || !password) return;
-    setBusy(true);
-    setError("");
-    try {
-      await api.login(username.trim(), password);
-      onRetry();
-    } catch (e) {
-      const code = e instanceof ApiError ? e.code : "";
-      if (code === "ACCOUNT_LOCKED") setError("账户已临时锁定，请稍后重试");
-      else if (code === "INVALID_CREDENTIALS" || code === "INVALID_ARGS") setError("用户名或密码错误");
-      else setError(e instanceof Error && e.message ? e.message : "登录失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="app-shell relative flex min-h-[100dvh] items-center justify-center px-4 py-10 text-zinc-800">
-      <div className="w-full max-w-md">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">hl</div>
-        <div className="sheet mt-7 p-6">
-          <div className="text-[12px] font-medium text-zinc-500">hl web</div>
-          <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">登录后继续</h1>
-          <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">请使用 Gateway 账号登录；所有账号统一在 Gateway 管理。hl-web 可以执行本机命令，访问受限。</p>
-          <form onSubmit={submit} className="mt-5 space-y-3">
-            <label className="block">
-              <span className="text-[12px] text-zinc-500">用户名</span>
-              <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" className="mt-1 w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-[13px] outline-none focus:border-black/30" />
-            </label>
-            <label className="block">
-              <span className="text-[12px] text-zinc-500">密码</span>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" className="mt-1 w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-[13px] outline-none focus:border-black/30" />
-            </label>
-            {error && <p className="text-[12px] text-red-600">{error}</p>}
-            <button type="submit" disabled={busy || !username.trim() || !password} className="w-full rounded-xl bg-zinc-900 py-2.5 text-[13px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-50">
-              {busy ? "登录中…" : "登录"}
-            </button>
-          </form>
-        </div>
-      </div>
-    </div>
-  );
-}
 export function BootScreen() {
   return (
     <div className="app-shell flex h-[100dvh] items-center justify-center text-zinc-600">

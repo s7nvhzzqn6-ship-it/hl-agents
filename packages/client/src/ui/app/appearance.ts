@@ -14,18 +14,22 @@ export interface AppearanceState {
   shell: ShellMode;
   density: DensityMode;
   accent: AccentPreset;
+  /** 回复底部是否显示 token 用量与费用；耗时与执行步数始终显示 */
+  showTurnUsage: boolean;
 }
 
 const KEYS = {
   shell: "hl.ui.shell",
   density: "hl.ui.density",
   accent: "hl.ui.accent",
+  showTurnUsage: "hl.ui.showTurnUsage",
 } as const;
 
 const DEFAULT_STATE: AppearanceState = {
   shell: "redesign",
   density: "simple",
   accent: "warm",
+  showTurnUsage: false,
 };
 
 function readStorage(key: string): string | null {
@@ -73,6 +77,10 @@ function initialAccent(): AccentPreset {
     : DEFAULT_STATE.accent;
 }
 
+function initialShowTurnUsage(): boolean {
+  return typeof window !== "undefined" && readStorage(KEYS.showTurnUsage) === "1";
+}
+
 let currentState: AppearanceState | null = null;
 const listeners = new Set<() => void>();
 
@@ -82,6 +90,7 @@ function getSnapshot(): AppearanceState {
       shell: initialShell(),
       density: initialDensity(),
       accent: initialAccent(),
+      showTurnUsage: initialShowTurnUsage(),
     };
   }
   return currentState;
@@ -95,13 +104,21 @@ function subscribe(listener: () => void): () => void {
 function commit(patch: Partial<AppearanceState>): void {
   const base = getSnapshot();
   const next = { ...base, ...patch };
-  if (next.shell === base.shell && next.density === base.density && next.accent === base.accent) {
+  if (
+    next.shell === base.shell &&
+    next.density === base.density &&
+    next.accent === base.accent &&
+    next.showTurnUsage === base.showTurnUsage
+  ) {
     return;
   }
   currentState = next;
   if (patch.shell) writeStorage(KEYS.shell, patch.shell);
   if (patch.density) writeStorage(KEYS.density, patch.density);
   if (patch.accent) writeStorage(KEYS.accent, patch.accent);
+  if (patch.showTurnUsage !== undefined) {
+    writeStorage(KEYS.showTurnUsage, patch.showTurnUsage ? "1" : "0");
+  }
   for (const listener of listeners) listener();
 }
 
@@ -118,6 +135,7 @@ export function useAppearance(): AppearanceState & {
   setShell: (shell: ShellMode) => void;
   setDensity: (density: DensityMode) => void;
   setAccent: (accent: AccentPreset) => void;
+  setShowTurnUsage: (show: boolean) => void;
 } {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useEffect(() => {
@@ -128,5 +146,14 @@ export function useAppearance(): AppearanceState & {
     setShell: (shell) => commit({ shell }),
     setDensity: (density) => commit({ density }),
     setAccent: (accent) => commit({ accent }),
+    setShowTurnUsage: (showTurnUsage) => commit({ showTurnUsage }),
   };
+}
+/** 只订阅「是否显示用量脚注」：避免每个历史 TurnBlock 都挂整份外观副作用。 */
+export function useShowTurnUsage(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => getSnapshot().showTurnUsage,
+    () => DEFAULT_STATE.showTurnUsage,
+  );
 }

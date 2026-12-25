@@ -7,6 +7,7 @@ import os from "node:os";
 import { brotliCompress, gzip, gzipSync, constants as zlibConstants } from "node:zlib";
 import { WebSocketServer, type WebSocket } from "ws";
 import { GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
+import { createGatewaySocialClient } from "./gateway-social.ts";
 import { GatewayTunnel } from "./gateway-tunnel.ts";
 import { deleteGatewayHostIdentity, loadGatewayHostIdentity, saveGatewayHostIdentity } from "./gateway-host-identity.ts";
 import { createDmAssistant } from "./dm-assistant.ts";
@@ -373,6 +374,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   const browserRuntime =
     options.browserRuntime ?? (headlessBrowser ? createBrowserRuntime(headlessBrowser.control) : undefined);
 
+  // 主 Bot 社交工具 → Gateway（主电脑 Host 凭证出站调用；动态读取当前绑定与 owner）
+  const gatewaySocialClient = createGatewaySocialClient({
+    url: () => options.gateway?.url?.trim() || gatewayBaseUrl,
+    credentials: () =>
+      hostIdentity ? { hostId: hostIdentity.id, hostSecret: hostIdentity.secret } : null,
+    ownerUserId: () => gatewayHostMeta?.ownerUserId,
+    logger: options.gateway?.logger ?? options.logger,
+  });
   let manager: BotManager;
   try {
     manager = new BotManager({
@@ -404,6 +413,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       workflows,
       factProposals,
       vault,
+      gatewaySocial: gatewaySocialClient,
       epoch: "epoch-" + Date.now(),
       logger: options.logger,
     });

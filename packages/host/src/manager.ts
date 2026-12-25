@@ -96,6 +96,8 @@ import { memoryTools, type MemoryTools } from "./manager/index.ts";
 import { knowledgeTools, type KnowledgeTools } from "./manager/index.ts";
 import { vaultTools, type VaultTools } from "./manager/index.ts";
 import { adminTools, type AdminTools } from "./manager/index.ts";
+import { gatewayTools, type GatewayTools } from "./manager/index.ts";
+import type { GatewaySocialClient } from "./gateway-social.ts";
 import { automationTools, type AutomationTools } from "./manager/index.ts";
 import { scheduledApi, type ScheduledApi } from "./manager/index.ts";
 import { workflowApi, type WorkflowApi } from "./manager/index.ts";
@@ -249,6 +251,8 @@ interface ManagerOptions {
   connectors?: ConnectorLibrary;
   /** 插件仓库；省略时按 dataDir 默认创建 */
   plugins?: PluginRegistry;
+  /** 主 Bot 的 Gateway 社交客户端（主电脑 Host 凭证出站调用；未配置 Gateway 时省略） */
+  gatewaySocial?: GatewaySocialClient;
   epoch: string;
   logger?: (event: Record<string, unknown>) => void;
 }
@@ -281,6 +285,9 @@ export class BotManager {
   private readonly desktopControlAllowed?: (ownerUserId: string | undefined) => boolean;
   /** Bot 归属缓存：供同步的 runtime 构造判断桌面控制权限 */
   private readonly botOwnerCache = new Map<string, string | undefined>();
+  /** 主 Bot 判定缓存（Gateway 社交工具只注入给主 Bot） */
+  private readonly botPrimaryCache = new Map<string, boolean>();
+  private readonly gatewaySocial?: GatewaySocialClient;
   private readonly store: ConversationStore;
   private readonly settings: SettingsStore;
   /** 全局电脑操作设置（内存副本，与 settings.json 同步） */
@@ -517,6 +524,7 @@ export class BotManager {
     this.browserControl = options.browserControl;
     this.computerInputControl = options.computerInputControl;
     this.desktopControlAllowed = options.desktopControlAllowed;
+    this.gatewaySocial = options.gatewaySocial;
     this.browserRuntime = options.browserRuntime;
     this.store = options.store;
     this.settings = options.settings;
@@ -797,6 +805,7 @@ export class BotManager {
     const bots = await this.registry.list();
     for (const bot of bots) {
       this.botOwnerCache.set(bot.id, bot.ownerUserId);
+      this.botPrimaryCache.set(bot.id, this.computePrimaryBot(bot));
       // 归档 Bot 不加载运行时；其数据保留在磁盘上，恢复后可重新加载
       if (bot.status === "retired") continue;
       await this.loadBotRuntime(bot.id);
@@ -2612,6 +2621,7 @@ export class BotManager {
       ...automationLines,
       "## 主助手职责",
       "- 用户只面对你；一句话能答清的短问直接回答，不为了用工具而派活。",
+      "- 好友在线状态/好友列表用 gateway_friends（可 onlineOnly 只看在线）；用户明确要求给好友发私聊时用 gateway_send_dm（以你的 AI 助手身份发送）。发送前先确认好友；若工具提示未授权自动回复，照实转告用户到私聊界面把该好友的主 Bot 权限设为「自动回复」即可，不要绕过。",
       "- 需要其他 Bot 专长时用 @提及 或 bot_delegate 轻量委派，期间可继续处理其他请求；同一目标不重复委派，对方失败/超时向用户说明并询问是否重试。",
       ...codeAgentLines,
       "- 复杂任务的步骤清单可在工具调用前给出并随执行更新；不要逐条复述工具调用细节或倾倒委派方的完整过程，只转摘要与关键结论。",
@@ -2658,6 +2668,7 @@ export class BotManager {
       ...this.buildAutomationTools(botId),
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
       ...(botId === DEFAULT_BOT_ID ? this.buildDiagnosticsTools(botId) : []),
+      ...(this.isPrimaryBot(botId) ? this.buildGatewayTools(botId) : []),
     ];
   }
 
@@ -3559,6 +3570,24 @@ export class BotManager {
     state.cleanInterruptTurnId = turn.id;
     state.activeController.abort();
     return turn.id;
+  }
+
+  /** 判定一个 Bot 定义是否为其归属账号的主 Bot（id=main / alias=main / main-<ownerHash>） */
+  private computePrimaryBot(def: { id: string; alias?: string; ownerUserId?: string }): boolean {
+    if (def.id === DEFAULT_BOT_ID || def.alias === "main") return true;
+    if (def.ownerUserId) {
+      const expected = "main-" + def.ownerUserId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
+      if (def.id === expected) return true;
+    }
+    return false;
+  }
+
+  /** 该 Bot 是否为主 Bot（Gateway 社交工具只给主 Bot，避免子 Bot 越权发私聊） */
+  isPrimaryBot(botId: string): boolean {
+    const cached = this.botPrimaryCache.get(botId);
+    if (cached !== undefined) return cached;
+    // 运行期新建的主 Bot（id 约定 main / main-<hash>）无需等待重启
+    return botId === DEFAULT_BOT_ID || botId.startsWith("main-");
   }
 
   /** M2：返回 bot 的归属用户（缺省归 owner），供 SSE 可见性判定 */
@@ -4663,6 +4692,7 @@ export interface BotManager
     KnowledgeTools,
     VaultTools,
     AdminTools,
+    GatewayTools,
     AutomationTools,
     ScheduledApi,
     WorkflowApi,
@@ -4707,7 +4737,7 @@ const MANAGER_FACADES = [
   knowledgeApi, vaultApi, skillsApi, mcpApi, botViews, consolidationRunner,
   inboxApi, proactiveApi, usageApi, approvals, workflowGlue, turnRunner,
   botAdmin, botLifecycle, turnStart, collaborationTools, diagnosticsTools,
-  contextTools, memoryTools, knowledgeTools, vaultTools, adminTools,
+  contextTools, memoryTools, knowledgeTools, vaultTools, adminTools, gatewayTools,
   automationTools, scheduledApi, workflowApi, tasksApi, connectorApi, codeAgentApi,
   shellApi, memoryApi, uploadsApi, settingsApi, computerApi, historyApi,
   directoryApi, workspaceApi, pluginApi,

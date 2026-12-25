@@ -252,6 +252,20 @@ export class HostStore {
     }));
   }
 
+  /** 某 Host 的所有者 userId（在线状态与主电脑语义判定用） */
+  ownerOfHost(hostId: string): string | undefined {
+    return this.state.hosts.find((entry) => entry.id === hostId)?.ownerUserId;
+  }
+
+  /** 以该 Host 为主电脑的全部用户（Host 上下线时逐一重算这些用户的在线态） */
+  usersWithHomeHost(hostId: string): string[] {
+    const out: string[] = [];
+    for (const [userId, homeHostId] of Object.entries(this.state.homes)) {
+      if (homeHostId === hostId) out.push(userId);
+    }
+    return out;
+  }
+
   homeHostId(userId: string): string | undefined {
     const hostId = this.state.homes[userId];
     if (!hostId) return undefined;

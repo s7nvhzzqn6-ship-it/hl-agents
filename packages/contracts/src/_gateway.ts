@@ -78,7 +78,10 @@ export interface FriendContactView {
   groupId?: string;
   pinned?: boolean;
   order?: number;
-  /** 预留：在线状态由在线设备上报，当前默认 false */
+  /**
+   * 好友当前是否在线。由 Gateway 依据在线设备（用户事件流 / 主电脑 Host 链路）实时计算；
+   * 对方关闭「向好友展示在线状态」时恒为 false（无法区分离线与隐藏）。
+   */
   online: boolean;
 }
 
@@ -135,11 +138,35 @@ export interface DmConversationView {
   botPolicy?: DmBotPolicyView;
 }
 
+/** 主电脑 Host 视角的好友 + 会话授权概览（供主 Bot 私聊/在线状态工具使用） */
+export interface HostSocialFriendView extends FriendContactView {
+  groupName?: string;
+  conversationId?: string;
+  botMode?: BotDmMode;
+  /** 对方是否允许我方主 Bot 回复 */
+  peerAllowsBotReplies?: boolean;
+  /** 当前是否满足主 Bot 代发条件（reply 模式且对方允许 Bot 回复） */
+  canBotMessage: boolean;
+}
+
+export interface HostSocialOverviewView {
+  self: User;
+  friends: HostSocialFriendView[];
+  groups: FriendGroupView[];
+}
+
+export interface HostSendDmResult {
+  message: DmMessageView;
+  conversation: DmConversationView;
+  friend: FriendContactView;
+}
+
 export type GatewayEvent =
   | { type: "friend.request"; request: FriendRequestView }
   | { type: "friend.accepted"; friend: FriendContactView }
   | { type: "friend.removed"; userId: string }
   | { type: "friend.blocked"; userId: string }
+  | { type: "friend.presence"; userId: string; online: boolean }
   | { type: "dm.message"; conversationId: string; message: DmMessageView }
   | { type: "dm.read"; conversationId: string; userId: string; readAt: number }
   | { type: "host.invited"; hostId: string; role: HostMemberRole }

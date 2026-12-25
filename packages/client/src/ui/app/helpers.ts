@@ -315,6 +315,9 @@ export function displayPhaseOf(bot: BotSummary): BotAvatarPhase {
 }
 
 export function applyRun(turn: TurnView, event: RunPayload): TurnView {
+  if (event.type === "step") {
+    return { ...turn, steps: (turn.steps ?? 0) + 1 };
+  }
   if (event.type === "text" && turn.assistant) {
     return {
       ...turn,

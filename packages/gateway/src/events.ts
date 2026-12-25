@@ -5,9 +5,32 @@
 import type { ServerResponse } from "node:http";
 import type { GatewayEvent, GatewayHostEvent } from "@hl/contracts";
 
+export interface GatewayEventsOptions {
+  /** 某个用户的订阅连接数在 0 ↔ 非 0 之间变化时回调（在线状态判定用） */
+  onChange?: (userId: string) => void;
+}
+
+export interface GatewayHostEventsOptions {
+  /** 某个 Host 的事件通道连接数在 0 ↔ 非 0 之间变化时回调（主电脑在线状态判定用） */
+  onChange?: (hostId: string) => void;
+}
+
 /** 主电脑 Host 通过出站 SSE 订阅 Gateway 事件（主 Bot 私聊监听通道） */
 export class GatewayHostEvents {
   private readonly clients = new Map<string, Set<ServerResponse>>();
+  private readonly onChange?: (hostId: string) => void;
+
+  constructor(options: GatewayHostEventsOptions = {}) {
+    this.onChange = options.onChange;
+  }
+
+  private notify(hostId: string): void {
+    try {
+      this.onChange?.(hostId);
+    } catch {
+      // 在线状态回调异常不影响事件通道
+    }
+  }
 
   subscribe(hostId: string, res: ServerResponse): () => void {
     res.writeHead(200, {
@@ -23,14 +46,19 @@ export class GatewayHostEvents {
       this.clients.set(hostId, set);
     }
     set.add(res);
+    this.notify(hostId);
     const keepalive = setInterval(() => {
       if (!res.writableEnded) res.write(": ping\n\n");
     }, 25_000);
     keepalive.unref?.();
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(keepalive);
       set?.delete(res);
       if (set && set.size === 0) this.clients.delete(hostId);
+      this.notify(hostId);
     };
     res.on("close", cleanup);
     return cleanup;
@@ -62,20 +90,36 @@ export class GatewayHostEvents {
       if (!res.writableEnded) res.end();
     }
     this.clients.delete(hostId);
+    this.notify(hostId);
   }
 
   closeAll(): void {
+    const hostIds = [...this.clients.keys()];
     for (const set of this.clients.values()) {
       for (const res of set) {
         if (!res.writableEnded) res.end();
       }
     }
     this.clients.clear();
+    for (const hostId of hostIds) this.notify(hostId);
   }
 }
 
 export class GatewayEvents {
   private readonly clients = new Map<string, Set<ServerResponse>>();
+  private readonly onChange?: (userId: string) => void;
+
+  constructor(options: GatewayEventsOptions = {}) {
+    this.onChange = options.onChange;
+  }
+
+  private notify(userId: string): void {
+    try {
+      this.onChange?.(userId);
+    } catch {
+      // 在线状态回调异常不影响事件通道
+    }
+  }
 
   subscribe(userId: string, res: ServerResponse): () => void {
     res.writeHead(200, {
@@ -91,14 +135,19 @@ export class GatewayEvents {
       this.clients.set(userId, set);
     }
     set.add(res);
+    this.notify(userId);
     const keepalive = setInterval(() => {
       if (!res.writableEnded) res.write(": ping\n\n");
     }, 25_000);
     keepalive.unref?.();
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(keepalive);
       set?.delete(res);
       if (set && set.size === 0) this.clients.delete(userId);
+      this.notify(userId);
     };
     res.on("close", cleanup);
     return cleanup;
@@ -130,15 +179,18 @@ export class GatewayEvents {
       if (!res.writableEnded) res.end();
     }
     this.clients.delete(userId);
+    this.notify(userId);
   }
 
   closeAll(): void {
+    const userIds = [...this.clients.keys()];
     for (const set of this.clients.values()) {
       for (const res of set) {
         if (!res.writableEnded) res.end();
       }
     }
     this.clients.clear();
+    for (const userId of userIds) this.notify(userId);
   }
 
   subscriberCount(userId?: string): number {

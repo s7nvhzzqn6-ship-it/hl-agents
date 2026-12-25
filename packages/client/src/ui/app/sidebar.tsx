@@ -424,8 +424,15 @@ export function Sidebar({
                                       aria-label={`打开私聊 ${label}`}
                                       className="source-row group relative flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
                                     >
-                                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/[0.05] text-[10.5px] font-semibold text-zinc-600">
+                                      <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/[0.05] text-[10.5px] font-semibold text-zinc-600">
                                         {(label.trim()[0] || "?").toUpperCase()}
+                                        {friend.online ? (
+                                          <span
+                                            aria-label="在线"
+                                            title="在线"
+                                            className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-[var(--surface-1)] bg-emerald-500"
+                                          />
+                                        ) : null}
                                       </span>
                                       <span className="min-w-0 flex-1">
                                         <span className="block truncate text-[13px] font-medium text-zinc-800">{label}</span>

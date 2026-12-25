@@ -68,6 +68,11 @@ interface SocialState {
   privacy: Record<string, FriendPrivacyView>;
 }
 
+/** 在线状态查询（由 Gateway 在线状态层注入；独立测试/未注入时全部视为离线） */
+export interface SocialPresenceProvider {
+  isOnline(userId: string): boolean;
+}
+
 const DEFAULT_PRIVACY: FriendPrivacyView = {
   searchableByHandle: true,
   requestPolicy: "everyone",
@@ -81,6 +86,7 @@ function pairKey(a: string, b: string): [string, string] {
 export class SocialStore {
   private readonly file: string;
   private readonly accounts: GatewayAccounts;
+  private presence: SocialPresenceProvider = { isOnline: () => false };
   private state: SocialState = {
     friendships: [],
     requests: [],
@@ -120,6 +126,11 @@ export class SocialStore {
 
   private async persist(): Promise<void> {
     await atomicWriteJson(this.file, this.state);
+  }
+
+  /** 注入在线状态查询（Gateway 服务启动时接真实 presence，未注入时默认离线） */
+  setPresenceProvider(provider: SocialPresenceProvider): void {
+    this.presence = provider;
   }
 
   privacyOf(userId: string): FriendPrivacyView {
@@ -325,18 +336,23 @@ export class SocialStore {
       ...(pref?.groupId ? { groupId: pref.groupId } : {}),
       ...(pref?.pinned ? { pinned: true } : {}),
       ...(typeof pref?.order === "number" ? { order: pref.order } : {}),
-      online: false,
+      // 仅当对方允许展示在线状态时才暴露真实在线态；隐藏时恒为 false
+      online: this.privacyOf(friendUserId).showOnline && this.presence.isOnline(friendUserId),
     };
   }
 
-  listFriends(userId: string): FriendContactView[] {
-    const friendIds: string[] = [];
+  /** 某用户当前好友的 userId 列表（在线状态变更时用于定向推送） */
+  friendUserIds(userId: string): string[] {
+    const ids: string[] = [];
     for (const entry of this.state.friendships) {
-      if (entry.userA === userId) friendIds.push(entry.userB);
-      else if (entry.userB === userId) friendIds.push(entry.userA);
+      if (entry.userA === userId) ids.push(entry.userB);
+      else if (entry.userB === userId) ids.push(entry.userA);
     }
-    return friendIds
-      .filter((id) => this.accounts.user(id) !== undefined)
+    return ids.filter((id) => this.accounts.user(id) !== undefined);
+  }
+
+  listFriends(userId: string): FriendContactView[] {
+    return this.friendUserIds(userId)
       .map((id) => this.friendView(userId, id))
       .sort((a, b) => {
         if (a.pinned && !b.pinned) return -1;

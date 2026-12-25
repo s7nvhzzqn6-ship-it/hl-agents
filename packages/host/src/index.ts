@@ -10,6 +10,7 @@ export * from "@hl/domain-automation";
 export * from "@hl/domain-security";
 export * from "./push.ts";
 export * from "./gateway-link.ts";
+export * from "./gateway-social.ts";
 export * from "./gateway-tunnel.ts";
 export * from "./gateway-host-identity.ts";
 export * from "./dm-assistant.ts";

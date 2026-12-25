@@ -139,6 +139,7 @@ export function useGatewaySocial(): GatewaySocialController {
       "friend.accepted",
       "friend.removed",
       "friend.blocked",
+      "friend.presence",
       "dm.message",
       "dm.read",
       "dm.bot_draft",
