@@ -4,15 +4,23 @@
  * - 登录失败限流（内存滑动窗口，防止暴力尝试）
  */
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import type { IncomingMessage } from "node:http";
 import { HttpError } from "@hl/contracts";
+
+export interface GatewayBackupEntry {
+  name: string;
+  size: number;
+  sha256: string;
+}
 
 export interface GatewayBackupSummary {
   id: string;
   createdAt: string;
   reason: string;
   files: string[];
+  entries?: GatewayBackupEntry[];
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -91,10 +99,15 @@ export class GatewayBackupManager {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const files = await this.listDataFiles();
       const copied: string[] = [];
+      const entries: GatewayBackupEntry[] = [];
       for (const name of files) {
         try {
-          await copyFile(path.join(this.dataDir, name), path.join(dir, name));
+          const source = path.join(this.dataDir, name);
+          const destination = path.join(dir, name);
+          await copyFile(source, destination);
+          const data = await readFile(destination);
           copied.push(name);
+          entries.push({ name, size: data.length, sha256: createHash("sha256").update(data).digest("hex") });
         } catch {
           // 某个文件写入中/不存在时跳过，整体备份仍可成功
         }
@@ -104,6 +117,7 @@ export class GatewayBackupManager {
         createdAt: created.toISOString(),
         reason,
         files: copied,
+        entries,
       };
       await writeFile(path.join(dir, "manifest.json"), JSON.stringify(summary, null, 2) + "\n", { mode: 0o600 });
       await this.prune();
@@ -149,11 +163,25 @@ export class GatewayBackupManager {
         const info = await stat(path.join(this.backupDir, name));
         if (!info.isDirectory()) continue;
         const raw = JSON.parse(await readFile(path.join(this.backupDir, name, "manifest.json"), "utf8")) as Partial<GatewayBackupSummary>;
+        const entries = Array.isArray(raw.entries)
+          ? raw.entries
+              .filter(
+                (entry): entry is GatewayBackupEntry =>
+                  Boolean(
+                    entry &&
+                      typeof entry === "object" &&
+                      typeof (entry as GatewayBackupEntry).name === "string" &&
+                      typeof (entry as GatewayBackupEntry).size === "number" &&
+                      typeof (entry as GatewayBackupEntry).sha256 === "string",
+                  ),
+              )
+          : undefined;
         out.push({
           id: name,
           createdAt: typeof raw.createdAt === "string" ? raw.createdAt : info.mtime.toISOString(),
           reason: typeof raw.reason === "string" ? raw.reason : "unknown",
           files: Array.isArray(raw.files) ? raw.files.filter((item): item is string => typeof item === "string") : [],
+          ...(entries ? { entries } : {}),
         });
       } catch {
         // 非法/未完成备份目录忽略

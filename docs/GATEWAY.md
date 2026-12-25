@@ -48,6 +48,9 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 | `HL_GATEWAY_BACKUP_KEEP` | `7` | 保留最近几份备份（`dataDir/backups/`） |
 | `HL_GATEWAY_DM_MAX_MESSAGES` | `2000` | 单会话私聊消息保留上限（超出删除最旧消息） |
 | `HL_GATEWAY_DAILY_TRAFFIC_LIMIT_MB` | `10000` | 2026 入口每日中转流量上限（MB；超出后入口 API 返回 429，页面提示流量上限） |
+| `HL_GATEWAY_USER_DAILY_TRAFFIC_LIMIT_MB` | `0` | 单用户每日中转流量上限（MB；`0` 表示不单独限制） |
+| `HL_GATEWAY_MAX_HOSTS_PER_USER` | `5` | 每个账号可注册的 Host 数量上限 |
+| `HL_GATEWAY_AUDIT_MAX_ENTRIES` | `2000` | 审计日志保留条数上限 |
 | `HL_GATEWAY_MAX_UPLOAD_BYTES` | `67108864` | 单个 HTTP 请求体上限（64MB） |
 
 ## 网页控制台
@@ -279,7 +282,11 @@ https://:2025 {
 - 自助改密：`POST /api/auth/change-password` `{ oldPassword, newPassword }`（至少 6 位）；成功后撤销该用户全部 Gateway 会话并清除 cookie；桌面端/手机端可在「全局设置 → Gateway 账号 → 修改我的密码」操作；管理员重置密码仍会额外吊销 Host 凭证
 - CSRF：Gateway 主服务与 2026 入口对所有非 GET 请求校验 `Origin`（与 Host / X-Forwarded-Host / publicUrl 匹配）；跨站来源返回 `403 CSRF_REJECTED`
 - 登录限流：同一客户端 IP 5 分钟内失败过多返回 `429 LOGIN_RATE_LIMITED`（同时保留用户级锁定）
-- 数据备份：启动时若没有备份会创建 `startup` 快照，之后按 `HL_GATEWAY_BACKUP_INTERVAL_HOURS` 定时把 dataDir 下 JSON 文件复制到 `dataDir/backups/<时间戳>/`（含 manifest，0700），自动只保留最近 `HL_GATEWAY_BACKUP_KEEP` 份；管理员可 `POST /api/admin/backup` 手动触发、`GET /api/admin/backups` 查看
+- 数据备份：启动时若没有备份会创建 `startup` 快照，之后按 `HL_GATEWAY_BACKUP_INTERVAL_HOURS` 定时把 dataDir 下 JSON 文件复制到 `dataDir/backups/<时间戳>/`（含 manifest、文件大小与 sha256，0700），自动只保留最近 `HL_GATEWAY_BACKUP_KEEP` 份；管理员可 `POST /api/admin/backup` 手动触发、`GET /api/admin/backups` 查看
+- 备份恢复：`pnpm gateway:restore-backup --data-dir <dir> --list` 列出备份；`pnpm gateway:restore-backup --data-dir <dir> --backup latest` 校验 sha256 后恢复，并自动把恢复前文件备份到 `pre-restore-<时间戳>/`，最后重启 `hl-gateway`
+- 损坏数据保护：Gateway 加载 JSON 状态时如果发现文件损坏，会先隔离为 `<文件名>.corrupt-<时间戳>` 并尝试从最近备份恢复；没有可用备份时拒绝以空数据启动，避免覆盖原数据
+- 审计日志：`GET /api/admin/audit`（支持 `limit` / `action` / `actorUserId` / `targetId`）记录登录、改密、会话撤销、用户管理、Host 注册/移除/轮换 secret、邀请与成员变更等操作
+- 运行指标：`GET /api/admin/metrics` 返回 Host 在线数、SSE/隧道连接数、待处理请求、流量、内存与运行时长；每个响应带 `X-Request-Id`，网关日志输出结构化 `gateway.access` 访问记录
 - 主机邀请管理：`GET /api/hosts/:id/invites` 查看该主机的邀请记录（只返回角色、创建人、过期/使用/撤销状态，不返回 token/hash），`DELETE /api/host-invites/:id` 撤销未使用且未过期的邀请；旧数据缺少稳定 ID 时按 tokenHash 派生兼容，不丢失已有邀请
 - 私聊保留上限：单会话默认保留最近 2000 条消息，避免 JSON 状态无限增长
 - 流量看板与保护：管理员 `GET /api/admin/traffic` 查看当日入站/出站/总字节与上限；超过日上限后 2026 入口新请求返回 `429 TRAFFIC_LIMIT_REACHED`，页面显示「今日流量已达上限」，WebSocket 升级返回 429

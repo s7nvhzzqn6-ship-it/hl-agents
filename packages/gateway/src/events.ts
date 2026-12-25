@@ -82,6 +82,12 @@ export class GatewayHostEvents {
     return (this.clients.get(hostId)?.size ?? 0) > 0;
   }
 
+  connectionCount(): number {
+    let total = 0;
+    for (const set of this.clients.values()) total += set.size;
+    return total;
+  }
+
   /** 关闭指定 Host 的事件流（密码重置/凭证吊销时踢下线，Host 重连会收到 401） */
   closeHost(hostId: string): void {
     const set = this.clients.get(hostId);

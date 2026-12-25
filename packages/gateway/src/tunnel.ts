@@ -213,6 +213,25 @@ export class HostTunnelHub {
     return this.trafficSnapshot().exceeded;
   }
 
+  /** 隧道运行态摘要（管理控制台指标用） */
+  stats(): {
+    connectedHosts: number;
+    pendingRequests: number;
+    pendingWebSockets: number;
+    traffic: ReturnType<HostTunnelHub["trafficSnapshot"]>;
+  } {
+    let connectedHosts = 0;
+    for (const hostId of this.sockets.keys()) {
+      if (this.has(hostId)) connectedHosts += 1;
+    }
+    return {
+      connectedHosts,
+      pendingRequests: this.pending.size,
+      pendingWebSockets: this.pendingWs.size,
+      traffic: this.trafficSnapshot(),
+    };
+  }
+
   /** 该 Host 当前是否有可用隧道 */
   has(hostId: string): boolean {
     const socket = this.sockets.get(hostId);
