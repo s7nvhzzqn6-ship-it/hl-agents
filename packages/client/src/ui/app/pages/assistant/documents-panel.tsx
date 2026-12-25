@@ -235,8 +235,8 @@ export function DocumentsPanel() {
 
   return (
     <PageContent>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] flex-1">
+      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="relative w-full sm:min-w-[200px] sm:flex-1">
           <SearchIcon size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-3)]" />
           <input
             value={query}
@@ -246,6 +246,7 @@ export function DocumentsPanel() {
             className="h-9 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] pl-8 pr-3 text-[12.5px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:outline-none"
           />
         </div>
+        <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
           variant="secondary"
@@ -266,6 +267,7 @@ export function DocumentsPanel() {
         >
           上传文件
         </Button>
+        </div>
         <input
           ref={fileInputRef}
           type="file"

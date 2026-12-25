@@ -128,28 +128,30 @@ export function WebJobsPanel({
 
   return (
     <PageContent>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="min-w-0 flex-1">
+      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="min-w-0 sm:flex-1">
           <div className="text-[13px] font-semibold text-[var(--text-1)]">持久化网页任务</div>
           <div className="mt-0.5 text-[11.5px] leading-5 text-[var(--text-3)]">
             多步骤网页操作会记录目标、步骤、检查点与人工接管状态；Host 重启后中断的任务可继续处理。
           </div>
         </div>
-        <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-2)]">
-          <input
-            type="checkbox"
-            checked={onlyCurrent}
-            onChange={(event) => setOnlyCurrent(event.target.checked)}
-          />
-          只看当前 Bot
-        </label>
-        <Button size="sm" variant="secondary" onClick={() => void loadJobs()} disabled={loading}>
-          {loading ? "刷新中…" : "刷新"}
-        </Button>
-        <Button size="sm" variant="primary" onClick={() => setCreating((open) => !open)}>
-          <PlusIcon size={13} />
-          新建网页任务
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-2)]">
+            <input
+              type="checkbox"
+              checked={onlyCurrent}
+              onChange={(event) => setOnlyCurrent(event.target.checked)}
+            />
+            只看当前 Bot
+          </label>
+          <Button size="sm" variant="secondary" onClick={() => void loadJobs()} disabled={loading}>
+            {loading ? "刷新中…" : "刷新"}
+          </Button>
+          <Button size="sm" variant="primary" onClick={() => setCreating((open) => !open)}>
+            <PlusIcon size={13} />
+            新建网页任务
+          </Button>
+        </div>
       </div>
 
       {error ? (
