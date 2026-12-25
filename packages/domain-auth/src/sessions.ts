@@ -22,16 +22,36 @@ export class SessionStore {
 
   async load(): Promise<void> {
     try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as SessionRecord[];
-      this.sessions = new Map(raw.filter((s) => s && typeof s.id === "string").map((s) => [s.id, s]));
-    } catch {
-      this.sessions = new Map();
+      const raw = JSON.parse(await readFile(this.file, "utf8")) as unknown;
+      if (!Array.isArray(raw)) throw new Error("sessions.json 不是数组");
+      this.sessions = new Map(
+        raw
+          .filter((s): s is SessionRecord => Boolean(s && typeof s === "object" && typeof (s as SessionRecord).id === "string"))
+          .map((s) => [s.id, s]),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+        this.sessions = new Map();
+      } else {
+        throw new Error(`会话数据文件损坏，拒绝以空数据启动：${this.file}（${String(error)}）`);
+      }
     }
     await this.pruneExpired();
   }
 
+  private writeChain: Promise<void> = Promise.resolve();
+
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
+
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.file, [...this.sessions.values()]);
+    const snapshot = JSON.parse(JSON.stringify([...this.sessions.values()])) as unknown;
+    const run = this.writeChain.then(async () => {
+      await atomicWriteJson(this.file, snapshot);
+    });
+    this.writeChain = run.catch(() => undefined);
+    await run;
   }
 
   private async pruneExpired(): Promise<void> {

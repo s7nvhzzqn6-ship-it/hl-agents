@@ -2,6 +2,7 @@
  * Gateway HTTP 服务：全局账号、好友/分组、纯文字私聊与主机注册。
  * 纯 Node http + JSON；不依赖 host 进程或任何外部数据库。
  */
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -9,14 +10,15 @@ import { fileURLToPath } from "node:url";
 import type { User, UserRole } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
+import { GatewayAuditLog, type AuditInput } from "./audit.ts";
 import { DmStore } from "./dm.ts";
 import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { GatewayPresence } from "./presence.ts";
-import { HostStore } from "./hosts.ts";
+import { HOST_HEARTBEAT_TIMEOUT_MS, HostStore } from "./hosts.ts";
 import { SocialStore } from "./social.ts";
-import { HostTunnelHub } from "./tunnel.ts";
+import { HostTunnelHub, type HostTunnelOptions } from "./tunnel.ts";
 import { GatewayPushHub } from "./push.ts";
-import { clientAddress, GatewayBackupManager, LoginRateLimiter } from "./maintenance.ts";
+import { clientAddress, GatewayBackupManager, LoginRateLimiter, RateLimiter } from "./maintenance.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 const GATEWAY_ASSET_PREFIX = "/gateway-assets/";
@@ -122,8 +124,20 @@ export interface GatewayOptions {
   secure?: boolean;
   /** 2026 入口每日中转流量上限（字节）；缺省读 HL_GATEWAY_DAILY_TRAFFIC_LIMIT_MB（默认 10000MB） */
   trafficLimitBytes?: number;
+  /** 每用户每日中转流量上限（字节）；未设置时读 HL_GATEWAY_USER_DAILY_TRAFFIC_LIMIT_MB（默认不单独限制） */
+  userTrafficLimitBytes?: number;
+  /** 隧道并发/缓冲限制（测试或特殊部署可覆盖） */
+  tunnelLimits?: Omit<HostTunnelOptions, "dailyTrafficLimitBytes" | "userDailyTrafficLimitBytes">;
   /** 仅测试/脚本用：预先指定首个 owner（否则读 HL_GATEWAY_ADMIN_USER/PASSWORD 或 bootstrap token） */
   admin?: { username: string; password: string };
+  /** Host 心跳有效期（毫秒）；默认 45s，兼容旧版 30s 心跳，同时让休眠/断网 Host 自动离线 */
+  hostHeartbeatTimeoutMs?: number;
+  /** 后台检查心跳过期的间隔（毫秒）；默认 5s */
+  hostHeartbeatSweepMs?: number;
+  /** 登录会话有效期（毫秒）；默认 30 天，测试可覆盖 */
+  sessionTtlMs?: number;
+  /** 会话滑动续期最小间隔（毫秒）；默认 12 小时，测试可设 0 */
+  sessionRenewMinIntervalMs?: number;
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -133,6 +147,7 @@ export interface RunningGateway {
   /** 首次启动且未配置 owner 时存在；用它 POST /api/bootstrap 创建 owner */
   bootstrapToken?: string;
   accounts: GatewayAccounts;
+  audit: GatewayAuditLog;
   social: SocialStore;
   dm: DmStore;
   hosts: HostStore;
@@ -207,14 +222,18 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const accounts = new GatewayAccounts({
     dataDir: options.dataDir,
     secure: options.secure ?? options.publicUrl?.startsWith("https://") ?? false,
+    ...(options.sessionTtlMs !== undefined ? { sessionTtlMs: options.sessionTtlMs } : {}),
+    ...(options.sessionRenewMinIntervalMs !== undefined ? { renewMinIntervalMs: options.sessionRenewMinIntervalMs } : {}),
     ...(options.admin ? { admin: options.admin } : {}),
   });
   await accounts.init();
-  const social = new SocialStore(options.dataDir, accounts);
+  const audit = new GatewayAuditLog(options.dataDir, options.logger);
+  await audit.load();
+  const social = new SocialStore(options.dataDir, accounts, options.logger);
   await social.load();
-  const dm = new DmStore(options.dataDir, accounts, social);
+  const dm = new DmStore(options.dataDir, accounts, social, options.logger);
   await dm.load();
-  const hosts = new HostStore(options.dataDir, accounts);
+  const hosts = new HostStore(options.dataDir, accounts, options.logger);
   await hosts.load();
   // 在线状态层在事件总线之后装配：连接数变化回调里延迟引用（绑定后生效）
   let presence: GatewayPresence | undefined;
@@ -223,15 +242,53 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const tunnel = new HostTunnelHub(
     hosts,
     options.logger,
-    options.trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: options.trafficLimitBytes } : {},
+    {
+      ...options.tunnelLimits,
+      ...(options.trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: options.trafficLimitBytes } : {}),
+      ...(options.userTrafficLimitBytes !== undefined ? { userDailyTrafficLimitBytes: options.userTrafficLimitBytes } : {}),
+    },
   );
-  presence = new GatewayPresence({ events, hostEvents, hosts, tunnel, social });
+  const hostHeartbeatTimeoutMs = Math.max(200, options.hostHeartbeatTimeoutMs ?? HOST_HEARTBEAT_TIMEOUT_MS);
+  const hostHeartbeatSweepMs = Math.max(50, options.hostHeartbeatSweepMs ?? 5_000);
+  presence = new GatewayPresence({ events, hostEvents, hosts, tunnel, social, hostHeartbeatTimeoutMs });
   social.setPresenceProvider({ isOnline: (userId) => presence!.isOnline(userId) });
+  /** 真正可访问的 Host：隧道在线且最近心跳未过期（控制台与入口共用同一判定） */
+  const hostOnline = (hostId: string): boolean =>
+    tunnel.has(hostId) && hosts.isHeartbeatFresh(hostId, Date.now(), hostHeartbeatTimeoutMs);
+  const liveHost = <T extends { id: string; status: "online" | "offline" }>(host: T): T => ({
+    ...host,
+    status: hostOnline(host.id) ? "online" : "offline",
+  });
+  /** 统一 Host 生命周期清理：断开入口长连接、隧道与 Host 事件流 */
+  const teardownHost = (hostId: string, reason: string, notice?: Record<string, unknown>): void => {
+    tunnel.closeEntryConnections([hostId], "电脑已离线，请重新连接");
+    tunnel.disconnectHosts([hostId], { reason, ...(notice ? { notice } : {}) });
+    hostEvents.closeHost(hostId);
+    presence?.evaluateHost(hostId);
+  };
+  const expireStaleHosts = async (): Promise<void> => {
+    const expired = await hosts.expireStaleHosts(Date.now(), hostHeartbeatTimeoutMs);
+    for (const hostId of expired) {
+      teardownHost(hostId, "heartbeat timeout");
+      options.logger?.({ event: "gateway.host.heartbeat_timeout", hostId });
+    }
+  };
+  await expireStaleHosts();
+  const heartbeatSweep = setInterval(() => {
+    void expireStaleHosts().catch(() => undefined);
+  }, hostHeartbeatSweepMs);
+  heartbeatSweep.unref?.();
   const push = new GatewayPushHub(options.dataDir, options.logger);
   await push.init();
   const backups = new GatewayBackupManager(options.dataDir, { logger: options.logger });
   await backups.init();
   const loginLimiter = new LoginRateLimiter();
+  const friendRequestLimiter = new RateLimiter(30, 60 * 60_000, "FRIEND_REQUEST_RATE_LIMITED", "好友请求发送过于频繁，请稍后再试");
+  const dmSendLimiter = new RateLimiter(120, 60_000, "DM_RATE_LIMITED", "消息发送过于频繁，请稍后再试");
+  const hostNotifyLimiter = new RateLimiter(60, 60_000, "HOST_NOTIFY_RATE_LIMITED", "通知发送过于频繁，请稍后再试");
+  const hostRegisterLimiter = new RateLimiter(20, 60 * 60_000, "HOST_CREATE_RATE_LIMITED", "创建电脑次数过多，请稍后再试");
+  const parsedMaxHosts = Number(process.env.HL_GATEWAY_MAX_HOSTS_PER_USER || 5);
+  const maxHostsPerUser = Number.isFinite(parsedMaxHosts) && parsedMaxHosts > 0 ? Math.floor(parsedMaxHosts) : 5;
   const allowedOriginHosts = new Set<string>();
   if (options.publicUrl) {
     try { allowedOriginHosts.add(new URL(options.publicUrl).host); } catch { /* ignore */ }
@@ -259,9 +316,24 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     try {
       const result = await accounts.login(username, password);
       loginLimiter.success(key);
+      await audit.record({
+        action: "auth.login",
+        actorUserId: result.user.id,
+        actorName: result.user.name,
+        targetType: "user",
+        targetId: result.user.id,
+        ip: key,
+      });
       return result;
     } catch (error) {
       loginLimiter.fail(key);
+      await audit.record({
+        action: "auth.login_failed",
+        actorName: username.slice(0, 64),
+        targetType: "user",
+        ip: key,
+        detail: { reason: error instanceof HttpError ? error.code : "ERROR" },
+      });
       throw error;
     }
   };
@@ -272,18 +344,17 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
 
   const requireUser = (req: IncomingMessage): User => accounts.requireUser(req.headers.cookie);
   const requireAdmin = (req: IncomingMessage): User => accounts.requireAdmin(req.headers.cookie);
+  const recordAudit = (req: IncomingMessage, input: Omit<AuditInput, "ip">): Promise<void> =>
+    audit.record({ ...input, ip: clientAddress(req) });
 
   /** 重置密码后的统一清退：撤销会话、关闭入口长连接并吊销该用户 Host 凭证 */
   const revokeUserAccess = async (userId: string): Promise<void> => {
     events.closeUser(userId);
     const hostIds = await hosts.revokeHostSecretsForUser(userId);
-    for (const hostId of hostIds) hostEvents.closeHost(hostId);
-    tunnel.closeEntryConnections(hostIds, "密码已重置，请重新登录", userId);
-    if (hostIds.length === 0) return;
-    tunnel.disconnectHosts(hostIds, {
-      reason: "credentials revoked",
-      notice: { type: "session-revoked", userId, reason: "密码已重置，请重新登录" },
-    });
+    for (const hostId of hostIds) {
+      teardownHost(hostId, "credentials revoked", { type: "session-revoked", userId, reason: "密码已重置，请重新登录" });
+    }
+    tunnel.closeEntryConnections([], "密码已重置，请重新登录", userId);
   };
 
   /** Host 出站接口认证：x-host-id + x-host-secret */
@@ -316,7 +387,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     });
     for (const participant of conversation.participants) {
       if (participant.id === ownerUserId) continue;
-      if (events.subscriberCount(participant.id) === 0) {
+      if (events.subscriberCount(participant.id) === 0 && !dm.isMuted(participant.id, conversation.id)) {
         void push.notifyUsers([participant.id], {
           title: "hl · 新消息",
           body: String(result.message.content).slice(0, 120),
@@ -355,9 +426,38 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname.replace(/\/+$/, "") || "/";
       const method = req.method ?? "GET";
+      const requestId = randomUUID().slice(0, 12);
+      const startedAt = Date.now();
+      res.setHeader("X-Request-Id", requestId);
+      if (!pathname.startsWith("/gateway-assets/") && !pathname.startsWith("/assets/") && pathname !== "/favicon.ico") {
+        res.once("finish", () => {
+          options.logger?.({
+            event: "gateway.access",
+            scope: "main",
+            requestId,
+            method,
+            path: pathname,
+            status: res.statusCode,
+            durationMs: Date.now() - startedAt,
+          });
+        });
+      }
       if (!["GET", "HEAD", "OPTIONS"].includes(method)) assertSameOrigin(req);
 
       if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
+
+      // 2025 主服务同样滑动续期登录态（排除会重设/清除 Cookie 的认证接口）
+      const skipRenew =
+        pathname === "/api/auth/login" ||
+        pathname === "/api/admin/login" ||
+        pathname === "/api/auth/logout" ||
+        pathname === "/api/auth/change-password" ||
+        pathname === "/api/bootstrap" ||
+        /^\/api\/auth\/users\/[^/]+\/reset-password$/.test(pathname);
+      if (!skipRenew) {
+        const renewed = await accounts.renewSession(req.headers.cookie).catch(() => null);
+        if (renewed && !res.headersSent) res.setHeader("Set-Cookie", renewed);
+      }
 
       if (method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, {
@@ -457,11 +557,33 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const ok = await accounts.users.changePassword(user.id, oldPassword, newPassword);
         if (!ok) throw new HttpError(401, "INVALID_CREDENTIALS", "原密码错误");
         await accounts.sessions.revokeAllForUser(user.id);
+        await recordAudit(req, {
+          action: "auth.change_password",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "user",
+          targetId: user.id,
+        });
         sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
         return;
       }
       if (method === "POST" && pathname === "/api/auth/logout") {
+        let actor: User | null = null;
+        try {
+          actor = accounts.requireUser(req.headers.cookie);
+        } catch {
+          actor = null;
+        }
         await accounts.logout(req.headers.cookie);
+        if (actor) {
+          await recordAudit(req, {
+            action: "auth.logout",
+            actorUserId: actor.id,
+            actorName: actor.name,
+            targetType: "user",
+            targetId: actor.id,
+          });
+        }
         sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
         return;
       }
@@ -470,13 +592,47 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { user, privacy: social.privacyOf(user.id) });
         return;
       }
+      if (method === "GET" && pathname === "/api/me/sessions") {
+        const user = requireUser(req);
+        const currentId = accounts.currentSessionId(req.headers.cookie);
+        const sessions = accounts.sessions.listForUser(user.id).map((session) => ({
+          id: session.id,
+          expiresAt: session.expiresAt,
+          current: session.id === currentId,
+        }));
+        sendJson(res, 200, { sessions });
+        return;
+      }
+      const mySessionMatch = /^\/api\/me\/sessions\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && mySessionMatch) {
+        const user = requireUser(req);
+        const sessionId = decodeURIComponent(mySessionMatch[1]!);
+        if (sessionId === accounts.currentSessionId(req.headers.cookie)) {
+          throw new HttpError(409, "CURRENT_SESSION", "当前设备会话请使用退出登录");
+        }
+        const owned = accounts.sessions.listForUser(user.id).some((session) => session.id === sessionId);
+        if (!owned) throw new HttpError(404, "SESSION_NOT_FOUND", "会话不存在或已过期");
+        await accounts.sessions.revoke(sessionId);
+        await recordAudit(req, {
+          action: "auth.session_revoked",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "session",
+          targetId: sessionId,
+        });
+        // 该用户的长连接无法区分会话，统一断开后由有效设备自动重连；被撤销设备将无法再认证
+        events.closeUser(user.id);
+        tunnel.closeEntryConnections([], "会话已撤销，请重新登录", user.id);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
       if (method === "GET" && pathname === "/api/auth/users") {
         requireAdmin(req);
         sendJson(res, 200, { users: accounts.users.list() });
         return;
       }
       if (method === "POST" && pathname === "/api/auth/users") {
-        requireAdmin(req);
+        const actor = requireAdmin(req);
         const body = await readJson(req);
         const username = typeof body.username === "string" ? body.username : requireString(body.name, "username", 64);
         const user = await accounts.createUser(
@@ -484,16 +640,31 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           requireString(body.password, "password", 256),
           requireRole(body.role ?? "member"),
         );
+        await recordAudit(req, {
+          action: "user.create",
+          actorUserId: actor.id,
+          actorName: actor.name,
+          targetType: "user",
+          targetId: user.id,
+          detail: { username: user.name, role: user.role },
+        });
         sendJson(res, 201, { user });
         return;
       }
       const resetMatch = /^\/api\/auth\/users\/([^/]+)\/reset-password$/.exec(pathname);
       if (method === "POST" && resetMatch) {
-        requireAdmin(req);
+        const actor = requireAdmin(req);
         const body = await readJson(req);
         const targetId = decodeURIComponent(resetMatch[1]!);
         await accounts.resetPassword(targetId, requireString(body.password, "password", 256));
         await revokeUserAccess(targetId);
+        await recordAudit(req, {
+          action: "user.password_reset",
+          actorUserId: actor.id,
+          actorName: actor.name,
+          targetType: "user",
+          targetId,
+        });
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -501,20 +672,60 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (userMatch) {
         const targetId = decodeURIComponent(userMatch[1]!);
         if (method === "PATCH") {
-          requireAdmin(req);
+          const actor = requireAdmin(req);
           const body = await readJson(req);
-          if (body.role !== undefined) await accounts.setRole(targetId, requireRole(body.role));
+          if (body.role !== undefined) {
+            await accounts.setRole(targetId, requireRole(body.role));
+            await recordAudit(req, {
+              action: "user.role_change",
+              actorUserId: actor.id,
+              actorName: actor.name,
+              targetType: "user",
+              targetId,
+              detail: { role: String(body.role) },
+            });
+          }
           if (body.password !== undefined) {
             await accounts.resetPassword(targetId, requireString(body.password, "password", 256));
             await revokeUserAccess(targetId);
+            await recordAudit(req, {
+              action: "user.password_reset",
+              actorUserId: actor.id,
+              actorName: actor.name,
+              targetType: "user",
+              targetId,
+            });
           }
           sendJson(res, 200, { user: accounts.user(targetId) });
           return;
         }
         if (method === "DELETE") {
-          requireAdmin(req);
+          const actor = requireAdmin(req);
+          const target = accounts.user(targetId);
+          if (!target) throw new HttpError(404, "USER_NOT_FOUND", "用户不存在");
+          if (target.role === "owner") throw new HttpError(409, "CANNOT_DELETE", "不能删除 owner 账号");
+          events.closeUser(targetId);
+          events.clearReplay(targetId);
+          const hostCleanup = await hosts.cleanupUser(targetId);
+          await Promise.all([
+            social.cleanupUser(targetId),
+            dm.cleanupUser(targetId),
+            push.cleanupUser(targetId),
+          ]);
           await accounts.deleteUser(targetId);
-          await Promise.all([social.cleanupUser(targetId), dm.cleanupUser(targetId), hosts.cleanupUser(targetId), push.cleanupUser(targetId)]);
+          tunnel.closeEntryConnections(hostCleanup.touchedHostIds, "账号已删除", targetId);
+          for (const hostId of hostCleanup.deletedHostIds) {
+            teardownHost(hostId, "host owner deleted");
+          }
+          for (const hostId of hostCleanup.touchedHostIds) presence?.evaluateHost(hostId);
+          await recordAudit(req, {
+            action: "user.delete",
+            actorUserId: actor.id,
+            actorName: actor.name,
+            targetType: "user",
+            targetId,
+            detail: { username: target.name },
+          });
           sendNoContent(res);
           return;
         }
@@ -555,6 +766,40 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { user: found });
         return;
       }
+      if (method === "POST" && pathname === "/api/friend-invites") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const invite = await social.createFriendInvite(user.id, {
+          ...(typeof body.expiresInMs === "number" ? { expiresInMs: body.expiresInMs } : {}),
+          ...(typeof body.maxUses === "number" ? { maxUses: body.maxUses } : {}),
+        });
+        sendJson(res, 201, { invite });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/friend-invites") {
+        const user = requireUser(req);
+        sendJson(res, 200, { invites: social.listFriendInvites(user.id) });
+        return;
+      }
+      const friendInviteAccept = /^\/api\/friend-invites\/([^/]+)\/accept$/.exec(pathname);
+      if (method === "POST" && friendInviteAccept) {
+        const user = requireUser(req);
+        const friend = await social.acceptFriendInvite(user.id, decodeURIComponent(friendInviteAccept[1]!));
+        const ownerId = friend.user.id;
+        events.publish(ownerId, {
+          type: "friend.accepted",
+          friend: social.listFriends(ownerId).find((entry) => entry.user.id === user.id) ?? friend,
+        });
+        sendJson(res, 200, { friend });
+        return;
+      }
+      const friendInviteMatch = /^\/api\/friend-invites\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && friendInviteMatch) {
+        const user = requireUser(req);
+        const invite = await social.revokeFriendInvite(user.id, decodeURIComponent(friendInviteMatch[1]!));
+        sendJson(res, 200, { invite });
+        return;
+      }
 
       // ---- 好友相关 ----
       if (method === "GET" && pathname === "/api/friends") {
@@ -572,6 +817,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
       if (method === "POST" && pathname === "/api/friends/requests") {
         const user = requireUser(req);
+        friendRequestLimiter.consume(user.id);
         const body = await readJson(req);
         const result = await social.sendRequest(user.id, {
           ...(typeof body.userId === "string" ? { userId: body.userId } : {}),
@@ -715,7 +961,28 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
       if (method === "GET" && pathname === "/api/dm/conversations") {
         const user = requireUser(req);
-        sendJson(res, 200, { conversations: dm.listConversations(user.id) });
+        const includeArchived = url.searchParams.get("includeArchived") === "1" || url.searchParams.get("includeArchived") === "true";
+        sendJson(res, 200, { conversations: dm.listConversations(user.id, { includeArchived }) });
+        return;
+      }
+      const dmPrefs = /^\/api\/dm\/conversations\/([^/]+)\/prefs$/.exec(pathname);
+      if (method === "PATCH" && dmPrefs) {
+        const user = requireUser(req);
+        const conversationId = decodeURIComponent(dmPrefs[1]!);
+        const body = await readJson(req);
+        const conversation = await dm.updateConversationPrefs(user.id, conversationId, {
+          ...(typeof body.muted === "boolean" ? { muted: body.muted } : {}),
+          ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
+        });
+        sendJson(res, 200, { conversation });
+        return;
+      }
+      const dmConversationMatch = /^\/api\/dm\/conversations\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && dmConversationMatch) {
+        const user = requireUser(req);
+        const conversationId = decodeURIComponent(dmConversationMatch[1]!);
+        await dm.deleteConversationForUser(user.id, conversationId);
+        sendJson(res, 200, { ok: true });
         return;
       }
       const dmMessages = /^\/api\/dm\/conversations\/([^/]+)\/messages$/.exec(pathname);
@@ -734,6 +1001,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           return;
         }
         if (method === "POST") {
+          dmSendLimiter.consume(user.id);
           const body = await readJson(req);
           const result = await dm.sendMessage(user.id, conversationId, {
             content: requireString(body.content, "content", 4000),
@@ -747,7 +1015,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
               conversationId,
               message: result.message,
             });
-            if (events.subscriberCount(recipientId) === 0) {
+            if (events.subscriberCount(recipientId) === 0 && !dm.isMuted(recipientId, conversationId)) {
               void push.notifyUsers([recipientId], {
                 title: "hl · 新消息",
                 body: `${user.name}: ${String(result.message.content).slice(0, 120)}`,
@@ -804,7 +1072,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       // ---- 主机与成员 ----
       if (method === "GET" && pathname === "/api/admin/hosts") {
         requireAdmin(req);
-        sendJson(res, 200, { hosts: hosts.adminList() });
+        sendJson(res, 200, { hosts: hosts.adminList().map(liveHost) });
         return;
       }
       if (method === "GET" && pathname === "/api/admin/traffic") {
@@ -818,18 +1086,74 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
       if (method === "POST" && pathname === "/api/admin/backup") {
-        requireAdmin(req);
+        const actor = requireAdmin(req);
         const backup = await backups.backup("manual");
+        await recordAudit(req, {
+          action: "admin.backup_create",
+          actorUserId: actor.id,
+          actorName: actor.name,
+          targetType: "backup",
+          targetId: backup.id,
+          detail: { reason: backup.reason },
+        });
         sendJson(res, 201, { backup });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/admin/audit") {
+        requireAdmin(req);
+        const limitRaw = Number(url.searchParams.get("limit") ?? 100);
+        sendJson(res, 200, {
+          entries: audit.list({
+            limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+            ...(url.searchParams.get("action") ? { action: url.searchParams.get("action")! } : {}),
+            ...(url.searchParams.get("actorUserId") ? { actorUserId: url.searchParams.get("actorUserId")! } : {}),
+            ...(url.searchParams.get("targetId") ? { targetId: url.searchParams.get("targetId")! } : {}),
+          }),
+        });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/admin/metrics") {
+        requireAdmin(req);
+        const allHosts = hosts.adminList().map(liveHost);
+        const memory = process.memoryUsage();
+        sendJson(res, 200, {
+          ok: true,
+          service: "hl-gateway",
+          version: "0.0.10",
+          uptimeSeconds: Math.floor(process.uptime()),
+          node: process.version,
+          memory: {
+            rssBytes: memory.rss,
+            heapUsedBytes: memory.heapUsed,
+            heapTotalBytes: memory.heapTotal,
+            externalBytes: memory.external,
+          },
+          hosts: {
+            total: allHosts.length,
+            online: allHosts.filter((host) => host.status === "online").length,
+          },
+          connections: {
+            userSse: events.subscriberCount(),
+            hostSse: hostEvents.connectionCount(),
+          },
+          tunnel: tunnel.stats(),
+          auditEntries: audit.count(),
+          backups: (await backups.list()).length,
+          timestamp: Date.now(),
+        });
         return;
       }
       if (method === "GET" && pathname === "/api/hosts") {
         const user = requireUser(req);
-        sendJson(res, 200, { hosts: hosts.listHosts(user.id), homeHostId: hosts.homeHostId(user.id) });
+        sendJson(res, 200, { hosts: hosts.listHosts(user.id).map(liveHost), homeHostId: hosts.homeHostId(user.id) });
         return;
       }
       if (method === "POST" && pathname === "/api/hosts") {
         const user = requireUser(req);
+        hostRegisterLimiter.consume(user.id);
+        if (hosts.ownedHostCount(user.id) >= maxHostsPerUser) {
+          throw new HttpError(409, "HOST_LIMIT_REACHED", `每个账号最多可注册 ${maxHostsPerUser} 台电脑`);
+        }
         const body = await readJson(req);
         const result = await hosts.registerHost(user.id, {
           ...(typeof body.id === "string" ? { id: body.id } : {}),
@@ -839,6 +1163,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           ...(typeof body.endpoint === "string" ? { endpoint: body.endpoint } : {}),
           ...(body.makeHome === true ? { makeHome: true } : {}),
         });
+        await recordAudit(req, {
+          action: "host.register",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host",
+          targetId: result.host.id,
+          detail: { name: result.host.name, platform: result.host.platform },
+        });
         sendJson(res, 201, result);
         return;
       }
@@ -846,22 +1178,27 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
         const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
         const body: Record<string, unknown> = await readJson(req).catch(() => ({}));
-        await hosts.heartbeat(hostId, secret, "online", body.bots, body.endpoint);
-        sendJson(res, 200, { ok: true, host: hosts.hostSelf(hostId) });
+        await hosts.heartbeat(hostId, secret, body.bots, body.endpoint);
+        const host = hosts.hostSelf(hostId);
+        sendJson(res, 200, { ok: true, host: host ? liveHost(host) : host });
         return;
       }
       if (method === "POST" && pathname === "/api/host/notify") {
-        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
-        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
-        hosts.verifyHostSecret(hostId, secret);
+        const host = verifyHostRequest(req);
+        hostNotifyLimiter.consume(host.id);
         const body = await readJson(req);
         const title = requireString(body.title, "title", 120);
         const text = requireString(body.body, "body", 400);
-        const userIds = Array.isArray(body.userIds)
-          ? body.userIds.filter((item): item is string => typeof item === "string" && item.length > 0).slice(0, 20)
+        const members = new Set(hosts.memberUserIds(host.id));
+        const requested = Array.isArray(body.userIds)
+          ? body.userIds.filter((item): item is string => typeof item === "string" && item.length > 0)
           : typeof body.ownerUserId === "string" && body.ownerUserId
             ? [body.ownerUserId]
             : [];
+        const userIds = [...new Set(requested)].slice(0, 20);
+        if (userIds.some((userId) => !members.has(userId))) {
+          throw new HttpError(403, "FORBIDDEN", "只能通知该电脑的成员");
+        }
         const result = await push.notifyUsers(userIds, {
           title,
           body: text,
@@ -877,26 +1214,60 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         hosts.verifyHostSecret(hostId, secret);
         const host = hosts.hostSelf(hostId);
         if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
-        sendJson(res, 200, { host });
+        sendJson(res, 200, { host: liveHost(host) });
         return;
       }
       if (method === "GET" && pathname === "/api/me/bots") {
         const user = requireUser(req);
-        sendJson(res, 200, { hosts: hosts.botsForUser(user.id) });
+        sendJson(res, 200, { hosts: hosts.botsForUser(user.id).map(liveHost) });
         return;
       }
       const hostInviteRevoke = /^\/api\/host-invites\/([^/]+)$/.exec(pathname);
       if (method === "DELETE" && hostInviteRevoke) {
         const user = requireUser(req);
-        const invite = await hosts.revokeInvite(user.id, decodeURIComponent(hostInviteRevoke[1]!));
+        const inviteId = decodeURIComponent(hostInviteRevoke[1]!);
+        const invite = await hosts.revokeInvite(user.id, inviteId);
+        await recordAudit(req, {
+          action: "host.invite_revoke",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host_invite",
+          targetId: inviteId,
+          detail: { hostId: invite.hostId },
+        });
         sendJson(res, 200, { invite });
         return;
       }
       const hostInviteAccept = /^\/api\/host-invites\/([^/]+)\/accept$/.exec(pathname);
       if (method === "POST" && hostInviteAccept) {
         const user = requireUser(req);
-        const host = await hosts.acceptInvite(user.id, decodeURIComponent(hostInviteAccept[1]!));
+        const inviteId = decodeURIComponent(hostInviteAccept[1]!);
+        const host = await hosts.acceptInvite(user.id, inviteId);
+        await recordAudit(req, {
+          action: "host.invite_accept",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host",
+          targetId: host.id,
+          detail: { role: host.role },
+        });
         sendJson(res, 200, { host });
+        return;
+      }
+      const hostHome = /^\/api\/hosts\/([^/]+)\/home$/.exec(pathname);
+      if (method === "POST" && hostHome) {
+        const user = requireUser(req);
+        const hostId = decodeURIComponent(hostHome[1]!);
+        const host = await hosts.setHomeHost(user.id, hostId);
+        presence.evaluate(user.id);
+        await recordAudit(req, {
+          action: "host.set_home",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host",
+          targetId: hostId,
+        });
+        sendJson(res, 200, { host: liveHost(host), homeHostId: hostId });
         return;
       }
       const hostRotate = /^\/api\/hosts\/([^/]+)\/rotate-secret$/.exec(pathname);
@@ -904,7 +1275,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const user = requireUser(req);
         const hostId = decodeURIComponent(hostRotate[1]!);
         const result = await hosts.rotateHostSecret(user.id, hostId);
-        sendJson(res, 200, result);
+        teardownHost(hostId, "host secret rotated");
+        await recordAudit(req, {
+          action: "host.rotate_secret",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host",
+          targetId: hostId,
+        });
+        sendJson(res, 200, { host: liveHost(result.host), hostSecret: result.hostSecret });
         return;
       }
       const hostMatch = /^\/api\/hosts\/([^/]+)$/.exec(pathname);
@@ -912,7 +1291,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const hostId = decodeURIComponent(hostMatch[1]!);
         if (method === "GET") {
           const user = requireUser(req);
-          sendJson(res, 200, { host: hosts.getHostView(user.id, hostId) });
+          sendJson(res, 200, { host: liveHost(hosts.getHostView(user.id, hostId)) });
           return;
         }
         if (method === "PATCH") {
@@ -924,12 +1303,27 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             ...(typeof body.version === "string" ? { version: body.version } : {}),
             ...(body.status === "online" || body.status === "offline" ? { status: body.status } : {}),
           });
-          sendJson(res, 200, { host });
+          await recordAudit(req, {
+            action: "host.update",
+            actorUserId: user.id,
+            actorName: user.name,
+            targetType: "host",
+            targetId: hostId,
+          });
+          sendJson(res, 200, { host: liveHost(host) });
           return;
         }
         if (method === "DELETE") {
           const user = requireUser(req);
-          await hosts.removeHost(user.id, hostId);
+          const removedId = await hosts.removeHost(user.id, hostId);
+          teardownHost(removedId, "host removed");
+          await recordAudit(req, {
+            action: "host.remove",
+            actorUserId: user.id,
+            actorName: user.name,
+            targetType: "host",
+            targetId: hostId,
+          });
           sendJson(res, 200, { ok: true });
           return;
         }
@@ -947,6 +1341,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           ...(body.role !== undefined ? { role: body.role } : {}),
           ...(typeof body.expiresInMs === "number" ? { expiresInMs: body.expiresInMs } : {}),
         });
+        await recordAudit(req, {
+          action: "host.invite_create",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host_invite",
+          targetId: invite.id,
+          detail: { hostId, role: invite.role },
+        });
         sendJson(res, 201, { invite });
         return;
       }
@@ -958,11 +1360,27 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         if (method === "PATCH") {
           const body = await readJson(req);
           const host = await hosts.updateMemberRole(user.id, hostId, targetId, body.role);
+          await recordAudit(req, {
+            action: "host.member_role",
+            actorUserId: user.id,
+            actorName: user.name,
+            targetType: "host",
+            targetId: hostId,
+            detail: { userId: targetId, role: String(body.role) },
+          });
           sendJson(res, 200, { host });
           return;
         }
         if (method === "DELETE") {
           await hosts.removeMember(user.id, hostId, targetId);
+          await recordAudit(req, {
+            action: "host.member_remove",
+            actorUserId: user.id,
+            actorName: user.name,
+            targetType: "host",
+            targetId: hostId,
+            detail: { userId: targetId },
+          });
           sendJson(res, 200, { ok: true });
           return;
         }
@@ -972,7 +1390,16 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const user = requireUser(req);
         const hostId = decodeURIComponent(hostDesktop[1]!);
         const body = await readJson(req);
-        const host = await hosts.setDesktopControlUser(user.id, hostId, requireString(body.userId, "userId", 128));
+        const targetId = requireString(body.userId, "userId", 128);
+        const host = await hosts.setDesktopControlUser(user.id, hostId, targetId);
+        await recordAudit(req, {
+          action: "host.desktop_control",
+          actorUserId: user.id,
+          actorName: user.name,
+          targetType: "host",
+          targetId: hostId,
+          detail: { userId: targetId },
+        });
         sendJson(res, 200, { host });
         return;
       }
@@ -987,6 +1414,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           ...(typeof body.allowBotReplies === "boolean"
             ? { allowBotReplies: body.allowBotReplies }
             : {}),
+          ...(typeof body.botCooldownMs === "number" ? { botCooldownMs: body.botCooldownMs } : {}),
+          ...(typeof body.botDailyLimit === "number" ? { botDailyLimit: body.botDailyLimit } : {}),
         });
         sendJson(res, 200, { conversation });
         return;
@@ -997,7 +1426,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
         const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
         const host = hosts.verifyHostSecret(hostId, secret);
-        await hosts.heartbeat(host.id, secret, "online");
+        await hosts.heartbeat(host.id, secret);
         hostEvents.subscribe(host.id, res);
         return;
       }
@@ -1100,7 +1529,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         });
         const draftConversation = dm.getConversation(ownerUserId, conversationId);
         const draftPeer = draftConversation.participants.find((participant) => participant.id !== ownerUserId);
-        if (events.subscriberCount(ownerUserId) === 0) {
+        if (events.subscriberCount(ownerUserId) === 0 && !dm.isMuted(ownerUserId, conversationId)) {
           void push.notifyUsers([ownerUserId], {
             title: "hl · 主 Bot 草稿",
             body: content.slice(0, 120),
@@ -1115,7 +1544,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       // ---- 用户事件 SSE ----
       if (method === "GET" && pathname === "/api/events") {
         const user = requireUser(req);
-        events.subscribe(user.id, res);
+        const header = req.headers["last-event-id"];
+        const lastEventId =
+          (Array.isArray(header) ? header[0] : header) ??
+          url.searchParams.get("lastEventId") ??
+          undefined;
+        events.subscribe(user.id, res, lastEventId);
         return;
       }
 
@@ -1168,7 +1602,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   } => {
     const views = hosts.listHosts(userId);
     const homeId = hosts.homeHostId(userId);
-    const onlineIds = new Set(views.filter((view) => tunnel.has(view.id)).map((view) => view.id));
+    const onlineIds = new Set(views.filter((view) => hostOnline(view.id)).map((view) => view.id));
     const cookieHost = entryCookie(cookieHeader, "hl_entry_host");
     let selected = "";
     if (cookieHost && onlineIds.has(cookieHost)) selected = cookieHost;
@@ -1199,7 +1633,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       selectedHostId: routing.selectedHostId,
       host: selected ? { id: selected.id, name: selected.name, online: true } : null,
       online: Boolean(routing.selectedHostId),
-      trafficLimited: tunnel.trafficExceeded(),
+      trafficLimited: tunnel.trafficExceeded(user.id),
     };
   };
   const entryHostCookie = (req: import("node:http").IncomingMessage, hostId: string): string =>
@@ -1224,6 +1658,22 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const rawPathname = url.pathname;
         const pathname = rawPathname.replace(/\/+$/, "") || "/";
         const method = req.method ?? "GET";
+        const requestId = randomUUID().slice(0, 12);
+        const startedAt = Date.now();
+        res.setHeader("X-Request-Id", requestId);
+        if (!pathname.startsWith("/gateway-assets/") && !pathname.startsWith("/assets/") && pathname !== "/favicon.ico") {
+          res.once("finish", () => {
+            options.logger?.({
+              event: "gateway.access",
+              scope: "entry",
+              requestId,
+              method,
+              path: pathname,
+              status: res.statusCode,
+              durationMs: Date.now() - startedAt,
+            });
+          });
+        }
         if (!["GET", "HEAD", "OPTIONS"].includes(method)) assertSameOrigin(req);
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Referrer-Policy", "no-referrer");
@@ -1286,7 +1736,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           const hostId = requireString(body.hostId, "hostId", 128).trim();
           const view = hosts.listHosts(user.id).find((entry) => entry.id === hostId);
           if (!view) throw new HttpError(403, "FORBIDDEN", "无权访问该电脑");
-          if (!tunnel.has(hostId)) throw new HttpError(409, "HOST_OFFLINE", "该电脑不在线，需要电脑登录才能连接");
+          if (!hostOnline(hostId)) throw new HttpError(409, "HOST_OFFLINE", "该电脑不在线，需要电脑登录才能连接");
           sendJson(res, 200, portalState(user, `hl_entry_host=${encodeURIComponent(hostId)}`), {
             "Set-Cookie": entryHostCookie(req, hostId),
           });
@@ -1376,7 +1826,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           serveEntry();
           return;
         }
-        if (tunnel.trafficExceeded()) {
+        if (tunnel.trafficExceeded(user.id)) {
           if (isPageRequest) {
             serveEntry();
             return;
@@ -1422,12 +1872,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           entryReject(socket, 401, "Unauthorized");
           return;
         }
-        if (tunnel.trafficExceeded()) {
+        if (tunnel.trafficExceeded(user.id)) {
           entryReject(socket, 429, "Traffic Limit Reached");
           return;
         }
         const routing = entryRoutingFor(user.id, req.headers.cookie);
-        if (!routing.selectedHostId || !tunnel.has(routing.selectedHostId)) {
+        if (!routing.selectedHostId || !hostOnline(routing.selectedHostId)) {
           entryReject(socket, 503, "Host Offline");
           return;
         }
@@ -1465,6 +1915,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     url,
     ...(accounts.bootstrapTokenValue ? { bootstrapToken: accounts.bootstrapTokenValue } : {}),
     accounts,
+    audit,
     social,
     dm,
     hosts,
@@ -1477,6 +1928,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       ? { entryPort: entryActualPort, entryUrl: `http://${entryHostForUrl}:${entryActualPort}` }
       : {}),
     close: async () => {
+      clearInterval(heartbeatSweep);
       backups.close();
       events.closeAll();
       hostEvents.closeAll();
@@ -1489,6 +1941,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const closingMain = new Promise<void>((resolve) => server.close(() => resolve()));
       (server as { closeAllConnections?: () => void }).closeAllConnections?.();
       await closingMain;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await Promise.allSettled([
+        accounts.flush(),
+        audit.flush(),
+        social.flush(),
+        dm.flush(),
+        hosts.flush(),
+        push.flush(),
+      ]);
     },
   };
 }

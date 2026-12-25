@@ -1,7 +1,7 @@
 /**
  * Host → Gateway 出站连接：
  * - 使用 hostId + hostSecret 订阅 /api/host/events SSE（不暴露入站端口）
- * - 周期性 POST /api/host/heartbeat 上报在线状态
+ * - 周期性 POST /api/host/heartbeat（默认约 10 秒一次）上报在线状态
  * - 断线自动指数退避重连
  *
  * 只负责传输与认证；事件交给 onEvent（后续接主 Bot 私聊助手会话）。
@@ -56,7 +56,7 @@ export class GatewayLink {
     this.baseUrl = options.url.trim().replace(/\/$/, "");
     this.hostId = options.hostId;
     this.hostSecret = options.hostSecret;
-    this.heartbeatMs = Math.max(2000, options.heartbeatMs ?? 30_000);
+    this.heartbeatMs = Math.max(2000, options.heartbeatMs ?? 10_000);
     this.reconnectMs = Math.max(100, options.reconnectMs ?? 1000);
     this.maxReconnectMs = Math.max(this.reconnectMs, options.maxReconnectMs ?? 30_000);
     this.onEvent = options.onEvent;
@@ -265,6 +265,8 @@ export class GatewayLink {
         this.attempt = 0;
         this.setStatus("connected");
         this.startHeartbeat();
+        // 建连后立即补一次心跳，避免重连后等待整个心跳周期
+        void this.sendHeartbeat();
         await this.consume(res.body);
       } catch (error) {
         if (this.running && !(error instanceof Error && error.name === "AbortError")) {

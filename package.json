@@ -12,6 +12,7 @@
     "gateway": "node --import ./scripts/workspace-ts-loader.mjs packages/gateway/bin/hl-gateway.mjs",
     "gateway:build": "node scripts/deploy-gateway.mjs --build-only",
     "gateway:deploy": "node scripts/deploy-gateway.mjs",
+    "gateway:restore-backup": "node scripts/restore-gateway-backup.mjs",
     "web:ui": "pnpm --dir apps/web dev",
     "web:build": "pnpm --dir apps/web build",
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",

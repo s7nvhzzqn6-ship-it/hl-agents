@@ -2,20 +2,21 @@
  * 好友关系、好友请求、拉黑、分组、备注与隐私设置。
  * 全部按全局 userId 存储，属于 Gateway 账号级数据。
  */
-import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import type {
   FriendContactView,
   FriendGroupView,
+  FriendInviteSummary,
+  FriendInviteView,
   FriendPrivacyView,
   FriendRequestView,
   User,
   UserRole,
 } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
+import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 
 interface FriendshipRecord {
   id: string;
@@ -59,12 +60,25 @@ interface FriendContactRecord {
   updatedAt: number;
 }
 
+interface FriendInviteRecord {
+  id: string;
+  ownerUserId: string;
+  tokenHash: string;
+  createdAt: number;
+  expiresAt: number;
+  maxUses: number;
+  usedCount: number;
+  acceptedBy?: string[];
+  revokedAt?: number;
+}
+
 interface SocialState {
   friendships: FriendshipRecord[];
   requests: FriendRequestRecord[];
   blocks: BlockRecord[];
   groups: FriendGroupRecord[];
   contacts: FriendContactRecord[];
+  friendInvites: FriendInviteRecord[];
   privacy: Record<string, FriendPrivacyView>;
 }
 
@@ -86,6 +100,8 @@ function pairKey(a: string, b: string): [string, string] {
 export class SocialStore {
   private readonly file: string;
   private readonly accounts: GatewayAccounts;
+  private readonly writer: JsonPersistQueue;
+  private readonly logger?: GatewayLogger;
   private presence: SocialPresenceProvider = { isOnline: () => false };
   private state: SocialState = {
     friendships: [],
@@ -93,39 +109,41 @@ export class SocialStore {
     blocks: [],
     groups: [],
     contacts: [],
+    friendInvites: [],
     privacy: {},
   };
 
-  constructor(dataDir: string, accounts: GatewayAccounts) {
+  constructor(dataDir: string, accounts: GatewayAccounts, logger?: GatewayLogger) {
     this.file = path.join(dataDir, "gateway-social.json");
     this.accounts = accounts;
+    this.logger = logger;
+    this.writer = new JsonPersistQueue(this.file, logger);
   }
 
   async load(): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<SocialState>;
-      this.state = {
-        friendships: Array.isArray(raw.friendships) ? raw.friendships : [],
-        requests: Array.isArray(raw.requests) ? raw.requests : [],
-        blocks: Array.isArray(raw.blocks) ? raw.blocks : [],
-        groups: Array.isArray(raw.groups) ? raw.groups : [],
-        contacts: Array.isArray(raw.contacts) ? raw.contacts : [],
-        privacy: raw.privacy && typeof raw.privacy === "object" ? raw.privacy : {},
-      };
-    } catch {
-      this.state = {
-        friendships: [],
-        requests: [],
-        blocks: [],
-        groups: [],
-        contacts: [],
-        privacy: {},
-      };
-    }
+    const loaded = await loadJsonState<Partial<SocialState>>(
+      this.file,
+      (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<SocialState>) : null),
+      { logger: this.logger },
+    );
+    const raw = loaded.data;
+    this.state = {
+      friendships: Array.isArray(raw?.friendships) ? raw!.friendships : [],
+      requests: Array.isArray(raw?.requests) ? raw!.requests : [],
+      blocks: Array.isArray(raw?.blocks) ? raw!.blocks : [],
+      groups: Array.isArray(raw?.groups) ? raw!.groups : [],
+      contacts: Array.isArray(raw?.contacts) ? raw!.contacts : [],
+      friendInvites: Array.isArray(raw?.friendInvites) ? raw!.friendInvites : [],
+      privacy: raw?.privacy && typeof raw.privacy === "object" ? raw.privacy : {},
+    };
   }
 
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.file, this.state);
+    await this.writer.persist(this.state);
+  }
+
+  flush(): Promise<void> {
+    return this.writer.flush();
   }
 
   /** 注入在线状态查询（Gateway 服务启动时接真实 presence，未注入时默认离线） */
@@ -247,8 +265,11 @@ export class SocialStore {
       throw new HttpError(409, "REQUEST_PENDING", "好友请求已发送，等待对方处理");
     }
     const targetPrivacy = this.privacyOf(target.id);
-    if (targetPrivacy.requestPolicy === "nobody" || targetPrivacy.requestPolicy === "link-only") {
-      throw new HttpError(403, "FRIEND_REQUESTS_CLOSED", "对方暂不接收直接好友请求");
+    if (targetPrivacy.requestPolicy === "nobody") {
+      throw new HttpError(403, "FRIEND_REQUESTS_CLOSED", "对方暂不接收好友请求");
+    }
+    if (targetPrivacy.requestPolicy === "link-only") {
+      throw new HttpError(403, "FRIEND_REQUESTS_CLOSED", "对方仅接受好友邀请链接");
     }
     const now = Date.now();
     const message = input.message?.trim().slice(0, 200);
@@ -569,6 +590,123 @@ export class SocialStore {
     return this.friendView(userId, friendUserId);
   }
 
+  /** 创建好友邀请链接（仅 token 本次返回，服务端只保存哈希） */
+  async createFriendInvite(
+    userId: string,
+    input: { expiresInMs?: number; maxUses?: number } = {},
+  ): Promise<FriendInviteView> {
+    this.accounts.requireUserById(userId);
+    const now = Date.now();
+    const ttl = Math.max(5 * 60_000, Math.min(input.expiresInMs ?? 7 * 24 * 60 * 60 * 1000, 30 * 24 * 60 * 60 * 1000));
+    const maxUsesRaw = input.maxUses ?? 20;
+    const maxUses = Number.isFinite(maxUsesRaw) ? Math.max(1, Math.min(Math.floor(maxUsesRaw), 100)) : 20;
+    const token = randomBytes(24).toString("hex");
+    const record: FriendInviteRecord = {
+      id: "finv-" + randomUUID(),
+      ownerUserId: userId,
+      tokenHash: createHash("sha256").update(token).digest("hex"),
+      createdAt: now,
+      expiresAt: now + ttl,
+      maxUses,
+      usedCount: 0,
+    };
+    this.state.friendInvites.push(record);
+    await this.persist();
+    return {
+      id: record.id,
+      token,
+      expiresAt: record.expiresAt,
+      maxUses: record.maxUses,
+      createdAt: record.createdAt,
+    };
+  }
+
+  private friendInviteSummary(record: FriendInviteRecord): FriendInviteSummary {
+    const now = Date.now();
+    const status: FriendInviteSummary["status"] = record.revokedAt
+      ? "revoked"
+      : record.usedCount >= record.maxUses
+        ? "used"
+        : record.expiresAt <= now
+          ? "expired"
+          : "pending";
+    return {
+      id: record.id,
+      createdBy: record.ownerUserId,
+      createdAt: record.createdAt,
+      expiresAt: record.expiresAt,
+      maxUses: record.maxUses,
+      usedCount: record.usedCount,
+      status,
+      ...(record.revokedAt ? { revokedAt: record.revokedAt } : {}),
+    };
+  }
+
+  listFriendInvites(userId: string): FriendInviteSummary[] {
+    return this.state.friendInvites
+      .filter((entry) => entry.ownerUserId === userId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((entry) => this.friendInviteSummary(entry));
+  }
+
+  async revokeFriendInvite(userId: string, inviteId: string): Promise<FriendInviteSummary> {
+    const invite = this.state.friendInvites.find(
+      (entry) => entry.id === inviteId && entry.ownerUserId === userId,
+    );
+    if (!invite) throw new HttpError(404, "INVITE_NOT_FOUND", "好友邀请不存在");
+    if (invite.revokedAt) throw new HttpError(409, "INVITE_REVOKED", "邀请已撤销");
+    if (invite.usedCount >= invite.maxUses) throw new HttpError(409, "INVITE_USED", "邀请已用完，无法撤销");
+    if (invite.expiresAt <= Date.now()) throw new HttpError(409, "INVITE_EXPIRED", "邀请已过期");
+    invite.revokedAt = Date.now();
+    await this.persist();
+    return this.friendInviteSummary(invite);
+  }
+
+  /** 接受好友邀请链接：绕过 requestPolicy=link-only 的直接请求限制，但仍受拉黑与 nobody 限制 */
+  async acceptFriendInvite(userId: string, token: string): Promise<FriendContactView> {
+    const value = token.trim();
+    if (!value || value.length > 256) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请链接无效");
+    const tokenHash = createHash("sha256").update(value).digest("hex");
+    const invite = this.state.friendInvites.find((entry) => entry.tokenHash === tokenHash);
+    if (!invite) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请链接无效");
+    if (invite.revokedAt) throw new HttpError(409, "INVITE_REVOKED", "邀请已撤销");
+    if (invite.expiresAt <= Date.now()) throw new HttpError(410, "INVITE_EXPIRED", "邀请已过期");
+    const owner = this.accounts.requireUserById(invite.ownerUserId);
+    if (owner.id === userId) throw new HttpError(422, "SELF_FRIEND", "不能添加自己为好友");
+    if (this.isBlockedBetween(userId, owner.id)) {
+      throw new HttpError(403, "BLOCKED", "无法添加该用户为好友");
+    }
+    if (this.privacyOf(owner.id).requestPolicy === "nobody") {
+      throw new HttpError(403, "FRIEND_REQUESTS_CLOSED", "对方暂不接收好友请求");
+    }
+    if (this.areFriends(userId, owner.id)) {
+      return this.friendView(userId, owner.id);
+    }
+    invite.acceptedBy = invite.acceptedBy ?? [];
+    if (!invite.acceptedBy.includes(userId)) {
+      if (invite.usedCount >= invite.maxUses) {
+        throw new HttpError(409, "INVITE_USED", "邀请链接已用完");
+      }
+      invite.acceptedBy.push(userId);
+      invite.usedCount += 1;
+    }
+    const now = Date.now();
+    const [userA, userB] = pairKey(userId, owner.id);
+    if (!this.areFriends(userA, userB)) {
+      this.state.friendships.push({ id: randomUUID(), userA, userB, createdAt: now });
+    }
+    for (const entry of this.state.requests) {
+      if (entry.status !== "pending") continue;
+      const [a, b] = pairKey(entry.fromUserId, entry.toUserId);
+      if (a === userA && b === userB) {
+        entry.status = "accepted";
+        entry.updatedAt = now;
+      }
+    }
+    await this.persist();
+    return this.friendView(userId, owner.id);
+  }
+
   /** 删除用户时清理所有社交关系（账号删除调用） */
   async cleanupUser(userId: string): Promise<void> {
     this.state.friendships = this.state.friendships.filter(
@@ -584,6 +722,12 @@ export class SocialStore {
     this.state.contacts = this.state.contacts.filter(
       (entry) => entry.ownerUserId !== userId && entry.friendUserId !== userId,
     );
+    this.state.friendInvites = this.state.friendInvites
+      .filter((entry) => entry.ownerUserId !== userId)
+      .map((entry) => ({
+        ...entry,
+        ...(entry.acceptedBy ? { acceptedBy: entry.acceptedBy.filter((id) => id !== userId) } : {}),
+      }));
     delete this.state.privacy[userId];
     await this.persist();
   }

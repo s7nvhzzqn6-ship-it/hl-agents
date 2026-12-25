@@ -35,6 +35,23 @@ interface PendingEntryWs {
   userId?: string;
   ready: boolean;
   queue: Array<{ data: Buffer; binary: boolean }>;
+  queueBytes: number;
+}
+
+export interface HostTunnelOptions {
+  dailyTrafficLimitBytes?: number;
+  userDailyTrafficLimitBytes?: number;
+  maxPendingPerHost?: number;
+  maxPendingPerUser?: number;
+  maxPendingWsPerHost?: number;
+  maxPendingWsPerUser?: number;
+  maxResponseBufferBytes?: number;
+  maxWsQueueBytes?: number;
+}
+
+function envPositiveNumber(name: string, fallback: number): number {
+  const value = Number(process.env[name] ?? "");
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -69,6 +86,14 @@ export class HostTunnelHub {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly pendingWs = new Map<string, PendingEntryWs>();
   private readonly dailyLimitBytes: number;
+  private readonly userDailyLimitBytes: number;
+  private readonly maxPendingPerHost: number;
+  private readonly maxPendingPerUser: number;
+  private readonly maxPendingWsPerHost: number;
+  private readonly maxPendingWsPerUser: number;
+  private readonly maxResponseBufferBytes: number;
+  private readonly maxWsQueueBytes: number;
+  private readonly userUsage = new Map<string, { inboundBytes: number; outboundBytes: number }>();
   private trafficDay = "";
   private inboundBytes = 0;
   private outboundBytes = 0;
@@ -78,7 +103,7 @@ export class HostTunnelHub {
   constructor(
     hosts: HostStore,
     logger?: (event: Record<string, unknown>) => void,
-    options: { dailyTrafficLimitBytes?: number } = {},
+    options: HostTunnelOptions = {},
   ) {
     this.hosts = hosts;
     this.logger = logger;
@@ -86,6 +111,22 @@ export class HostTunnelHub {
     this.dailyLimitBytes = options.dailyTrafficLimitBytes !== undefined
       ? Math.max(0, options.dailyTrafficLimitBytes)
       : (Number.isFinite(envMb) && envMb > 0 ? Math.floor(envMb * 1024 * 1024) : 0);
+    const userEnvMb = Number(process.env.HL_GATEWAY_USER_DAILY_TRAFFIC_LIMIT_MB || 0);
+    this.userDailyLimitBytes = options.userDailyTrafficLimitBytes !== undefined
+      ? Math.max(0, options.userDailyTrafficLimitBytes)
+      : (Number.isFinite(userEnvMb) && userEnvMb > 0 ? Math.floor(userEnvMb * 1024 * 1024) : 0);
+    this.maxPendingPerHost = Math.max(1, options.maxPendingPerHost ?? envPositiveNumber("HL_GATEWAY_MAX_PENDING_PER_HOST", 128));
+    this.maxPendingPerUser = Math.max(1, options.maxPendingPerUser ?? envPositiveNumber("HL_GATEWAY_MAX_PENDING_PER_USER", 64));
+    this.maxPendingWsPerHost = Math.max(1, options.maxPendingWsPerHost ?? envPositiveNumber("HL_GATEWAY_MAX_PENDING_WS_PER_HOST", 64));
+    this.maxPendingWsPerUser = Math.max(1, options.maxPendingWsPerUser ?? envPositiveNumber("HL_GATEWAY_MAX_PENDING_WS_PER_USER", 32));
+    this.maxResponseBufferBytes = Math.max(
+      64 * 1024,
+      options.maxResponseBufferBytes ?? envPositiveNumber("HL_GATEWAY_MAX_RESPONSE_BUFFER_BYTES", 8 * 1024 * 1024),
+    );
+    this.maxWsQueueBytes = Math.max(
+      64 * 1024,
+      options.maxWsQueueBytes ?? envPositiveNumber("HL_GATEWAY_MAX_WS_QUEUE_BYTES", 8 * 1024 * 1024),
+    );
   }
 
   private rollTrafficDay(): string {
@@ -96,18 +137,39 @@ export class HostTunnelHub {
       this.outboundBytes = 0;
       this.requestCount = 0;
       this.wsMessageCount = 0;
+      this.userUsage.clear();
     }
     return day;
   }
 
-  private addInbound(bytes: number): void {
+  private addInbound(bytes: number, userId?: string): void {
     this.rollTrafficDay();
-    this.inboundBytes += Math.max(0, bytes);
+    const amount = Math.max(0, bytes);
+    this.inboundBytes += amount;
+    if (userId) {
+      const current = this.userUsage.get(userId) ?? { inboundBytes: 0, outboundBytes: 0 };
+      current.inboundBytes += amount;
+      this.userUsage.set(userId, current);
+    }
   }
 
-  private addOutbound(bytes: number): void {
+  private addOutbound(bytes: number, userId?: string): void {
     this.rollTrafficDay();
-    this.outboundBytes += Math.max(0, bytes);
+    const amount = Math.max(0, bytes);
+    this.outboundBytes += amount;
+    if (userId) {
+      const current = this.userUsage.get(userId) ?? { inboundBytes: 0, outboundBytes: 0 };
+      current.outboundBytes += amount;
+      this.userUsage.set(userId, current);
+    }
+  }
+
+  private userExceeded(userId?: string): boolean {
+    if (!userId || this.userDailyLimitBytes <= 0) return false;
+    this.rollTrafficDay();
+    const usage = this.userUsage.get(userId);
+    if (!usage) return false;
+    return usage.inboundBytes + usage.outboundBytes >= this.userDailyLimitBytes;
   }
 
   trafficSnapshot(): {
@@ -118,10 +180,19 @@ export class HostTunnelHub {
     requests: number;
     wsMessages: number;
     dailyLimitBytes: number;
+    userDailyLimitBytes: number;
     exceeded: boolean;
+    byUser: Record<string, { inboundBytes: number; outboundBytes: number; totalBytes: number }>;
+    resetsAt: string;
   } {
     const day = this.rollTrafficDay();
     const totalBytes = this.inboundBytes + this.outboundBytes;
+    const byUser: Record<string, { inboundBytes: number; outboundBytes: number; totalBytes: number }> = {};
+    for (const [userId, usage] of this.userUsage) {
+      byUser[userId] = { ...usage, totalBytes: usage.inboundBytes + usage.outboundBytes };
+    }
+    const now = new Date();
+    const resetsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
     return {
       day,
       inboundBytes: this.inboundBytes,
@@ -130,12 +201,35 @@ export class HostTunnelHub {
       requests: this.requestCount,
       wsMessages: this.wsMessageCount,
       dailyLimitBytes: this.dailyLimitBytes,
+      userDailyLimitBytes: this.userDailyLimitBytes,
       exceeded: this.dailyLimitBytes > 0 && totalBytes >= this.dailyLimitBytes,
+      byUser,
+      resetsAt,
     };
   }
 
-  trafficExceeded(): boolean {
+  trafficExceeded(userId?: string): boolean {
+    if (this.userExceeded(userId)) return true;
     return this.trafficSnapshot().exceeded;
+  }
+
+  /** 隧道运行态摘要（管理控制台指标用） */
+  stats(): {
+    connectedHosts: number;
+    pendingRequests: number;
+    pendingWebSockets: number;
+    traffic: ReturnType<HostTunnelHub["trafficSnapshot"]>;
+  } {
+    let connectedHosts = 0;
+    for (const hostId of this.sockets.keys()) {
+      if (this.has(hostId)) connectedHosts += 1;
+    }
+    return {
+      connectedHosts,
+      pendingRequests: this.pending.size,
+      pendingWebSockets: this.pendingWs.size,
+      traffic: this.trafficSnapshot(),
+    };
   }
 
   /** 该 Host 当前是否有可用隧道 */
@@ -231,6 +325,7 @@ export class HostTunnelHub {
       if (type === "ws-open-ok") {
         wsPending.ready = true;
         const queued = wsPending.queue.splice(0);
+        wsPending.queueBytes = 0;
         for (const item of queued) this.sendWsMessage(ws, id, item.data, item.binary);
         return;
       }
@@ -247,8 +342,13 @@ export class HostTunnelHub {
         if (typeof frame.data !== "string" || wsPending.browser.readyState !== wsPending.browser.OPEN) return;
         try {
           const buffer = Buffer.from(frame.data, "base64");
-          this.addOutbound(buffer.length);
+          this.addOutbound(buffer.length, wsPending.userId);
           this.wsMessageCount += 1;
+          if (this.trafficExceeded(wsPending.userId)) {
+            this.sendWsClose(ws, id, 1008, "traffic limit reached");
+            this.closeEntryWs(id, 1008, "traffic limit reached");
+            return;
+          }
           if (frame.binary === true) wsPending.browser.send(buffer, { binary: true });
           else wsPending.browser.send(buffer.toString("utf8"));
         } catch {
@@ -271,6 +371,10 @@ export class HostTunnelHub {
     const type = frame.type;
     if (type === "response") {
       clearTimeout(pending.timer);
+      if (this.trafficExceeded(pending.userId)) {
+        this.abortOne(id, ws, 429, "TRAFFIC_LIMIT_REACHED", "今日 Gateway 中转流量已达上限");
+        return;
+      }
       const status = typeof frame.status === "number" ? frame.status : 502;
       const rawHeaders = frame.headers && typeof frame.headers === "object" ? (frame.headers as Record<string, unknown>) : {};
       const headers: Record<string, string | string[]> = {};
@@ -300,8 +404,16 @@ export class HostTunnelHub {
       if (typeof frame.data !== "string" || frame.data.length === 0) return;
       try {
         const buffer = Buffer.from(frame.data, "base64");
-        this.addOutbound(buffer.length);
+        this.addOutbound(buffer.length, pending.userId);
+        if (this.trafficExceeded(pending.userId)) {
+          this.abortOne(id, ws, 429, "TRAFFIC_LIMIT_REACHED", "今日 Gateway 中转流量已达上限");
+          return;
+        }
         pending.res.write(buffer);
+        if (pending.res.writableLength > this.maxResponseBufferBytes) {
+          this.abortOne(id, ws, 502, "HOST_RESPONSE_BACKPRESSURE", "响应传输过慢，已中止");
+          return;
+        }
       } catch {
         this.failOne(id, 502, "响应流中断");
       }
@@ -326,6 +438,44 @@ export class HostTunnelHub {
   private sendCancel(ws: WebSocket, id: string): void {
     try {
       if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "cancel", id }));
+    } catch {
+      // ignore
+    }
+  }
+
+  private sendWsClose(ws: WebSocket, id: string, code: number, reason: string): void {
+    try {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({ type: "ws-close", id, code, reason: reason.slice(0, 100) }));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private closeEntryWs(id: string, code: number, reason: string): void {
+    const pending = this.pendingWs.get(id);
+    if (!pending) return;
+    this.pendingWs.delete(id);
+    try {
+      pending.browser.close(code, reason.slice(0, 100));
+    } catch {
+      pending.browser.terminate();
+    }
+  }
+
+  /** 中止单个待处理请求：未发响应头则返回错误 JSON，已开始响应则直接断开连接，并通知 Host 取消 */
+  private abortOne(id: string, ws: WebSocket, status: number, code: string, message: string): void {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    this.finish(id);
+    this.sendCancel(ws, id);
+    if (!pending.headersSent) {
+      sendJson(pending.res, status, { error: { code, message } });
+      return;
+    }
+    try {
+      pending.res.destroy();
     } catch {
       // ignore
     }
@@ -478,6 +628,18 @@ export class HostTunnelHub {
       return true;
     }
     if (res.writableEnded || res.destroyed) return true;
+    if (this.trafficExceeded(userId)) {
+      sendJson(res, 429, { error: { code: "TRAFFIC_LIMIT_REACHED", message: "今日 Gateway 中转流量已达上限，请明天再试" } });
+      return true;
+    }
+    const pendingForHost = [...this.pending.values()].filter((entry) => entry.hostId === hostId).length;
+    const pendingForUser = userId
+      ? [...this.pending.values()].filter((entry) => entry.userId === userId).length
+      : 0;
+    if (pendingForHost >= this.maxPendingPerHost || pendingForUser >= this.maxPendingPerUser) {
+      sendJson(res, 429, { error: { code: "TOO_MANY_REQUESTS", message: "当前请求过多，请稍后再试" } });
+      return true;
+    }
     this.rollTrafficDay();
     this.requestCount += 1;
     const id = randomUUID();
@@ -554,7 +716,11 @@ export class HostTunnelHub {
             if (!this.pending.has(id)) return;
             if (ws.readyState !== ws.OPEN) throw new Error("tunnel closed");
             const slice = buffer.subarray(offset, Math.min(buffer.length, offset + MAX_CHUNK_BYTES));
-            this.addInbound(slice.length);
+            this.addInbound(slice.length, userId);
+            if (this.trafficExceeded(userId)) {
+              this.abortOne(id, ws, 429, "TRAFFIC_LIMIT_REACHED", "今日 Gateway 中转流量已达上限");
+              return;
+            }
             ws.send(JSON.stringify({ type: "request-chunk", id, data: slice.toString("base64") }));
           }
         }
@@ -571,11 +737,16 @@ export class HostTunnelHub {
 
   private sendWsMessage(ws: WebSocket, id: string, data: Buffer, binary: boolean): void {
     try {
-      if (ws.readyState === ws.OPEN) {
-        this.addInbound(data.length);
-        this.wsMessageCount += 1;
-        ws.send(JSON.stringify({ type: "ws-message", id, data: data.toString("base64"), binary }));
+      if (ws.readyState !== ws.OPEN) return;
+      const pending = this.pendingWs.get(id);
+      this.addInbound(data.length, pending?.userId);
+      this.wsMessageCount += 1;
+      if (this.trafficExceeded(pending?.userId)) {
+        this.sendWsClose(ws, id, 1008, "traffic limit reached");
+        this.closeEntryWs(id, 1008, "traffic limit reached");
+        return;
       }
+      ws.send(JSON.stringify({ type: "ws-message", id, data: data.toString("base64"), binary }));
     } catch {
       // ignore
     }
@@ -594,9 +765,21 @@ export class HostTunnelHub {
       rawHttpError(socket, 503, "Host Offline");
       return;
     }
+    if (this.trafficExceeded(userId)) {
+      rawHttpError(socket, 429, "Traffic Limit Reached");
+      return;
+    }
+    const wsForHost = [...this.pendingWs.values()].filter((entry) => entry.hostId === hostId).length;
+    const wsForUser = userId
+      ? [...this.pendingWs.values()].filter((entry) => entry.userId === userId).length
+      : 0;
+    if (wsForHost >= this.maxPendingWsPerHost || wsForUser >= this.maxPendingWsPerUser) {
+      rawHttpError(socket, 429, "Too Many WebSockets");
+      return;
+    }
     this.entryWss.handleUpgrade(req, socket, head, (browser) => {
       const id = randomUUID();
-      const pending: PendingEntryWs = { browser, hostId, userId, ready: false, queue: [] };
+      const pending: PendingEntryWs = { browser, hostId, userId, ready: false, queue: [], queueBytes: 0 };
       this.pendingWs.set(id, pending);
       const headers: Record<string, string | string[]> = {};
       for (const [key, value] of Object.entries(req.headers)) {
@@ -624,10 +807,14 @@ export class HostTunnelHub {
         if (!current) return;
         const buffer = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
         if (!current.ready) {
-          // 限制排队量，避免 Host 迟迟不建立连接时占满内存
-          if (current.queue.length < 256 && buffer.length <= 2 * 1024 * 1024) {
-            current.queue.push({ data: buffer, binary: Boolean(isBinary) });
+          // 限制排队量与总字节数，避免 Host 迟迟不建立连接时占满内存
+          if (current.queue.length >= 256 || current.queueBytes + buffer.length > this.maxWsQueueBytes) {
+            this.sendWsClose(control, id, 1009, "queue overflow");
+            this.closeEntryWs(id, 1009, "queue overflow");
+            return;
           }
+          current.queue.push({ data: buffer, binary: Boolean(isBinary) });
+          current.queueBytes += buffer.length;
           return;
         }
         this.sendWsMessage(control, id, buffer, Boolean(isBinary));

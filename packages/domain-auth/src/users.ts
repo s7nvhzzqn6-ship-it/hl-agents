@@ -23,15 +23,35 @@ export class UserStore {
 
   async load(): Promise<void> {
     try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as UserRecord[];
-      this.users = new Map(raw.filter((u) => u && typeof u.id === "string").map((u) => [u.id, u]));
-    } catch {
-      this.users = new Map();
+      const raw = JSON.parse(await readFile(this.file, "utf8")) as unknown;
+      if (!Array.isArray(raw)) throw new Error("users.json 不是数组");
+      this.users = new Map(
+        raw
+          .filter((u): u is UserRecord => Boolean(u && typeof u === "object" && typeof (u as UserRecord).id === "string"))
+          .map((u) => [u.id, u]),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+        this.users = new Map();
+        return;
+      }
+      throw new Error(`用户数据文件损坏，拒绝以空数据启动：${this.file}（${String(error)}）`);
     }
   }
 
+  private writeChain: Promise<void> = Promise.resolve();
+
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
+
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.file, [...this.users.values()]);
+    const snapshot = JSON.parse(JSON.stringify([...this.users.values()])) as unknown;
+    const run = this.writeChain.then(async () => {
+      await atomicWriteJson(this.file, snapshot);
+    });
+    this.writeChain = run.catch(() => undefined);
+    await run;
   }
 
   private byName(username: string): UserRecord | undefined {

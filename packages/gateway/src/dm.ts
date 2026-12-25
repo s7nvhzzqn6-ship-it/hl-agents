@@ -3,17 +3,21 @@
  * 第一阶段只支持一对一文字；图片/附件与 Bot 消息后续阶段接入。
  */
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BotDmMode, DmBotPolicyView, DmConversationView, DmMessageView } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
+import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 import type { SocialStore } from "./social.ts";
 
 interface DmUserPrefs {
   botMode?: BotDmMode;
   allowBotReplies?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+  hidden?: boolean;
+  botCooldownMs?: number;
+  botDailyLimit?: number;
 }
 
 interface DmConversationRecord {
@@ -71,38 +75,49 @@ export class DmStore {
   private readonly file: string;
   private readonly accounts: GatewayAccounts;
   private readonly social: SocialStore;
+  private readonly writer: JsonPersistQueue;
+  private readonly logger?: GatewayLogger;
   private state: DmState = { conversations: [], messages: [], reads: {} };
   private lastTimestamp = 0;
   private readonly maxMessagesPerConversation: number;
+  private readonly defaultBotCooldownMs: number;
+  private readonly defaultBotDailyLimit: number;
 
-  constructor(dataDir: string, accounts: GatewayAccounts, social: SocialStore) {
+  constructor(dataDir: string, accounts: GatewayAccounts, social: SocialStore, logger?: GatewayLogger) {
     this.file = path.join(dataDir, "gateway-dm.json");
     this.accounts = accounts;
     this.social = social;
+    this.logger = logger;
+    this.writer = new JsonPersistQueue(this.file, logger);
     const rawMax = Number(process.env.HL_GATEWAY_DM_MAX_MESSAGES || 2000);
     this.maxMessagesPerConversation = Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : 2000;
+    const rawCooldown = Number(process.env.HL_GATEWAY_BOT_REPLY_COOLDOWN_MS || 0);
+    this.defaultBotCooldownMs = Number.isFinite(rawCooldown) && rawCooldown > 0 ? Math.floor(rawCooldown) : 0;
+    const rawDaily = Number(process.env.HL_GATEWAY_BOT_REPLY_DAILY_LIMIT || 0);
+    this.defaultBotDailyLimit = Number.isFinite(rawDaily) && rawDaily > 0 ? Math.floor(rawDaily) : 0;
   }
 
   async load(): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<DmState>;
-      this.state = {
-        conversations: Array.isArray(raw.conversations) ? raw.conversations : [],
-        messages: Array.isArray(raw.messages) ? raw.messages : [],
-        reads: raw.reads && typeof raw.reads === "object" ? raw.reads : {},
-      };
-      this.lastTimestamp = this.state.messages.reduce(
-        (max, message) => Math.max(max, message.createdAt),
-        0,
-      );
-      let trimmed = false;
-      for (const conversation of this.state.conversations) {
-        if (this.trimConversation(conversation.id)) trimmed = true;
-      }
-      if (trimmed) await this.persist();
-    } catch {
-      this.state = { conversations: [], messages: [], reads: {} };
+    const loaded = await loadJsonState<Partial<DmState>>(
+      this.file,
+      (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<DmState>) : null),
+      { logger: this.logger },
+    );
+    const raw = loaded.data;
+    this.state = {
+      conversations: Array.isArray(raw?.conversations) ? raw!.conversations : [],
+      messages: Array.isArray(raw?.messages) ? raw!.messages : [],
+      reads: raw?.reads && typeof raw.reads === "object" ? raw.reads : {},
+    };
+    this.lastTimestamp = this.state.messages.reduce(
+      (max, message) => Math.max(max, message.createdAt),
+      0,
+    );
+    let trimmed = false;
+    for (const conversation of this.state.conversations) {
+      if (this.trimConversation(conversation.id)) trimmed = true;
     }
+    if (trimmed) await this.persist();
   }
 
   /** 单会话消息保留上限（默认 2000 条，HL_GATEWAY_DM_MAX_MESSAGES 可调），避免 JSON 无限增长 */
@@ -122,7 +137,11 @@ export class DmStore {
   }
 
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.file, this.state);
+    await this.writer.persist(this.state);
+  }
+
+  flush(): Promise<void> {
+    return this.writer.flush();
   }
 
   private nextTimestamp(): number {
@@ -162,9 +181,10 @@ export class DmStore {
       .filter((message) => message.senderUserId !== userId).length;
   }
 
-  private prefsOf(conversation: DmConversationRecord, userId: string): Required<DmUserPrefs> {
+  private prefsOf(conversation: DmConversationRecord, userId: string): DmUserPrefs & { botMode: BotDmMode; allowBotReplies: boolean } {
     const prefs = conversation.prefs?.[userId];
     return {
+      ...(prefs ?? {}),
       botMode: prefs?.botMode ?? "off",
       allowBotReplies: prefs?.allowBotReplies ?? true,
     };
@@ -178,6 +198,8 @@ export class DmStore {
       mode: own.botMode,
       allowBotReplies: own.allowBotReplies,
       peerAllowsBotReplies: peer.allowBotReplies,
+      ...(own.botCooldownMs !== undefined ? { botCooldownMs: own.botCooldownMs } : {}),
+      ...(own.botDailyLimit !== undefined ? { botDailyLimit: own.botDailyLimit } : {}),
     };
   }
 
@@ -187,11 +209,14 @@ export class DmStore {
     const otherId = conversation.userA === userId ? conversation.userB : conversation.userA;
     const other = this.accounts.requireUserById(otherId);
     const self = this.accounts.requireUserById(userId);
+    const prefs = this.prefsOf(conversation, userId);
     return {
       id: conversation.id,
       participants: [self, other],
       ...(last ? { lastMessage: messageView(last) } : {}),
       unread: this.unreadCount(conversation, userId),
+      muted: prefs.muted === true,
+      archived: prefs.archived === true,
       createdAt: conversation.createdAt,
       updatedAt: conversation.updatedAt,
       botPolicy: this.policyView(conversation, userId),
@@ -206,7 +231,7 @@ export class DmStore {
   async updateBotPolicy(
     userId: string,
     conversationId: string,
-    input: { mode?: BotDmMode; allowBotReplies?: boolean },
+    input: { mode?: BotDmMode; allowBotReplies?: boolean; botCooldownMs?: number; botDailyLimit?: number },
   ): Promise<DmConversationView> {
     const conversation = this.requireParticipant(userId, conversationId);
     const current = this.prefsOf(conversation, userId);
@@ -218,10 +243,60 @@ export class DmStore {
       typeof input.allowBotReplies === "boolean"
         ? input.allowBotReplies
         : current.allowBotReplies;
+    let nextCooldown = current.botCooldownMs;
+    if (input.botCooldownMs !== undefined) {
+      if (typeof input.botCooldownMs !== "number" || !Number.isFinite(input.botCooldownMs) || input.botCooldownMs < 0 || input.botCooldownMs > 3_600_000) {
+        throw new HttpError(422, "INVALID_BOT_COOLDOWN", "Bot 回复冷却时间需在 0~3600000 毫秒之间");
+      }
+      nextCooldown = Math.floor(input.botCooldownMs);
+    }
+    let nextDailyLimit = current.botDailyLimit;
+    if (input.botDailyLimit !== undefined) {
+      if (typeof input.botDailyLimit !== "number" || !Number.isFinite(input.botDailyLimit) || input.botDailyLimit < 0 || input.botDailyLimit > 10_000) {
+        throw new HttpError(422, "INVALID_BOT_DAILY_LIMIT", "Bot 每日回复上限需在 0~10000 之间");
+      }
+      nextDailyLimit = Math.floor(input.botDailyLimit);
+    }
     conversation.prefs = conversation.prefs ?? {};
-    conversation.prefs[userId] = { botMode: nextMode, allowBotReplies: nextAllow };
+    conversation.prefs[userId] = {
+      ...(conversation.prefs[userId] ?? {}),
+      botMode: nextMode,
+      allowBotReplies: nextAllow,
+      ...(nextCooldown !== undefined ? { botCooldownMs: nextCooldown } : {}),
+      ...(nextDailyLimit !== undefined ? { botDailyLimit: nextDailyLimit } : {}),
+    };
     await this.persist();
     return this.view(conversation, userId);
+  }
+
+  /** 会话级偏好：静音、归档（仅影响当前用户视图/通知，不影响对方） */
+  async updateConversationPrefs(
+    userId: string,
+    conversationId: string,
+    input: { muted?: boolean; archived?: boolean },
+  ): Promise<DmConversationView> {
+    const conversation = this.requireParticipant(userId, conversationId);
+    conversation.prefs = conversation.prefs ?? {};
+    const next: DmUserPrefs = { ...(conversation.prefs[userId] ?? {}) };
+    if (typeof input.muted === "boolean") next.muted = input.muted;
+    if (typeof input.archived === "boolean") next.archived = input.archived;
+    conversation.prefs[userId] = next;
+    await this.persist();
+    return this.view(conversation, userId);
+  }
+
+  /** 从当前用户的会话列表隐藏（软删除）；对方发来新消息或再次打开会话时恢复显示 */
+  async deleteConversationForUser(userId: string, conversationId: string): Promise<void> {
+    const conversation = this.requireParticipant(userId, conversationId);
+    conversation.prefs = conversation.prefs ?? {};
+    conversation.prefs[userId] = { ...(conversation.prefs[userId] ?? {}), hidden: true };
+    await this.persist();
+  }
+
+  isMuted(userId: string, conversationId: string): boolean {
+    const conversation = this.findConversation(conversationId);
+    if (conversation.userA !== userId && conversation.userB !== userId) return false;
+    return this.prefsOf(conversation, userId).muted === true;
   }
 
   /** 获取或创建与好友的一对一会话；非好友或已拉黑拒绝 */
@@ -243,6 +318,9 @@ export class DmStore {
       conversation = { id: "dm-" + randomUUID(), userA, userB, createdAt: now, updatedAt: now };
       this.state.conversations.push(conversation);
       await this.persist();
+    } else if (conversation.prefs?.[userId]?.hidden) {
+      delete conversation.prefs[userId]!.hidden;
+      await this.persist();
     }
     return this.view(conversation, userId);
   }
@@ -257,9 +335,15 @@ export class DmStore {
     return conversation ? this.view(conversation, userId) : null;
   }
 
-  listConversations(userId: string): DmConversationView[] {
+  listConversations(userId: string, options: { includeArchived?: boolean } = {}): DmConversationView[] {
     return this.state.conversations
       .filter((conversation) => conversation.userA === userId || conversation.userB === userId)
+      .filter((conversation) => {
+        const prefs = conversation.prefs?.[userId];
+        if (prefs?.hidden) return false;
+        if (prefs?.archived && !options.includeArchived) return false;
+        return true;
+      })
       .map((conversation) => this.view(conversation, userId))
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
@@ -328,6 +412,10 @@ export class DmStore {
     };
     this.state.messages.push(record);
     conversation.updatedAt = now;
+    // 对方发来新消息时，恢复被隐藏/归档的会话显示
+    const recipientPrefs = conversation.prefs?.[otherId];
+    if (recipientPrefs?.hidden) delete recipientPrefs.hidden;
+    if (recipientPrefs?.archived) delete recipientPrefs.archived;
     // 发送者自己已读到自己发出的位置
     this.state.reads[conversationId] = this.state.reads[conversationId] ?? {};
     this.state.reads[conversationId]![userId] = {
@@ -379,6 +467,43 @@ export class DmStore {
         return { message: messageView(existing), conversation: this.view(conversation, ownerUserId) };
       }
     }
+    const cooldownMs = own.botCooldownMs ?? this.defaultBotCooldownMs;
+    if (cooldownMs > 0) {
+      const lastBot = [...this.state.messages]
+        .reverse()
+        .find(
+          (message) =>
+            message.conversationId === input.conversationId &&
+            message.senderType === "bot" &&
+            message.onBehalfOfUserId === ownerUserId,
+        );
+      if (lastBot) {
+        const elapsed = Date.now() - lastBot.createdAt;
+        if (elapsed < cooldownMs) {
+          const waitSeconds = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
+          throw new HttpError(429, "BOT_REPLY_COOLDOWN", `主 Bot 回复冷却中，请 ${waitSeconds} 秒后再试`);
+        }
+      }
+    }
+    const dailyLimit = own.botDailyLimit ?? this.defaultBotDailyLimit;
+    if (dailyLimit > 0) {
+      const nowDate = new Date();
+      const startOfDay = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate());
+      let count = 0;
+      for (const message of this.state.messages) {
+        if (
+          message.conversationId === input.conversationId &&
+          message.senderType === "bot" &&
+          message.onBehalfOfUserId === ownerUserId &&
+          message.createdAt >= startOfDay
+        ) {
+          count += 1;
+        }
+      }
+      if (count >= dailyLimit) {
+        throw new HttpError(429, "BOT_REPLY_DAILY_LIMIT", `主 Bot 今日回复次数已达上限（${dailyLimit} 条）`);
+      }
+    }
     const now = this.nextTimestamp();
     const record: DmMessageRecord = {
       id: randomUUID(),
@@ -392,6 +517,9 @@ export class DmStore {
     };
     this.state.messages.push(record);
     conversation.updatedAt = now;
+    const recipientPrefs = conversation.prefs?.[otherId];
+    if (recipientPrefs?.hidden) delete recipientPrefs.hidden;
+    if (recipientPrefs?.archived) delete recipientPrefs.archived;
     this.state.reads[input.conversationId] = this.state.reads[input.conversationId] ?? {};
     this.state.reads[input.conversationId]![ownerUserId] = {
       lastReadMessageId: record.id,
@@ -427,8 +555,18 @@ export class DmStore {
   }
 
   async cleanupUser(userId: string): Promise<void> {
-    // 账号删除时保留对方仍需看到的会话与消息；仅删除该用户的已读游标，避免消息消失
+    // 账号删除：该用户参与的私聊会话一并移除，避免另一方会话列表因找不到参与者而报错
+    const removedIds = new Set(
+      this.state.conversations
+        .filter((conversation) => conversation.userA === userId || conversation.userB === userId)
+        .map((conversation) => conversation.id),
+    );
     for (const reads of Object.values(this.state.reads)) delete reads[userId];
+    if (removedIds.size > 0) {
+      this.state.conversations = this.state.conversations.filter((conversation) => !removedIds.has(conversation.id));
+      this.state.messages = this.state.messages.filter((message) => !removedIds.has(message.conversationId));
+      for (const conversationId of removedIds) delete this.state.reads[conversationId];
+    }
     await this.persist();
   }
 }

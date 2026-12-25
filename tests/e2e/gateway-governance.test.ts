@@ -224,12 +224,13 @@ test("流量治理：每日中转流量统计与超限提示/拦截", async () =
       return state.status === 200 && state.body.online === true;
     });
 
-    // 先发一个超过 2KB 上限的请求（首次尚未超限，放行）→ 计入流量
+    // 流式传输超过 2KB 上限：本次请求在传输过程中立即中止并返回 429，同时计入已中转流量
     const first = await api(entry, "POST", "/api/bots/main/workspace/import", {
       cookie: adminCookie,
       body: { name: "traffic.txt", content: Buffer.alloc(4096, 66).toString("base64") },
     });
-    assert.equal(first.status, 200);
+    assert.equal(first.status, 429);
+    assert.equal(first.body.error.code, "TRAFFIC_LIMIT_REACHED");
     const traffic = await api(gwBase, "GET", "/api/admin/traffic", { cookie: adminGwCookie });
     assert.equal(traffic.status, 200);
     assert.equal(traffic.body.traffic.exceeded, true);
