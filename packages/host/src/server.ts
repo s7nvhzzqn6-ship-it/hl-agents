@@ -63,6 +63,7 @@ import { FactProposalStore } from "@hl/domain-memory";
 import { CredentialVault } from "@hl/domain-security";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "@hl/domain-observability";
 import { PushService, type PushPayload, type RawPushSubscription } from "./push.ts";
+import { BrowserSiteAccountStore } from "./browser-site-accounts.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -393,6 +394,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       : null;
   const browserRuntime =
     options.browserRuntime ?? (headlessBrowser ? createBrowserRuntime(headlessBrowser.control) : undefined);
+  const siteAccounts = new BrowserSiteAccountStore(dataDir);
 
   // 主 Bot 社交工具 → Gateway（主电脑 Host 凭证出站调用；动态读取当前绑定与 owner）
   const gatewaySocialClient = createGatewaySocialClient({
@@ -601,6 +603,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       desktopGatewayStatus: () => desktopGatewayStatus(),
       unbindGatewayHost: (cookieHeader) => unbindGatewayHost(cookieHeader),
       browserRuntime,
+      siteAccounts,
       version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
       updater: options.updater,
       relaunch: options.relaunch,
@@ -1050,6 +1053,7 @@ interface HandlerContext {
   /** 同源 /gateway-api 代理目标（可选） */
   gatewayUrl?: string;
   browserRuntime?: BrowserRuntime;
+  siteAccounts: BrowserSiteAccountStore;
   version: string;
   updater?: WebServerOptions["updater"];
   relaunch?: () => void;
@@ -2022,7 +2026,366 @@ if (method === "GET" && url.pathname === "/api/browser/spaces") {
   sendJson(res, 200, await ctx.browserRuntime.listSpaces({ botId, turnId: `http-${Date.now()}` }));
   return true;
 }
+if (method === "GET" && url.pathname === "/api/browser/site-accounts") {
+  const botId = url.searchParams.get("botId") || undefined;
+  sendJson(res, 200, { accounts: await ctx.siteAccounts.list(botId) });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/browser/site-accounts") {
+  const body = await readJson(req);
+  try {
+    const account = await ctx.siteAccounts.upsert({
+      ...(typeof body.id === "string" && body.id ? { id: body.id } : {}),
+      ...(typeof body.botId === "string" ? { botId: body.botId } : {}),
+      domain: String(body.domain ?? ""),
+      ...(typeof body.siteName === "string" ? { siteName: body.siteName } : {}),
+      ...(typeof body.loginUrl === "string" ? { loginUrl: body.loginUrl } : {}),
+      ...(typeof body.username === "string" ? { username: body.username } : {}),
+      ...(typeof body.passwordRef === "string" ? { passwordRef: body.passwordRef } : {}),
+      ...(typeof body.totpRef === "string" ? { totpRef: body.totpRef } : {}),
+      ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+    });
+    await ctx.manager.activity.append({
+      kind: "site-account",
+      action: "save",
+      title: `保存站点账号：${account.siteName}`,
+      target: account.domain,
+      botId: account.botId,
+      meta: { accountId: account.id },
+    });
+    sendJson(res, 200, { account });
+  } catch (error) {
+    throw new HttpError(422, "INVALID_SITE_ACCOUNT", error instanceof Error ? error.message : String(error));
+  }
+  return true;
+}
+const siteAccountMatch = /^\/api\/browser\/site-accounts\/([^/]+)$/.exec(url.pathname);
+if (method === "PATCH" && siteAccountMatch) {
+  const id = decodeURIComponent(siteAccountMatch[1]!);
+  const existing = (await ctx.siteAccounts.list()).find((entry) => entry.id === id);
+  if (!existing) throw new HttpError(404, "SITE_ACCOUNT_NOT_FOUND", "站点账号不存在");
+  const body = await readJson(req);
+  try {
+    const account = await ctx.siteAccounts.upsert({
+      id,
+      domain: typeof body.domain === "string" ? body.domain : existing.domain,
+      ...(typeof body.botId === "string" ? { botId: body.botId } : {}),
+      ...(typeof body.siteName === "string" ? { siteName: body.siteName } : {}),
+      ...(typeof body.loginUrl === "string" ? { loginUrl: body.loginUrl } : {}),
+      ...(typeof body.username === "string" ? { username: body.username } : {}),
+      ...(typeof body.passwordRef === "string" ? { passwordRef: body.passwordRef } : {}),
+      ...(typeof body.totpRef === "string" ? { totpRef: body.totpRef } : {}),
+      ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+    });
+    await ctx.manager.activity.append({
+      kind: "site-account",
+      action: "update",
+      title: `更新站点账号：${account.siteName}`,
+      target: account.domain,
+      botId: account.botId,
+      meta: { accountId: account.id },
+    });
+    sendJson(res, 200, { account });
+  } catch (error) {
+    throw new HttpError(422, "INVALID_SITE_ACCOUNT", error instanceof Error ? error.message : String(error));
+  }
+  return true;
+}
+if (method === "DELETE" && siteAccountMatch) {
+  const id = decodeURIComponent(siteAccountMatch[1]!);
+  const existing = (await ctx.siteAccounts.list()).find((entry) => entry.id === id);
+  if (!existing) throw new HttpError(404, "SITE_ACCOUNT_NOT_FOUND", "站点账号不存在");
+  const removed = await ctx.siteAccounts.remove(existing.botId, id);
+  if (removed) {
+    await ctx.manager.activity.append({
+      kind: "site-account",
+      action: "delete",
+      title: `删除站点账号：${existing.siteName}`,
+      target: existing.domain,
+      botId: existing.botId,
+      meta: { accountId: existing.id },
+    });
+  }
+  sendJson(res, 200, { ok: removed });
+  return true;
+}
+if (method === "GET" && url.pathname === "/api/activity") {
+  const limitRaw = Number(url.searchParams.get("limit") ?? 100);
+  const entries = await ctx.manager.activity.list({
+    ...(url.searchParams.get("kind") ? { kind: url.searchParams.get("kind")! } : {}),
+    ...(url.searchParams.get("botId") ? { botId: url.searchParams.get("botId")! } : {}),
+    ...(url.searchParams.get("query") ? { query: url.searchParams.get("query")! } : {}),
+    limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+  });
+  sendJson(res, 200, { entries });
+  return true;
+}
+if (method === "GET" && url.pathname === "/api/action-policy") {
+  sendJson(res, 200, { policy: ctx.manager.actionPolicy.get() });
+  return true;
+}
+if (method === "PATCH" && url.pathname === "/api/action-policy") {
+  const body = await readJson(req);
+  const policy = await ctx.manager.actionPolicy.update({
+    ...(body.mode === "personal-agent" || body.mode === "confirm-all-writes" ? { mode: body.mode } : {}),
+    ...(Array.isArray(body.rules) ? { rules: body.rules } : {}),
+  });
+  await ctx.manager.activity.append({
+    kind: "system",
+    action: "policy_update",
+    title: "更新代理动作策略",
+    detail: `${policy.mode} · ${policy.rules.length} 条规则`,
+  });
+  sendJson(res, 200, { policy });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/action-policy/decide") {
+  const body = await readJson(req);
+  const action = String(body.action ?? "read");
+  if (!["read", "write", "message", "payment", "delete", "admin"].includes(action)) {
+    throw new HttpError(422, "INVALID_ACTION", "动作类型无效");
+  }
+  sendJson(res, 200, {
+    decision: ctx.manager.actionPolicy.decide({
+      action: action as never,
+      ...(typeof body.domain === "string" ? { domain: body.domain } : {}),
+    }),
+  });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/browser/emergency-stop") {
+  const canceledJobs = await ctx.manager.cancelAllWebJobs("user emergency stop");
+  let pausedSpaces = 0;
+  if (ctx.browserRuntime) {
+    try {
+      const spaces = await ctx.browserRuntime.invoke("space.list", {}) as Array<{ id?: string; ownerBotId?: string }>;
+      for (const space of Array.isArray(spaces) ? spaces : []) {
+        if (!space?.id) continue;
+        try {
+          await ctx.browserRuntime.pause(
+            { botId: space.ownerBotId ?? DEFAULT_BOT_ID, turnId: `emergency-${Date.now()}` },
+            space.id,
+          );
+          pausedSpaces += 1;
+        } catch {
+          // 单个 space 暂停失败不影响急停
+        }
+      }
+    } catch {
+      // 浏览器未启用或正在关闭
+    }
+  }
+  await ctx.manager.activity.append({
+    kind: "system",
+    action: "emergency_stop",
+    title: `急停：取消 ${canceledJobs} 个任务、暂停 ${pausedSpaces} 个浏览器会话`,
+    ok: true,
+  });
+  sendJson(res, 200, { ok: true, canceledJobs, pausedSpaces });
+  return true;
+}
+if (method === "GET" && url.pathname === "/api/web-jobs") {
+  const limitRaw = Number(url.searchParams.get("limit") ?? 100);
+  const jobs = ctx.manager.listWebJobs({
+    ...(url.searchParams.get("botId") ? { botId: url.searchParams.get("botId")! } : {}),
+    ...(url.searchParams.get("status") ? { status: url.searchParams.get("status")! } : {}),
+    limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+  });
+  sendJson(res, 200, { jobs });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/web-jobs") {
+  const body = await readJson(req);
+  const botId = typeof body.botId === "string" && body.botId.trim() ? body.botId.trim() : DEFAULT_BOT_ID;
+  const steps = Array.isArray(body.steps)
+    ? body.steps
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          title: String(typeof item === "string" ? item : item.title ?? "").trim(),
+        }))
+        .filter((item) => item.title)
+        .slice(0, 40)
+    : undefined;
+  const job = await ctx.manager.createWebJob(botId, {
+    title: String(body.title ?? ""),
+    goal: String(body.goal ?? ""),
+    ...(typeof body.domain === "string" ? { domain: body.domain } : {}),
+    ...(typeof body.accountId === "string" ? { accountId: body.accountId } : {}),
+    ...(typeof body.url === "string" ? { url: body.url } : {}),
+    ...(stepPlaceholder(steps) ? { steps: steps as Array<{ title: string }> } : {}),
+  });
+  sendJson(res, 201, { job });
+  return true;
+}
+const webJobCancel = /^\/api\/web-jobs\/([^/]+)\/cancel$/.exec(url.pathname);
+if (method === "POST" && webJobCancel) {
+  const job = await ctx.manager.cancelWebJob(decodeURIComponent(webJobCancel[1]!));
+  sendJson(res, 200, { job });
+  return true;
+}
+const webJobMatch = /^\/api\/web-jobs\/([^/]+)$/.exec(url.pathname);
+if (webJobMatch) {
+  const id = decodeURIComponent(webJobMatch[1]!);
+  if (method === "GET") {
+    const job = ctx.manager.getWebJob(id);
+    if (!job) throw new HttpError(404, "WEB_JOB_NOT_FOUND", "网页任务不存在");
+    sendJson(res, 200, { job });
+    return true;
+  }
+  if (method === "PATCH") {
+    const body = await readJson(req);
+    const patch: Parameters<typeof ctx.manager.updateWebJob>[1] = {};
+    if (typeof body.title === "string") patch.title = body.title;
+    if (typeof body.goal === "string") patch.goal = body.goal;
+    if (typeof body.domain === "string") patch.domain = body.domain;
+    if (typeof body.accountId === "string") patch.accountId = body.accountId;
+    if (typeof body.url === "string") patch.url = body.url;
+    if (typeof body.status === "string") patch.status = body.status as never;
+    if (typeof body.currentStepId === "string") patch.currentStepId = body.currentStepId;
+    if (typeof body.handoffId === "string") patch.handoffId = body.handoffId;
+    if (typeof body.error === "string") patch.error = body.error;
+    if (typeof body.turnId === "string") patch.turnId = body.turnId;
+    if (body.checkpoint && typeof body.checkpoint === "object") {
+      const checkpoint = body.checkpoint as Record<string, unknown>;
+      patch.checkpoint = {
+        ...(typeof checkpoint.url === "string" ? { url: checkpoint.url } : {}),
+        ...(typeof checkpoint.spaceId === "string" ? { spaceId: checkpoint.spaceId } : {}),
+        ...(typeof checkpoint.tabId === "string" ? { tabId: checkpoint.tabId } : {}),
+        ...(typeof checkpoint.note === "string" ? { note: checkpoint.note } : {}),
+        at: Date.now(),
+      };
+    }
+    if (Array.isArray(body.steps)) {
+      patch.steps = body.steps
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => ({
+          ...(typeof item.id === "string" ? { id: item.id } : {}),
+          ...(typeof item.title === "string" ? { title: item.title } : {}),
+          ...(typeof item.status === "string" ? { status: item.status as never } : {}),
+          ...(typeof item.note === "string" ? { note: item.note } : {}),
+        }));
+    }
+    const job = await ctx.manager.updateWebJob(id, patch);
+    sendJson(res, 200, { job });
+    return true;
+  }
+}
+if (method === "GET" && url.pathname === "/api/site-playbooks") {
+  sendJson(res, 200, {
+    playbooks: ctx.manager.listSitePlaybooks(url.searchParams.get("domain") ?? undefined),
+  });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/site-playbooks") {
+  const body = await readJson(req);
+  const playbook = await ctx.manager.saveSitePlaybook({
+    ...(typeof body.id === "string" && body.id ? { id: body.id } : {}),
+    domain: String(body.domain ?? ""),
+    name: String(body.name ?? ""),
+    ...(typeof body.loginType === "string" ? { loginType: body.loginType as never } : {}),
+    ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+    ...(typeof body.risk === "string" ? { risk: body.risk as never } : {}),
+    ...(Array.isArray(body.steps) ? { steps: body.steps as never } : {}),
+  });
+  sendJson(res, 200, { playbook });
+  return true;
+}
+const playbookMatch = /^\/api\/site-playbooks\/([^/]+)$/.exec(url.pathname);
+if (method === "DELETE" && playbookMatch) {
+  const removed = await ctx.manager.deleteSitePlaybook(decodeURIComponent(playbookMatch[1]!));
+  sendJson(res, 200, { ok: removed });
+  return true;
+}
+if (method === "GET" && url.pathname === "/api/documents") {
+  const query = url.searchParams.get("q") ?? url.searchParams.get("query") ?? "";
+  sendJson(res, 200, { documents: await ctx.manager.listDocuments(query) });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/documents") {
+  const body = await readJson(req);
+  const rows = Array.isArray(body.rows)
+    ? body.rows.filter((row): row is unknown[] => Array.isArray(row)).map((row) => row.map((cell) => String(cell ?? "")))
+    : undefined;
+  const document = await ctx.manager.saveDocument({
+    name: String(body.name ?? ""),
+    ...(typeof body.title === "string" ? { title: body.title } : {}),
+    ...(typeof body.mime === "string" ? { mime: body.mime } : {}),
+    ...(Array.isArray(body.tags)
+      ? { tags: body.tags.filter((tag): tag is string => typeof tag === "string") }
+      : {}),
+    ...(typeof body.format === "string" ? { format: body.format as never } : {}),
+    ...(typeof body.text === "string" ? { text: body.text } : {}),
+    ...(typeof body.contentBase64 === "string" ? { contentBase64: body.contentBase64 } : {}),
+    ...(rows ? { rows } : {}),
+  });
+  sendJson(res, 201, { document });
+  return true;
+}
+const docDownload = /^\/api\/documents\/([^/]+)\/download$/.exec(url.pathname);
+if (method === "GET" && docDownload) {
+  const { document, bytes } = await ctx.manager.documents.readBytes(decodeURIComponent(docDownload[1]!));
+  res.writeHead(200, {
+    "Content-Type": document.mime,
+    "Content-Length": bytes.length,
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(document.name)}`,
+    "Cache-Control": "no-store",
+  });
+  res.end(bytes);
+  return true;
+}
+const docText = /^\/api\/documents\/([^/]+)\/text$/.exec(url.pathname);
+if (method === "GET" && docText) {
+  sendJson(res, 200, await ctx.manager.readDocumentText(decodeURIComponent(docText[1]!)));
+  return true;
+}
+const docVersionDownload = /^\/api\/documents\/([^/]+)\/versions\/([^/]+)\/download$/.exec(url.pathname);
+if (method === "GET" && docVersionDownload) {
+  const { document, version, bytes } = await ctx.manager.documents.versionBytes(
+    decodeURIComponent(docVersionDownload[1]!),
+    decodeURIComponent(docVersionDownload[2]!),
+  );
+  res.writeHead(200, {
+    "Content-Type": document.mime,
+    "Content-Length": bytes.length,
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(version.name)}`,
+    "Cache-Control": "no-store",
+  });
+  res.end(bytes);
+  return true;
+}
+const docMatch = /^\/api\/documents\/([^/]+)$/.exec(url.pathname);
+if (docMatch) {
+  const id = decodeURIComponent(docMatch[1]!);
+  if (method === "GET") {
+    const document = await ctx.manager.getDocument(id);
+    if (!document) throw new HttpError(404, "DOCUMENT_NOT_FOUND", "文档不存在");
+    sendJson(res, 200, { document });
+    return true;
+  }
+  if (method === "PATCH" || method === "PUT") {
+    const body = await readJson(req);
+    const document = await ctx.manager.updateDocument(id, {
+      ...(typeof body.text === "string" ? { text: body.text } : {}),
+      ...(typeof body.contentBase64 === "string" ? { contentBase64: body.contentBase64 } : {}),
+      ...(typeof body.title === "string" ? { title: body.title } : {}),
+      ...(typeof body.name === "string" ? { name: body.name } : {}),
+      ...(Array.isArray(body.tags)
+        ? { tags: body.tags.filter((tag): tag is string => typeof tag === "string") }
+        : {}),
+    });
+    sendJson(res, 200, { document });
+    return true;
+  }
+  if (method === "DELETE") {
+    sendJson(res, 200, { ok: await ctx.manager.deleteDocument(id) });
+    return true;
+  }
+}
   return false;
+}
+
+function stepPlaceholder(steps: unknown): boolean {
+  return Array.isArray(steps) && steps.length > 0;
 }
 
 async function routeHandler_misc_2(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
@@ -3343,6 +3706,8 @@ if (segments[1] === "bots" && segments[2]) {
         name: body.name,
         avatar: body.avatar,
         group: body.group,
+        purpose: body.purpose,
+        specialties: body.specialties,
         workspace: body.workspace,
         workspaceEnv: body.workspaceEnv,
         workspaceConnectionId: body.workspaceConnectionId,
@@ -3367,6 +3732,7 @@ if (segments[1] === "bots" && segments[2]) {
         codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
         codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
         autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
+        learnFromDelegation: body.learnFromDelegation,
         ui: body.ui,
       });
       // 远端 Bot 实际用的是实例上记录的模型（/invoke 按它解析配置）；
@@ -3707,6 +4073,39 @@ if (segments[1] === "bots" && segments[2]) {
             typeof body.content === "string" ? body.content : "",
           ),
         );
+        return true;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[4] === "journal" && segments.length === 5) {
+      if (method === "GET") {
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        sendJson(
+          res,
+          200,
+          await ctx.manager.memoryJournal(botId, Number.isFinite(limit) ? limit : 100),
+        );
+        return true;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        try {
+          sendJson(
+            res,
+            200,
+            await ctx.manager.recordDailyRecord(botId, {
+              text: typeof body.text === "string" ? body.text : "",
+              ...(body.date !== undefined ? { date: body.date } : {}),
+              ...(body.title !== undefined ? { title: body.title } : {}),
+            }),
+          );
+        } catch (error) {
+          throw new HttpError(
+            422,
+            "INVALID_JOURNAL_RECORD",
+            error instanceof Error ? error.message : String(error),
+          );
+        }
         return true;
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");

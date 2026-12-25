@@ -9,7 +9,7 @@ interface DelegateStart {
 }
 
 interface Ctx {
-  delegateToBot(fromBotId: string, raw: string, task: string): Promise<DelegateStart>;
+  delegateToBot(fromBotId: string, raw: string, task: string, context?: string): Promise<DelegateStart>;
   publishNotice(input: {
     fromBotId: string;
     title: string;
@@ -93,13 +93,17 @@ export const collaborationTools = {
           properties: {
             to: { type: "string", description: "target bot name or id" },
             task: { type: "string", description: "the task / message to send" },
+            context: {
+              type: "string",
+              description: "optional extra user background/constraints to include in the delegation brief (main bot's shared memory/summary is added automatically)",
+            },
           },
           required: ["to", "task"],
           additionalProperties: false,
         },
         run: async (raw) => {
           try {
-            const input = raw as { to?: unknown; task?: unknown };
+            const input = raw as { to?: unknown; task?: unknown; context?: unknown };
             if (typeof input.to !== "string" || !input.to.trim()) {
               throw new Error("to is required");
             }
@@ -110,6 +114,7 @@ export const collaborationTools = {
               botId,
               input.to.trim(),
               input.task.trim(),
+              typeof input.context === "string" && input.context.trim() ? input.context.trim() : undefined,
             );
             return {
               ok: true,

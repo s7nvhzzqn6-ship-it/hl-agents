@@ -150,6 +150,7 @@ interface Ctx {
   activeTurnOf(state: ConversationState): TurnView | null;
   activeTurnsOf(state: ConversationState): TurnView[];
   displayName(definition: BotDefinition): string;
+  buildDelegationTask?(fromBotId: string, task: string, extraContext?: string): Promise<string>;
   hasOwnRunningTurn(state: ConversationState): boolean;
   preemptConsolidation(state: ConversationState): void;
   maybeCheckpoint(state: ConversationState): Promise<void>;
@@ -320,7 +321,8 @@ export const turnStart = {
     this.broadcastHost({ type: "bot.changed", id: fromBotId, action: "turn.started" });
 
     try {
-      const started = await this.startTurn(targetId, input, clientTurnId, {
+      const targetInput = (await this.buildDelegationTask?.(fromBotId, input)) ?? input;
+      const started = await this.startTurn(targetId, targetInput, clientTurnId, {
         forwardedBy: fromBotId,
         // 目标忙碌时走队列；空闲时 forceNew 也只是立即创建本轮，不改变行为。
         forceNew: targetBusy,

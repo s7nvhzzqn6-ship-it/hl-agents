@@ -452,12 +452,14 @@ async function applyReflectItemInner(
 ): Promise<void> {
   if (signal.aborted) throw new Error("aborted");
   const botId = state.record.botId;
-  const config: LearningConfig = await ctx.learningConfig
+  let config: LearningConfig = await ctx.learningConfig
     .read(botId)
     .catch(() => ({ ...DEFAULT_LEARNING_CONFIG }));
   if (!config.knowledge) return;
   const trace: TurnTrace | null = await ctx.learning.readTrace(botId, turnId);
   if (!trace) return;
+  // 委派任务的轨迹只允许沉淀专业知识与技能，不生成个人规则/偏好，更不自动改写 SOUL。
+  if (trace.delegated) config = { ...config, rules: false };
   const usedSkills = ctx.learningSkillOutcomes.skillsUsed(trace);
   const skillOutcomeFile = await ctx.learningSkillOutcomes
     .recordOutcome(botId, turnId, usedSkills, skillTurnOutcome(trace))

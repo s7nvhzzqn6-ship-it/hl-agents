@@ -22,6 +22,7 @@ interface Ctx {
   discardFactProposalsForBot(botId: string): Promise<number>;
   deleteVaultForBot(botId: string): Promise<number>;
   recomputeUnread(): Promise<void>;
+  refreshBotProfiles?: () => Promise<void>;
   broadcastHost(event: { type: string; id?: string; action?: string }): void;
   changeBotStatus(
     botId: string,
@@ -105,6 +106,7 @@ export const botLifecycle = {
     // 5. 内存态与缓存
     this.states.delete(botId);
     await this.recomputeUnread();
+    await this.refreshBotProfiles?.();
     this.broadcastHost({ type: "bot.changed", id: botId, action: "deleted" });
 
     return {
@@ -166,6 +168,7 @@ export const botLifecycle = {
       const resident = this.states.get(botId);
       if (resident) resident.status = status;
     }
+    await this.refreshBotProfiles?.();
     this.broadcastHost({ type: "bot.changed", id: botId, action: "status" });
     return {
       id: updated.id,

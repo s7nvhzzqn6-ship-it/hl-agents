@@ -1057,6 +1057,10 @@ export class BotSettingsStore {
           typeof parsed.autoOpenRemoteDesktop === "boolean"
             ? parsed.autoOpenRemoteDesktop
             : (fallback.autoOpenRemoteDesktop ?? false),
+        learnFromDelegation:
+          typeof parsed.learnFromDelegation === "boolean"
+            ? parsed.learnFromDelegation
+            : (fallback.learnFromDelegation ?? true),
         ui: normalizeUi(parsed.ui) ?? fallback.ui,
       };
     } catch {

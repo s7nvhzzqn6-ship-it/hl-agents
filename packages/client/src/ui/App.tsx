@@ -121,6 +121,9 @@ const SettingsPage = memo(lazy(() =>
 const AgentSettingsPage = memo(lazy(() =>
   pageChunks.agentSettings().then((module) => ({ default: module.BotSettingsDialog })),
 ));
+const AssistantPage = memo(lazy(() =>
+  pageChunks.assistant().then((module) => ({ default: module.AssistantPage })),
+));
 const AgentsPage = memo(lazy(() =>
   pageChunks.agents().then((module) => ({ default: module.AgentsPage })),
 ));
@@ -1605,6 +1608,7 @@ export function App() {
     redesignShell &&
     !sidebarHidden &&
     destination !== "chats" &&
+    destination !== "assistant" &&
     destination !== "agents";
   const reservedSidebarWidth =
     (redesignShell ? 52 : 0) +
@@ -2005,6 +2009,7 @@ export function App() {
 
   const destinationIcon: Record<NavDestination, React.ReactNode> = {
     chats: <MessageSquareIcon size={13} />,
+    assistant: <SparkleIcon size={13} />,
     agents: <BotIcon size={13} />,
     connections: <LinkIcon size={13} />,
     capabilities: <LayersIcon size={13} />,
@@ -2419,6 +2424,16 @@ export function App() {
                   <button
                     type="button"
                     role="menuitem"
+                    onClick={() => void openPage("assistant")}
+                    {...warmPage("assistant")}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <SparkleIcon size={14} className="text-zinc-400" />
+                    我的助理
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => void openPage("memory")}
                     {...warmPage("memory")}
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
@@ -2661,6 +2676,21 @@ export function App() {
               }}
               onOpenMcp={() => void openPage("mcp")}
               onOpenConnectors={() => void openPage("connectors")}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("assistant") ? (
+          <div className={activePage === "assistant" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <AssistantPage
+              bots={bots}
+              activeBotId={botId}
+              onOpenBotChat={openBotChat}
+              onOpenAgentOverview={openAgentOverview}
+              onOpenAgentSettings={(targetId) => void openBotSettings(targetId)}
+              onCreateBot={() => {
+                setGatewayPanel(null);
+                setCreatingBot(true);
+              }}
             />
           </div>
         ) : null}

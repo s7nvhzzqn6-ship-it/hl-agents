@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { assertNoSecret } from "@hl/domain-security";
@@ -134,6 +134,82 @@ function normalizeEvidence(raw: unknown): string[] {
     if (ids.length >= MAX_EVIDENCE) break;
   }
   return ids;
+}
+
+const DAILY_TOPIC_PREFIX = "daily:";
+const DAILY_EVIDENCE_PREFIX = "daily-record:";
+
+/** 本地日期 YYYY-MM-DD；不用 toISOString 以免跨时区把日期算错 */
+export function localDateString(now = new Date()): string {
+  const shifted = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+export function normalizeJournalDate(raw?: unknown, now = new Date()): string {
+  if (raw === undefined || raw === null || raw === "") return localDateString(now);
+  if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+    throw new Error("date 必须是 YYYY-MM-DD");
+  }
+  const date = raw.trim();
+  const parsed = new Date(date + "T12:00:00.000Z");
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+    throw new Error("date 不是有效日期");
+  }
+  return date;
+}
+
+export function journalDateOf(episode: Pick<EpisodeRecord, "topic" | "occurredAt">): string {
+  if (episode.topic.startsWith(DAILY_TOPIC_PREFIX)) {
+    const date = episode.topic.slice(DAILY_TOPIC_PREFIX.length);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+  }
+  return localDateString(new Date(episode.occurredAt));
+}
+
+export function isDailyEpisode(episode: Pick<EpisodeRecord, "topic">): boolean {
+  return episode.topic.startsWith(DAILY_TOPIC_PREFIX);
+}
+
+/**
+ * 写入一条每日记录：topic 固定为 daily:YYYY-MM-DD，证据 id 由日期+内容哈希生成，
+ * 同一内容重复调用幂等，不同内容允许同一天多条。
+ */
+export async function recordDailyEpisode(
+  episodes: EpisodeStore,
+  botId: string,
+  input: { text: string; date?: unknown; title?: unknown; now?: Date },
+): Promise<{ episode: EpisodeRecord | null; created: boolean; date: string }> {
+  const date = normalizeJournalDate(input.date, input.now ?? new Date());
+  if (typeof input.text !== "string" || !input.text.trim()) {
+    throw new Error("text 不能为空");
+  }
+  const title = typeof input.title === "string" ? input.title.trim().slice(0, 80) : "";
+  const text = input.text.trim();
+  if (text.length > 1_000) throw new Error("每日记录最长 1000 字符");
+  const body = title ? `**${title}**\n\n${text}` : text;
+  const digest = createHash("sha256")
+    .update(date + "\0" + title + "\0" + text)
+    .digest("hex")
+    .slice(0, 12);
+  const evidenceId = DAILY_EVIDENCE_PREFIX + date + ":" + digest;
+  const existing = (await episodes.list(botId)).find((episode) =>
+    episode.evidenceIds.includes(evidenceId),
+  );
+  if (existing) return { episode: existing, created: false, date };
+  const episode = await episodes.append(botId, {
+    topic: DAILY_TOPIC_PREFIX + date,
+    body,
+    occurredAt: date + "T12:00:00.000Z",
+    evidenceIds: [evidenceId],
+    relatedKeys: ["daily:" + date],
+  });
+  if (!episode) {
+    const fallback = (await episodes.list(botId)).find((entry) =>
+      entry.evidenceIds.includes(evidenceId),
+    );
+    return { episode: fallback ?? null, created: false, date };
+  }
+  return { episode, created: true, date };
 }
 
 function clip(text: string, max: number): string {

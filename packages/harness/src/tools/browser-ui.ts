@@ -12,6 +12,7 @@ import {
 } from "./input.ts";
 import { redactSecrets } from "./redact.ts";
 import { verificationSummary, type BrowserVerificationInfo } from "./browser-verification.ts";
+import { detectBrowserAuthChallenge, detectPromptInjectionRisk } from "../browser-auth.ts";
 
 export { normalizeBrowserUrl };
 
@@ -1059,10 +1060,84 @@ export function createBrowserUiTools(
     },
   };
 
+  const authDetect: Tool = {
+    name: "browser_auth_detect",
+    description:
+      "检测当前网页是否处于登录、短信/邮箱验证码、图片验证码、扫码登录或滑块/行为验证阶段；" +
+      "对图片验证码返回页面截图供你识别并填写；对滑块/点选类验证会暂停当前 Space 并请求用户接管，完成后继续。",
+    risk: "read",
+    idempotent: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "string", description: "可选：指定标签页 ID" },
+        includeScreenshot: { type: "boolean", description: "是否附带页面截图（默认附带）" },
+        autoHandoff: { type: "boolean", description: "遇到滑块/扫码等人工验证时是否自动请求接管（默认 true）" },
+      },
+      additionalProperties: false,
+    },
+    async run(raw, ctx): Promise<ToolResult> {
+      try {
+        const input = asObject(raw);
+        const tabId = optionalString(input, "tabId");
+        const includeScreenshot = optionalBoolean(input, "includeScreenshot") ?? true;
+        const autoHandoff = optionalBoolean(input, "autoHandoff") ?? true;
+        const { result: snap } = await callPage<SnapshotView>("snapshot", { tabId }, ctx);
+        const detection = detectBrowserAuthChallenge({
+          url: snap.url,
+          title: snap.title,
+          text: snap.snapshot ?? "",
+        });
+        const injectionRisk = detectPromptInjectionRisk(`${snap.title ?? ""}\n${snap.snapshot ?? ""}`);
+        let handoff: { ok?: boolean; id?: string; reason?: string } | undefined;
+        if (detection.needsHuman && autoHandoff) {
+          handoff = await call<{ ok?: boolean; id?: string; reason?: string }>(
+            "handoff",
+            { reason: detection.guidance },
+            ctx,
+          );
+        }
+        let images: Array<{ url: string; detail?: "auto" }> | undefined;
+        if (includeScreenshot && (!detection.needsHuman || detection.kind === "static_captcha")) {
+          try {
+            const shot = await call<ScreenshotView>("screenshot", { tabId }, ctx);
+            const decoded = decodeScreenshot(shot.data ?? "");
+            if (decoded && decoded.length <= MAX_SCREENSHOT_BYTES) {
+              images = [{ url: `data:image/png;base64,${decoded.toString("base64")}`, detail: "auto" }];
+            }
+          } catch {
+            // 截图失败不影响分类结果
+          }
+        }
+        const detail =
+          `登录/验证检测：${detection.kind}\n` +
+          `自动可处理：${detection.autoSolvable ? "是" : "否"}；需要用户接管：${detection.needsHuman ? "是" : "否"}\n` +
+          `建议：${detection.guidance}` +
+          (injectionRisk.suspicious ? `\n[安全提示] ${injectionRisk.guidance}` : "") +
+          (handoff ? `\n已请求人工接管：${handoff.id ?? "(未返回 id)"}${handoff.reason ? "（" + handoff.reason + "）" : ""}` : "");
+        return {
+          ok: true,
+          content: detail,
+          ...(images ? { images } : {}),
+          meta: {
+            detection,
+            injectionRisk,
+            ...(handoff ? { handoff } : {}),
+            ...(snap.url ? { url: redactSecrets(snap.url) } : {}),
+            ...(snap.title ? { title: snap.title } : {}),
+          },
+        };
+      } catch (error) {
+        return fail("BROWSER_ERROR", error instanceof Error ? error.message : String(error));
+      }
+    },
+  };
+
   return [
     open,
     snapshot,
     screenshot,
+    authDetect,
     act,
     read,
     observe,

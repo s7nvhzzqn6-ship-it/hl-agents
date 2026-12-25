@@ -91,6 +91,8 @@ export interface TurnTrace {
   lessons: LearningRecallHit[];
   /** 本轮注入的试用规则 id；用于试用期效果统计 */
   rules?: string[];
+  /** 本轮是否来自主 Bot/其他 Bot 委派；此类轨迹只沉淀专业知识/技能，不生成个人事实与 SOUL 规则 */
+  delegated?: boolean;
   /** 本轮注入的偏好/禁忌 id；用于效果统计 */
   preferences?: string[];
 }
@@ -99,6 +101,7 @@ export interface TurnTraceOptions {
   lessons?: LearningRecallHit[];
   rules?: string[];
   preferences?: string[];
+  delegated?: boolean;
 }
 
 export type LearningAuditAction =
@@ -532,6 +535,7 @@ export class LearningStore {
       lessons: (options.lessons ?? []).slice(0, 5).map((hit) => ({ ...hit })),
       rules: (options.rules ?? []).slice(0, 5),
       preferences: (options.preferences ?? []).slice(0, 5),
+      ...(options.delegated || turn.forwardedBy ? { delegated: true } : {}),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
     if (correctionInstructions.length > 0) {

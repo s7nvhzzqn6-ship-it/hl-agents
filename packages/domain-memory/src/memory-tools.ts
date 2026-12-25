@@ -1,6 +1,7 @@
 import type { Tool, ToolResult } from "@hl/agent-core";
 import type { ConversationStore } from "@hl/domain-bots";
 import type { EpisodeStore } from "./episodes.ts";
+import { recordDailyEpisode } from "./episodes.ts";
 import type { RetrievalCache } from "./context-cache.ts";
 import type { PrivateNotesStore } from "@hl/domain-security";
 import { createHistorySearchTool } from "@hl/domain-bots";
@@ -83,6 +84,53 @@ export const memoryTools = {
         idempotent: true,
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         run: async () => ok(JSON.stringify(await this.notes.list(botId), null, 2)),
+      },
+      {
+        name: "daily_record",
+        description:
+          "Record a concise daily journal entry (what happened, wins, mood, follow-ups) into this bot's timeline, grouped by date. Use when the user shares day events or when wrapping up a meaningful day; one entry per meaningful event, do not log every trivial chat line. Same content is idempotent; multiple entries per day are allowed.",
+        risk: "write",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: {
+            text: { type: "string", description: "日记正文，简洁要点即可" },
+            date: {
+              type: "string",
+              description: "YYYY-MM-DD；缺省为今天（本地日期）",
+            },
+            title: { type: "string", description: "可选短标题" },
+          },
+          required: ["text"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          const input = (raw ?? {}) as { text?: unknown; date?: unknown; title?: unknown };
+          if (typeof input.text !== "string" || !input.text.trim()) {
+            return toolError("INVALID_ARGS", "text is required");
+          }
+          try {
+            const result = await recordDailyEpisode(this.episodes, botId, {
+              text: input.text,
+              ...(input.date !== undefined ? { date: input.date } : {}),
+              ...(input.title !== undefined ? { title: input.title } : {}),
+            });
+            return {
+              ok: true,
+              content: JSON.stringify(result, null, 2),
+              meta: {
+                date: result.date,
+                ...(result.episode ? { episodeId: result.episode.id } : {}),
+                created: result.created,
+              },
+            };
+          } catch (error) {
+            return toolError(
+              error instanceof SecretDetectedError ? "SECRET_DETECTED" : "JOURNAL_WRITE_FAILED",
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+        },
       },
     ];
   },

@@ -8,6 +8,8 @@ export interface BotDefinition {
   name: string;
   alias?: string;
   purpose?: string;
+  /** 专长标签（最多 8 个，每个不超过 24 字符） */
+  specialties?: string[];
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
   /** 部署归属（为后续远端部署预留；缺省表示本机，旧数据兼容） */
@@ -26,6 +28,26 @@ const MAX_NAME = 40;
 const MAX_PURPOSE = 200;
 const MAX_GROUP = 40;
 const MAX_SOUL_CHARS = 16_000;
+const MAX_SPECIALTIES = 8;
+const MAX_SPECIALTY_CHARS = 24;
+
+export function normalizeSpecialties(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw new Error("specialties must be an array of strings");
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const text = item.trim().replace(/\s+/g, " ").slice(0, MAX_SPECIALTY_CHARS);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= MAX_SPECIALTIES) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 function defaultSoul(bot: { name: string; purpose?: string }): string {
   return [
@@ -99,6 +121,13 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
       typeof bot.purpose === "string" && bot.purpose.trim()
         ? bot.purpose.trim().slice(0, MAX_PURPOSE)
         : undefined,
+    specialties: (() => {
+      try {
+        return normalizeSpecialties(bot.specialties);
+      } catch {
+        return undefined;
+      }
+    })(),
     group: normalizeGroup(bot.group),
     deployment: normalizeDeployment(bot.deployment),
     ui: normalizeUi(bot.ui),
@@ -217,6 +246,7 @@ export class BotRegistry {
     name: string;
     alias?: string;
     purpose?: string;
+    specialties?: string[];
     group?: string;
     status?: BotStatus;
     deployment?: BotDeployment;
@@ -229,12 +259,16 @@ export class BotRegistry {
       input.purpose?.trim().slice(0, MAX_PURPOSE) ??
       existing?.purpose ??
       "Personal assistant";
+    const specialties = normalizeSpecialties(
+      "specialties" in input ? input.specialties : existing?.specialties,
+    );
     const bot: BotDefinition = {
       schemaVersion: 1,
       id: input.id,
       name: input.name.trim().slice(0, MAX_NAME) || input.id,
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
       purpose,
+      ...(specialties ? { specialties } : {}),
       group: normalizeGroup(input.group ?? existing?.group),
       deployment: normalizeDeployment(input.deployment ?? existing?.deployment),
       ui: input.ui ?? existing?.ui,
@@ -264,6 +298,26 @@ export class BotRegistry {
       alias: existing.alias,
       purpose: existing.purpose,
       group: group ?? "",
+    });
+  }
+
+  /** 更新专长标签；upsert 会保留其余字段 */
+  async setSpecialties(id: string, specialties: string[]): Promise<BotDefinition> {
+    const existing = await this.get(id);
+    if (!existing) throw new Error("bot not found: " + id);
+    let normalized: string[] | undefined;
+    try {
+      normalized = normalizeSpecialties(specialties);
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : String(error));
+    }
+    return await this.upsert({
+      id,
+      name: existing.name,
+      alias: existing.alias,
+      purpose: existing.purpose,
+      specialties: normalized,
+      group: existing.group,
     });
   }
 

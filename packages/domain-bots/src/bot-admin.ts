@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BotSummary, HostEvent } from "@hl/contracts";
 import type { BotRegistry } from "./bots.ts";
+import { normalizeSpecialties } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
 import { normalizeAvatar } from "./settings.ts";
 import { HttpError } from "@hl/contracts";
@@ -12,6 +13,7 @@ interface Ctx {
   broadcastHost(event: HostEvent): void;
   botSummaries(): BotSummary[];
   noteBotOwner?(botId: string, ownerUserId?: string): void;
+  refreshBotProfiles?(): Promise<void>;
 }
 
 export const botAdmin = {
@@ -45,6 +47,7 @@ export const botAdmin = {
       name?: unknown;
       alias?: unknown;
       purpose?: unknown;
+      specialties?: unknown;
       avatar?: unknown;
       id?: unknown;
       group?: unknown;
@@ -61,6 +64,16 @@ export const botAdmin = {
         throw new HttpError(422, "INVALID_INPUT", "group must be at most 40 characters");
       }
       group = input.group.trim() || undefined;
+    }
+    let specialties: string[] | undefined;
+    if (input.specialties !== undefined) {
+      if (
+        !Array.isArray(input.specialties) ||
+        input.specialties.some((item) => typeof item !== "string")
+      ) {
+        throw new HttpError(422, "INVALID_INPUT", "specialties must be an array of strings");
+      }
+      specialties = normalizeSpecialties(input.specialties);
     }
     const explicit = typeof input.id === "string" ? input.id.trim().toLowerCase() : "";
     if (explicit && !/^[a-z0-9][a-z0-9._-]*$/.test(explicit)) {
@@ -100,10 +113,12 @@ export const botAdmin = {
         typeof input.purpose === "string" && input.purpose.trim()
           ? input.purpose.trim()
           : undefined,
+      specialties,
       group,
       ownerUserId: typeof input.ownerUserId === "string" && input.ownerUserId.trim() ? input.ownerUserId.trim() : undefined,
     });
     this.noteBotOwner?.(bot.id, bot.ownerUserId);
+    await this.refreshBotProfiles?.();
     const state = await this.ensureState(bot.id);
     const avatar = normalizeAvatar(input.avatar);
     if (avatar) {

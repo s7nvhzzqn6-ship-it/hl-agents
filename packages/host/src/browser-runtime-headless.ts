@@ -90,6 +90,7 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
   let pageSeq = 0;
   let spaceSeq = 0;
   const spaces = new Map<string, HeadlessSpace>();
+  const handoffs = new Map<string, { id: string; spaceId: string; reason: string }>();
 
   const ensureBrowser = async (): Promise<Browser> => {
     if (browserRef) return browserRef;
@@ -713,12 +714,29 @@ export function createHeadlessBrowserControl(options: HeadlessBrowserOptions = {
         space.updatedAt = Date.now();
         return spaceView(space);
       }
-      case "handoff":
-        return { ok: false, id: randomUUID(), reason: `headless 无法人工交接：${String(args.reason ?? "需要人工操作")}` };
+      case "handoff": {
+        const space = await ensureSpace(spaceId);
+        const id = randomUUID();
+        const reason = String(args.reason ?? "需要人工操作");
+        handoffs.set(id, { id, spaceId: space.id, reason });
+        space.status = "waiting_human";
+        space.updatedAt = Date.now();
+        return { ok: true, id, reason, spaceId: space.id };
+      }
       case "handoff.resolve":
       case "handoff.cancel":
-      case "handoffCancel":
-        return false;
+      case "handoffCancel": {
+        const id = String(args.id ?? "");
+        const pending = handoffs.get(id);
+        if (!pending) return false;
+        handoffs.delete(id);
+        const space = spaces.get(pending.spaceId);
+        if (space) {
+          space.status = "running";
+          space.updatedAt = Date.now();
+        }
+        return true;
+      }
       case "script.run":
         return await runScript(args);
       case "script.cancel":

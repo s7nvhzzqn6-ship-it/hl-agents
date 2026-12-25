@@ -9,6 +9,7 @@ interface Ctx {
     name?: unknown;
     alias?: unknown;
     purpose?: unknown;
+    specialties?: unknown;
     avatar?: unknown;
     id?: unknown;
   }): Promise<BotSummary>;
@@ -89,16 +90,22 @@ export const adminTools = {
               description: "optional stable id: lowercase letters, digits, . _ - ; e.g. kaifa",
             },
             purpose: { type: "string" },
+            specialties: {
+              type: "array",
+              items: { type: "string" },
+              description: "1..8 specialty tags describing what this bot is good at (e.g. 代码调试, 资料检索, 日程安排)",
+            },
           },
           required: ["name"],
           additionalProperties: false,
         },
         run: async (raw) => {
           try {
-            const input = raw as { name?: unknown; purpose?: unknown; id?: unknown };
+            const input = raw as { name?: unknown; purpose?: unknown; specialties?: unknown; id?: unknown };
             const bot = await this.createBot({
               name: input.name,
               purpose: input.purpose,
+              specialties: input.specialties,
               id: input.id,
             });
             return ok(JSON.stringify(bot, null, 2));
@@ -122,6 +129,11 @@ export const adminTools = {
             model: { type: "string" },
             maxSteps: { type: "number", description: "1..999" },
             maxToolCalls: { type: "number", description: "0..999" },
+            specialties: {
+              type: "array",
+              items: { type: "string" },
+              description: "replace specialty tags (1..8 tags)",
+            },
           },
           required: ["id"],
           additionalProperties: false,
@@ -135,6 +147,7 @@ export const adminTools = {
               model?: unknown;
               maxSteps?: unknown;
               maxToolCalls?: unknown;
+              specialties?: unknown;
             };
             if (typeof input.id !== "string" || !input.id.trim()) {
               throw new Error("id is required");
@@ -145,6 +158,7 @@ export const adminTools = {
               model: input.model,
               maxSteps: input.maxSteps,
               maxToolCalls: input.maxToolCalls,
+              specialties: input.specialties,
             });
             return ok(JSON.stringify(updated, null, 2));
           } catch (error) {

@@ -37,7 +37,8 @@ type ToolSummary = { name: string; risk: string; description: string };
 interface Ctx {
   config: AppConfig;
   states: Map<string, ConversationState>;
-  registry: { list(): Promise<Array<{ id: string; purpose?: string }>> };
+  registry: { list(): Promise<Array<{ id: string; purpose?: string; specialties?: string[] }>> };
+  botProfileOf?(botId: string): { purpose?: string; specialties?: string[] } | undefined;
   inboxUnread: Map<string, number>;
   defaults: {
     maxSteps: number;
@@ -223,6 +224,7 @@ export interface BotCapabilityRow {
   id: string;
   name: string;
   purpose: string;
+  specialties?: string[];
   status: string;
   runtime: "running" | "sleeping";
   model: string;
@@ -247,11 +249,17 @@ export const botViews = {
         name: state.profile.name,
         ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
         alias: state.record.botId === DEFAULT_BOT_ID ? "main" : "worker",
+        ...(this.botProfileOf?.(state.record.botId)?.purpose
+          ? { purpose: this.botProfileOf(state.record.botId)!.purpose }
+          : {}),
         group: state.group,
         status: state.status,
         runtime: active ? "running" : "sleeping",
         phase: botPulse(active ?? undefined),
         ...(lastTurn ? { lastTurn } : {}),
+        ...(this.botProfileOf?.(state.record.botId)?.specialties?.length
+          ? { specialties: this.botProfileOf(state.record.botId)!.specialties }
+          : {}),
         unread,
         currentActivity: active
           ? {
@@ -263,6 +271,8 @@ export const botViews = {
         queuedTasks: (state.queuedTurns ?? []).length,
         activeTasks: state.record.turns.filter((t) => t.status === "running" && !t.queued).length,
         lastActiveAt: state.record.updatedAt,
+        model: state.profile.model,
+        workspace: state.profile.workspace,
         autoOpenRemoteDesktop: state.profile.autoOpenRemoteDesktop ?? false,
         ...(state.profile.ui ? { ui: state.profile.ui } : {}),
       });
@@ -284,10 +294,12 @@ export const botViews = {
     for (const state of this.states.values()) {
       const active = this.activeTurnOf(state);
       const env = state.profile.workspaceEnv ?? "windows";
+      const def = definitions.find((entry) => entry.id === state.record.botId);
       rows.push({
         id: state.record.botId,
         name: state.profile.name,
         purpose: purposes.get(state.record.botId) ?? "",
+        ...(def?.specialties?.length ? { specialties: def.specialties } : {}),
         status: state.status,
         runtime: active ? "running" : "sleeping",
         model: state.profile.model,
@@ -322,6 +334,10 @@ export const botViews = {
       name: state.profile.name,
       ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
       alias: botId === DEFAULT_BOT_ID ? "main" : "worker",
+      ...(this.botProfileOf?.(botId)?.purpose ? { purpose: this.botProfileOf(botId)!.purpose } : {}),
+      ...(this.botProfileOf?.(botId)?.specialties?.length
+        ? { specialties: this.botProfileOf(botId)!.specialties }
+        : {}),
       group: state.group,
       status: state.status,
       runtime: active ? "running" : "sleeping",
@@ -445,6 +461,12 @@ export const botViews = {
       status: state.status,
       ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
       ...(state.profile.ui ? { ui: state.profile.ui } : {}),
+      ...(this.botProfileOf?.(botId)?.purpose
+        ? { purpose: this.botProfileOf(botId)!.purpose }
+        : {}),
+      ...(this.botProfileOf?.(botId)?.specialties?.length
+        ? { specialties: this.botProfileOf(botId)!.specialties }
+        : {}),
       group: state.group,
       groups,
       workspace: state.profile.workspace,
@@ -496,6 +518,7 @@ export const botViews = {
       codeAgentCapabilitiesWsl: state.profile.codeAgentCapabilitiesWsl ?? {},
       codeAgentCapabilitiesRemote: state.profile.codeAgentCapabilitiesRemote ?? {},
       autoOpenRemoteDesktop: state.profile.autoOpenRemoteDesktop ?? false,
+      learnFromDelegation: state.profile.learnFromDelegation ?? true,
       codeAgentWorkspaceReady: existsSync(
         path.join(
           runtimeWorkspace(state.profile.workspace, state.profile.workspaceEnv ?? "windows"),

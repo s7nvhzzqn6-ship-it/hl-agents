@@ -58,6 +58,8 @@ export interface BotSettings {
   skillDirsRemote?: string[];
   codeAgentCapabilitiesRemote?: Partial<Record<CodeAgentProvider, CodeAgentCapabilitySettings>>;
   autoOpenRemoteDesktop?: boolean;
+  /** 是否允许从主 Bot/其他 Bot 委派来的任务中沉淀学习经验（默认 true；不写用户个人事实、不自动改 SOUL） */
+  learnFromDelegation?: boolean;
   /** UI 描述符：身份色/图标/配置 Tab 形态（商用级 Bot 差异化） */
   ui?: BotUiDescriptor;
   /** 创建时套用的 Bot 模板来源（仅展示用） */

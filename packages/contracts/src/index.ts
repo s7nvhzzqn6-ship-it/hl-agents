@@ -1,5 +1,6 @@
 /** 契约 barrel：按域拆分为独立文件，本文件仅聚合导出。 */
 export * from "./browser.ts";
+export * from "./personal.ts";
 export * from "./identity.ts";
 export * from "./_gateway.ts";
 export * from "./envelope.ts";

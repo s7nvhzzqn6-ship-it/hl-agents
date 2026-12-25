@@ -26,6 +26,8 @@ export {
   createBrowserUiTools,
   browserAuditEvent,
   normalizeBrowserUrl,
+  detectBrowserAuthChallenge,
+  detectPromptInjectionRisk,
   VERIFICATION_PROBE_EXPRESSION,
   parseVerificationProbe,
   verificationSummary,

@@ -16,6 +16,7 @@ export type DialogKey = "settings" | "botSettings";
 export type PanelKey = "workspace" | "artifact" | "browser";
 
 export const pageChunks = {
+  assistant: () => import("./pages/assistant-page.tsx"),
   agents: () => import("./pages/agents-page.tsx"),
   agent: () => import("./pages/agent-overview-page.tsx"),
   agentSettings: () => import("../bot-settings-dialog.tsx"),
