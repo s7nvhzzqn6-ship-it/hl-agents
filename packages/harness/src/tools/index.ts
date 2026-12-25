@@ -13,6 +13,12 @@ export {
   type BrowserControl,
 } from "./browser-ui.ts";
 export {
+  detectBrowserAuthChallenge,
+  type BrowserAuthChallengeKind,
+  type BrowserAuthDetection,
+  type BrowserAuthSignals,
+} from "../browser-auth.ts";
+export {
   VERIFICATION_PROBE_EXPRESSION,
   parseVerificationProbe,
   verificationSummary,

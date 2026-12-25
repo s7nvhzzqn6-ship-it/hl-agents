@@ -63,6 +63,7 @@ import { FactProposalStore } from "@hl/domain-memory";
 import { CredentialVault } from "@hl/domain-security";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "@hl/domain-observability";
 import { PushService, type PushPayload, type RawPushSubscription } from "./push.ts";
+import { BrowserSiteAccountStore } from "./browser-site-accounts.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -373,6 +374,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       : null;
   const browserRuntime =
     options.browserRuntime ?? (headlessBrowser ? createBrowserRuntime(headlessBrowser.control) : undefined);
+  const siteAccounts = new BrowserSiteAccountStore(dataDir);
 
   // 主 Bot 社交工具 → Gateway（主电脑 Host 凭证出站调用；动态读取当前绑定与 owner）
   const gatewaySocialClient = createGatewaySocialClient({
@@ -580,6 +582,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       desktopGatewayStatus: () => desktopGatewayStatus(),
       unbindGatewayHost: (cookieHeader) => unbindGatewayHost(cookieHeader),
       browserRuntime,
+      siteAccounts,
       version: options.version ?? process.env.HL_VERSION ?? "0.0.0",
       updater: options.updater,
       relaunch: options.relaunch,
@@ -1029,6 +1032,7 @@ interface HandlerContext {
   /** 同源 /gateway-api 代理目标（可选） */
   gatewayUrl?: string;
   browserRuntime?: BrowserRuntime;
+  siteAccounts: BrowserSiteAccountStore;
   version: string;
   updater?: WebServerOptions["updater"];
   relaunch?: () => void;
@@ -1952,6 +1956,63 @@ if (method === "GET" && url.pathname === "/api/browser/spaces") {
   if (!ctx.browserRuntime) throw new HttpError(404, "NOT_FOUND", "browser runtime is not enabled");
   const botId = url.searchParams.get("botId") || DEFAULT_BOT_ID;
   sendJson(res, 200, await ctx.browserRuntime.listSpaces({ botId, turnId: `http-${Date.now()}` }));
+  return true;
+}
+if (method === "GET" && url.pathname === "/api/browser/site-accounts") {
+  const botId = url.searchParams.get("botId") || undefined;
+  sendJson(res, 200, { accounts: await ctx.siteAccounts.list(botId) });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/browser/site-accounts") {
+  const body = await readJson(req);
+  try {
+    const account = await ctx.siteAccounts.upsert({
+      ...(typeof body.id === "string" && body.id ? { id: body.id } : {}),
+      ...(typeof body.botId === "string" ? { botId: body.botId } : {}),
+      domain: String(body.domain ?? ""),
+      ...(typeof body.siteName === "string" ? { siteName: body.siteName } : {}),
+      ...(typeof body.loginUrl === "string" ? { loginUrl: body.loginUrl } : {}),
+      ...(typeof body.username === "string" ? { username: body.username } : {}),
+      ...(typeof body.passwordRef === "string" ? { passwordRef: body.passwordRef } : {}),
+      ...(typeof body.totpRef === "string" ? { totpRef: body.totpRef } : {}),
+      ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+    });
+    sendJson(res, 200, { account });
+  } catch (error) {
+    throw new HttpError(422, "INVALID_SITE_ACCOUNT", error instanceof Error ? error.message : String(error));
+  }
+  return true;
+}
+const siteAccountMatch = /^\/api\/browser\/site-accounts\/([^/]+)$/.exec(url.pathname);
+if (method === "PATCH" && siteAccountMatch) {
+  const id = decodeURIComponent(siteAccountMatch[1]!);
+  const existing = (await ctx.siteAccounts.list()).find((entry) => entry.id === id);
+  if (!existing) throw new HttpError(404, "SITE_ACCOUNT_NOT_FOUND", "站点账号不存在");
+  const body = await readJson(req);
+  try {
+    const account = await ctx.siteAccounts.upsert({
+      id,
+      domain: typeof body.domain === "string" ? body.domain : existing.domain,
+      ...(typeof body.botId === "string" ? { botId: body.botId } : {}),
+      ...(typeof body.siteName === "string" ? { siteName: body.siteName } : {}),
+      ...(typeof body.loginUrl === "string" ? { loginUrl: body.loginUrl } : {}),
+      ...(typeof body.username === "string" ? { username: body.username } : {}),
+      ...(typeof body.passwordRef === "string" ? { passwordRef: body.passwordRef } : {}),
+      ...(typeof body.totpRef === "string" ? { totpRef: body.totpRef } : {}),
+      ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+    });
+    sendJson(res, 200, { account });
+  } catch (error) {
+    throw new HttpError(422, "INVALID_SITE_ACCOUNT", error instanceof Error ? error.message : String(error));
+  }
+  return true;
+}
+if (method === "DELETE" && siteAccountMatch) {
+  const id = decodeURIComponent(siteAccountMatch[1]!);
+  const existing = (await ctx.siteAccounts.list()).find((entry) => entry.id === id);
+  if (!existing) throw new HttpError(404, "SITE_ACCOUNT_NOT_FOUND", "站点账号不存在");
+  const removed = await ctx.siteAccounts.remove(existing.botId, id);
+  sendJson(res, 200, { ok: removed });
   return true;
 }
   return false;

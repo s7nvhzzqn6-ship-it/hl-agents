@@ -129,6 +129,33 @@ export interface BrowserHandoffResult {
   reason: string;
 }
 
+export interface BrowserSiteAccountView {
+  id: string;
+  botId: string;
+  domain: string;
+  siteName: string;
+  loginUrl?: string;
+  username?: string;
+  /** 仅保存 vault:// 引用，不返回/保存明文密码 */
+  passwordRef?: string;
+  totpRef?: string;
+  notes?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastLoginAt?: number;
+}
+
+export interface BrowserSiteAccountInput {
+  botId?: string;
+  domain: string;
+  siteName?: string;
+  loginUrl?: string;
+  username?: string;
+  passwordRef?: string;
+  totpRef?: string;
+  notes?: string;
+}
+
 export interface BrowserStorageState {
   cookies?: Array<Record<string, unknown>>;
   origins?: Array<{
