@@ -23,7 +23,11 @@ jobs:
         run: pnpm exec playwright install chromium --with-deps
       - name: Type check
         run: pnpm check && pnpm check:web
+      - name: Lint
+        run: pnpm lint
       - name: Architecture check
         run: pnpm arch:check
+      - name: Build web UI
+        run: pnpm web:build
       - name: Test
         run: pnpm test

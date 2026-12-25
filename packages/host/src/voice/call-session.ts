@@ -214,7 +214,7 @@ export class VoiceCallSession {
     }
     if (this.closed) return;
     if (message.type === "end") {
-      this.cleanup("user_hangup", true);
+      void this.cleanup("user_hangup", true);
       return;
     }
     if (!this.started || !this.engine) return;

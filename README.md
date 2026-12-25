@@ -105,6 +105,8 @@ curl -b cookies.txt -H 'content-type: application/json' \
 | `pnpm desktop:dist` | 构建 Windows 安装包到 `apps/desktop/release/` |
 | `pnpm version:set x.y.z` | 统一根包与所有子包版本号 |
 | `pnpm check` / `pnpm check:web` | TypeScript 类型检查 |
+| `pnpm lint` / `pnpm lint:fix` | oxlint 静态检查（含 React Hooks 与未处理 Promise 检查） |
+| `pnpm gateway:build` / `pnpm gateway:deploy` | 构建 Gateway 单文件产物 / 部署到远端（见 `docs/GATEWAY.md`） |
 | `pnpm test` / `pnpm test:serial` | 单元测试、契约测试与端到端测试（串行模式） |
 | `pnpm web:smoke` / `pnpm desktop:smoke` | UI 冒烟测试 |
 | `pnpm eval:memory` | 运行长期记忆评测 |

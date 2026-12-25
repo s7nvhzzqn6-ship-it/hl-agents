@@ -1543,7 +1543,7 @@ if (!app.requestSingleInstanceLock()) {
     void closing.close().finally(() => app.quit());
   });
 
-  app.whenReady().then(async () => {
+  void app.whenReady().then(async () => {
     // 桌面键鼠操作需要辅助功能权限。开发模式没有独立 .app 图标可手动授权，
     // 用 Electron 官方 API 让系统弹出授权窗；用户允许后，本进程及其 spawn 的
     // CGEvent helper 才能注入键鼠（否则 osascript 报 1002、CGEvent 被静默丢弃）。

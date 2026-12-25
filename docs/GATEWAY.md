@@ -159,6 +159,19 @@ HL_GATEWAY_HOST_SECRET=<注册 Host 时返回的一次性 secret>
 - 纯 IP + 自签 CA 时，桌面端 Node/Electron 需要信任该根证书（`NODE_EXTRA_CA_CERTS` 或后续桌面 CA 配置）；Gateway 入口提供 `GET /ca.crt`（及 `/api/ca.crt`）下载 CA 根证书（Caddy 直接提供 `/etc/caddy/certs/root.crt`，或 Gateway 读 `HL_GATEWAY_CA_CERT`）。桌面端未配置 Gateway 地址时默认连接 `https://111.228.50.55:2025`，自动下载并校验该 CA 确实签发当前服务器证书后保存到 `~/.hl/gateway-ca.crt`，写入 `desktop.json` 的 `caCertPath`，因此退出登录/切换账号后重新登录无需手工配置证书。
 - Gateway 数据目录需持久化并备份（账号、好友、私聊、Host 注册表）
 
+### 构建与部署（脚本化）
+
+```bash
+pnpm gateway:build                              # 只构建到 tmp/gateway-deploy（esbuild 单文件 bundle + public）
+pnpm gateway:deploy --host <ip> --user root     # 构建、上传、备份、切换、重启、健康检查
+```
+
+- 部署脚本：`scripts/deploy-gateway.mjs`，默认远端目录 `/opt/hl-gateway`、服务 `hl-gateway`、健康检查 `http://127.0.0.1:2077/api/health`，可用 `--remote-dir` / `--service` / `--health-url` 覆盖。
+- 认证：默认走 SSH key / ssh-agent；设置 `HL_GATEWAY_DEPLOY_PASSWORD`（或 `--password`）时通过 `sshpass -e` 传密码（需要本机有 sshpass）。
+- 流程：上传到 `/opt/hl-gateway/.incoming-<时间戳>` → 备份当前 `dist` / `public` 到 `/opt/hl-gateway/backup/<时间戳>` → 替换 → `systemctl restart hl-gateway` → 轮询健康检查；失败自动回滚并重启旧版本。默认保留最近 10 份备份（`--keep-backups`）。
+- Windows：本机 esbuild 只能构建 Windows 产物，可在 Windows 执行 `pnpm gateway:build`，再在 WSL 中执行 `node scripts/deploy-gateway.mjs --skip-build --host ...`（WSL 里可用 sshpass）；或配置 SSH key 后直接在 Windows 执行 `pnpm gateway:deploy`。
+- 相关环境变量：`HL_GATEWAY_DEPLOY_HOST`、`HL_GATEWAY_DEPLOY_USER`、`HL_GATEWAY_DEPLOY_PORT`、`HL_GATEWAY_DEPLOY_KEY`、`HL_GATEWAY_DEPLOY_PASSWORD`、`HL_GATEWAY_DEPLOY_DIR`、`HL_GATEWAY_DEPLOY_SERVICE`、`HL_GATEWAY_DEPLOY_HEALTH_URL`、`HL_GATEWAY_DEPLOY_KEEP_BACKUPS`。
+
 ## 当前状态与后续阶段
 
 当前代码完成了**阶段 0 + 阶段 1 的 Gateway 后端基础 + 2026 用户入口/出站隧道/账号统一**：
