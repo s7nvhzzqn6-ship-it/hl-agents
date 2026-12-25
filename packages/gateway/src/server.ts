@@ -1146,6 +1146,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           },
           connections: {
             userSse: events.subscriberCount(),
+            userSseByUser: events.subscriberCounts(),
             hostSse: hostEvents.connectionCount(),
           },
           tunnel: tunnel.stats(),

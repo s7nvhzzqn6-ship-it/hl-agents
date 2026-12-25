@@ -93,6 +93,8 @@ test("Gateway 审计日志、运行指标、结构化访问日志与备份校验
     assert.equal(metrics.status, 200);
     assert.equal(metrics.body.hosts.total, 1);
     assert.equal(metrics.body.tunnel.connectedHosts, 0);
+    assert.equal(metrics.body.connections.userSse, 0);
+    assert.deepEqual(metrics.body.connections.userSseByUser, {});
     assert.ok(metrics.body.memory.rssBytes > 0);
     assert.ok(metrics.body.auditEntries >= 3);
 

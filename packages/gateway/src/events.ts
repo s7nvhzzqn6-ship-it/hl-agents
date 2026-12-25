@@ -277,4 +277,13 @@ export class GatewayEvents {
     for (const set of this.clients.values()) total += set.size;
     return total;
   }
+
+  /** 按用户统计当前用户事件流订阅数（管理指标诊断在线态残留用） */
+  subscriberCounts(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const [userId, set] of this.clients) {
+      if (set.size > 0) counts[userId] = set.size;
+    }
+    return counts;
+  }
 }
