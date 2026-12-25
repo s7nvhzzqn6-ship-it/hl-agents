@@ -318,21 +318,36 @@ function LocalGatewaySection() {
         </div>
       </section>
 
-      {desktopBridge()?.openRemoteClient ? (
+      {desktopBridge()?.openRemoteClient || desktopBridge()?.useLocalMode ? (
         <section className="rounded-2xl bg-black/[0.04] p-4">
-          <div className="text-[13px] font-medium text-zinc-900">连接我的其他电脑</div>
+          <div className="text-[13px] font-medium text-zinc-900">切换运行模式</div>
           <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-            切换为 Gateway 远程客户端：登录账号后选择在线的电脑，在桌面端直接操作那台电脑的 Bot、工作区与终端。
+            远程客户端：登录账号后选择在线的电脑，在桌面端直接操作那台电脑的 Bot、工作区与终端。本地匿名模式：不连接 Gateway、无需登录，只使用本机 Host。
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void desktopBridge()?.openRemoteClient?.()}
-              disabled={busy !== null}
-              className={ghostBtnCls}
-            >
-              以远程客户端登录其他电脑…
-            </button>
+            {desktopBridge()?.openRemoteClient ? (
+              <button
+                type="button"
+                onClick={() => void desktopBridge()?.openRemoteClient?.()}
+                disabled={busy !== null}
+                className={ghostBtnCls}
+              >
+                以远程客户端登录其他电脑…
+              </button>
+            ) : null}
+            {desktopBridge()?.useLocalMode ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!window.confirm("切换到本机本地匿名模式？桌面端会重启，本机数据保留；Gateway 账号与远端电脑不受影响。")) return;
+                  void desktopBridge()?.useLocalMode?.();
+                }}
+                disabled={busy !== null}
+                className={ghostBtnCls}
+              >
+                切换到本地匿名模式（无需登录）
+              </button>
+            ) : null}
           </div>
         </section>
       ) : null}

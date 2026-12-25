@@ -90,6 +90,8 @@ export interface DesktopBridge {
   mode?: "local" | "remote";
   /** 打开 Gateway 远程客户端登录 / 选择电脑窗口（桌面壳注入） */
   openRemoteClient?: () => Promise<{ ok: boolean; message?: string }>;
+  /** 切换到本机本地匿名模式并重启桌面端（桌面壳注入） */
+  useLocalMode?: () => Promise<{ ok: boolean; message?: string }>;
   /** 远程客户端连接管理（仅 remote 模式的桌面端提供） */
   remote?: {
     status: () => Promise<{

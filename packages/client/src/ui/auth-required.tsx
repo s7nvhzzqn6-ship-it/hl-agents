@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../core/index.ts";
+import { desktopBridge } from "./desktop-bridge.ts";
 
 type GatewayPortalLoginResult =
   | { supported: false }
@@ -49,6 +50,38 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const bridge = desktopBridge();
+  const [modeBusy, setModeBusy] = useState<string | null>(null);
+  const [modeError, setModeError] = useState("");
+
+  const openRemoteClient = async () => {
+    if (!bridge?.openRemoteClient || modeBusy) return;
+    setModeBusy("remote");
+    setModeError("");
+    try {
+      const result = await bridge.openRemoteClient();
+      if (!result.ok) setModeError(result.message || "无法打开远程客户端窗口");
+    } catch (e) {
+      setModeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setModeBusy(null);
+    }
+  };
+
+  const switchToLocalMode = async () => {
+    if (!bridge?.useLocalMode || modeBusy) return;
+    if (!window.confirm("切换到本机本地匿名模式？桌面端会重启，本机数据保留；Gateway 账号与远端电脑不受影响。")) return;
+    setModeBusy("local");
+    setModeError("");
+    try {
+      const result = await bridge.useLocalMode();
+      if (!result.ok) setModeError(result.message || "切换本地模式失败");
+    } catch (e) {
+      setModeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setModeBusy(null);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -102,6 +135,34 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
               {busy ? "登录中…" : "登录"}
             </button>
           </form>
+          {bridge?.openRemoteClient || bridge?.useLocalMode ? (
+            <div className="mt-5 border-t border-black/[0.06] pt-4">
+              <div className="text-[12px] text-zinc-500">其他方式</div>
+              <div className="mt-2 flex flex-col gap-2">
+                {bridge?.openRemoteClient ? (
+                  <button
+                    type="button"
+                    onClick={() => void openRemoteClient()}
+                    disabled={modeBusy !== null}
+                    className="w-full rounded-xl border border-black/10 bg-white py-2.5 text-[13px] font-medium text-zinc-700 transition hover:bg-black/[0.03] disabled:opacity-50"
+                  >
+                    {modeBusy === "remote" ? "正在打开…" : "连接我的其他电脑（远程客户端）"}
+                  </button>
+                ) : null}
+                {bridge?.useLocalMode ? (
+                  <button
+                    type="button"
+                    onClick={() => void switchToLocalMode()}
+                    disabled={modeBusy !== null}
+                    className="w-full rounded-xl border border-black/10 bg-white py-2.5 text-[13px] font-medium text-zinc-700 transition hover:bg-black/[0.03] disabled:opacity-50"
+                  >
+                    {modeBusy === "local" ? "正在切换…" : "使用本机本地匿名模式（无需登录）"}
+                  </button>
+                ) : null}
+              </div>
+              {modeError ? <p className="mt-2 text-[12px] text-red-600">{modeError}</p> : null}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

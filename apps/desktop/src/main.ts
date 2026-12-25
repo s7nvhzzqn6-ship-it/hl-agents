@@ -1990,6 +1990,14 @@ ipcMain.handle("hl:remote-use-local", async (event) => {
   return { ok: true };
 });
 
+// 本机 Host 界面（登录页 / 全局设置）直接切回本地匿名模式：保留 Gateway 配置记录，仅改运行模式并重启
+ipcMain.handle("hl:use-local-mode", async (event) => {
+  if (!mainWindowSender(event)) return { ok: false, message: "非法请求" };
+  await writeClientConfig({ connectionMode: "local" });
+  setTimeout(() => hardQuit(true), 120);
+  return { ok: true };
+});
+
 ipcMain.handle("hl:remote-close", async (event) => {
   if (!remoteWindowSender(event)) return { ok: false, message: "非法请求" };
   const win = remoteWindow;
