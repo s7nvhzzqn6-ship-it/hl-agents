@@ -1887,9 +1887,9 @@ export function EmptyState({
             strokeLinecap="round"
           />
         </svg>
-        <h2 className="mt-7 text-[28px] font-medium leading-tight tracking-[-0.02em] text-zinc-900 sm:text-[34px]">
+        <h2 className="mt-7 max-w-[min(100%,46rem)] text-balance px-1 text-[26px] font-medium leading-tight tracking-[-0.02em] text-zinc-900 sm:text-[34px]">
           今天想在{" "}
-          <span className="border-b border-dotted border-zinc-500 pb-0.5">
+          <span className="border-b border-dotted border-zinc-500 pb-0.5 [overflow-wrap:anywhere]">
             {workspaceName ?? bot.name}
           </span>{" "}
           里做点什么？
