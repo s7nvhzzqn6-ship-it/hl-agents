@@ -6,7 +6,7 @@
  *   自动作为本机 owner，不再保留本地账号/密码/Session/bootstrap/配对码。
  */
 import type { Principal, User, UserRole } from "@hl/contracts";
-import { HttpError } from "@hl/contracts";
+import { HttpError, isGlobalAdminUser } from "@hl/contracts";
 import type { AuthService } from "./auth.ts";
 
 export const GATEWAY_SESSION_COOKIE = "hl_gw_session";
@@ -42,6 +42,8 @@ export interface AccountAuthOptions {
   publicUrl?: string;
   sessionTtlMs?: number;
   secure?: boolean | (() => boolean);
+  /** 当前 Host 的 Gateway 所有者；全局 admin 进入任意电脑时映射为该主机所有者视图 */
+  hostOwnerUserId?: () => string | undefined;
 }
 
 interface GatewayCacheEntry {
@@ -81,6 +83,7 @@ function readSetCookieToken(headers: Headers, name: string): string | null {
 export class AccountAuthService implements AuthService {
   private readonly gatewayUrl?: string;
   private readonly gateway?: GatewayAuthOptions;
+  private readonly hostOwnerUserId?: () => string | undefined;
   private readonly allowedHosts = new Set<string>(["127.0.0.1", "localhost", "::1", "[::1]"]);
   private readonly sessionTtlMs: number;
   private readonly secure: boolean | (() => boolean);
@@ -97,6 +100,7 @@ export class AccountAuthService implements AuthService {
           ...(options.gatewayFetchImpl ? { fetchImpl: options.gatewayFetchImpl } : {}),
         }
       : undefined;
+    this.hostOwnerUserId = options.hostOwnerUserId;
     this.sessionTtlMs = options.sessionTtlMs ?? 30 * 24 * 60 * 60 * 1000;
     this.secure = options.secure ?? false;
     for (const host of options.allowedHosts ?? []) this.addAllowedHost(host);
@@ -194,6 +198,13 @@ export class AccountAuthService implements AuthService {
     if (!entry?.user) return null;
     const grace = this.gateway.offlineGraceMs ?? GATEWAY_OFFLINE_GRACE_MS;
     if (entry.lastVerifiedAt > 0 && Date.now() - entry.lastVerifiedAt > grace) return null;
+    if (isGlobalAdminUser(entry.user)) {
+      const ownerId = this.hostOwnerUserId?.();
+      if (ownerId) {
+        return { kind: "user", userId: ownerId, role: "owner", globalAdmin: true };
+      }
+      return { kind: "user", userId: entry.user.id, role: entry.user.role, globalAdmin: true };
+    }
     return { kind: "user", userId: entry.user.id, role: entry.user.role };
   }
 

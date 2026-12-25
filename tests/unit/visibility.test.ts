@@ -20,6 +20,12 @@ test("canAccessBot: user 严格按 ownerUserId 隔离", () => {
   assert.equal(canAccessBot("u2", { kind: "user", userId: "owner1", role: "owner" }), false);
 });
 
+test("canAccessBot: 全局 admin 可进入任意电脑查看所有 Bot", () => {
+  const globalAdmin: Principal = { kind: "user", userId: "u1", role: "owner", globalAdmin: true };
+  assert.equal(canAccessBot("u2", globalAdmin), true);
+  assert.equal(canAccessBot(undefined, globalAdmin), true);
+});
+
 test("canReceiveHostEvent: viewer/member 收不到管理类事件", () => {
   const userEvent: HostEvent = { type: "bot.changed", id: "b1", action: "updated" };
   const adminEvent = { type: "user.changed", action: "created" } as unknown as HostEvent;

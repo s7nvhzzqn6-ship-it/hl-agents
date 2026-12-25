@@ -1,4 +1,6 @@
 import { brandMark, icon } from "./icons.js";
+import { buildFriendInvitePayload, parseFriendInviteCode, renderQrSvg } from "./qr.js";
+import jsQR from "./qr-scan.js";
 import {
   closeModal,
   confirmDialog,
@@ -33,6 +35,7 @@ const PAGE_META = {
 const FRIEND_TABS = [
   ["list", "好友"],
   ["add", "添加好友"],
+  ["qr", "二维码"],
   ["requests", "请求"],
   ["blocks", "黑名单"],
   ["groups", "分组"],
@@ -73,6 +76,9 @@ function freshState() {
     convFilter: "",
     friendSearch: { handle: "", loading: false, result: null, error: "" },
     pendingFriendHandle: "",
+    friendInvite: null,
+    friendQrLoading: false,
+    qrError: "",
     dmDraft: "",
     dmSending: false,
     messages: [],
@@ -96,6 +102,8 @@ let sessionRedirecting = false;
 let composing = false;
 let lastRouteKey = "";
 let focusAfterRender = "";
+let qrScanner = null;
+let qrAccepting = false;
 
 /* ---------------- API / helpers ---------------- */
 
@@ -142,6 +150,7 @@ function resetState() {
 }
 
 function stopTimers() {
+  stopFriendScan();
   if (sse) {
     sse.close();
     sse = null;
@@ -844,6 +853,11 @@ function renderHostCard(host) {
       <span class="dim small">${online ? "可经 2026 入口访问" : "需要电脑登录才能连接"}</span>
       <div class="row">
         ${
+          online
+            ? `<a class="btn btn-primary btn-sm" href="/api/admin/hosts/${encodeURIComponent(host.id)}/enter" data-action="enter-host" target="_blank" rel="noopener" title="以 admin 权限直接进入这台电脑的 Bot 界面">${icon("arrowRight", 13)}进入</a>`
+            : `<button type="button" class="btn btn-secondary btn-sm" disabled title="电脑离线，无法进入">${icon("arrowRight", 13)}进入</button>`
+        }
+        ${
           canManage
             ? `<button type="button" class="btn btn-secondary btn-sm" data-action="manage-host" data-id="${esc(host.id)}">${icon("edit", 13)}管理主机</button>`
             : `<span class="dim small">由所有者 ${esc(ownerName)} 管理</span>`
@@ -866,6 +880,7 @@ function renderFriendsPage() {
   }).join("");
   let content = "";
   if (S.friendsTab === "add") content = renderFriendAdd();
+  else if (S.friendsTab === "qr") content = renderFriendQr();
   else if (S.friendsTab === "requests") content = renderFriendRequests();
   else if (S.friendsTab === "blocks") content = renderFriendBlocks();
   else if (S.friendsTab === "groups") content = renderFriendGroups();
@@ -878,6 +893,327 @@ function renderFriendsPage() {
   )}
   <div class="segmented friends-tabs">${tabs}</div>
   ${content}`;
+}
+
+function renderFriendQr() {
+  const inv = S.friendInvite;
+  const active = inv && inv.expiresAt > Date.now();
+  const inviteView = S.friendQrLoading
+    ? `<div class="card-body qr-loading"><span class="spinner"></span><span>正在生成二维码…</span></div>`
+    : active
+      ? `<div class="card-body qr-card-body">
+          <div class="qr-image-wrap">${renderQrSvg(buildFriendInvitePayload(inv.token), "我的好友二维码")}</div>
+          <div class="qr-me">@${esc(S.me.name)}</div>
+          <p class="qr-hint">让好友在「好友 → 二维码 → 扫一扫」里扫描这张二维码，扫码后直接成为好友。</p>
+          <div class="qr-meta">有效期至 ${esc(formatDateTime(inv.expiresAt))} · 最多 ${inv.maxUses} 人扫码</div>
+          <div class="qr-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-action="qr-refresh">${icon("rotate", 14)}刷新二维码</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="copy" data-copy="${esc(inv.token)}">${icon("copy", 14)}复制口令</button>
+          </div>
+        </div>`
+      : `<div class="card-body qr-empty">
+          <span class="empty-icon">${icon("qr", 20)}</span>
+          <div class="empty-title">${inv ? "二维码已过期" : "还没有生成二维码"}</div>
+          <p class="empty-desc">${inv ? "旧二维码已失效，刷新后会生成一张新的邀请二维码。" : "生成后会展示你的专属好友二维码；刷新二维码会让旧码立即失效。"}</p>
+          <div class="empty-action"><button type="button" class="btn btn-primary btn-sm" data-action="qr-refresh">${icon("qr", 14)}生成二维码</button></div>
+        </div>`;
+
+  return `${S.qrError ? `<div class="inline-note is-danger" style="margin-bottom:12px">${icon("alert", 14)}<span>${esc(S.qrError)}</span></div>` : ""}
+  <div class="qr-grid">
+    <section class="card qr-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">${icon("qr", 15)}我的二维码</h2>
+          <p class="card-subtitle">好友扫码即可直接添加你；仅用于好友关系，不含账号密码。</p>
+        </div>
+      </div>
+      ${inviteView}
+    </section>
+    <section class="card qr-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">${icon("image", 15)}扫一扫</h2>
+          <p class="card-subtitle">用摄像头扫描对方二维码，或上传二维码图片 / 粘贴邀请口令。</p>
+        </div>
+      </div>
+      <div class="card-body qr-scan-body">
+        <div class="qr-video-wrap" id="qr-video-wrap">
+          <video id="qr-video" class="qr-video" muted playsinline hidden></video>
+          <div class="qr-video-placeholder" id="qr-video-placeholder">${icon("qr", 28)}<span>点击下方按钮开启摄像头扫码</span></div>
+        </div>
+        <div class="qr-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="qr-scan-start">${icon("qr", 14)}开启摄像头扫码</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="qr-scan-stop" hidden>停止扫码</button>
+          <label class="btn btn-secondary btn-sm qr-upload-btn">${icon("image", 14)}上传二维码图片<input type="file" id="qr-upload-input" accept="image/*" hidden /></label>
+        </div>
+        <div class="qr-scan-status" id="qr-scan-status">也可以让对方保存二维码图片后上传识别；摄像头需要 HTTPS 与授权。</div>
+        <form id="qr-manual-form" class="qr-manual-form" novalidate>
+          <label class="field">
+            <span class="field-label">邀请口令 / 二维码内容</span>
+            <input class="input" name="code" placeholder="粘贴 hl-agents://friend-invite/… 或邀请口令" autocomplete="off" spellcheck="false" required />
+          </label>
+          <button type="submit" class="btn btn-secondary">${icon("link", 14)}用口令添加</button>
+        </form>
+      </div>
+    </section>
+  </div>`;
+}
+
+/* ---------------- Friend QR ---------------- */
+
+function stopFriendScan() {
+  const scanner = qrScanner;
+  qrScanner = null;
+  if (scanner) {
+    if (scanner.timer) clearInterval(scanner.timer);
+    if (scanner.stream) {
+      for (const track of scanner.stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  const video = document.getElementById("qr-video");
+  if (video instanceof HTMLVideoElement) {
+    try {
+      video.pause();
+      video.srcObject = null;
+    } catch {
+      // ignore
+    }
+    video.hidden = true;
+  }
+  const placeholder = document.getElementById("qr-video-placeholder");
+  if (placeholder) placeholder.hidden = false;
+  const wrap = document.getElementById("qr-video-wrap");
+  if (wrap) wrap.classList.remove("is-scanning");
+  const startBtn = root.querySelector('[data-action="qr-scan-start"]');
+  const stopBtn = root.querySelector('[data-action="qr-scan-stop"]');
+  if (startBtn instanceof HTMLButtonElement) {
+    startBtn.hidden = false;
+    startBtn.disabled = false;
+  }
+  if (stopBtn instanceof HTMLButtonElement) stopBtn.hidden = true;
+}
+
+function setQrScanStatus(text, isError = false) {
+  const el = document.getElementById("qr-scan-status");
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle("is-error", isError);
+}
+
+function openFriendsTab(tab) {
+  stopFriendScan();
+  S.friendsTab = tab || "list";
+  S.qrError = "";
+  render();
+  if (S.friendsTab === "qr") {
+    const inv = S.friendInvite;
+    if (!S.friendQrLoading && (!inv || inv.expiresAt <= Date.now())) void loadFriendQr();
+  }
+}
+
+async function loadFriendQr() {
+  stopFriendScan();
+  S.friendQrLoading = true;
+  S.qrError = "";
+  if (S.page === "friends" && S.friendsTab === "qr") render();
+  try {
+    // 同一时间只保留一张有效二维码：先撤销自己之前未用完的邀请，再生成新码
+    const existing = await api("/api/friend-invites").catch(() => ({ invites: [] }));
+    for (const invite of existing?.invites || []) {
+      if (invite.status !== "pending") continue;
+      await api(`/api/friend-invites/${encodeURIComponent(invite.id)}`, { method: "DELETE" }).catch(() => undefined);
+    }
+    const created = await api("/api/friend-invites", { method: "POST", body: {} });
+    S.friendInvite = created?.invite || null;
+    if (!S.friendInvite?.token) throw new Error("生成二维码失败");
+  } catch (error) {
+    S.friendInvite = null;
+    S.qrError = error instanceof Error ? error.message : String(error);
+  } finally {
+    S.friendQrLoading = false;
+  }
+  if (S.page === "friends" && S.friendsTab === "qr") render();
+}
+
+async function startFriendScan() {
+  if (qrScanner) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setQrScanStatus("当前浏览器无法使用摄像头（需 HTTPS 或 localhost），请改用上传二维码图片或粘贴邀请口令。", true);
+    return;
+  }
+  if (typeof jsQR !== "function") {
+    setQrScanStatus("扫码组件未加载，请刷新页面后重试，或改用上传二维码图片。", true);
+    return;
+  }
+  const startBtn = root.querySelector('[data-action="qr-scan-start"]');
+  const stopBtn = root.querySelector('[data-action="qr-scan-stop"]');
+  if (startBtn instanceof HTMLButtonElement) startBtn.disabled = true;
+  setQrScanStatus("正在请求摄像头权限…");
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+  } catch (error) {
+    if (startBtn instanceof HTMLButtonElement) startBtn.disabled = false;
+    const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+    const message =
+      name === "NotAllowedError" || name === "SecurityError"
+        ? "未获得摄像头权限。可在浏览器地址栏允许摄像头，或改用上传二维码图片 / 粘贴邀请口令。"
+        : name === "NotFoundError" || name === "OverconstrainedError"
+          ? "没有找到可用的摄像头，请改用上传二维码图片 / 粘贴邀请口令。"
+          : "无法打开摄像头，请改用上传二维码图片 / 粘贴邀请口令。";
+    setQrScanStatus(message, true);
+    return;
+  }
+  const video = document.getElementById("qr-video");
+  const placeholder = document.getElementById("qr-video-placeholder");
+  const wrap = document.getElementById("qr-video-wrap");
+  if (!(video instanceof HTMLVideoElement)) {
+    for (const track of stream.getTracks()) track.stop();
+    return;
+  }
+  video.srcObject = stream;
+  video.hidden = false;
+  if (placeholder) placeholder.hidden = true;
+  if (wrap) wrap.classList.add("is-scanning");
+  if (startBtn instanceof HTMLButtonElement) {
+    startBtn.hidden = true;
+    startBtn.disabled = false;
+  }
+  if (stopBtn instanceof HTMLButtonElement) stopBtn.hidden = false;
+  try {
+    await video.play();
+  } catch {
+    // 部分浏览器自动播放策略只允许静音视频；继续尝试解码帧
+  }
+  setQrScanStatus("将二维码放入取景框内，识别成功后会自动添加好友…");
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) {
+    stopFriendScan();
+    setQrScanStatus("当前浏览器无法处理摄像头画面，请改用上传二维码图片。", true);
+    return;
+  }
+  const scan = {
+    stream,
+    timer: null,
+  };
+  qrScanner = scan;
+  scan.timer = setInterval(() => {
+    if (qrScanner !== scan || qrAccepting) return;
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.width = width;
+    canvas.height = height;
+    try {
+      ctx.drawImage(video, 0, 0, width, height);
+      const image = ctx.getImageData(0, 0, width, height);
+      const result = jsQR(image.data, width, height, { inversionAttempts: "attemptBoth" });
+      if (result?.data) {
+        stopFriendScan();
+        void acceptFriendInviteByCode(result.data);
+      }
+    } catch {
+      // 单帧读取失败忽略，下一轮继续
+    }
+  }, 180);
+}
+
+function decodeQrFromImage(image) {
+  if (typeof jsQR !== "function") throw new Error("扫码组件未加载，请刷新页面后重试");
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) throw new Error("当前浏览器无法读取图片");
+  const scale = Math.min(1, 1400 / Math.max(image.width, image.height));
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  canvas.width = width;
+  canvas.height = height;
+  context.drawImage(image, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height);
+  return jsQR(pixels.data, width, height, { inversionAttempts: "attemptBoth" })?.data || "";
+}
+
+async function handleQrUpload(file) {
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    setQrScanStatus("请选择二维码图片文件。", true);
+    return;
+  }
+  stopFriendScan();
+  setQrScanStatus("正在识别图片中的二维码…");
+  try {
+    let data = "";
+    if (typeof createImageBitmap === "function") {
+      const bitmap = await createImageBitmap(file);
+      try {
+        data = decodeQrFromImage(bitmap);
+      } finally {
+        bitmap.close?.();
+      }
+    } else {
+      const url = URL.createObjectURL(file);
+      try {
+        const image = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = () => reject(new Error("图片读取失败"));
+          img.src = url;
+        });
+        data = decodeQrFromImage(image);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    if (!data) {
+      setQrScanStatus("未识别到二维码，请换一张更清晰、完整的二维码图片重试。", true);
+      return;
+    }
+    await acceptFriendInviteByCode(data);
+  } catch (error) {
+    setQrScanStatus(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+async function acceptFriendInviteByCode(raw) {
+  if (qrAccepting) return false;
+  const token = parseFriendInviteCode(raw);
+  if (!token) {
+    S.qrError = "这不是有效的好友邀请二维码或口令，请确认使用了对方「我的二维码」生成的内容。";
+    if (S.page === "friends" && S.friendsTab === "qr") render();
+    toast(S.qrError, "danger", "无法添加好友");
+    return false;
+  }
+  qrAccepting = true;
+  stopFriendScan();
+  S.qrError = "";
+  try {
+    const res = await api(`/api/friend-invites/${encodeURIComponent(token)}/accept`, { method: "POST" });
+    const friendName = res?.friend?.user?.name || "好友";
+    await refreshSocial();
+    S.friendsTab = "list";
+    S.friendFilter = "";
+    render();
+    toast(`已通过二维码添加 ${friendName} 为好友`, "success");
+    return true;
+  } catch (error) {
+    S.qrError = error instanceof Error ? error.message : String(error);
+    if (S.page === "friends" && S.friendsTab === "qr") render();
+    toast(S.qrError, "danger", "添加好友失败");
+    return false;
+  } finally {
+    qrAccepting = false;
+  }
 }
 
 function renderFriendList() {
@@ -2376,7 +2712,7 @@ function connectEvents() {
       if (!S.me) return;
       await refreshSocial();
       if (S.page === "dm" && S.dmConvId) await ensureConversationMessages(S.dmConvId);
-      if (S.me) render();
+      if (S.me && !(S.page === "friends" && S.friendsTab === "qr" && qrScanner)) render();
     });
   for (const name of ["friend.request", "friend.accepted", "friend.removed", "friend.blocked", "friend.presence"]) {
     sse.addEventListener(name, reloadSocial);
@@ -2399,7 +2735,7 @@ function connectEvents() {
       schedule(async () => {
         if (!S.me) return;
         await refreshHosts();
-        if (S.me) render();
+        if (S.me && !(S.page === "friends" && S.friendsTab === "qr" && qrScanner)) render();
       }),
     );
   }
@@ -2441,6 +2777,7 @@ function startPolling() {
 
 async function onRouteChange() {
   if (!S.me) return;
+  stopFriendScan();
   const route = parseRoute();
   const wasDm = S.page === "dm";
   const previousConv = S.dmConvId;
@@ -2562,8 +2899,17 @@ const clickActions = {
     closeModal();
   },
   "friends-tab": (el) => {
-    S.friendsTab = el.dataset.tab || "list";
-    render();
+    openFriendsTab(el.dataset.tab || "list");
+  },
+  "qr-refresh": () => {
+    void loadFriendQr();
+  },
+  "qr-scan-start": () => {
+    void startFriendScan();
+  },
+  "qr-scan-stop": () => {
+    stopFriendScan();
+    setQrScanStatus("已停止扫码。可以重新开启摄像头，或上传二维码图片。");
   },
   "friend-pin": (el) => toggleFriendPin(el.dataset.id, el.dataset.pinned === "1"),
   "friend-remark": (el) => editFriendRemark(el.dataset.id, el.dataset.value || ""),
@@ -2662,6 +3008,11 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("change", async (event) => {
   const el = event.target;
+  if (el instanceof HTMLInputElement && el.id === "qr-upload-input") {
+    const file = el.files?.[0];
+    if (file) await handleQrUpload(file);
+    return;
+  }
   if (!(el instanceof HTMLSelectElement)) return;
   const change = el.dataset.change;
   try {
@@ -2885,6 +3236,13 @@ document.addEventListener("submit", async (event) => {
         render();
         toast("好友请求已发送，等待对方处理", "success");
       }
+      return;
+    }
+    if (id === "qr-manual-form") {
+      event.preventDefault();
+      const code = String(data.get("code") || "").trim();
+      if (!code) throw new Error("请输入邀请口令或二维码内容");
+      await acceptFriendInviteByCode(code);
       return;
     }
     if (id === "friend-group-create-form") {

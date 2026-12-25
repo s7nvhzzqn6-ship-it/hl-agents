@@ -8,7 +8,7 @@ import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { User, UserRole } from "@hl/contracts";
-import { HttpError } from "@hl/contracts";
+import { HttpError, isGlobalAdminUser } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
 import { GatewayAuditLog, type AuditInput } from "./audit.ts";
 import { DmStore } from "./dm.ts";
@@ -120,6 +120,8 @@ export interface GatewayOptions {
   /** 用户入口监听端口（2026 Bot 入口经 Caddy 反代到这里）；不传则不启动 */
   entryPort?: number;
   entryHost?: string;
+  /** 2026 用户入口公网地址（如 https://111.228.50.55:2026）；缺省读 HL_GATEWAY_ENTRY_PUBLIC_URL 或按 2025→2026 约定推导 */
+  entryPublicUrl?: string;
   publicUrl?: string;
   secure?: boolean;
   /** 2026 入口每日中转流量上限（字节）；缺省读 HL_GATEWAY_DAILY_TRAFFIC_LIMIT_MB（默认 10000MB） */
@@ -319,6 +321,30 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
     throw new HttpError(403, "CSRF_REJECTED", "请求来源不被允许");
   };
+  const requestIsHttps = (req: IncomingMessage): boolean => {
+    const forwarded = req.headers["x-forwarded-proto"];
+    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded) ?? "";
+    if (first.split(",")[0]?.trim().toLowerCase() === "https") return true;
+    return Boolean((req.socket as { encrypted?: boolean }).encrypted);
+  };
+  const entryHostCookie = (req: IncomingMessage, hostId: string): string =>
+    `hl_entry_host=${encodeURIComponent(hostId)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 60 * 60}${requestIsHttps(req) ? "; Secure" : ""}`;
+  const clearEntryHostCookie = (req: IncomingMessage): string =>
+    `hl_entry_host=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${requestIsHttps(req) ? "; Secure" : ""}`;
+  /** admin 控制台「进入电脑」跳转用的 2026 入口公网基地址；服务监听后补全本地实际地址 */
+  let entryPublicBase = (options.entryPublicUrl ?? process.env.HL_GATEWAY_ENTRY_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (!entryPublicBase && options.publicUrl) {
+    try {
+      const parsed = new URL(options.publicUrl);
+      // 文档约定的双端口部署：2025 管理后台 / 2026 用户入口
+      if (parsed.port === "2025") {
+        parsed.port = "2026";
+        entryPublicBase = parsed.toString().replace(/\/+$/, "");
+      }
+    } catch {
+      // ignore
+    }
+  }
   const attemptLogin = async (req: IncomingMessage, username: string, password: string) => {
     const key = clientAddress(req);
     loginLimiter.check(key);
@@ -1087,6 +1113,35 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { hosts: hosts.adminList().map(liveHost) });
         return;
       }
+      const adminHostEnter = /^\/api\/admin\/hosts\/([^/]+)\/enter$/.exec(pathname);
+      if (method === "GET" && adminHostEnter) {
+        const actor = requireAdmin(req);
+        if (!isGlobalAdminUser(actor)) {
+          throw new HttpError(403, "ADMIN_ONLY", "只有全局 admin 管理员可以进入其他电脑");
+        }
+        const hostId = decodeURIComponent(adminHostEnter[1]!);
+        const host = hosts.adminList().map(liveHost).find((item) => item.id === hostId);
+        if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
+        if (!hostOnline(hostId)) throw new HttpError(409, "HOST_OFFLINE", "电脑当前离线，无法进入");
+        if (!entryPublicBase) throw new HttpError(503, "ENTRY_NOT_CONFIGURED", "用户入口地址未配置，无法进入电脑");
+        await recordAudit(req, {
+          action: "host.admin_enter",
+          actorUserId: actor.id,
+          actorName: actor.name,
+          targetType: "host",
+          targetId: hostId,
+          detail: { name: host.name, ownerUserId: host.ownerUserId },
+        });
+        res.writeHead(302, {
+          Location: entryPublicBase + "/",
+          "Set-Cookie": entryHostCookie(req, hostId),
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end();
+        return;
+      }
       if (method === "GET" && pathname === "/api/admin/traffic") {
         requireAdmin(req);
         sendJson(res, 200, { traffic: tunnel.trafficSnapshot() });
@@ -1598,23 +1653,33 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
     socket.destroy();
   };
-  const requestIsHttps = (req: import("node:http").IncomingMessage): boolean => {
-    const forwarded = req.headers["x-forwarded-proto"];
-    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded) ?? "";
-    if (first.split(",")[0]?.trim().toLowerCase() === "https") return true;
-    return Boolean((req.socket as { encrypted?: boolean }).encrypted);
-  };
   const entryRoutingFor = (
     userId: string,
     cookieHeader: string | undefined,
+    globalAdmin = false,
   ): {
     hosts: Array<{ id: string; name: string; role: string; isHome: boolean; online: boolean }>;
     homeHostId: string | null;
     selectedHostId: string | null;
     onlineHosts: number;
   } => {
-    const views = hosts.listHosts(userId);
     const homeId = hosts.homeHostId(userId);
+    const views = globalAdmin
+      ? hosts.adminList().map((host) => {
+          const member = host.members.find((item) => item.userId === userId);
+          return {
+            id: host.id,
+            name: host.name,
+            role: member?.role ?? "admin",
+            isHome: homeId === host.id,
+          };
+        })
+      : hosts.listHosts(userId).map((view) => ({
+          id: view.id,
+          name: view.name,
+          role: view.role,
+          isHome: view.isHome,
+        }));
     const onlineIds = new Set(views.filter((view) => hostOnline(view.id)).map((view) => view.id));
     const cookieHost = entryCookie(cookieHeader, "hl_entry_host");
     const cookieIsMember = Boolean(cookieHost && views.some((view) => view.id === cookieHost));
@@ -1642,7 +1707,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     };
   };
   const portalState = (user: User, cookieHeader: string | undefined) => {
-    const routing = entryRoutingFor(user.id, cookieHeader);
+    const routing = entryRoutingFor(user.id, cookieHeader, isGlobalAdminUser(user));
     const selected = routing.selectedHostId
       ? routing.hosts.find((host) => host.id === routing.selectedHostId)
       : undefined;
@@ -1656,10 +1721,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       trafficLimited: tunnel.trafficExceeded(user.id),
     };
   };
-  const entryHostCookie = (req: import("node:http").IncomingMessage, hostId: string): string =>
-    `hl_entry_host=${encodeURIComponent(hostId)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 60 * 60}${requestIsHttps(req) ? "; Secure" : ""}`;
-  const clearEntryHostCookie = (req: import("node:http").IncomingMessage): string =>
-    `hl_entry_host=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${requestIsHttps(req) ? "; Secure" : ""}`;
   // 入口层滑动续期：手机 PWA 常用时自动顺延 30 天，returning 用户无需定期重新登录。
   const renewEntrySession = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
@@ -1856,7 +1917,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           });
           return;
         }
-        const routing = entryRoutingFor(user.id, req.headers.cookie);
+        const routing = entryRoutingFor(user.id, req.headers.cookie, isGlobalAdminUser(user));
         if (!routing.selectedHostId) {
           if (isPageRequest) {
             serveEntry();
@@ -1896,7 +1957,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           entryReject(socket, 429, "Traffic Limit Reached");
           return;
         }
-        const routing = entryRoutingFor(user.id, req.headers.cookie);
+        const routing = entryRoutingFor(user.id, req.headers.cookie, isGlobalAdminUser(user));
         if (!routing.selectedHostId || !hostOnline(routing.selectedHostId)) {
           entryReject(socket, 503, "Host Offline");
           return;
@@ -1929,6 +1990,9 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const hostForUrl = options.host && options.host !== "0.0.0.0" && options.host !== "::" ? options.host : "127.0.0.1";
   const url = (options.publicUrl ?? `http://${hostForUrl}:${actualPort}`).replace(/\/$/, "");
   const entryHostForUrl = options.entryHost && options.entryHost !== "0.0.0.0" && options.entryHost !== "::" ? options.entryHost : "127.0.0.1";
+  if (!entryPublicBase && entryActualPort !== undefined && !options.publicUrl) {
+    entryPublicBase = `http://${entryHostForUrl}:${entryActualPort}`;
+  }
 
   return {
     port: actualPort,

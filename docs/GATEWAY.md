@@ -43,6 +43,7 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 | `HL_GATEWAY_HOST` | `127.0.0.1` | 监听地址 |
 | `HL_GATEWAY_ENTRY_PORT` | 不启用 | 2026 用户入口监听端口（生产 `2078`，Caddy 2026 反代目标） |
 | `HL_GATEWAY_ENTRY_HOST` | `127.0.0.1` | 用户入口监听地址 |
+| `HL_GATEWAY_ENTRY_PUBLIC_URL` | 按双端口约定推导/本地实际地址 | 管理员控制台「进入电脑」跳转使用的 2026 入口公网地址，例如 `https://111.228.50.55:2026`；未设置时 `publicUrl` 为 `:2025` 自动推导 `:2026` |
 | `HL_GATEWAY_PUBLIC_URL` | — | 对外地址（HTTPS 时为 cookie 追加 Secure） |
 | `HL_GATEWAY_BACKUP_INTERVAL_HOURS` | `24` | 自动数据快照备份间隔（小时） |
 | `HL_GATEWAY_BACKUP_KEEP` | `7` | 保留最近几份备份（`dataDir/backups/`） |
@@ -112,6 +113,7 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - `POST /api/friend-invites` `{ expiresInMs?, maxUses? }` → `{ invite }`（一次性返回 token；`requestPolicy=link-only` 时通过该邀请链接加好友）
 - `GET /api/friend-invites` / `DELETE /api/friend-invites/:id`
 - `POST /api/friend-invites/:token/accept`
+- 好友二维码（桌面/网页好友面板与 2025 控制台「好友 → 二维码」）：展示我的二维码（一次性邀请 token，有效期默认 7 天 / 最多 20 人）、摄像头扫码、上传二维码图片识别、粘贴邀请口令；扫码识别成功后直接接受邀请成为好友。二维码内容格式为 `hl-agents://friend-invite/<token>`（兼容 `?friend_invite=<token>` 链接）；控制台同一时间只保留一张有效二维码邀请。
 - `GET/PATCH /api/me/privacy`
 
 私聊：
@@ -153,6 +155,7 @@ Host 侧提供同源 `/gateway-api/*` 代理（需 `HL_GATEWAY_URL` / `gatewayUr
 - `GET /api/host/self`（Header 认证，返回 ownerUserId / desktopControlUserId 等）
 - `POST /api/host/notify`（Header 认证，Host 事件经 Gateway Push Hub 投递）
 - `POST /api/hosts/:id/rotate-secret`（用户会话认证；密码重置后 Host 重新领取 secret）
+- `GET /api/admin/hosts/:id/enter`（仅全局 admin；302 跳转到 2026 用户入口并写入 `hl_entry_host` cookie；离线主机返回 `409 HOST_OFFLINE`；写 `host.admin_enter` 审计）
 - `DELETE /api/hosts/:id`（主机所有者移除/解绑自己的 Host）
 - `GET /api/host/tunnel`（WebSocket 升级；Header `x-host-id` / `x-host-secret`；Host 主动出站，承载 2026 入口转发的轻量 HTTP/SSE 请求）
 
@@ -273,7 +276,8 @@ https://:2025 {
 
 - 2025 管理后台与 2026 用户入口统一使用桌面端同一套设计 token（暖中性灰 + 低饱和暖铜，支持跟随系统/浅色/深色），共享 `gateway-assets/tokens.css` 由 `pnpm tokens:sync` 从 `packages/client/src/ui/design/tokens.css` 同步，`pnpm arch:check` 会校验两者一致
 - 静态资源统一走独立命名空间 `/gateway-assets/*`，由 Gateway 主服务与 2026 入口在鉴权/隧道转发之前提供，避免与 Host 自身的 `/assets/*` 冲突；页面开启 `script-src 'self'` CSP
-- 2025 控制台页面：概览（用户/电脑/流量/未读统计、电脑在线、最近私聊、最近备份、快捷操作）、用户管理（创建/角色/重置密码/删除，全部弹窗确认）、电脑与 Bot（全部主机只读列表 + 自己拥有/管理的 Host 可编辑、成员角色、邀请生成/列表/撤销、唯一桌面控制用户、轮换 hostSecret、移除主机、注册 Host、接受邀请）、好友（搜索用户后发请求、分组、置顶、备注、拉黑、请求处理）、私聊（会话搜索、消息历史/加载更早、主 Bot 授权说明、Bot 草稿使用/发送/忽略）、隐私与账号（隐私开关、自助改密、Push 订阅状态）、运维（今日流量与上限进度、备份列表、手动备份）
+- 2025 控制台页面：概览（用户/电脑/流量/未读统计、电脑在线、最近私聊、最近备份、快捷操作）、用户管理（创建/角色/重置密码/删除，全部弹窗确认）、电脑与 Bot（全部主机只读列表 + 自己拥有/管理的 Host 可编辑、成员角色、邀请生成/列表/撤销、唯一桌面控制用户、轮换 hostSecret、移除主机、注册 Host、接受邀请；在线电脑卡片提供「进入」按钮）、好友（搜索用户后发请求、二维码生成/扫一扫/上传二维码/邀请口令、分组、置顶、备注、拉黑、请求处理）、私聊（会话搜索、消息历史/加载更早、主 Bot 授权说明、Bot 草稿使用/发送/忽略）、隐私与账号（隐私开关、自助改密、Push 订阅状态）、运维（今日流量与上限进度、备份列表、手动备份）
+- 全局 admin 从 2025「电脑与 Bot」点击「进入」后：`GET /api/admin/hosts/:id/enter` 写入目标 `hl_entry_host` 并跳到 2026 入口，浏览器复用已登录的 Gateway 会话直接进入该电脑 Bot 界面，无需再次输入账号密码；Host 侧将该全局 admin 映射为目标主机所有者视图（`globalAdmin: true`，可查看/操作该电脑上的全部 Bot 与主机级资源），非全局 admin 或离线电脑不可进入
 - 桌面端「连接 → 好友与私聊」增加「电脑」页签：普通用户可接受主机邀请、查看自己/共享电脑的成员与 Bot、生成/查看/撤销邀请、调整成员角色、指定桌面控制用户、轮换 hostSecret、移除自己的主机（仍复用同一套主机权限校验）
 - 2026 入口页使用同一品牌视觉：登录、等待电脑上线 / 流量上限保护、选择电脑；轮询时只局部更新状态
 

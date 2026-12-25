@@ -1310,8 +1310,38 @@ html.keyboard-open .app-shell {
 
 :root[data-theme="dark"] .bg-white { background-color: var(--surface-1); }
 :root[data-theme="dark"] .bg-white\/95 { background-color: rgba(23, 23, 26, 0.95); }
+:root[data-theme="dark"] .bg-white\/80 { background-color: rgba(23, 23, 26, 0.82); }
 :root[data-theme="dark"] .bg-white\/70 { background-color: rgba(23, 23, 26, 0.7); }
 :root[data-theme="dark"] .bg-white\/60 { background-color: rgba(23, 23, 26, 0.6); }
+:root[data-theme="dark"] .bg-zinc-50,
+:root[data-theme="dark"] [class*="bg-zinc-50/"] { background-color: var(--surface-2); }
+:root[data-theme="dark"] .bg-zinc-100,
+:root[data-theme="dark"] [class*="bg-zinc-100/"] { background-color: var(--surface-2); }
+:root[data-theme="dark"] .bg-zinc-200 { background-color: var(--surface-3); }
+:root[data-theme="dark"] .border-zinc-100,
+:root[data-theme="dark"] .border-zinc-200 { border-color: var(--hairline); }
+:root[data-theme="dark"] .bg-emerald-50,
+:root[data-theme="dark"] [class*="bg-emerald-50/"] {
+  background-color: rgba(16, 185, 129, 0.12);
+}
+:root[data-theme="dark"] .bg-amber-50,
+:root[data-theme="dark"] [class*="bg-amber-50/"] {
+  background-color: rgba(245, 158, 11, 0.12);
+}
+:root[data-theme="dark"] .bg-rose-50,
+:root[data-theme="dark"] [class*="bg-rose-50/"] {
+  background-color: rgba(244, 63, 94, 0.12);
+}
+:root[data-theme="dark"] .bg-sky-50,
+:root[data-theme="dark"] [class*="bg-sky-50/"] {
+  background-color: rgba(14, 165, 233, 0.12);
+}
+:root[data-theme="dark"] .border-emerald-200 { border-color: rgba(16, 185, 129, 0.3); }
+:root[data-theme="dark"] .border-amber-200,
+:root[data-theme="dark"] .border-amber-300 { border-color: rgba(245, 158, 11, 0.3); }
+:root[data-theme="dark"] .border-rose-100,
+:root[data-theme="dark"] .border-rose-200 { border-color: rgba(244, 63, 94, 0.3); }
+:root[data-theme="dark"] .border-sky-200 { border-color: rgba(14, 165, 233, 0.3); }
 :root[data-theme="dark"] .bg-\[\#fcfcfc\] { background-color: var(--bg); }
 :root[data-theme="dark"] .bg-\[\#fcfcfc\]\/90 { background-color: rgba(16, 16, 18, 0.9); }
 :root[data-theme="dark"] .bg-\[\#fcfcfc\]\/70 { background-color: rgba(16, 16, 18, 0.7); }
@@ -1332,9 +1362,17 @@ html.keyboard-open .app-shell {
 :root[data-theme="dark"] .text-zinc-600 { color: var(--text-2); }
 :root[data-theme="dark"] .text-zinc-500,
 :root[data-theme="dark"] .text-zinc-400 { color: var(--text-3); }
-:root[data-theme="dark"] .text-rose-600 { color: #fb7185; }
-:root[data-theme="dark"] .text-amber-700 { color: #fbbf24; }
-:root[data-theme="dark"] .text-emerald-600 { color: #34d399; }
+:root[data-theme="dark"] .text-rose-600,
+:root[data-theme="dark"] .text-rose-700,
+:root[data-theme="dark"] .text-rose-800 { color: #fb7185; }
+:root[data-theme="dark"] .text-amber-700,
+:root[data-theme="dark"] .text-amber-800,
+:root[data-theme="dark"] .text-amber-900 { color: #fbbf24; }
+:root[data-theme="dark"] .text-emerald-600,
+:root[data-theme="dark"] .text-emerald-700,
+:root[data-theme="dark"] .text-emerald-800 { color: #34d399; }
+:root[data-theme="dark"] .text-sky-700,
+:root[data-theme="dark"] .text-sky-800 { color: #7dd3fc; }
 
 :root[data-theme="dark"] .hover\:bg-black\/\[0\.04\]:hover,
 :root[data-theme="dark"] .hover\:bg-black\/\[0\.045\]:hover { background-color: rgba(255, 255, 255, 0.09); }

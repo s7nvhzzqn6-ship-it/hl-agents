@@ -53,6 +53,8 @@ const ICONS = {
   FullscreenExitIcon: (<path d="M9 4.5V9H4.5M19.5 9H15V4.5M15 19.5V15h4.5M4.5 15H9v4.5" />),
   BotIcon: (<><rect x="4.5" y="7.5" width="15" height="11" rx="3" /><path d="M12 4v3.5M9 12.5h.01M15 12.5h.01M9.5 15.5h5" /></>),
   LinkIcon: (<><path d="M10 14a4 4 0 0 0 5.66 0l2.83-2.83a4 4 0 0 0-5.66-5.66L11.5 6.84" /><path d="M14 10a4 4 0 0 0-5.66 0l-2.83 2.83a4 4 0 0 0 5.66 5.66l1.33-1.33" /></>),
+  QrCodeIcon: (<><rect x="3" y="3" width="7" height="8" rx="1.2" /><rect x="14" y="3" width="7" height="8" rx="1.2" /><rect x="3" y="14" width="7" height="7" rx="1.2" /><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v1" /></>),
+  ImageIcon: (<><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-5-5L5 20" /></>),
   LayersIcon: (<><path d="m12 4 8 4-8 4-8-4 8-4Z" /><path d="m4 12 8 4 8-4M4 16l8 4 8-4" /></>),
   BookIcon: (<><path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15.5H7.5A2.5 2.5 0 0 0 5 21V5.5Z" /><path d="M5 18.5A2.5 2.5 0 0 1 7.5 16H19" /></>),
   RepeatIcon: (<><path d="m17 3 3 3-3 3M4 11V9a3 3 0 0 1 3-3h13" /><path d="m7 21-3-3 3-3M20 13v2a3 3 0 0 1-3 3H4" /></>),
@@ -109,6 +111,8 @@ export const FullscreenIcon = icon("FullscreenIcon");
 export const FullscreenExitIcon = icon("FullscreenExitIcon");
 export const BotIcon = icon("BotIcon");
 export const LinkIcon = icon("LinkIcon");
+export const QrCodeIcon = icon("QrCodeIcon");
+export const ImageIcon = icon("ImageIcon");
 export const LayersIcon = icon("LayersIcon");
 export const BookIcon = icon("BookIcon");
 export const RepeatIcon = icon("RepeatIcon");

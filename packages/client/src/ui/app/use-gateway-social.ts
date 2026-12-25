@@ -5,6 +5,8 @@ import type {
   DmMessageView,
   FriendContactView,
   FriendGroupView,
+  FriendInviteSummary,
+  FriendInviteView,
   FriendPrivacyView,
   FriendRequestView,
   User,
@@ -32,6 +34,10 @@ export interface GatewaySocialController {
   snapshot: () => { friends: FriendContactView[]; groups: FriendGroupView[]; conversations: DmConversationView[]; user: User | null };
   searchUser: (handle: string) => Promise<User>;
   sendFriendRequest: (input: { handle?: string; userId?: string; message?: string }) => Promise<void>;
+  createFriendInvite: (input?: { expiresInMs?: number; maxUses?: number }) => Promise<FriendInviteView>;
+  listFriendInvites: () => Promise<FriendInviteSummary[]>;
+  revokeFriendInvite: (id: string) => Promise<FriendInviteSummary>;
+  acceptFriendInvite: (token: string) => Promise<FriendContactView>;
   acceptRequest: (id: string) => Promise<void>;
   rejectRequest: (id: string) => Promise<void>;
   cancelRequest: (id: string) => Promise<void>;
@@ -239,6 +245,10 @@ export function useGatewaySocial(enabled = true): GatewaySocialController {
     sendFriendRequest: async (input) => {
       await wrap(() => gatewayApi.sendFriendRequest(input));
     },
+    createFriendInvite: async (input) => (await gatewayApi.createFriendInvite(input)).invite,
+    listFriendInvites: async () => (await gatewayApi.friendInvites()).invites,
+    revokeFriendInvite: async (id) => (await gatewayApi.revokeFriendInvite(id)).invite,
+    acceptFriendInvite: async (token) => (await wrap(() => gatewayApi.acceptFriendInvite(token))).friend,
     acceptRequest: async (id) => {
       await wrap(() => gatewayApi.acceptFriendRequest(id));
     },
