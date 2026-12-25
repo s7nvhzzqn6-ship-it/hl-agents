@@ -158,6 +158,9 @@ export function Sidebar({
     });
   })();
 
+  // 新壳隐藏 Bot 侧栏时直接让出全部宽度，只保留最左侧 NavRail
+  if (workspaceMode && collapsed && !drawerOpen) return null;
+
   return (
     <>
       {drawerOpen ? (
@@ -187,12 +190,13 @@ export function Sidebar({
               <span className="sidebar-label min-w-0 truncate">HL Agents</span>
             </div>
           ) : null}
-          {workspaceMode ? null : (
+          {(
             <button
               type="button"
               onClick={() => setCollapsed(!collapsed)}
               className="hidden h-8 w-8 shrink-0 items-center justify-center self-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:flex"
               aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+              title={collapsed ? "展开侧栏" : "收起侧栏"}
             >
               {collapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
             </button>
