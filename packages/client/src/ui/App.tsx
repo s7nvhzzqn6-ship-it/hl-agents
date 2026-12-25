@@ -1630,6 +1630,8 @@ export function App() {
     !sidebarHidden &&
     destination !== "chats" &&
     destination !== "agents";
+  const botSidebarDestination = destination === "chats" || destination === "agents";
+  const botSidebarCollapsed = redesignShell && sidebar.rail && botSidebarDestination;
   const reservedSidebarWidth =
     (redesignShell ? 52 : 0) +
     (sidebarHidden
@@ -1637,10 +1639,19 @@ export function App() {
       : contextSidebarVisible
         ? 244
         : redesignShell
-          ? sidebar.sidebarWidth
+          ? sidebar.rail
+            ? 0
+            : sidebar.sidebarWidth
           : sidebar.rail
             ? 60
             : sidebar.sidebarWidth);
+  const panelReservedWidth = redesignShell
+    ? sidebar.rail
+      ? 0
+      : sidebar.sidebarWidth
+    : sidebar.rail
+      ? 60
+      : sidebar.sidebarWidth;
 
   /** 常驻页面的回调保持稳定，避免父级无关状态变化把整页重新渲染 */
   const closeActivePage = useCallback(() => {
@@ -2256,6 +2267,8 @@ export function App() {
             density={appearance.density}
             showSidebarMenu={!sidebarHidden}
             onOpenSidebar={() => sidebar.openDrawer()}
+            sidebarCollapsed={botSidebarCollapsed}
+            onExpandSidebar={() => sidebar.setCollapsed(false)}
             voiceCallReady={voiceCallReady}
             onVoiceCall={() => void openVoiceCall()}
             onOpenSearch={() => setSearchOpen(true)}
@@ -3176,14 +3189,14 @@ export function App() {
             onAgentEdit={(file) =>
               composer.setInput(`请修改工作区文件 \`${file.path}\`：`)
             }
-            reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
+            reservedWidth={panelReservedWidth}
           />
         ) : null}
         {browserOpen && browserBridge ? (
           <BrowserPanel
             bridge={browserBridge}
             onClose={closeBrowserPanel}
-            reservedWidth={sidebar.rail ? 60 : sidebar.sidebarWidth}
+            reservedWidth={panelReservedWidth}
           />
         ) : null}
       </Suspense>
