@@ -56,6 +56,11 @@ export function SectionNav({
           </button>
         );
       })}
+      {destination === "connections" && !gatewayEnabled ? (
+        <span className="ml-auto shrink-0 px-2 text-[11.5px] text-[var(--text-3)]">
+          本地匿名模式：好友与私聊需要切回 Gateway 账号模式
+        </span>
+      ) : null}
     </nav>
   );
 }
