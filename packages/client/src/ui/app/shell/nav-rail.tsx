@@ -32,7 +32,7 @@ export function NavStrip({
 }) {
   return (
     <nav
-      className="flex shrink-0 items-center gap-0.5 border-b border-[var(--hairline)] px-2 py-1.5"
+      className="flex shrink-0 items-center gap-0.5 border-b border-[var(--hairline)] px-2 py-1.5 max-md:grid max-md:grid-cols-4 max-md:gap-1"
       aria-label="主导航"
     >
       {NAV_DESTINATIONS.map((entry) => {
@@ -48,13 +48,16 @@ export function NavStrip({
             title={`${entry.label} · ${entry.description}`}
             onClick={() => onNavigate(entry.id)}
             className={
-              "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] transition-colors " +
+              "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] transition-colors max-md:h-auto max-md:w-full max-md:flex-col max-md:gap-0.5 max-md:px-1 max-md:py-1.5 " +
               (active
                 ? "bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] text-[var(--accent)]"
                 : "text-[var(--text-3)] hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)]")
             }
           >
             <Icon size={15} />
+            <span className="hidden text-[10px] font-medium leading-none max-md:block">
+              {entry.label}
+            </span>
           </button>
         );
       })}

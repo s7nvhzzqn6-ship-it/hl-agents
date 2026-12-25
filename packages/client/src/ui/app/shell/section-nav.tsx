@@ -28,7 +28,7 @@ export function SectionNav({
   return (
     <nav
       aria-label="分区导航"
-      className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 sm:px-5"
+      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 sm:px-5"
     >
       {items.map((item) => {
         const active = item.page ? activePage === item.page : false;
