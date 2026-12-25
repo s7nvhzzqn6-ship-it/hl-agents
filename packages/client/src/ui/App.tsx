@@ -2130,11 +2130,7 @@ export function App() {
       data-density={appearance.density}
     >
       {showStandaloneRail ? (
-        <NavRail
-          destination={destination}
-          onNavigate={navigateDestination}
-          onExpand={() => sidebar.setCollapsed(false)}
-        />
+        <NavRail destination={destination} onNavigate={navigateDestination} />
       ) : null}
       <Sidebar
         mode={redesignShell ? "workspace" : "classic"}
@@ -2244,6 +2240,8 @@ export function App() {
             density={appearance.density}
             showSidebarMenu
             onOpenSidebar={() => sidebar.openDrawer()}
+            sidebarCollapsed={redesignShell && sidebar.rail}
+            onExpandSidebar={() => sidebar.setCollapsed(false)}
             voiceCallReady={voiceCallReady}
             onVoiceCall={() => void openVoiceCall()}
             onOpenSearch={() => setSearchOpen(true)}

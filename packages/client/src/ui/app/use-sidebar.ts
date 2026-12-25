@@ -122,6 +122,21 @@ export function useSidebar() {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawerOpen]);
 
+  // 桌面端快捷键：Ctrl/⌘ + B 收起/展开侧栏（与主流工作台一致）。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== "b") return;
+      if (window.matchMedia("(max-width: 767px)").matches) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.isContentEditable) return;
+      event.preventDefault();
+      setCollapsed((current) => !current);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // 收缩仅作用于桌面侧栏；移动端抽屉打开时始终展开
   const rail = collapsed && !drawerOpen;
 

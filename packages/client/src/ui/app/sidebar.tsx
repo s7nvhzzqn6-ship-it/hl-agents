@@ -202,7 +202,7 @@ export function Sidebar({
               onClick={() => setCollapsed(!collapsed)}
               className="hidden h-8 w-8 shrink-0 items-center justify-center self-center rounded-lg text-zinc-500 hover:bg-black/[0.05] hover:text-zinc-800 md:flex"
               aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
-              title={collapsed ? "展开侧栏" : "收起侧栏"}
+              title={collapsed ? "展开侧栏（Ctrl/⌘ + B）" : "收起侧栏（Ctrl/⌘ + B）"}
             >
               {collapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
             </button>
