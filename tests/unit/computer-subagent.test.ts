@@ -465,6 +465,50 @@ test("summarizeToolArgs: computer_task 与 computer_* 生成可读摘要", () =>
   assert.equal(normalizeToolSteps("bad"), undefined);
 });
 
+test("computer_task: 子代理每次模型调用通过 onUsage 上报实际模型名与缓存用量", async () => {
+  const provider = new ScriptedProvider([
+    [
+      { type: "text", delta: "完成" },
+      {
+        type: "usage",
+        usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 80 },
+      },
+      { type: "done", stopReason: "end" },
+    ],
+  ]);
+  const calls: Array<{ model: string; at: number; usage: unknown }> = [];
+  const fake = fakeBackend();
+  const config: ComputerUseSettingsView = { ...DEFAULT_COMPUTER_SETTINGS, mode: "auto" };
+  const tool = createComputerTaskTool({
+    computer: {
+      botId: "bot-subagent",
+      getConfig: () => config,
+      isApproved: () => true,
+      backend: fake.backend,
+      localOcr: false,
+    },
+    provider,
+    model: "test-model-id",
+    modelName: "test-model",
+    onUsage: (call) => calls.push(call),
+    workspace: os.tmpdir(),
+    visualMode: "text-only",
+    maxSteps: 2,
+    maxToolCalls: 4,
+  });
+  const result = await tool.run({ goal: "查看桌面" }, context(os.tmpdir()));
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.model, "test-model");
+  assert.ok((calls[0]?.at ?? 0) > 0);
+  assert.deepEqual(calls[0]?.usage, {
+    inputTokens: 100,
+    outputTokens: 10,
+    cacheReadTokens: 80,
+    promptCacheMissTokens: 20,
+  });
+});
+
 test("computer_task: 传入的 reasoningEffort 转发给子代理模型请求", async () => {
   const provider = new ScriptedProvider([
     [{ type: "text", delta: "完成" }, { type: "done", stopReason: "end" }],

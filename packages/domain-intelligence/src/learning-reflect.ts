@@ -1,4 +1,5 @@
-import type { Provider } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { Provider, Usage, UsageCall } from "@hl/ai";
 import type { KnowledgeSearchResultView } from "@hl/contracts";
 import { redactSecrets } from "@hl/harness";
 import type { KnowledgeStore } from "@hl/domain-memory";
@@ -44,6 +45,10 @@ export interface ReflectDeps {
   botId: string;
   provider: Provider;
   model: string;
+  /** 模型条目账单名；缺省用 model */
+  modelName?: string;
+  /** 每次复盘模型调用的用量回调（含实际模型名与调用时间） */
+  onUsage?: (call: UsageCall) => void;
   knowledge: KnowledgeStore;
   signal: AbortSignal;
   toolOutput: (callId: string) => Promise<string | null>;
@@ -76,8 +81,8 @@ export interface ReflectOutcome {
   rules: RuleDraft[];
   /** 从用户否定里提炼的偏好/禁忌；由宿主去重后注入后续回合 */
   preferences: PreferenceDraft[];
-  /** provider 实际报告的 token 用量，用于外环预算记账 */
-  usage: { inputTokens: number; outputTokens: number };
+  /** provider 实际报告的 token 用量（含缓存口径），用于外环预算记账 */
+  usage: Usage;
 }
 
 interface Candidate {
@@ -370,8 +375,8 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
   const digest = await buildDigest(deps, trace, candidates);
   const preferences: PreferenceDraft[] = [];
   let text = "";
-  let inputTokens = 0;
-  let outputTokens = 0;
+  let usage: Usage | undefined;
+  const callAt = Date.now();
   for await (const event of deps.provider.complete({
     model: deps.model,
     messages: [
@@ -383,12 +388,16 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     signal: deps.signal,
   })) {
     if (event.type === "text") text += event.delta;
-    if (event.type === "usage") {
-      inputTokens += event.usage.inputTokens || 0;
-      outputTokens += event.usage.outputTokens || 0;
-    }
+    if (event.type === "usage") usage = mergeUsage(usage, event.usage);
   }
-  const usage = { inputTokens, outputTokens };
+  const totalUsage: Usage = usage ?? { inputTokens: 0, outputTokens: 0 };
+  if (usage) {
+    deps.onUsage?.({
+      model: deps.modelName ?? deps.model,
+      at: callAt,
+      usage,
+    });
+  }
   const parsed = tryParseJsonObject(text);
   const written: ReflectWrite[] = [];
   const skipped: ReflectOutcome["skipped"] = [];
@@ -405,7 +414,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       selfAssessment,
       rules,
       preferences,
-      usage,
+      usage: totalUsage,
     };
   }
 
@@ -578,7 +587,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     }
   }
 
-  return { written, skipped, selfAssessment, rules, preferences, usage };
+  return { written, skipped, selfAssessment, rules, preferences, usage: totalUsage };
 }
 
 /**

@@ -2623,12 +2623,14 @@ function turnUsageText(turn: TurnView): string | null {
   if (!usage || turn.status === "running") return null;
   const digits = (value: number): string => Math.round(value).toLocaleString("zh-CN");
   const parts = [`输入 ${digits(usage.inputTokens)}`, `输出 ${digits(usage.outputTokens)}`];
-  if (usage.cacheReadTokens !== undefined) {
-    const rate =
-      usage.inputTokens > 0
-        ? Math.round((usage.cacheReadTokens / usage.inputTokens) * 100)
-        : 0;
-    parts.push(`缓存命中率 ${rate}%（命中 ${digits(usage.cacheReadTokens)}）`);
+  if (usage.cacheReadTokens !== undefined || usage.promptCacheMissTokens !== undefined) {
+    const input = Math.max(0, usage.inputTokens);
+    const hit = usage.cacheReadTokens !== undefined
+      ? Math.min(Math.max(0, usage.cacheReadTokens), input)
+      : Math.max(0, input - Math.max(0, usage.promptCacheMissTokens ?? 0));
+    const miss = Math.max(0, input - hit);
+    const rate = input > 0 ? Math.round((hit / input) * 100) : 0;
+    parts.push(`缓存命中率 ${rate}%（命中 ${digits(hit)} / 未命中 ${digits(miss)}）`);
   }
   // undefined 表示旧记录没有单价信息；null 才是明确未配置单价。
   parts.push(

@@ -239,7 +239,7 @@ export function LogsSection() {
       {source === "turn" ? (
         <Shell>
           <div className="border-b border-black/[0.05] px-4 py-2.5 text-[11.5px] text-zinc-500">
-            {turns.length} 轮（新的在前）· 命中率 = 缓存读取 / 输入 token
+            {turns.length} 轮（新的在前）· 输入已含缓存 · 命中率 = 缓存命中 / 总输入
           </div>
           {turns.length === 0 ? (
             <Empty text="还没有按轮指标。完成一次对话后写入 <dataDir>/metrics/turns-*.jsonl。" />
@@ -251,7 +251,7 @@ export function LogsSection() {
                     <th className="px-3 py-2 font-medium">时间</th>
                     <th className="px-3 py-2 font-medium">Bot / 状态</th>
                     <th className="px-3 py-2 font-medium">耗时</th>
-                    <th className="px-3 py-2 font-medium">输入</th>
+                    <th className="px-3 py-2 font-medium">输入(含缓存)</th>
                     <th className="px-3 py-2 font-medium">命中</th>
                     <th className="px-3 py-2 font-medium">未命中</th>
                     <th className="px-3 py-2 font-medium">命中率</th>

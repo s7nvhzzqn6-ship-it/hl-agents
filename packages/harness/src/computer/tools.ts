@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ImageInput, Provider } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { ImageInput, Provider, Usage, UsageCall } from "@hl/ai";
 import type { Tool, ToolContext, ToolResult, ToolRisk } from "@hl/agent-core";
 import {
   DEFAULT_COMPUTER_SETTINGS,
@@ -293,7 +294,14 @@ export interface ComputerToolsOptions {
   /** 默认截图存到工作区 .hl/screenshots；remote 工作区应传 false，存到本机状态目录 */
   screenshotInWorkspace?: boolean;
   /** 快模型（视觉定位）：由宿主注入；缺省时定位工具返回明确错误 */
-  fastVision?: { provider: Provider; model: string };
+  fastVision?: {
+    provider: Provider;
+    model: string;
+    /** 模型条目账单名；缺省用 model */
+    name?: string;
+    /** 每次视觉定位调用的用量回调 */
+    onUsage?: (call: UsageCall) => void;
+  };
   /** 本地 OCR 定位（RapidOCR）；缺省使用内置常驻子进程；传 false 可关闭（测试用） */
   localOcr?: LocalOcrRecognizer | false;
 }
@@ -2425,6 +2433,8 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
       const data = await readFile(outPath);
       const dataUrl = `data:image/jpeg;base64,${data.toString("base64")}`;
       let text = "";
+      let visionUsage: Usage | undefined;
+      const callAt = Date.now();
       for await (const event of fast.provider.complete({
         model: fast.model,
         messages: [
@@ -2446,6 +2456,16 @@ export function createComputerTools(options: ComputerToolsOptions): Tool[] {
         ...(ctx.signal ? { signal: ctx.signal } : {}),
       })) {
         if (event.type === "text") text += event.delta;
+        if (event.type === "usage") {
+          visionUsage = mergeUsage(visionUsage, event.usage);
+        }
+      }
+      if (visionUsage) {
+        fast.onUsage?.({
+          model: fast.name ?? fast.model,
+          at: callAt,
+          usage: visionUsage,
+        });
       }
       const parsed = parseLocatedPoint(text);
       if (!parsed) {

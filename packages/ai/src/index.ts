@@ -12,7 +12,9 @@ export type {
   ToolCall,
   ToolSchema,
   Usage,
+  UsageCall,
 } from "./types.ts";
+export { cacheMissOf, cacheReadOf, mergeUsage, normalizeUsage } from "./usage.ts";
 export {
   ClaudeProvider,
   createProvider,

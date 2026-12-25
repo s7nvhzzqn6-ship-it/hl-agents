@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { AgentRuntime, ToolRegistry } from "@hl/agent-core";
-import type { Provider } from "@hl/ai";
+import type { Provider, UsageCall } from "@hl/ai";
 import type { AppConfig } from "../config/index.ts";
 import { parseComputerActionLine, parseLocalComputerCommand } from "../computer/tools.ts";
 import {
@@ -53,9 +53,15 @@ export interface HarnessOptions {
   ) => Promise<{ summary: string; tail: import("@hl/ai").Message[] } | null>;
   config: AppConfig;
   provider: Provider;
+  /** 主模型条目的账单名（单价/用量按该名字查）；缺省用 config.model */
+  modelName?: string;
   /** 主模型失败时的备用 Provider / 模型名 */
   fallbackProvider?: Provider;
   fallbackModel?: string;
+  /** 备用模型的账单名；缺省用 fallbackModel */
+  fallbackModelName?: string;
+  /** 每次模型调用产生用量时回调（用于子代理把用量并入主轮） */
+  onUsage?: (call: UsageCall) => void;
   /** 同一模型的备用鉴权 Provider；主 key 401 时切换 */
   authFallbackProvider?: Provider;
   allowBash: boolean;
@@ -585,8 +591,11 @@ export function createHarness(options: HarnessOptions): Harness {
     // sessionState 通过 setSessionState 注入：宿主可在检查点后热更新
     provider: options.provider,
     model: options.config.model,
+    ...(options.modelName ? { modelName: options.modelName } : {}),
     fallbackProvider: options.fallbackProvider,
     fallbackModel: options.fallbackModel,
+    ...(options.fallbackModelName ? { fallbackModelName: options.fallbackModelName } : {}),
+    ...(options.onUsage ? { onUsage: options.onUsage } : {}),
     authFallbackProvider: options.authFallbackProvider,
     tools: registry,
     systemPrompt,

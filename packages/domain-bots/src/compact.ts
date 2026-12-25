@@ -1,5 +1,5 @@
-import { ProviderError, rewriteForContentGuard } from "@hl/ai";
-import type { Message, Provider } from "@hl/ai";
+import { mergeUsage, ProviderError, rewriteForContentGuard } from "@hl/ai";
+import type { Message, Provider, Usage } from "@hl/ai";
 import { redactKeyword } from "@hl/harness";
 import { contextKeepInstruction } from "@hl/domain-memory";
 
@@ -328,6 +328,8 @@ export async function summarizeHistory(
   head: readonly Message[],
   signal?: AbortSignal,
   mustKeep: readonly string[] = [],
+  /** 摘要模型调用的 usage 回调（含命中/未命中与调用时间），供宿主记账 */
+  onUsage?: (usage: Usage, at: number) => void,
 ): Promise<string> {
   const rawHistory = formatForSummary(head);
   if (!rawHistory.trim()) return existingSummary;
@@ -364,6 +366,8 @@ export async function summarizeHistory(
     .join("\n\n");
 
   let text = "";
+  let usage: Usage | undefined;
+  const callAt = Date.now();
   try {
     for await (const event of provider.complete({
       model,
@@ -388,6 +392,7 @@ export async function summarizeHistory(
       signal,
     })) {
       if (event.type === "text") text += event.delta;
+      if (event.type === "usage") usage = mergeUsage(usage, event.usage);
     }
   } catch (error) {
     // 内容网关在模型调用前整包拦截时，压缩不该失败——压缩是本地上下文管理，
@@ -399,6 +404,7 @@ export async function summarizeHistory(
     }
     throw error;
   }
+  if (usage) onUsage?.(usage, callAt);
 
   const summary = text.trim();
   if (!summary) throw new Error("summarizer returned no text");

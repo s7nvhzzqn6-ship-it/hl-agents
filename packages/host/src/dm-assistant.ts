@@ -6,7 +6,8 @@
  *   不读取主人记忆/知识库/工作区/保管库，也不执行任何工具
  * - draft → Gateway 仅推送给主人设备；reply → Gateway 校验授权后以 AI 助手身份发送
  */
-import type { CompletionRequest, Provider } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { CompletionRequest, Provider, Usage } from "@hl/ai";
 import type { GatewayHostEvent } from "@hl/contracts";
 
 export interface DmAssistantOptions {
@@ -17,16 +18,24 @@ export interface DmAssistantOptions {
   model: string;
   /** 按主人 userId 解析当前主 Bot id（用于回传 senderBotId / 审计） */
   getBotId?: (ownerUserId?: string) => string | Promise<string>;
+  /** 私聊助手模型调用的用量回调（含调用时间），供宿主记账 */
+  recordUsage?: (input: { botId: string; model: string; at: number; usage: Usage }) => void;
   fetchImpl?: typeof fetch;
   logger?: (event: Record<string, unknown>) => void;
 }
 
-async function completeText(provider: Provider, request: CompletionRequest): Promise<string> {
+async function completeText(
+  provider: Provider,
+  request: CompletionRequest,
+): Promise<{ text: string; usage?: Usage; at: number }> {
   let text = "";
+  let usage: Usage | undefined;
+  const at = Date.now();
   for await (const event of provider.complete(request)) {
     if (event.type === "text") text += event.delta;
+    if (event.type === "usage") usage = mergeUsage(usage, event.usage);
   }
-  return text.trim();
+  return { text: text.trim(), ...(usage ? { usage } : {}), at };
 }
 
 export function createDmAssistant(options: DmAssistantOptions): (event: GatewayHostEvent) => void {
@@ -51,20 +60,37 @@ export function createDmAssistant(options: DmAssistantOptions): (event: GatewayH
         content: message.content,
       })),
     ];
-    const content = await completeText(options.provider, {
+    const result = await completeText(options.provider, {
       model: options.model,
       messages,
       tools: [],
       maxTokens: 400,
     });
-    if (!content) return;
+    const content = result.text;
     let botId = "main";
     try {
       botId = (await options.getBotId?.(event.ownerUserId)) || "main";
     } catch (error) {
       options.logger?.({ event: "dm.assistant.bot_resolve_failed", ownerUserId: event.ownerUserId, error: String(error) });
+      if (result.usage) {
+        options.recordUsage?.({
+          botId,
+          model: options.model,
+          at: result.at,
+          usage: result.usage,
+        });
+      }
       return;
     }
+    if (result.usage) {
+      options.recordUsage?.({
+        botId,
+        model: options.model,
+        at: result.at,
+        usage: result.usage,
+      });
+    }
+    if (!content) return;
     const isDraft = event.botMode === "draft";
     const res = await fetchImpl(baseUrl + (isDraft ? "/api/host/dm/drafts" : "/api/host/dm/messages"), {
       method: "POST",

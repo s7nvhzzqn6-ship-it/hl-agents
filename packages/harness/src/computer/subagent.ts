@@ -1,4 +1,4 @@
-import type { Provider, ReasoningEffort, Usage } from "@hl/ai";
+import type { Provider, ReasoningEffort, Usage, UsageCall } from "@hl/ai";
 import { AgentRuntime, ToolRegistry } from "@hl/agent-core";
 import type { RunEvent, RuntimeOptions, Tool, ToolResult } from "@hl/agent-core";
 import {
@@ -32,8 +32,14 @@ export interface ComputerTaskToolOptions {
   /** 子代理模型：由宿主注入主 Bot 的 provider/model 与备用配置 */
   provider: Provider;
   model: string;
+  /** 模型条目账单名；缺省用 model */
+  modelName?: string;
   fallbackProvider?: Provider;
   fallbackModel?: string;
+  /** 备用模型条目账单名；缺省用 fallbackModel */
+  fallbackModelName?: string;
+  /** 每次模型调用产生用量时回调（宿主据此并入主轮用量与账本） */
+  onUsage?: (call: UsageCall) => void;
   authFallbackProvider?: Provider;
   workspace: string;
   maxSteps?: number;
@@ -284,8 +290,11 @@ export function createComputerTaskTool(options: ComputerTaskToolOptions): Tool {
       const runtimeOptions: RuntimeOptions = {
         provider: options.provider,
         model: options.model,
+        ...(options.modelName ? { modelName: options.modelName } : {}),
         ...(options.fallbackProvider ? { fallbackProvider: options.fallbackProvider } : {}),
         ...(options.fallbackModel ? { fallbackModel: options.fallbackModel } : {}),
+        ...(options.fallbackModelName ? { fallbackModelName: options.fallbackModelName } : {}),
+        ...(options.onUsage ? { onUsage: options.onUsage } : {}),
         ...(options.authFallbackProvider
           ? { authFallbackProvider: options.authFallbackProvider }
           : {}),

@@ -1,4 +1,5 @@
-import type { Provider } from "@hl/ai";
+import { mergeUsage } from "@hl/ai";
+import type { Provider, Usage, UsageCall } from "@hl/ai";
 import type { DiagnosisMetricView, DiagnosisRouteView, DiagnosisVerdict } from "@hl/contracts";
 import { tryParseJsonObject } from "./json.ts";
 import type { TurnTrace } from "./learning.ts";
@@ -13,7 +14,7 @@ export interface LightDiagnosis {
   recommendDeep: boolean;
   /** 证据是否充分到可以沉淀经验；不足时深度入口会降级回轻度 */
   evidenceSufficient: boolean;
-  usage: { inputTokens: number; outputTokens: number };
+  usage: Usage;
   raw: string;
 }
 
@@ -33,7 +34,7 @@ function verdictOf(value: unknown): DiagnosisVerdict {
 }
 
 /** 解析轻度诊断 JSON；字段缺失一律落 failed 而非猜 good */
-export function parseLightDiagnosis(text: string, usage: { inputTokens: number; outputTokens: number }): LightDiagnosis {
+export function parseLightDiagnosis(text: string, usage: Usage): LightDiagnosis {
   const parsed = tryParseJsonObject(text);
   const metrics: DiagnosisMetricView[] = [];
   if (parsed && Array.isArray(parsed.metrics)) {
@@ -69,6 +70,10 @@ export function parseLightDiagnosis(text: string, usage: { inputTokens: number; 
 export interface LightDiagnosisDeps {
   provider: Provider;
   model: string;
+  /** 模型条目账单名；缺省用 model */
+  modelName?: string;
+  /** 轻度诊断模型调用的用量回调（含实际模型名与调用时间） */
+  onUsage?: (call: UsageCall) => void;
   signal: AbortSignal;
 }
 
@@ -79,8 +84,8 @@ export async function lightDiagnosis(
   screen: ScreenResult,
 ): Promise<LightDiagnosis> {
   let text = "";
-  let inputTokens = 0;
-  let outputTokens = 0;
+  let usage: Usage | undefined;
+  const callAt = Date.now();
   for await (const event of deps.provider.complete({
     model: deps.model,
     messages: [
@@ -92,12 +97,16 @@ export async function lightDiagnosis(
     signal: deps.signal,
   })) {
     if (event.type === "text") text += event.delta;
-    if (event.type === "usage") {
-      inputTokens += event.usage.inputTokens || 0;
-      outputTokens += event.usage.outputTokens || 0;
-    }
+    if (event.type === "usage") usage = mergeUsage(usage, event.usage);
   }
-  return parseLightDiagnosis(text, { inputTokens, outputTokens });
+  if (usage) {
+    deps.onUsage?.({
+      model: deps.modelName ?? deps.model,
+      at: callAt,
+      usage,
+    });
+  }
+  return parseLightDiagnosis(text, usage ?? { inputTokens: 0, outputTokens: 0 });
 }
 
 /** 轻度诊断后的深度决策：既升级也降级，返回本次切换路由 */

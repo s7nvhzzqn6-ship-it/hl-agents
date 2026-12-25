@@ -174,6 +174,38 @@ class BlockingProvider implements Provider {
   }
 }
 
+test("compact: summarizeHistory 回报包含缓存口径的 usage 与调用时间", async () => {
+  const provider: Provider = {
+    id: "usage-summary",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      yield { type: "text", delta: "## Goal\n完成测试" };
+      yield {
+        type: "usage",
+        usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 800 },
+      };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const calls: Array<{ usage: unknown; at: number }> = [];
+  await summarizeHistory(
+    provider,
+    "fake",
+    "",
+    [user("继续做测试"), assistant("好的")],
+    undefined,
+    [],
+    (usage, at) => calls.push({ usage, at }),
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.usage, {
+    inputTokens: 1_000,
+    outputTokens: 100,
+    cacheReadTokens: 800,
+    promptCacheMissTokens: 200,
+  });
+  assert.ok((calls[0]?.at ?? 0) > 0);
+});
+
 test("compact: 内容网关拦截时降级为本地摘要，抹掉命中词且不回显网关原文", async () => {
   const blocked = new ProviderError(
     "DeepSeek 拒绝本次请求：内容未通过上游安全审核（网关规则拦截），模型未被调用。",

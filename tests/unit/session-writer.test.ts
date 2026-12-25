@@ -62,6 +62,49 @@ test("session writer: parses fenced JSON and carries previous state context", as
   assert.match(provider.prompt, /以后都按本地优先做/);
 });
 
+test("session writer: 回报 Writer 调用的 usage 与时间", async () => {
+  const provider: Provider = {
+    id: "usage-writer",
+    async *complete(): AsyncIterable<ProviderEvent> {
+      yield {
+        type: "text",
+        delta: JSON.stringify({
+          currentTopic: "测试",
+          openCommitments: [],
+          constraints: [],
+          decisions: [],
+          pendingQuestions: [],
+          corrections: [],
+          nextAction: "",
+        }),
+      };
+      yield {
+        type: "usage",
+        usage: { inputTokens: 500, outputTokens: 20, cacheReadTokens: 400 },
+      };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const calls: Array<{ usage: unknown; at: number }> = [];
+  await updateSessionState(
+    provider,
+    "fake",
+    null,
+    [{ role: "user", content: "hi" }],
+    undefined,
+    undefined,
+    (usage, at) => calls.push({ usage, at }),
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.usage, {
+    inputTokens: 500,
+    outputTokens: 20,
+    cacheReadTokens: 400,
+    promptCacheMissTokens: 100,
+  });
+  assert.ok((calls[0]?.at ?? 0) > 0);
+});
+
 test("session writer: rejects responses without a JSON object", async () => {
   const provider = new ScriptedWriter("not json at all");
   await assert.rejects(

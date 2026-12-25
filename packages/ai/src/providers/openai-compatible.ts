@@ -10,6 +10,7 @@ import type {
   StopReason,
   Usage,
 } from "../types.ts";
+import { normalizeUsage } from "../usage.ts";
 
 /** 上游内容网关的拦截详情；只用于本地日志排查，绝不写进会话或 system prompt */
 export interface ContentBlockDetail {
@@ -578,18 +579,39 @@ export abstract class OpenAICompatibleProvider implements Provider {
             }
 
             if (json.usage) {
-              const details = json.usage.prompt_tokens_details;
+              const rawUsage = json.usage as Record<string, unknown>;
+              const details = rawUsage.prompt_tokens_details as
+                | Record<string, unknown>
+                | undefined;
               const cacheRead =
-                json.usage.prompt_cache_hit_tokens ?? details?.cached_tokens;
-              const cacheMiss = json.usage.prompt_cache_miss_tokens;
-              usage = {
-                inputTokens: json.usage.prompt_tokens ?? 0,
-                outputTokens: json.usage.completion_tokens ?? 0,
-                ...(typeof cacheRead === "number" ? { cacheReadTokens: cacheRead } : {}),
-                ...(typeof cacheMiss === "number"
+                rawUsage.prompt_cache_hit_tokens ?? details?.cached_tokens;
+              const cacheMiss = rawUsage.prompt_cache_miss_tokens;
+              const promptTokens =
+                typeof rawUsage.prompt_tokens === "number" && Number.isFinite(rawUsage.prompt_tokens)
+                  ? rawUsage.prompt_tokens
+                  : undefined;
+              const completionTokens =
+                typeof rawUsage.completion_tokens === "number" &&
+                Number.isFinite(rawUsage.completion_tokens)
+                  ? rawUsage.completion_tokens
+                  : 0;
+              // 部分网关不回 prompt_tokens，只给命中/未命中拆分；用两者之和还原总输入
+              const derivedInput =
+                (typeof cacheRead === "number" && Number.isFinite(cacheRead) ? Math.max(0, cacheRead) : 0) +
+                (typeof cacheMiss === "number" && Number.isFinite(cacheMiss)
+                  ? Math.max(0, cacheMiss)
+                  : 0);
+              usage = normalizeUsage({
+                inputTokens:
+                  promptTokens !== undefined && promptTokens > 0 ? promptTokens : derivedInput,
+                outputTokens: completionTokens,
+                ...(typeof cacheRead === "number" && Number.isFinite(cacheRead)
+                  ? { cacheReadTokens: cacheRead }
+                  : {}),
+                ...(typeof cacheMiss === "number" && Number.isFinite(cacheMiss)
                   ? { promptCacheMissTokens: cacheMiss }
                   : {}),
-              };
+              });
             }
 
             const choice = json.choices?.[0];

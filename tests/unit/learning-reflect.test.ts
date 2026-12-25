@@ -527,6 +527,52 @@ test("similarRunsDigest: 同类任务只推荐成功轨迹，并给出步数与�
   assert.doesNotMatch(digest, /执行失败/);
 });
 
+test("reflect: usage 保留缓存口径并回调实际模型条目名与调用时间", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-reflect-usage-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const provider = new FakeProvider([
+      [
+        {
+          type: "text",
+          delta: JSON.stringify({ lessons: [], rules: [], preferences: [] }),
+        },
+        {
+          type: "usage",
+          usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 800 },
+        },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const calls: Array<{ model: string; at: number; usage: unknown }> = [];
+    const outcome = await reflectTrace(
+      {
+        botId: "main",
+        provider,
+        model: "model-id",
+        modelName: "reflect-model",
+        onUsage: (call) => calls.push(call),
+        knowledge,
+        signal: new AbortController().signal,
+        toolOutput: async () => null,
+      },
+      trace(),
+    );
+    assert.deepEqual(outcome.usage, {
+      inputTokens: 1_000,
+      outputTokens: 100,
+      cacheReadTokens: 800,
+      promptCacheMissTokens: 200,
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.model, "reflect-model");
+    assert.ok((calls[0]?.at ?? 0) > 0);
+    assert.deepEqual(calls[0]?.usage, outcome.usage);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("shouldReflect: chat is skipped, failures and complex tasks are not", () => {
   assert.equal(shouldReflect(trace({ toolCalls: 0, toolErrors: 0, signals: [] })), false);
   assert.equal(shouldReflect(trace()), true);
