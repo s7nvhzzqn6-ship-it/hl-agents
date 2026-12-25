@@ -8,6 +8,7 @@ export * from "@hl/domain-intelligence";
 export * from "./runtime.ts";
 export * from "@hl/domain-automation";
 export * from "./tasks-api.ts";
+export * from "./web-jobs-api.ts";
 export * from "@hl/domain-observability";
 export * from "@hl/domain-security";
 // 名称在领域包与契约包间重复时，保持原先由 @hl/contracts 提供的定义。

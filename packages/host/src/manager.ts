@@ -102,6 +102,8 @@ import { automationTools, type AutomationTools } from "./manager/index.ts";
 import { scheduledApi, type ScheduledApi } from "./manager/index.ts";
 import { workflowApi, type WorkflowApi } from "./manager/index.ts";
 import { tasksApi, type TasksApi } from "./manager/index.ts";
+import { webJobsApi, createWebJobTools, type WebJobsApi } from "./manager/index.ts";
+import { WebJobStore } from "./web-jobs.ts";
 import { connectorApi, type ConnectorApi } from "./manager/index.ts";
 import { codeAgentApi, type CodeAgentApi } from "./manager/index.ts";
 import { shellApi, type ShellApi } from "./manager/index.ts";
@@ -377,6 +379,7 @@ export class BotManager {
   /** 终端接管的会话：一个 Bot 同时只允许一个 */
   private attachedSessions = new Map<string, import("@hl/code-agents").AttachedSession>();
   private readonly scheduledTasks: ScheduledTaskStore;
+  readonly webJobs: WebJobStore;
   readonly workflows: WorkflowStore;
   readonly workflowActiveRuns = new Set<string>();
   private readonly workflowApprovals = new Map<
@@ -581,6 +584,7 @@ export class BotManager {
     this.learningConfig = new LearningConfigStore(this.registry.root);
     this.improvements = new ImprovementLedgerStore(this.registry.root);
     this.scheduledTasks = options.scheduledTasks;
+    this.webJobs = new WebJobStore(this.store.root);
     this.workflows = options.workflows ?? new WorkflowStore(this.store.root);
     this.factProposals = options.factProposals;
     this.vault = options.vault;
@@ -816,6 +820,7 @@ export class BotManager {
       this.scheduleConsolidation(state);
     }
     await this.inbox.pruneLegacyTurnReplies();
+    await this.webJobs.load();
     await this.recomputeUnread();
     // 阶段 3：恢复重启前未完成的委派（目标 Turn 已被标 interrupted），并启动 deadline 扫描。
     void this.recoverDelegations().catch((error) => {
@@ -2666,6 +2671,7 @@ export class BotManager {
       ...this.buildKnowledgeTools(botId),
       ...this.buildVaultTools(botId),
       ...this.buildAutomationTools(botId),
+      ...createWebJobTools(this.webJobs, botId),
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
       ...(botId === DEFAULT_BOT_ID ? this.buildDiagnosticsTools(botId) : []),
       ...(this.isPrimaryBot(botId) ? this.buildGatewayTools(botId) : []),
@@ -4697,6 +4703,7 @@ export interface BotManager
     ScheduledApi,
     WorkflowApi,
     TasksApi,
+    WebJobsApi,
     ConnectorApi,
     CodeAgentApi,
     ShellApi,
@@ -4738,7 +4745,7 @@ const MANAGER_FACADES = [
   inboxApi, proactiveApi, usageApi, approvals, workflowGlue, turnRunner,
   botAdmin, botLifecycle, turnStart, collaborationTools, diagnosticsTools,
   contextTools, memoryTools, knowledgeTools, vaultTools, adminTools, gatewayTools,
-  automationTools, scheduledApi, workflowApi, tasksApi, connectorApi, codeAgentApi,
+  automationTools, scheduledApi, workflowApi, tasksApi, webJobsApi, connectorApi, codeAgentApi,
   shellApi, memoryApi, uploadsApi, settingsApi, computerApi, historyApi,
   directoryApi, workspaceApi, pluginApi,
 ] as const;
