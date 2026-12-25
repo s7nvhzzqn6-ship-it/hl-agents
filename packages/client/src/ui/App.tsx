@@ -2177,12 +2177,9 @@ export function App() {
         }}
         onOpenGatewayDm={(friend: FriendContactView) => {
           sidebar.closeDrawer();
-          if (redesignShell) {
-            void openPage("connections", friend.user.id);
-          } else {
-            closePages();
-            setGatewayPanel({ kind: "dm", friend });
-          }
+          // 新壳也在当前对话上直接打开私聊浮层，不再跳到「连接」整页
+          closePages();
+          setGatewayPanel({ kind: "dm", friend });
         }}
       />
       )}
