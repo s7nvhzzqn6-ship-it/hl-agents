@@ -5,6 +5,7 @@ import {
   LayersIcon,
   LinkIcon,
   MessageSquareIcon,
+  PanelLeftOpenIcon,
   RepeatIcon,
   SettingsIcon,
 } from "../../icons.tsx";
@@ -21,13 +22,55 @@ const NAV_ICON: Record<NavDestination, (props: { size?: number }) => React.React
   settings: (props) => <SettingsIcon {...props} />,
 };
 
-/** Hermes 式最左侧单导航轨：固定 52px，仅图标 + tooltip，设置固定在底部。 */
-export function NavRail({
+/** 合并到侧栏顶部的一级导航（横向图标条）：避免左侧同时出现两条竖栏。 */
+export function NavStrip({
   destination,
   onNavigate,
 }: {
   destination: NavDestination;
   onNavigate: (destination: NavDestination) => void;
+}) {
+  return (
+    <nav
+      className="flex shrink-0 items-center gap-0.5 border-b border-[var(--hairline)] px-2 py-1.5"
+      aria-label="主导航"
+    >
+      {NAV_DESTINATIONS.map((entry) => {
+        const active = destination === entry.id;
+        const Icon = NAV_ICON[entry.id];
+        return (
+          <button
+            key={entry.id}
+            type="button"
+            data-destination={entry.id}
+            aria-label={entry.label}
+            aria-current={active ? "page" : undefined}
+            title={`${entry.label} · ${entry.description}`}
+            onClick={() => onNavigate(entry.id)}
+            className={
+              "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] transition-colors " +
+              (active
+                ? "bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] text-[var(--accent)]"
+                : "text-[var(--text-3)] hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)]")
+            }
+          >
+            <Icon size={15} />
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/** 收起状态（设置等独立整页）：单列 52px 图标导航轨。 */
+export function NavRail({
+  destination,
+  onNavigate,
+  onExpand,
+}: {
+  destination: NavDestination;
+  onNavigate: (destination: NavDestination) => void;
+  onExpand?: () => void;
 }) {
   const primary = NAV_DESTINATIONS.filter((entry) => entry.id !== "settings");
   const settings = NAV_DESTINATIONS.find((entry) => entry.id === "settings")!;
@@ -58,6 +101,17 @@ export function NavRail({
       </div>
       <div className="nav-rail-spacer" />
       <div className="nav-rail-group desktop-no-drag">
+        {onExpand ? (
+          <button
+            type="button"
+            aria-label="展开侧栏"
+            title="展开侧栏"
+            onClick={onExpand}
+            className="nav-rail-item"
+          >
+            <PanelLeftOpenIcon size={17} />
+          </button>
+        ) : null}
         <button
           type="button"
           data-destination={settings.id}

@@ -3,6 +3,7 @@ import { BotAvatar } from "../../bot-avatar.tsx";
 import { XIcon } from "../../icons.tsx";
 import type { SidebarController } from "../use-sidebar.ts";
 import type { PageKey } from "../chunk-preload.ts";
+import { NavStrip } from "./nav-rail.tsx";
 import {
   CONTEXT_NAV,
   DESTINATION_LABEL,
@@ -27,6 +28,7 @@ export function ContextSidebar({
   connection,
   gatewayEnabled = true,
   onOpenPage,
+  onNavigate,
   onOpenWorkspace,
   onOpenAgentOverview,
 }: {
@@ -38,6 +40,7 @@ export function ContextSidebar({
   /** 本地匿名模式为 false：隐藏 Gateway / 好友 / PWA 入口 */
   gatewayEnabled?: boolean;
   onOpenPage: (page: PageKey) => void;
+  onNavigate: (destination: NavDestination) => void;
   onOpenWorkspace: () => void;
   onOpenAgentOverview: (botId: string) => void;
 }) {
@@ -79,7 +82,7 @@ export function ContextSidebar({
       ) : null}
       <aside
         className={
-          "app-sidebar context-sidebar fixed inset-y-0 left-[52px] z-40 flex w-[min(268px,calc(85vw-52px))] shrink-0 flex-col border-r md:relative md:left-auto md:z-auto md:w-[244px] md:translate-x-0 " +
+          "app-sidebar context-sidebar fixed inset-y-0 left-0 z-40 flex w-[min(286px,85vw)] shrink-0 flex-col border-r md:relative md:left-auto md:z-auto md:w-[244px] md:translate-x-0 " +
           (drawerOpen ? "translate-x-0 shadow-2xl" : "-translate-x-[150%] md:translate-x-0")
         }
         aria-label={DESTINATION_LABEL[destination] + "侧栏"}
@@ -99,6 +102,8 @@ export function ContextSidebar({
             <XIcon size={16} />
           </button>
         </div>
+
+        <NavStrip destination={destination} onNavigate={onNavigate} />
 
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {groups.map((group, index) => (

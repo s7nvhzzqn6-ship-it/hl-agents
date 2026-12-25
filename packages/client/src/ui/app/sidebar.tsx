@@ -13,6 +13,8 @@ import {
   XIcon,
 } from "../icons.tsx";
 import { OtherBotRow, UnreadBadge } from "./components.tsx";
+import { NavStrip } from "./shell/nav-rail.tsx";
+import type { NavDestination } from "./navigation.ts";
 import {
   botPresence,
   displayPhaseOf,
@@ -57,8 +59,12 @@ export function Sidebar({
   onOpenGatewayFriends,
   onOpenGatewayDm,
   mode = "classic",
+  destination,
+  onNavigate,
 }: {
   mode?: "workspace" | "classic";
+  destination?: NavDestination;
+  onNavigate?: (destination: NavDestination) => void;
   sidebar: SidebarController;
   bots: BotSummary[];
   botId: string;
@@ -210,6 +216,10 @@ export function Sidebar({
             <XIcon size={16} />
           </button>
         </div>
+
+        {workspaceMode && destination && onNavigate ? (
+          <NavStrip destination={destination} onNavigate={onNavigate} />
+        ) : null}
 
         <div className={"min-h-0 flex-1 overflow-y-auto " + (rail ? "px-2" : "px-3")}>
           {/* 主 Bot 固定在侧栏最上方 */}
