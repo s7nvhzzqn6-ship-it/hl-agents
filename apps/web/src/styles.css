@@ -2530,8 +2530,8 @@ button:active:not(:disabled),
 /* 新壳移动端：Bot 侧栏从导航轨右侧滑出，避免盖住/躲到导航轨下面 */
 @media (max-width: 767px) {
   .app-shell[data-shell="redesign"] .app-sidebar:not(.context-sidebar) {
-    left: 52px;
-    width: min(286px, calc(85vw - 52px));
+    left: 0;
+    width: min(286px, 85vw);
   }
 }
 

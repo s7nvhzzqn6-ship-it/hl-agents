@@ -1632,8 +1632,10 @@ export function App() {
     destination !== "agents";
   const botSidebarDestination = destination === "chats" || destination === "agents";
   const botSidebarCollapsed = redesignShell && sidebar.rail && botSidebarDestination;
+  // 新壳默认只有一列侧栏；仅设置页或 Bot 侧栏收起时显示 52px 独立导航轨。
+  const showStandaloneRail = redesignShell && (destination === "settings" || botSidebarCollapsed);
   const reservedSidebarWidth =
-    (redesignShell ? 52 : 0) +
+    (showStandaloneRail ? 52 : 0) +
     (sidebarHidden
       ? 0
       : contextSidebarVisible
@@ -2142,8 +2144,12 @@ export function App() {
       data-shell={appearance.shell}
       data-density={appearance.density}
     >
-      {redesignShell ? (
-        <NavRail destination={destination} onNavigate={navigateDestination} />
+      {showStandaloneRail ? (
+        <NavRail
+          destination={destination}
+          onNavigate={navigateDestination}
+          onExpand={botSidebarCollapsed ? () => sidebar.setCollapsed(false) : undefined}
+        />
       ) : null}
       {redesignShell && destination === "settings" ? null : redesignShell && contextSidebarVisible ? (
         <Suspense fallback={<aside className="context-sidebar" aria-hidden="true" />}>
@@ -2155,6 +2161,7 @@ export function App() {
             connection={connection}
             gatewayEnabled={gatewayEnabled}
             onOpenPage={(page) => void openPage(page)}
+            onNavigate={navigateDestination}
             onOpenWorkspace={() => openWorkspaceForBot(botId)}
             onOpenAgentOverview={openAgentOverview}
           />
@@ -2162,6 +2169,8 @@ export function App() {
       ) : (
         <Sidebar
         mode={redesignShell ? "workspace" : "classic"}
+        destination={destination}
+        onNavigate={navigateDestination}
         sidebar={sidebar}
         bots={bots}
         botId={botId}
@@ -2267,8 +2276,6 @@ export function App() {
             density={appearance.density}
             showSidebarMenu={!sidebarHidden}
             onOpenSidebar={() => sidebar.openDrawer()}
-            sidebarCollapsed={botSidebarCollapsed}
-            onExpandSidebar={() => sidebar.setCollapsed(false)}
             voiceCallReady={voiceCallReady}
             onVoiceCall={() => void openVoiceCall()}
             onOpenSearch={() => setSearchOpen(true)}

@@ -9,7 +9,6 @@ import {
   MenuIcon,
   MicIcon,
   MoreIcon,
-  PanelLeftOpenIcon,
   PanelRightIcon,
   RepeatIcon,
   SearchIcon,
@@ -27,8 +26,6 @@ export function ShellTitlebar({
   density,
   showSidebarMenu,
   onOpenSidebar,
-  sidebarCollapsed,
-  onExpandSidebar,
   voiceCallReady,
   onVoiceCall,
   onOpenSearch,
@@ -49,8 +46,6 @@ export function ShellTitlebar({
   density: "simple" | "advanced";
   showSidebarMenu: boolean;
   onOpenSidebar: () => void;
-  sidebarCollapsed: boolean;
-  onExpandSidebar: () => void;
   voiceCallReady?: boolean;
   onVoiceCall: () => void;
   onOpenSearch: () => void;
@@ -170,17 +165,7 @@ export function ShellTitlebar({
           <MenuIcon size={17} />
         </button>
       ) : null}
-      {sidebarCollapsed ? (
-        <button
-          type="button"
-          onClick={onExpandSidebar}
-          aria-label="展开侧栏"
-          title="展开侧栏"
-          className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] md:flex"
-        >
-          <PanelLeftOpenIcon size={15} />
-        </button>
-      ) : null}
+
 
       {isChat ? (
         <>
