@@ -1,7 +1,8 @@
 import type { Commitment, Correction, SessionState } from "./state-types.ts";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameWithRetry } from "@hl/harness";
 
 /**
  * 当前逻辑会话的结构化状态（长期记忆方案的「会话状态」层）。
@@ -124,7 +125,7 @@ export class SessionStateStore {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
     await writeFile(temp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
-    await rename(temp, file);
+    await renameWithRetry(temp, file);
   }
 }
 

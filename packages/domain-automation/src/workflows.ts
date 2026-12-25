@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameWithRetry } from "@hl/harness";
 import type {
   NotificationChannel,
   WorkflowDefinition,
@@ -40,7 +41,7 @@ async function atomicWrite(file: string, content: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
   await writeFile(temp, content, { mode: 0o600 });
-  await rename(temp, file);
+  await renameWithRetry(temp, file);
 }
 
 function text(value: unknown, label: string, max: number): string {

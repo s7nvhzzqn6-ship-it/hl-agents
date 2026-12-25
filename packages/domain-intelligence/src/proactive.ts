@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ProactiveChannelView } from "@hl/contracts";
 import { atomicWriteJson } from "@hl/domain-bots";
+import { renameWithRetry } from "@hl/harness";
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 const MAX_SUGGESTIONS = 80;
@@ -449,7 +450,7 @@ export class ProactiveStore {
       const file = this.auditPath(botId);
       const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
       await writeFile(temp, lines.slice(-MAX_AUDIT).join("\n") + "\n", { mode: 0o600 });
-      await rename(temp, file);
+      await renameWithRetry(temp, file);
     } catch {
       // 审计裁剪失败不影响主流程
     }

@@ -1,5 +1,6 @@
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameWithRetry } from "@hl/harness";
 import {
   checkPluginPermissions,
   type PluginContribution,
@@ -113,7 +114,7 @@ export class PluginRegistry {
     const target = this.fileFor(id);
     const temp = target + ".tmp";
     await writeFile(temp, JSON.stringify(record, null, 2), "utf8");
-    await rename(temp, target);
+    await renameWithRetry(temp, target);
   }
 
   private fileFor(id: string): string {

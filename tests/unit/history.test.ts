@@ -247,6 +247,24 @@ test("conversation store: compact save round-trips and log keeps old turns", asy
   }
 });
 
+test("conversation store: history 按 startedAt 倒序，不受 turn.end 落盘顺序影响", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-store-history-order-"));
+  try {
+    const store = new ConversationStore(root);
+    // 模拟第 1 轮 turn.end 晚于第 2 轮落盘（回合结束异步追加日志）
+    await store.appendLog("main", turn("2", "2026-01-01T00:01:00.000Z", "第二轮", "second"));
+    await store.appendLog("main", turn("1", "2026-01-01T00:00:00.000Z", "第一轮", "first"));
+    const history = await store.history("main", 10);
+    assert.deepEqual(
+      history.entries.map((entry) => entry.turnId),
+      ["turn-2", "turn-1"],
+    );
+    assert.ok(history.entries[0]!.startedAt >= history.entries[1]!.startedAt);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("conversation store: readThinking finds persisted and running turns", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-thinking-"));
   try {

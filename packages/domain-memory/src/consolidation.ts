@@ -1,22 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { renameWithRetry } from "@hl/harness";
 
 /** Windows 上文件可能被杀软/索引短暂占用；rename 失败时重试几次再放弃。 */
-async function replaceFile(temp: string, file: string): Promise<void> {
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    try {
-      await rename(temp, file);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (!code || !["EPERM", "EBUSY", "EACCES"].includes(code) || attempt === 5) {
-        throw error;
-      }
-      await delay(20 * (attempt + 1));
-    }
-  }
+function replaceFile(temp: string, file: string): Promise<void> {
+  return renameWithRetry(temp, file);
 }
 
 export type ConsolidationItemType = "turn" | "remember" | "reflect" | "suggest";

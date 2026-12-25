@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { renameWithRetry } from "@hl/harness";
 import type { Usage } from "@hl/ai";
 import type { ConversationHistoryEntry, ConversationHistoryView, ConversationStatus, TurnView } from "@hl/contracts";
 import type { ConversationRecord } from "./state-types.ts";
@@ -121,7 +122,7 @@ async function atomicWrite(file: string, content: string): Promise<void> {
   await ensureDir(path.dirname(file));
   const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
   await writeFile(temp, content, { mode: 0o600 });
-  await rename(temp, file);
+  await renameWithRetry(temp, file);
 }
 
 /** 规范化产物路径，与写入 TurnFileView 时的规则保持一致 */
@@ -385,6 +386,9 @@ export class ConversationStore {
         }
       }
     }
+    // turn.end 是回合结束后异步追加的：并发/慢落盘时日志顺序可能晚于下一轮的 turn.start，
+    // 按 startedAt 倒序保证历史列表始终是最新在前，翻页游标也与排序一致。
+    collected.sort((a, b) => b.startedAt - a.startedAt);
     return {
       entries: collected.slice(0, size),
       hasMore,

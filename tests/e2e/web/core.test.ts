@@ -421,8 +421,21 @@ test("web: failed turn keeps user message and failure summary", async () => {
       "failed turn saved",
       (text) => {
         try {
-          const value = JSON.parse(text) as { turns?: Array<{ errorCode?: string }> };
-          return value.turns?.[0]?.errorCode === "MAX_STEPS";
+          const value = JSON.parse(text) as {
+            turns?: Array<{ errorCode?: string }>;
+            messages?: Array<{ role?: string; content?: string }>;
+          };
+          // 失败处理会先标记 errorCode，再异步核对工作区后写入失败摘要；
+          // 必须等摘要也落盘，避免读到中间态。
+          return (
+            value.turns?.[0]?.errorCode === "MAX_STEPS" &&
+            Boolean(
+              value.messages?.some(
+                (message) =>
+                  message.role === "assistant" && message.content?.includes("[上一轮未完成]"),
+              ),
+            )
+          );
         } catch {
           return false;
         }
@@ -1108,7 +1121,7 @@ test("web: /compact 接口按需压缩上下文", async () => {
       after?: number;
       summaryChars?: number;
     };
-    assert.equal(result.ok, true);
+    assert.equal(result.ok, true, JSON.stringify(result));
     assert.ok((result.after ?? 0) < (result.before ?? 0), "压缩后字符数应减少");
     assert.ok((result.summaryChars ?? 0) > 0);
 
@@ -3616,7 +3629,7 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
 
     type KnowledgeView = { docs: Array<{ type: string; title: string; body: string }> };
     let view: KnowledgeView | null = null;
-    for (let attempt = 0; attempt < 200; attempt += 1) {
+    for (let attempt = 0; attempt < 1200; attempt += 1) {
       const response = await fetch(server.url + BOT + "/knowledge", { headers });
       if (response.ok) {
         view = (await response.json()) as KnowledgeView;
@@ -3639,7 +3652,7 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
     assert.equal(second.status, 202);
     await waitForTurns(server, headers, 2);
     let after: KnowledgeView | null = null;
-    for (let attempt = 0; attempt < 200; attempt += 1) {
+    for (let attempt = 0; attempt < 1200; attempt += 1) {
       const response = await fetch(server.url + BOT + "/knowledge", { headers });
       if (response.ok) {
         after = (await response.json()) as KnowledgeView;

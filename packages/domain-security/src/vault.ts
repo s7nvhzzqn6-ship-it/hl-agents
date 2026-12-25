@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
-import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameWithRetry } from "@hl/harness";
 import type {
   VaultFieldView,
   VaultItemView,
@@ -764,7 +765,7 @@ export class CredentialVault {
   private async writeJson(file: string, value: unknown): Promise<void> {
     const temp = file + "." + process.pid + ".tmp";
     await writeFile(temp, JSON.stringify(value, null, 2), { mode: 0o600 });
-    await rename(temp, file);
+    await renameWithRetry(temp, file);
   }
 
   private async audit(entry: {

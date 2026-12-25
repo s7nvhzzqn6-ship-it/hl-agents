@@ -9,8 +9,8 @@ import type { AgentRuntime, Tool } from "@hl/agent-core";
 import { createHarness, loadConfig, McpManager, redactSecrets, resetLocalOcrCache, resolveWorkspacePath, runtimeWorkspace, wslDistro, type BrowserControl, type BrowserRuntime, type ComputerInputControl, type SkillAuthor, type WorkspaceFs, CheckpointStore } from "@hl/harness";
 import { workspaceFsFor } from "@hl/harness";
 import { CodeAgentConfigStore, CodeAgentSessionStore, ensurePiMcpAdapter, piMcpAdapterEntry, resolveAgentRuntimeEnv, resolveExecutorModel, runtimePath, toLinuxPath, wslHome, type AgentRuntimeEnv } from "@hl/code-agents";
-import { chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { atomicWrite, type AppConfig, type McpServerConfig, type SkillRegistry } from "@hl/harness";
+import { chmod, copyFile, lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { atomicWrite, renameWithRetry, type AppConfig, type McpServerConfig, type SkillRegistry } from "@hl/harness";
 import { RemoteRegistry } from "@hl/domain-bots";
 import { NodeExecutorClient, NodeExecutorWorkspaceFs, type NodeExecutorOptions } from "./node-executor.ts";
 import type { BotDeployment, CodeAgentCapabilitySettings, CodeAgentProvider, CodeAgentProviderView, CodeAgentSettings, WorkspaceEnvironment } from "@hl/contracts";
@@ -3849,7 +3849,7 @@ export class BotManager {
     const temp = path.join(dir, "." + path.basename(target.path) + "." + randomUUID() + ".tmp");
     try {
       await writeFile(temp, data, { mode: 0o644 });
-      await rename(temp, target.path);
+      await renameWithRetry(temp, target.path);
     } finally {
       await rm(temp, { force: true });
     }

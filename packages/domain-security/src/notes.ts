@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameWithRetry } from "@hl/harness";
 import { assertNoSecret } from "./secrets.ts";
 
 const SAFE_BOT = /^[A-Za-z0-9._:-]+$/;
@@ -73,7 +74,7 @@ export class PrivateNotesStore {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const temp = path.join(dir, "." + name + "." + randomUUID() + ".tmp");
     await writeFile(temp, content, { mode: 0o600 });
-    await rename(temp, file);
+    await renameWithRetry(temp, file);
     const info = await stat(file);
     return { name, size: info.size, updatedAt: info.mtime.toISOString() };
   }

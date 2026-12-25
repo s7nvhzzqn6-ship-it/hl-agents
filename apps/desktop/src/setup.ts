@@ -1,7 +1,7 @@
-import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ensureWorkspace, loadConfig } from "@hl/harness";
+import { ensureWorkspace, loadConfig, renameWithRetry } from "@hl/harness";
 
 export interface SetupInput {
   provider?: unknown;
@@ -69,7 +69,7 @@ export async function saveSetupConfig(input: SetupInput): Promise<string> {
       allowMissingApiKey: true,
     });
     await ensureWorkspace(config);
-    await rename(temp, target);
+    await renameWithRetry(temp, target);
     return target;
   } catch (error) {
     await unlink(temp).catch(() => undefined);

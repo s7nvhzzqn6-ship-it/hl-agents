@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@hl/contracts": "workspace:*",
-    "@hl/agent-core": "workspace:*"
+    "@hl/agent-core": "workspace:*",
+    "@hl/harness": "workspace:*"
   }
 }

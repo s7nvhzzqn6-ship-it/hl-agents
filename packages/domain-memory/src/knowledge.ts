@@ -17,6 +17,7 @@ import type {
 } from "@hl/contracts";
 import { localGitConfig, transientGitError } from "./local-git.ts";
 import { assertNoSecret, containsSecret } from "@hl/domain-security";
+import { renameWithRetry } from "@hl/harness";
 
 const exec = promisify(execFile);
 const SAFE_BOT = /^[A-Za-z0-9._:-]+$/;
@@ -608,7 +609,7 @@ export class KnowledgeStore {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = path.join(path.dirname(file), "." + path.basename(file) + "." + randomUUID() + ".tmp");
     await writeFile(temp, serializeKnowledgeMarkdown(doc), { mode: 0o600 });
-    await rename(temp, file);
+    await renameWithRetry(temp, file);
     await this.rebuildIndex(botId);
     const verb = input.mode === "append" ? "append" : existing ? "user edit" : "add";
     await this.commit(botId, "kb(" + botId + "): " + verb + " " + id);

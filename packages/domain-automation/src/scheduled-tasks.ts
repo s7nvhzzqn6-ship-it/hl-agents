@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameWithRetry } from "@hl/harness";
 import { Cron } from "croner";
 import type {
   ScheduledTaskInput,
@@ -347,7 +348,7 @@ async function atomicWrite(file: string, content: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
   await writeFile(temp, content, { mode: 0o600 });
-  await rename(temp, file);
+  await renameWithRetry(temp, file);
 }
 
 /** 定时任务与其运行记录：单文件、串行写、加载时做崩溃恢复 */
