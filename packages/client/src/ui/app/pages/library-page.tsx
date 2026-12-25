@@ -1,6 +1,6 @@
 import type { BotSummary } from "@hl/contracts";
 import type { PageKey } from "../chunk-preload.ts";
-import { BookIcon, FileTextIcon, FolderIcon, LockIcon, SparkleIcon } from "../../icons.tsx";
+import { BookIcon, FileTextIcon, FolderIcon, LinkIcon, LockIcon, SparkleIcon } from "../../icons.tsx";
 import { PageHeader } from "../primitives.tsx";
 import { PageContent } from "../ui/controls.tsx";
 import { CurrentBotBanner, HubCard } from "./page-kit.tsx";
@@ -41,8 +41,14 @@ export function LibraryPage({
           <HubCard
             icon={<SparkleIcon size={17} />}
             title="记忆"
-            description="查看长期事实、MEMORY.md 与情景时间线。"
+            description="查看长期事实、每日记录、MEMORY.md 与情景时间线。"
             onClick={() => onOpenPage("memory")}
+          />
+          <HubCard
+            icon={<FileTextIcon size={17} />}
+            title="文档"
+            description="个人文档工作区：新建或上传 Word、Excel、PDF、Markdown，查看正文与历史版本。"
+            onClick={() => onOpenPage("documents")}
           />
           <HubCard
             icon={<FolderIcon size={17} />}
@@ -56,6 +62,12 @@ export function LibraryPage({
             title="保管库"
             description="加密保存密钥、Token 与账号信息，默认打码显示。"
             onClick={() => onOpenPage("vault")}
+          />
+          <HubCard
+            icon={<LinkIcon size={17} />}
+            title="站点与手册"
+            description="记录常用站点账号（仅 vault:// 引用）与登录、操作步骤手册。"
+            onClick={() => onOpenPage("sites")}
           />
         </div>
       </PageContent>

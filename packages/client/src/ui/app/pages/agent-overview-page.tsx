@@ -143,7 +143,7 @@ export function AgentOverviewPage({
       <PageContent>
         {error ? (
           <div className="mb-4 rounded-[var(--radius-lg)] border border-[var(--danger)]/30 bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2.5 text-[12px] text-[var(--danger)]">
-            加载 Agent 概览失败：{error}
+            加载助理概览失败：{error}
           </div>
         ) : null}
 

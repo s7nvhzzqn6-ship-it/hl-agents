@@ -82,7 +82,13 @@ function BotCard({
             {bot.unread > 0 ? <Badge tone="accent">{bot.unread} 未读</Badge> : null}
           </div>
           <div className="mt-1 line-clamp-2 text-[12px] leading-5 text-[var(--text-3)]">
-            {bot.currentActivity?.title || bot.purpose || (bot.group?.trim() ? `分组：${bot.group}` : "暂无任务描述")}
+            {bot.currentActivity?.title ||
+              bot.purpose ||
+              (bot.primary || bot.id === "main"
+                ? "日常聊天、记录与统筹委派"
+                : bot.group?.trim()
+                  ? `分组：${bot.group}`
+                  : "暂无职责说明")}
           </div>
           {bot.specialties?.length ? (
             <div className="mt-1.5 flex flex-wrap gap-1">
@@ -176,8 +182,8 @@ export function AgentsPage({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="agents-hub">
       <PageHeader
         icon={<BotIcon size={16} />}
-        title="智能体"
-        subtitle="所有 Bot 的概览、运行状态与独立配置。"
+        title="助理团队"
+        subtitle="主 Bot 就是你的日常助理；其他助理按专长分工。对话在左侧「对话」，这里管理职责、专长与配置。"
         actions={
           <Button variant="primary" onClick={onCreateBot}>
             <PlusIcon size={14} />
@@ -195,8 +201,8 @@ export function AgentsPage({
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索 Bot 名称、ID 或分组…"
-              aria-label="搜索智能体"
+              placeholder="搜索助理名称、职责、专长或分组…"
+              aria-label="搜索助理"
               spellCheck={false}
               className="field h-8 w-full rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] pl-8 pr-8 text-[12px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:outline-none"
             />
@@ -211,13 +217,13 @@ export function AgentsPage({
               </button>
             ) : null}
           </div>
-          <span className="text-[12px] text-[var(--text-3)]">{bots.length} 个 Bot</span>
+          <span className="text-[12px] text-[var(--text-3)]">{bots.length} 位助理</span>
         </div>
 
         {primary ? (
           <section className="mb-6">
             <h2 className="mb-2 text-[11.5px] font-semibold tracking-[0.02em] text-[var(--text-3)]">
-              主 Bot
+              主 Bot · 你的日常助理
             </h2>
             <BotCard
               bot={primary}

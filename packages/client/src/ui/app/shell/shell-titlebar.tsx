@@ -4,6 +4,7 @@ import { BotAvatar } from "../../bot-avatar.tsx";
 import {
   ClockIcon,
   ListChecksIcon,
+  LockIcon,
   MenuIcon,
   MicIcon,
   MoreIcon,
@@ -31,6 +32,7 @@ export function ShellTitlebar({
   onToggleBotPanel,
   onOpenCheckpoints,
   onOpenAgentOverview,
+  onOpenSafety,
   workspaceOpen,
   onToggleWorkspace,
 }: {
@@ -48,6 +50,7 @@ export function ShellTitlebar({
   onToggleBotPanel: () => void;
   onOpenCheckpoints: () => void;
   onOpenAgentOverview: () => void;
+  onOpenSafety: () => void;
   workspaceOpen: boolean;
   onToggleWorkspace: () => void;
 }) {
@@ -119,8 +122,14 @@ export function ShellTitlebar({
       testId: "open-checkpoints",
     },
     {
+      id: "safety",
+      label: "助手安全",
+      icon: <LockIcon size={14} className="text-[var(--text-3)]" />,
+      onClick: onOpenSafety,
+    },
+    {
       id: "agent",
-      label: "Agent 概览",
+      label: "当前助理概览",
       icon: <SparkleIcon size={14} className="text-[var(--text-3)]" />,
       onClick: onOpenAgentOverview,
     },
@@ -155,7 +164,7 @@ export function ShellTitlebar({
             <button
               type="button"
               onClick={onOpenAgentOverview}
-              title="查看 Agent 概览"
+              title="查看当前助理概览"
               className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-1)] hover:text-[var(--accent)]"
             >
               {bot.name}

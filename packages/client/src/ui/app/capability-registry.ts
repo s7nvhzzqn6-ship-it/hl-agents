@@ -16,10 +16,9 @@ export interface PageCapability {
 
 export const PAGE_CAPABILITIES = [
   // Hermes 式一级导航页
-  { key: "assistant", label: "我的助理", loader: () => import("./pages/assistant-page.tsx") },
-  { key: "agents", label: "智能体", loader: () => import("./pages/agents-page.tsx") },
-  { key: "agent", label: "Agent 概览", loader: () => import("./pages/agent-overview-page.tsx") },
-  { key: "agentSettings", label: "Agent 配置", loader: () => import("../bot-settings-dialog.tsx") },
+  { key: "agents", label: "助理团队", loader: () => import("./pages/agents-page.tsx") },
+  { key: "agent", label: "助理概览", loader: () => import("./pages/agent-overview-page.tsx") },
+  { key: "agentSettings", label: "助理配置", loader: () => import("../bot-settings-dialog.tsx") },
   { key: "connections", label: "好友与私聊", loader: () => import("./pages/connections-page.tsx") },
   { key: "gateway", label: "Gateway 账号", loader: () => import("./pages/connection-page.tsx") },
   { key: "pwa", label: "手机端与通知", loader: () => import("./pages/connection-page.tsx") },
@@ -28,7 +27,10 @@ export const PAGE_CAPABILITIES = [
   { key: "capabilities", label: "能力", loader: () => import("./pages/capabilities-page.tsx") },
   { key: "templates", label: "模板", loader: () => import("./pages/templates-page.tsx") },
   { key: "library", label: "资源库", loader: () => import("./pages/library-page.tsx") },
+  { key: "documents", label: "文档", loader: () => import("./pages/documents-page.tsx") },
+  { key: "sites", label: "站点与手册", loader: () => import("./pages/sites-page.tsx") },
   { key: "routines", label: "例行任务", loader: () => import("./pages/routines-page.tsx") },
+  { key: "webjobs", label: "网页任务", loader: () => import("./pages/web-jobs-page.tsx") },
   { key: "inbox", label: "收件箱", loader: () => import("./pages/inbox-page.tsx") },
   { key: "settings", label: "设置", loader: () => import("../global-settings-dialog.tsx") },
   // 原有能力页

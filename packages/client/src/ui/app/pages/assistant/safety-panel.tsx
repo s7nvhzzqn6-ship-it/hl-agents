@@ -58,7 +58,7 @@ function formatTime(ts: number): string {
   }
 }
 
-export function SafetyPanel() {
+function SafetyPanelInner({ embedded }: { embedded: boolean }) {
   const [policy, setPolicy] = useState<ActionPolicyView | null>(null);
   const [mode, setMode] = useState<ActionPolicyView["mode"]>("personal-agent");
   const [rules, setRules] = useState<RuleDraft[]>([]);
@@ -178,8 +178,8 @@ export function SafetyPanel() {
     }
   }
 
-  return (
-    <PageContent>
+  const content = (
+    <div className={embedded ? "space-y-4" : undefined}>
       <section className="mb-4 flex flex-wrap items-center gap-3 rounded-[var(--radius-lg)] border border-rose-500/25 bg-rose-500/[0.06] px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[13px] font-semibold text-rose-700">
@@ -425,6 +425,17 @@ export function SafetyPanel() {
           </div>
         )}
       </section>
-    </PageContent>
+    </div>
   );
+  return embedded ? content : <PageContent>{content}</PageContent>;
+}
+
+/** 设置页「助手安全」分区：活动审计、动作策略与紧急停止。 */
+export function SafetySection() {
+  return <SafetyPanelInner embedded />;
+}
+
+/** 独立整页形态（保留给后续入口或深链）。 */
+export function SafetyPanel() {
+  return <SafetyPanelInner embedded={false} />;
 }
