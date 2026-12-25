@@ -18,6 +18,7 @@ import {
 } from "./app/navigation.ts";
 import type { ConnectionPageKey } from "./app/pages/connection-page.tsx";
 import { NavRail } from "./app/shell/nav-rail.tsx";
+import { SectionNav } from "./app/shell/section-nav.tsx";
 import { ShellTitlebar } from "./app/shell/shell-titlebar.tsx";
 
 import {
@@ -79,9 +80,6 @@ const ShortcutHelpDialog = lazy(() =>
 );
 const CreateBotDialog = lazy(() => import("./app/dialogs.tsx").then((module) => ({ default: module.CreateBotDialog })));
 const BotPanelDialog = lazy(() => import("./app/dialogs.tsx").then((module) => ({ default: module.BotPanelDialog })));
-const ContextSidebar = lazy(() =>
-  import("./app/shell/context-sidebar.tsx").then((module) => ({ default: module.ContextSidebar })),
-);
 const GatewayPanel = lazy(() => import("./gateway-panel.tsx").then((module) => ({ default: module.GatewayPanel })));
 const VoiceCallOverlay = lazy(() =>
   import("./voice-call/voice-call-overlay.tsx").then((module) => ({ default: module.VoiceCallOverlay })),
@@ -1624,29 +1622,16 @@ export function App() {
 
   const destination = destinationOfPage(activePage);
   const redesignShell = appearance.shell === "redesign";
-  const sidebarHidden = redesignShell && destination === "settings";
-  const contextSidebarVisible =
-    redesignShell &&
-    !sidebarHidden &&
-    destination !== "chats" &&
-    destination !== "agents";
-  const botSidebarDestination = destination === "chats" || destination === "agents";
-  const botSidebarCollapsed = redesignShell && sidebar.rail && botSidebarDestination;
-  // 新壳默认只有一列侧栏；仅设置页或 Bot 侧栏收起时显示 52px 独立导航轨。
-  const showStandaloneRail = redesignShell && (destination === "settings" || botSidebarCollapsed);
-  const reservedSidebarWidth =
-    (showStandaloneRail ? 52 : 0) +
-    (sidebarHidden
-      ? 0
-      : contextSidebarVisible
-        ? 244
-        : redesignShell
-          ? sidebar.rail
-            ? 0
-            : sidebar.sidebarWidth
-          : sidebar.rail
-            ? 60
-            : sidebar.sidebarWidth);
+  // 新壳所有页面共用同一列 Bot 侧栏；只有侧栏收起后才显示 52px 图标导航轨。
+  const botSidebarCollapsed = redesignShell && sidebar.rail;
+  const showStandaloneRail = botSidebarCollapsed;
+  const reservedSidebarWidth = redesignShell
+    ? sidebar.rail
+      ? 52
+      : sidebar.sidebarWidth
+    : sidebar.rail
+      ? 60
+      : sidebar.sidebarWidth;
   const panelReservedWidth = redesignShell
     ? sidebar.rail
       ? 0
@@ -2148,26 +2133,10 @@ export function App() {
         <NavRail
           destination={destination}
           onNavigate={navigateDestination}
-          onExpand={botSidebarCollapsed ? () => sidebar.setCollapsed(false) : undefined}
+          onExpand={() => sidebar.setCollapsed(false)}
         />
       ) : null}
-      {redesignShell && destination === "settings" ? null : redesignShell && contextSidebarVisible ? (
-        <Suspense fallback={<aside className="context-sidebar" aria-hidden="true" />}>
-          <ContextSidebar
-            destination={destination}
-            activePage={activePage}
-            sidebar={sidebar}
-            bot={bot}
-            connection={connection}
-            gatewayEnabled={gatewayEnabled}
-            onOpenPage={(page) => void openPage(page)}
-            onNavigate={navigateDestination}
-            onOpenWorkspace={() => openWorkspaceForBot(botId)}
-            onOpenAgentOverview={openAgentOverview}
-          />
-        </Suspense>
-      ) : (
-        <Sidebar
+      <Sidebar
         mode={redesignShell ? "workspace" : "classic"}
         destination={destination}
         onNavigate={navigateDestination}
@@ -2202,7 +2171,6 @@ export function App() {
           setGatewayPanel({ kind: "dm", friend });
         }}
       />
-      )}
 
       <main className="relative flex min-w-0 flex-1 flex-col">
         {gatewayEnabled ? <PwaInstallBanner /> : null}
@@ -2274,7 +2242,7 @@ export function App() {
             pageLabel={activePageLabel}
             bot={bot}
             density={appearance.density}
-            showSidebarMenu={!sidebarHidden}
+            showSidebarMenu
             onOpenSidebar={() => sidebar.openDrawer()}
             voiceCallReady={voiceCallReady}
             onVoiceCall={() => void openVoiceCall()}
@@ -2292,6 +2260,15 @@ export function App() {
             onOpenSafety={() => void openSettings("safety")}
             workspaceOpen={workspaceOpen}
             onToggleWorkspace={toggleWorkspacePanel}
+          />
+        ) : null}
+        {redesignShell && activePage !== null ? (
+          <SectionNav
+            destination={destination}
+            activePage={activePage}
+            gatewayEnabled={gatewayEnabled}
+            onOpenPage={(page) => void openPage(page)}
+            onOpenWorkspace={() => openWorkspaceForBot(botId)}
           />
         ) : null}
         <div className={redesignShell ? "flex min-h-0 min-w-0 flex-1" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
@@ -2712,6 +2689,7 @@ export function App() {
             <SettingsPage
               meta={meta}
               presentation="page"
+              hideHeader
               initialSection={settingsSection}
               onSectionChange={(section) =>
                 navigate({ page: "settings", dialog: null, panel: null, dialogArg: section })

@@ -74,6 +74,7 @@ export function DialogShell({
   wide = false,
   fill = false,
   resizeKey,
+  hideHeader = false,
   presentation = "dialog",
 }: {
   title: string;
@@ -90,6 +91,8 @@ export function DialogShell({
   fill?: boolean;
   /** 缩放尺寸的持久化 key；默认按标题区分 */
   resizeKey?: string;
+  /** 整页形态下由外层标题栏承担标题时，隐藏自带头部 */
+  hideHeader?: boolean;
   /** dialog = 浮层（兼容旧入口）；page = 整页路由（Hermes 重构后的默认形态） */
   presentation?: "dialog" | "page";
 }) {
@@ -148,6 +151,7 @@ export function DialogShell({
       }
     >
       {/* 固定头部：标题 + Tab + 关闭 */}
+      {hideHeader ? null : (
       <div
         className={
           (isPage ? "desktop-drag " : "") +
@@ -199,6 +203,7 @@ export function DialogShell({
           </div>
         ) : null}
       </div>
+      )}
       {/* 内容区独立滚动 */}
       <div
         className={

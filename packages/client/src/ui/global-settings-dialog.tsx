@@ -151,6 +151,7 @@ export function GlobalSettingsDialog({
   onChanged,
   initialSection = "general",
   presentation = "dialog",
+  hideHeader = false,
   onSectionChange,
 }: {
   meta: WebMeta;
@@ -158,6 +159,7 @@ export function GlobalSettingsDialog({
   onLogout: () => void;
   onChanged: () => void;
   presentation?: "dialog" | "page";
+  hideHeader?: boolean;
   onSectionChange?: (section: SettingsSection) => void;
   /** 打开时落在哪一分区。 */
   initialSection?: SettingsSection;
@@ -623,6 +625,7 @@ export function GlobalSettingsDialog({
       subtitle="外观、模型、系统与本机数据"
       onClose={onClose}
       fill
+      hideHeader={hideHeader}
       presentation={presentation}
     >
       <div className="settings-body flex min-h-0 flex-1 flex-row">
