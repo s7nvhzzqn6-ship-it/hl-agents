@@ -7,21 +7,23 @@ import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteJson, loadJsonState } from "@hl/harness";
+import type {
+  ActionDecision,
+  ActionPolicyRule,
+  ActionPolicyView,
+  ActivityEntry,
+  ActivityKind,
+  PolicyAction,
+} from "@hl/contracts";
 
-export type ActivityKind = "browser" | "webjob" | "document" | "site-account" | "team" | "system";
-
-export interface ActivityEntry {
-  id: string;
-  ts: number;
-  kind: ActivityKind;
-  action: string;
-  title: string;
-  detail?: string;
-  target?: string;
-  botId?: string;
-  ok: boolean;
-  meta?: Record<string, string | number | boolean>;
-}
+export type {
+  ActionDecision,
+  ActionPolicyRule,
+  ActionPolicyView,
+  ActivityEntry,
+  ActivityKind,
+  PolicyAction,
+} from "@hl/contracts";
 
 export interface ActivityInput {
   kind: ActivityKind;
@@ -92,21 +94,6 @@ export class ActivityStore {
     }
     return out;
   }
-}
-
-export type ActionDecision = "allow" | "confirm" | "deny";
-export type PolicyAction = "read" | "write" | "message" | "payment" | "delete" | "admin";
-
-export interface ActionPolicyRule {
-  action: PolicyAction;
-  domain?: string;
-  decision: ActionDecision;
-}
-
-export interface ActionPolicyView {
-  mode: "personal-agent" | "confirm-all-writes";
-  rules: ActionPolicyRule[];
-  updatedAt: number;
 }
 
 const DEFAULT_RULES: ActionPolicyRule[] = [

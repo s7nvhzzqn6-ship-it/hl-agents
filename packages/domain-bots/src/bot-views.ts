@@ -249,6 +249,9 @@ export const botViews = {
         name: state.profile.name,
         ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
         alias: state.record.botId === DEFAULT_BOT_ID ? "main" : "worker",
+        ...(this.botProfileOf?.(state.record.botId)?.purpose
+          ? { purpose: this.botProfileOf(state.record.botId)!.purpose }
+          : {}),
         group: state.group,
         status: state.status,
         runtime: active ? "running" : "sleeping",
@@ -268,6 +271,8 @@ export const botViews = {
         queuedTasks: (state.queuedTurns ?? []).length,
         activeTasks: state.record.turns.filter((t) => t.status === "running" && !t.queued).length,
         lastActiveAt: state.record.updatedAt,
+        model: state.profile.model,
+        workspace: state.profile.workspace,
         autoOpenRemoteDesktop: state.profile.autoOpenRemoteDesktop ?? false,
         ...(state.profile.ui ? { ui: state.profile.ui } : {}),
       });
@@ -456,6 +461,9 @@ export const botViews = {
       status: state.status,
       ...(state.profile.avatar ? { avatar: state.profile.avatar } : {}),
       ...(state.profile.ui ? { ui: state.profile.ui } : {}),
+      ...(this.botProfileOf?.(botId)?.purpose
+        ? { purpose: this.botProfileOf(botId)!.purpose }
+        : {}),
       ...(this.botProfileOf?.(botId)?.specialties?.length
         ? { specialties: this.botProfileOf(botId)!.specialties }
         : {}),

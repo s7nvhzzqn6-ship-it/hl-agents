@@ -45,6 +45,8 @@ export function CreateBotDialog({
   const [templateId, setTemplateId] = useState("");
   const [group, setGroup] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
+  const [purpose, setPurpose] = useState("");
+  const [specialtiesDraft, setSpecialtiesDraft] = useState("");
   const [shape, setShape] = useState<BotAvatarShape>("blob");
   const [color, setColor] = useState<BotAvatarColor>("#00BCA6");
   const [saving, setSaving] = useState(false);
@@ -185,9 +187,16 @@ export function CreateBotDialog({
       let created = createdRef.current;
       if (!created) {
         const trimmedGroup = group.trim();
+        const parsedSpecialties = specialtiesDraft
+          .split(/[,，\n]/)
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+          .slice(0, 8);
         created = await api.createBot({
           name: trimmed,
+          ...(purpose.trim() ? { purpose: purpose.trim() } : {}),
           ...(trimmedGroup ? { group: trimmedGroup } : {}),
+          ...(parsedSpecialties.length > 0 ? { specialties: parsedSpecialties } : {}),
           avatar: { shape, color },
           ...(templateId ? { templateId } : {}),
         });
@@ -277,6 +286,24 @@ export function CreateBotDialog({
             aria-label="Bot 名字"
             spellCheck={false}
             className="mt-5 h-12 w-full rounded-2xl border border-black/[0.06] bg-white px-4 text-center text-[15px] text-zinc-900 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+          />
+
+          <input
+            value={purpose}
+            onChange={(event) => setPurpose(event.target.value)}
+            maxLength={200}
+            placeholder="职责说明（可选，如 表格与数据整理）"
+            aria-label="职责说明"
+            spellCheck={false}
+            className="mt-2.5 h-10 w-full rounded-xl border border-black/[0.06] bg-white px-4 text-center text-[13px] text-zinc-800 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
+          />
+          <input
+            value={specialtiesDraft}
+            onChange={(event) => setSpecialtiesDraft(event.target.value)}
+            placeholder="专长标签（可选，逗号分隔，如 代码调试, 日程安排）"
+            aria-label="专长标签"
+            spellCheck={false}
+            className="mt-2 h-10 w-full rounded-xl border border-black/[0.06] bg-white px-4 text-center text-[13px] text-zinc-800 shadow-sm placeholder:text-zinc-400 focus:border-black/[0.16] focus:outline-none"
           />
 
           {templates.length > 0 ? (

@@ -7,12 +7,14 @@ import {
   MessageSquareIcon,
   RepeatIcon,
   SettingsIcon,
+  SparkleIcon,
 } from "../../icons.tsx";
 import type { NavDestination } from "../navigation.ts";
 import { NAV_DESTINATIONS } from "../navigation.ts";
 
 const NAV_ICON: Record<NavDestination, (props: { size?: number }) => React.ReactNode> = {
   chats: (props) => <MessageSquareIcon {...props} />,
+  assistant: (props) => <SparkleIcon {...props} />,
   agents: (props) => <BotIcon {...props} />,
   connections: (props) => <LinkIcon {...props} />,
   capabilities: (props) => <LayersIcon {...props} />,

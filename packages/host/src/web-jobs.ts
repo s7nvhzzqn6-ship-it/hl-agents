@@ -8,75 +8,23 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteJson, loadJsonState } from "@hl/harness";
 import { HttpError } from "@hl/contracts";
+import type {
+  SitePlaybookStep,
+  SitePlaybookView,
+  WebJobCheckpoint,
+  WebJobStatus,
+  WebJobStep,
+  WebJobView,
+} from "@hl/contracts";
 
-export type WebJobStatus =
-  | "queued"
-  | "running"
-  | "waiting_human"
-  | "waiting_approval"
-  | "succeeded"
-  | "failed"
-  | "cancelled"
-  | "interrupted";
-
-export interface WebJobStep {
-  id: string;
-  title: string;
-  status: "pending" | "running" | "done" | "failed" | "skipped";
-  note?: string;
-  screenshot?: string;
-  startedAt?: number;
-  endedAt?: number;
-}
-
-export interface WebJobCheckpoint {
-  url?: string;
-  spaceId?: string;
-  tabId?: string;
-  note?: string;
-  at: number;
-}
-
-export interface WebJobView {
-  id: string;
-  botId: string;
-  title: string;
-  goal: string;
-  domain?: string;
-  accountId?: string;
-  url?: string;
-  status: WebJobStatus;
-  currentStepId?: string;
-  steps: WebJobStep[];
-  checkpoint?: WebJobCheckpoint;
-  handoffId?: string;
-  error?: string;
-  turnId?: string;
-  createdAt: number;
-  updatedAt: number;
-  startedAt?: number;
-  endedAt?: number;
-}
-
-export interface SitePlaybookStep {
-  title: string;
-  detail?: string;
-  selector?: string;
-  risk?: "read" | "write" | "admin";
-}
-
-export interface SitePlaybookView {
-  id: string;
-  domain: string;
-  name: string;
-  loginType?: "password" | "sms" | "email" | "totp" | "qr" | "unknown";
-  notes?: string;
-  steps: SitePlaybookStep[];
-  risk: "read" | "write" | "admin";
-  usageCount: number;
-  createdAt: number;
-  updatedAt: number;
-}
+export type {
+  SitePlaybookStep,
+  SitePlaybookView,
+  WebJobCheckpoint,
+  WebJobStatus,
+  WebJobStep,
+  WebJobView,
+} from "@hl/contracts";
 
 interface WebJobState {
   jobs: WebJobView[];

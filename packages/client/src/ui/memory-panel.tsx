@@ -13,14 +13,28 @@ import {
   XIcon,
 } from "./icons.tsx";
 
-type MemorySection = "facts" | "episodes" | "memory" | "commits";
+type MemorySection = "facts" | "episodes" | "journal" | "memory" | "commits";
 
 const SECTIONS: Array<{ key: MemorySection; label: string }> = [
   { key: "facts", label: "长期事实" },
   { key: "episodes", label: "情景时间线" },
+  { key: "journal", label: "每日记录" },
   { key: "memory", label: "MEMORY.md" },
   { key: "commits", label: "提交历史" },
 ];
+
+function todayLocal(): string {
+  const now = new Date();
+  const shifted = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function splitJournalBody(body: string): { title: string; text: string } {
+  const trimmed = body.trim();
+  const match = /^\*\*([^\n]+?)\*\*\s*\n+([\s\S]+)$/.exec(trimmed);
+  if (match) return { title: match[1]!.trim(), text: match[2]!.trim() };
+  return { title: "", text: trimmed };
+}
 
 function formatDate(value: string, withTime = false): string {
   const date = new Date(value);
@@ -33,10 +47,21 @@ function volatilityLabel(value: FactView["volatility"]): string {
 }
 
 /** 二次进入时先用进程内缓存渲染，避免先空一屏 */
+type JournalRecord = {
+  id: string;
+  topic: string;
+  body: string;
+  occurredAt: string;
+  evidenceIds: string[];
+  createdAt: string;
+  date?: string;
+};
+
 type MemoryCacheView = {
   facts: FactView[];
   pendingCount: number;
   episodes: EpisodeView[];
+  journal: JournalRecord[];
   content: string;
   commits: MemoryCommit[];
 };
@@ -61,8 +86,13 @@ export function MemoryPage({
   const [facts, setFacts] = useState<FactView[]>(cachedView?.facts ?? []);
   const [pendingCount, setPendingCount] = useState(cachedView?.pendingCount ?? 0);
   const [episodes, setEpisodes] = useState<EpisodeView[]>(cachedView?.episodes ?? []);
+  const [journal, setJournal] = useState<JournalRecord[]>(cachedView?.journal ?? []);
   const [content, setContent] = useState(cachedView?.content ?? "");
   const [commits, setCommits] = useState<MemoryCommit[]>(cachedView?.commits ?? []);
+  const [journalDate, setJournalDate] = useState(todayLocal);
+  const [journalTitle, setJournalTitle] = useState("");
+  const [journalText, setJournalText] = useState("");
+  const [journalBusy, setJournalBusy] = useState(false);
   const [diff, setDiff] = useState<{ hash: string; text: string } | null>(null);
   const [loading, setLoading] = useState(cachedView === null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -85,21 +115,24 @@ export function MemoryPage({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [factsView, episodesView, memoryContent, commitsView] = await Promise.all([
+      const [factsView, episodesView, journalView, memoryContent, commitsView] = await Promise.all([
         api.botMemoryFacts(botId),
         api.botMemoryEpisodes(botId, 50),
+        api.botJournal(botId, 100),
         api.botMemoryContent(botId),
         api.botMemoryCommits(botId),
       ]);
       setFacts(factsView.facts);
       setPendingCount(factsView.pendingCount);
       setEpisodes(episodesView.episodes);
+      setJournal(journalView.records);
       setContent(memoryContent.content);
       setCommits(commitsView.commits);
       writeViewCache("memory:" + botId, {
         facts: factsView.facts,
         pendingCount: factsView.pendingCount,
         episodes: episodesView.episodes,
+        journal: journalView.records,
         content: memoryContent.content,
         commits: commitsView.commits,
       });
@@ -129,6 +162,39 @@ export function MemoryPage({
       !episodeTerm ||
       (episode.topic + " " + episode.body).toLowerCase().includes(episodeTerm),
   );
+  const journalGroups = (() => {
+    const map = new Map<string, JournalRecord[]>();
+    for (const record of journal) {
+      const date =
+        record.date ??
+        (record.topic.startsWith("daily:")
+          ? record.topic.slice(6)
+          : new Date(record.occurredAt).toLocaleDateString("sv-SE"));
+      map.set(date, [...(map.get(date) ?? []), record]);
+    }
+    return [...map.entries()].sort(([a], [b]) => b.localeCompare(a));
+  })();
+
+  async function saveJournal(): Promise<void> {
+    const text = journalText.trim();
+    if (!text || journalBusy) return;
+    setJournalBusy(true);
+    try {
+      await api.recordJournal(botId, {
+        text,
+        date: journalDate || undefined,
+        ...(journalTitle.trim() ? { title: journalTitle.trim() } : {}),
+      });
+      setJournalTitle("");
+      setJournalText("");
+      const next = await api.botJournal(botId, 100);
+      setJournal(next.records);
+    } catch (error) {
+      fail(error);
+    } finally {
+      setJournalBusy(false);
+    }
+  }
 
   async function saveFact(factId: string): Promise<void> {
     const body = draft.trim();
@@ -453,6 +519,108 @@ export function MemoryPage({
                 </>
               )}
             </section>
+          ) : null}
+
+          {section === "journal" ? (
+            <>
+              <section className="rounded-2xl bg-black/[0.04] p-3 sm:p-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-900">每日记录</div>
+                    <div className="mt-0.5 text-[12px] text-zinc-500">
+                      助手在对话收尾时可用 daily_record 记下今天发生的事；你也可以在这里手动补一条。
+                    </div>
+                  </div>
+                  <span className="text-[11.5px] text-zinc-400">{journal.length} 条记录</span>
+                </div>
+                <div className="mt-3 grid gap-2 sm:grid-cols-[150px_minmax(0,1fr)]">
+                  <label className="block">
+                    <span className="text-[11.5px] text-zinc-500">日期</span>
+                    <input
+                      type="date"
+                      value={journalDate}
+                      onChange={(event) => setJournalDate(event.target.value)}
+                      aria-label="记录日期"
+                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-800 focus:border-black/20 focus:outline-none"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[11.5px] text-zinc-500">标题（可选）</span>
+                    <input
+                      value={journalTitle}
+                      onChange={(event) => setJournalTitle(event.target.value)}
+                      maxLength={80}
+                      placeholder="例如：完成了季度复盘、和朋友吃饭"
+                      aria-label="每日记录标题"
+                      className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-black/20 focus:outline-none"
+                    />
+                  </label>
+                </div>
+                <textarea
+                  value={journalText}
+                  onChange={(event) => setJournalText(event.target.value)}
+                  rows={3}
+                  maxLength={1000}
+                  placeholder="今天发生了什么、完成了什么、心情如何、有什么待跟进？"
+                  aria-label="每日记录正文"
+                  className="mt-2 w-full resize-y rounded-lg border border-black/[0.08] bg-white px-2.5 py-2 text-[12.5px] leading-5 text-zinc-800 placeholder:text-zinc-400 focus:border-black/20 focus:outline-none"
+                />
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] text-zinc-400">同一天可多条；相同内容不会重复记录。</span>
+                  <button
+                    type="button"
+                    onClick={() => void saveJournal()}
+                    disabled={journalBusy || !journalText.trim()}
+                    className="flex h-8 items-center gap-1 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
+                  >
+                    <CheckIcon size={11} />
+                    {journalBusy ? "保存中…" : "记一条"}
+                  </button>
+                </div>
+              </section>
+
+              {journalGroups.length === 0 ? (
+                <section className="rounded-2xl bg-black/[0.03] px-4 py-10 text-center">
+                  <p className="text-[13px] text-zinc-700">还没有每日记录</p>
+                  <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+                    对助手说「记一下今天完成了…」，或在上面手动记一条，记录会按日期归在这里。
+                  </p>
+                </section>
+              ) : (
+                journalGroups.map(([date, records]) => (
+                  <section key={date} className="rounded-2xl bg-black/[0.04] p-3 sm:p-4">
+                    <div className="flex items-center gap-2 border-b border-black/[0.05] pb-2">
+                      <h3 className="text-[13px] font-semibold text-zinc-900">{date}</h3>
+                      <span className="text-[11.5px] text-zinc-400">{records.length} 条</span>
+                    </div>
+                    <ul className="mt-2 space-y-2">
+                      {records.map((record) => {
+                        const journalBody = splitJournalBody(record.body);
+                        return (
+                          <li key={record.id} className="rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.05]">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                              <span>{formatDate(record.occurredAt, true)}</span>
+                              {record.evidenceIds.length > 0 ? <span>证据 {record.evidenceIds.length}</span> : null}
+                            </div>
+                            {journalBody.title ? (
+                              <div className="mt-1 text-[12.5px] font-semibold text-zinc-900">{journalBody.title}</div>
+                            ) : null}
+                            <p
+                              className={
+                                "whitespace-pre-wrap text-[12.5px] leading-5 text-zinc-800 " +
+                                (journalBody.title ? "mt-0.5" : "mt-1")
+                              }
+                            >
+                              {journalBody.text}
+                            </p>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ))
+              )}
+            </>
           ) : null}
 
           {section === "memory" ? (

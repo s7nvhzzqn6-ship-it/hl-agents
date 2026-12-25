@@ -575,6 +575,7 @@ export const settingsApi = {
       name?: unknown;
       avatar?: unknown;
       group?: unknown;
+      purpose?: unknown;
       specialties?: unknown;
       workspace?: unknown;
       workspaceEnv?: unknown;
@@ -677,6 +678,22 @@ export const settingsApi = {
         await (this as unknown as { refreshBotProfiles?: () => Promise<void> }).refreshBotProfiles?.();
       } catch (error) {
         throw new HttpError(422, "INVALID_INPUT", error instanceof Error ? error.message : "invalid specialties");
+      }
+    }
+
+    if (input.purpose !== undefined) {
+      if (typeof input.purpose !== "string" || input.purpose.trim().length > 200) {
+        throw new HttpError(422, "INVALID_INPUT", "purpose must be at most 200 characters");
+      }
+      const nextPurpose = input.purpose.trim();
+      const existing = await this.registry.get(botId);
+      if (nextPurpose !== (existing?.purpose ?? "")) {
+        await this.registry.upsert({
+          id: botId,
+          name: existing?.name ?? profile.name,
+          purpose: nextPurpose,
+        });
+        await (this as unknown as { refreshBotProfiles?: () => Promise<void> }).refreshBotProfiles?.();
       }
     }
 

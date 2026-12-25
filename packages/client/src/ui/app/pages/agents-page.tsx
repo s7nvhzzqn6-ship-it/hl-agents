@@ -84,6 +84,21 @@ function BotCard({
           <div className="mt-1 line-clamp-2 text-[12px] leading-5 text-[var(--text-3)]">
             {bot.currentActivity?.title || bot.purpose || (bot.group?.trim() ? `分组：${bot.group}` : "暂无任务描述")}
           </div>
+          {bot.specialties?.length ? (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {bot.specialties.slice(0, 4).map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-2)]"
+                >
+                  {tag}
+                </span>
+              ))}
+              {bot.specialties.length > 4 ? (
+                <span className="text-[10.5px] text-[var(--text-3)]">+{bot.specialties.length - 4}</span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </button>
       <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline)] pt-3 text-[11.5px] text-[var(--text-3)]">
@@ -139,6 +154,8 @@ export function AgentsPage({
         (bot) =>
           bot.name.toLowerCase().includes(search) ||
           bot.id.toLowerCase().includes(search) ||
+          (bot.purpose ?? "").toLowerCase().includes(search) ||
+          (bot.specialties ?? []).some((tag) => tag.toLowerCase().includes(search)) ||
           (bot.group ?? "").toLowerCase().includes(search),
       )
     : others;

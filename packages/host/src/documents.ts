@@ -8,27 +8,11 @@ import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises
 import path from "node:path";
 import { atomicWriteJson, loadJsonState } from "@hl/harness";
 import { HttpError } from "@hl/contracts";
+import type { DocumentVersionView, DocumentView } from "@hl/contracts";
 import { extractWorkspaceText } from "@hl/domain-bots";
 import { createDocx, createXlsx } from "./document-formats.ts";
 
-export interface DocumentVersionView {
-  id: string;
-  name: string;
-  size: number;
-  createdAt: number;
-}
-
-export interface DocumentView {
-  id: string;
-  name: string;
-  title: string;
-  mime: string;
-  size: number;
-  tags: string[];
-  createdAt: number;
-  updatedAt: number;
-  versions: DocumentVersionView[];
-}
+export type { DocumentVersionView, DocumentView } from "@hl/contracts";
 
 interface DocumentState {
   documents: DocumentRecord[];

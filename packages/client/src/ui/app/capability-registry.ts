@@ -16,6 +16,7 @@ export interface PageCapability {
 
 export const PAGE_CAPABILITIES = [
   // Hermes 式一级导航页
+  { key: "assistant", label: "我的助理", loader: () => import("./pages/assistant-page.tsx") },
   { key: "agents", label: "智能体", loader: () => import("./pages/agents-page.tsx") },
   { key: "agent", label: "Agent 概览", loader: () => import("./pages/agent-overview-page.tsx") },
   { key: "agentSettings", label: "Agent 配置", loader: () => import("../bot-settings-dialog.tsx") },

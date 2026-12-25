@@ -1,5 +1,9 @@
 import type {
   AttachmentView,
+  ActionDecision,
+  ActionPolicyRule,
+  ActionPolicyView,
+  ActivityEntry,
   BotAvatarStyle,
   BotDetail,
   BotOptionView,
@@ -7,6 +11,17 @@ import type {
   BotSummary,
   BotUiDescriptor,
   BotTemplate,
+  BrowserSiteAccountInput,
+  BrowserSiteAccountView,
+  DocumentTextResultView,
+  DocumentView,
+  JournalRecordInput,
+  JournalView,
+  PolicyAction,
+  SitePlaybookStep,
+  SitePlaybookView,
+  WebJobStatus,
+  WebJobView,
   RemoteBotTemplate,
   RemoteBotCapability,
   TemplateImportPreview,
@@ -252,6 +267,7 @@ export const api = {
     id?: string;
     purpose?: string;
     group?: string;
+    specialties?: string[];
     avatar?: BotAvatarStyle;
     templateId?: string;
   }): Promise<BotSummary & { templateWarnings?: string[] }> =>
@@ -754,6 +770,8 @@ export const api = {
       name?: string;
       avatar?: BotAvatarStyle | null;
       group?: string;
+      purpose?: string;
+      specialties?: string[];
       workspace?: string;
       workspaceEnv?: "windows" | "wsl" | "remote";
       workspaceConnectionId?: string | null;
@@ -778,6 +796,7 @@ export const api = {
       codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
       codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
       autoOpenRemoteDesktop?: boolean;
+      learnFromDelegation?: boolean;
       ui?: BotUiDescriptor | null;
     },
   ): Promise<BotSettingsView> =>
@@ -1566,4 +1585,194 @@ export const api = {
     request<WorkflowRunView>("/api/workflow-runs/" + encodeURIComponent(runId) + "/cancel", {
       method: "POST",
     }),
+
+  // —— 个人助理工作台：每日记录、文档、网页任务、站点账号、活动审计与策略 ——
+  botJournal: (botId: string, limit = 100): Promise<JournalView> =>
+    request<JournalView>(botPath(botId) + "/memory/journal?limit=" + limit),
+  recordJournal: (
+    botId: string,
+    input: JournalRecordInput,
+  ): Promise<{ episode: unknown; created: boolean; date: string }> =>
+    request(botPath(botId) + "/memory/journal", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  documents: (query = ""): Promise<{ documents: DocumentView[] }> =>
+    request<{ documents: DocumentView[] }>(
+      "/api/documents" + (query.trim() ? "?q=" + encodeURIComponent(query.trim()) : ""),
+    ),
+  document: (id: string): Promise<{ document: DocumentView }> =>
+    request<{ document: DocumentView }>("/api/documents/" + encodeURIComponent(id)),
+  saveDocument: (input: {
+    name: string;
+    title?: string;
+    mime?: string;
+    tags?: string[];
+    format?: "md" | "txt" | "csv" | "json" | "docx" | "xlsx";
+    text?: string;
+    contentBase64?: string;
+    rows?: string[][];
+  }): Promise<{ document: DocumentView }> =>
+    request<{ document: DocumentView }>("/api/documents", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateDocument: (
+    id: string,
+    input: {
+      text?: string;
+      contentBase64?: string;
+      title?: string;
+      name?: string;
+      tags?: string[];
+    },
+  ): Promise<{ document: DocumentView }> =>
+    request<{ document: DocumentView }>("/api/documents/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  deleteDocument: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/documents/" + encodeURIComponent(id), { method: "DELETE" }),
+  readDocumentText: (id: string): Promise<DocumentTextResultView> =>
+    request<DocumentTextResultView>("/api/documents/" + encodeURIComponent(id) + "/text"),
+  documentDownloadUrl: (id: string): string =>
+    "/api/documents/" + encodeURIComponent(id) + "/download",
+  documentVersionDownloadUrl: (id: string, versionId: string): string =>
+    "/api/documents/" +
+    encodeURIComponent(id) +
+    "/versions/" +
+    encodeURIComponent(versionId) +
+    "/download",
+
+  siteAccounts: (botId?: string): Promise<{ accounts: BrowserSiteAccountView[] }> =>
+    request<{ accounts: BrowserSiteAccountView[] }>(
+      "/api/browser/site-accounts" +
+        (botId ? "?botId=" + encodeURIComponent(botId) : ""),
+    ),
+  saveSiteAccount: (
+    input: BrowserSiteAccountInput & { id?: string },
+  ): Promise<{ account: BrowserSiteAccountView }> =>
+    request<{ account: BrowserSiteAccountView }>("/api/browser/site-accounts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateSiteAccount: (
+    id: string,
+    input: Partial<BrowserSiteAccountInput>,
+  ): Promise<{ account: BrowserSiteAccountView }> =>
+    request<{ account: BrowserSiteAccountView }>(
+      "/api/browser/site-accounts/" + encodeURIComponent(id),
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+  deleteSiteAccount: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/browser/site-accounts/" + encodeURIComponent(id), {
+      method: "DELETE",
+    }),
+
+  webJobs: (filter: { botId?: string; status?: string; limit?: number } = {}): Promise<{ jobs: WebJobView[] }> => {
+    const params = new URLSearchParams();
+    if (filter.botId) params.set("botId", filter.botId);
+    if (filter.status) params.set("status", filter.status);
+    if (filter.limit) params.set("limit", String(filter.limit));
+    const qs = params.toString();
+    return request<{ jobs: WebJobView[] }>("/api/web-jobs" + (qs ? "?" + qs : ""));
+  },
+  webJob: (id: string): Promise<{ job: WebJobView }> =>
+    request<{ job: WebJobView }>("/api/web-jobs/" + encodeURIComponent(id)),
+  createWebJob: (input: {
+    title: string;
+    goal: string;
+    botId?: string;
+    domain?: string;
+    accountId?: string;
+    url?: string;
+    steps?: Array<{ title: string }>;
+  }): Promise<{ job: WebJobView }> =>
+    request<{ job: WebJobView }>("/api/web-jobs", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateWebJob: (
+    id: string,
+    patch: {
+      title?: string;
+      goal?: string;
+      domain?: string;
+      accountId?: string;
+      url?: string;
+      status?: WebJobStatus;
+      currentStepId?: string;
+      handoffId?: string;
+      error?: string;
+      turnId?: string;
+      checkpoint?: { url?: string; spaceId?: string; tabId?: string; note?: string };
+      steps?: Array<{ id?: string; title?: string; status?: string; note?: string }>;
+    },
+  ): Promise<{ job: WebJobView }> =>
+    request<{ job: WebJobView }>("/api/web-jobs/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  cancelWebJob: (id: string): Promise<{ job: WebJobView }> =>
+    request<{ job: WebJobView }>("/api/web-jobs/" + encodeURIComponent(id) + "/cancel", {
+      method: "POST",
+    }),
+
+  sitePlaybooks: (domain?: string): Promise<{ playbooks: SitePlaybookView[] }> =>
+    request<{ playbooks: SitePlaybookView[] }>(
+      "/api/site-playbooks" + (domain ? "?domain=" + encodeURIComponent(domain) : ""),
+    ),
+  saveSitePlaybook: (input: {
+    id?: string;
+    domain: string;
+    name: string;
+    loginType?: SitePlaybookView["loginType"];
+    notes?: string;
+    risk?: SitePlaybookView["risk"];
+    steps?: SitePlaybookStep[];
+  }): Promise<{ playbook: SitePlaybookView }> =>
+    request<{ playbook: SitePlaybookView }>("/api/site-playbooks", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  deleteSitePlaybook: (id: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/site-playbooks/" + encodeURIComponent(id), {
+      method: "DELETE",
+    }),
+
+  activity: (
+    filter: { kind?: string; botId?: string; query?: string; limit?: number } = {},
+  ): Promise<{ entries: ActivityEntry[] }> => {
+    const params = new URLSearchParams();
+    if (filter.kind) params.set("kind", filter.kind);
+    if (filter.botId) params.set("botId", filter.botId);
+    if (filter.query) params.set("query", filter.query);
+    if (filter.limit) params.set("limit", String(filter.limit));
+    const qs = params.toString();
+    return request<{ entries: ActivityEntry[] }>("/api/activity" + (qs ? "?" + qs : ""));
+  },
+  actionPolicy: (): Promise<{ policy: ActionPolicyView }> =>
+    request<{ policy: ActionPolicyView }>("/api/action-policy"),
+  updateActionPolicy: (input: {
+    mode?: ActionPolicyView["mode"];
+    rules?: ActionPolicyRule[];
+  }): Promise<{ policy: ActionPolicyView }> =>
+    request<{ policy: ActionPolicyView }>("/api/action-policy", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  decideActionPolicy: (input: {
+    action: PolicyAction;
+    domain?: string;
+  }): Promise<{ decision: ActionDecision }> =>
+    request<{ decision: ActionDecision }>("/api/action-policy/decide", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  emergencyStop: (): Promise<{ ok: boolean; canceledJobs: number; pausedSpaces: number }> =>
+    request<{ ok: boolean; canceledJobs: number; pausedSpaces: number }>(
+      "/api/browser/emergency-stop",
+      { method: "POST" },
+    ),
 };

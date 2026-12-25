@@ -3604,6 +3604,7 @@ if (segments[1] === "bots" && segments[2]) {
         name: body.name,
         avatar: body.avatar,
         group: body.group,
+        purpose: body.purpose,
         specialties: body.specialties,
         workspace: body.workspace,
         workspaceEnv: body.workspaceEnv,
@@ -3970,6 +3971,39 @@ if (segments[1] === "bots" && segments[2]) {
             typeof body.content === "string" ? body.content : "",
           ),
         );
+        return true;
+      }
+      throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+    }
+    if (segments[4] === "journal" && segments.length === 5) {
+      if (method === "GET") {
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        sendJson(
+          res,
+          200,
+          await ctx.manager.memoryJournal(botId, Number.isFinite(limit) ? limit : 100),
+        );
+        return true;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        try {
+          sendJson(
+            res,
+            200,
+            await ctx.manager.recordDailyRecord(botId, {
+              text: typeof body.text === "string" ? body.text : "",
+              ...(body.date !== undefined ? { date: body.date } : {}),
+              ...(body.title !== undefined ? { title: body.title } : {}),
+            }),
+          );
+        } catch (error) {
+          throw new HttpError(
+            422,
+            "INVALID_JOURNAL_RECORD",
+            error instanceof Error ? error.message : String(error),
+          );
+        }
         return true;
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");

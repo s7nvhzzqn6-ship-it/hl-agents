@@ -11,7 +11,7 @@ import {
   workspacePathPlaceholder,
 } from "./app/helpers.ts";
 import { BotAvatar, defaultAvatar } from "./bot-avatar.tsx";
-import { CheckIcon, FolderIcon } from "./icons.tsx";
+import { CheckIcon, FolderIcon, XIcon } from "./icons.tsx";
 import { SoulTab } from "./bot-settings/soul-tab.tsx";
 import { ToolsTab } from "./bot-settings/tools-tab.tsx";
 const LearningTab = lazy(() => import("./bot-settings/learning-tab.tsx").then((m) => ({ default: m.LearningTab })));
@@ -73,6 +73,9 @@ export function BotSettingsDialog({
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [group, setGroup] = useState("");
   const [groupOpen, setGroupOpen] = useState(false);
+  const [purpose, setPurpose] = useState("");
+  const [specialties, setSpecialties] = useState<string[]>([]);
+  const [specialtyDraft, setSpecialtyDraft] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [workspaceEnv, setWorkspaceEnv] = useState<BotSettingsView["workspaceEnv"]>("windows");
   const [soul, setSoul] = useState("");
@@ -177,6 +180,9 @@ export function BotSettingsDialog({
         setUiColor(loaded.ui?.color ?? "");
         setAvatarOpen(false);
         setGroup(loaded.group ?? "");
+        setPurpose(loaded.purpose ?? "");
+        setSpecialties(loaded.specialties ?? []);
+        setSpecialtyDraft("");
         setWorkspace(loaded.workspace);
         setWorkspaceEnv(loaded.workspaceEnv ?? "windows");
         setDirMode(loaded.workspaceEnv ?? "windows");
@@ -261,6 +267,29 @@ export function BotSettingsDialog({
 
   function insertSoulBlock(key: "role" | "voice" | "principle" | "boundary"): void {
     setSoul((prev) => (prev.trimEnd() ? prev.trimEnd() + "\n\n" : "") + SOUL_BLOCKS[key] + "\n");
+  }
+
+  function addSpecialty(): void {
+    const value = specialtyDraft.trim().replace(/\s+/g, " ").slice(0, 24);
+    if (!value) return;
+    if (specialties.some((entry) => entry.toLowerCase() === value.toLowerCase())) {
+      setSpecialtyDraft("");
+      return;
+    }
+    if (specialties.length >= 8) {
+      setError("专长标签最多 8 个");
+      return;
+    }
+    const next = [...specialties, value];
+    setSpecialties(next);
+    setSpecialtyDraft("");
+    void patch({ specialties: next });
+  }
+
+  function removeSpecialty(name: string): void {
+    const next = specialties.filter((entry) => entry !== name);
+    setSpecialties(next);
+    void patch({ specialties: next });
   }
 
   function setAllTools(enabled: boolean): void {
@@ -393,6 +422,8 @@ export function BotSettingsDialog({
     name?: string;
     avatar?: BotAvatarStyle | null;
     group?: string;
+    purpose?: string;
+    specialties?: string[];
     workspace?: string;
     workspaceEnv?: BotSettingsView["workspaceEnv"];
     workspaceConnectionId?: string | null;
@@ -416,6 +447,7 @@ export function BotSettingsDialog({
     codeAgentCapabilitiesWsl?: BotSettingsView["codeAgentCapabilitiesWsl"];
     codeAgentCapabilitiesRemote?: BotSettingsView["codeAgentCapabilitiesRemote"];
     autoOpenRemoteDesktop?: boolean;
+    learnFromDelegation?: boolean;
     ui?: BotUiDescriptor | null;
   }): Promise<void> {
     if (saving) return;
@@ -448,6 +480,8 @@ export function BotSettingsDialog({
         setAvatarOpen(false);
       }
       if (input.group !== undefined) setGroup(updated.group ?? "");
+      if (input.purpose !== undefined) setPurpose(updated.purpose ?? "");
+      if (input.specialties !== undefined) setSpecialties(updated.specialties ?? []);
       if (input.workspace !== undefined) setWorkspace(updated.workspace);
       if (input.workspaceEnv !== undefined) setWorkspaceEnv(updated.workspaceEnv);
       if (input.workspaceConnectionId !== undefined) {
@@ -995,6 +1029,37 @@ export function BotSettingsDialog({
                 </select>
               </label>
               <label className="block sm:col-span-2">
+                <span className="text-[12px] text-zinc-600">职责说明</span>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    id="bot-purpose-input"
+                    value={purpose}
+                    onChange={(event) => setPurpose(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void patch({ purpose });
+                      }
+                    }}
+                    spellCheck={false}
+                    maxLength={200}
+                    placeholder="例如：表格与数据整理、日程安排、资料检索"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void patch({ purpose })}
+                    disabled={saving}
+                    className="h-9 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    保存
+                  </button>
+                </div>
+                <p className="mt-1 text-[12px] leading-4 text-zinc-400">
+                  一句说明这个助理负责什么，主 Bot 选人时会参考。
+                </p>
+              </label>
+              <label className="block sm:col-span-2">
                 <span className="text-[12px] text-zinc-600">分组（可输入或选择已有分组）</span>
                 <div className="mt-1 flex gap-2">
                   <div className="relative min-w-0 flex-1">
@@ -1089,6 +1154,83 @@ export function BotSettingsDialog({
               <span className="font-mono text-zinc-600">{botId}</span>
               <span>·</span>
               <span>上下文自动摘要</span>
+            </div>
+          </section>
+
+          <section className="rounded-2xl bg-black/[0.04] p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <div className="text-[11.5px] font-medium text-zinc-500">团队定位</div>
+                <div className="mt-1 text-[12px] leading-5 text-zinc-500">
+                  主 Bot 的团队名册会带上职责与专长标签，用 @提及 或委派挑最合适的助理。
+                </div>
+              </div>
+              <span className="text-[11px] text-zinc-400">{specialties.length}/8 个专长</span>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              {specialties.length === 0 ? (
+                <span className="text-[12px] text-zinc-400">还没有专长标签</span>
+              ) : (
+                specialties.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11.5px] font-medium text-zinc-700 ring-1 ring-black/[0.06]"
+                  >
+                    {tag}
+                    <button
+                      type="button"
+                      aria-label={`移除专长 ${tag}`}
+                      onClick={() => removeSpecialty(tag)}
+                      disabled={saving}
+                      className="flex h-4 w-4 items-center justify-center rounded-full text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40"
+                    >
+                      <XIcon size={9} />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <input
+                value={specialtyDraft}
+                onChange={(event) => setSpecialtyDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    addSpecialty();
+                  }
+                }}
+                disabled={saving || specialties.length >= 8}
+                maxLength={24}
+                placeholder="添加专长标签，如 代码调试、日程安排"
+                aria-label="添加专长标签"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+              />
+              <button
+                type="button"
+                onClick={addSpecialty}
+                disabled={saving || !specialtyDraft.trim() || specialties.length >= 8}
+                className="h-9 shrink-0 rounded-lg border border-black/10 bg-white px-3 text-[12px] font-medium text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                添加
+              </button>
+            </div>
+            <p className="mt-1 text-[11.5px] leading-4 text-zinc-400">
+              最多 8 个标签，每个不超过 24 字符；回车或点添加立即保存。
+            </p>
+            <div className="mt-3 flex items-start justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
+              <div className="min-w-0">
+                <div className="text-[12px] font-medium text-zinc-700">允许从委派任务中学习</div>
+                <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">
+                  主 Bot/其他 Bot 委派来的任务完成后，允许沉淀专业知识、做事手册与技能；不会写你的个人事实，也不会自动改写人格。
+                </div>
+              </div>
+              <Toggle
+                checked={view?.learnFromDelegation ?? true}
+                disabled={saving}
+                label="允许从委派任务中学习"
+                onChange={(next) => void patch({ learnFromDelegation: next })}
+              />
             </div>
           </section>
 

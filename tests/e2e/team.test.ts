@@ -164,6 +164,17 @@ test("personal team: 专长标签、Bot 名册与角色提示词", async () => {
     ]);
     assert.equal(updated.json.learnFromDelegation, true);
 
+    // 职责说明同样可更新并进入名册
+    const purposeUpdated = await patchJson(server, headers, "/api/bots/helper/settings", {
+      purpose: "负责表格与数据整理",
+    });
+    assert.equal(purposeUpdated.status, 200);
+    assert.equal(purposeUpdated.json.purpose, "负责表格与数据整理");
+    const badPurpose = await patchJson(server, headers, "/api/bots/helper/settings", {
+      purpose: "x".repeat(201),
+    });
+    assert.equal(badPurpose.status, 422);
+
     // 非法值拒绝
     for (const invalid of ["数据处理", [1], [null]]) {
       const bad = await patchJson(server, headers, "/api/bots/helper/settings", {
@@ -222,7 +233,7 @@ test("personal team: 专长标签、Bot 名册与角色提示词", async () => {
     );
     const mainSystem = systemOf(mainRequests.at(-1)!);
     assert.match(mainSystem, /## 你的助理团队（扁平协作名册）/);
-    assert.match(mainSystem, /数据助手（id: helper）：表格与数据整理；专长：数据处理、报表自动化/);
+    assert.match(mainSystem, /数据助手（id: helper）：负责表格与数据整理；专长：数据处理、报表自动化/);
     assert.match(mainSystem, /研究助手（id: [^）]+）：资料检索；专长：论文检索/);
     assert.equal(mainSystem.includes("归档助手"), false);
     assert.equal(mainSystem.includes("旧专长"), false);
@@ -243,7 +254,7 @@ test("personal team: 专长标签、Bot 名册与角色提示词", async () => {
     assert.ok(helperRequest);
     const helperSystem = systemOf(helperRequest!);
     assert.match(helperSystem, /## 你的专长定位/);
-    assert.match(helperSystem, /- 你的职责：表格与数据整理/);
+    assert.match(helperSystem, /- 你的职责：负责表格与数据整理/);
     assert.match(helperSystem, /- 你的专长：数据处理、报表自动化/);
     assert.equal(helperSystem.includes("## 你的助理团队"), false);
 
@@ -267,7 +278,7 @@ test("personal team: 专长标签、Bot 名册与角色提示词", async () => {
       .filter((request) => systemOf(request).includes("## 主助手职责"))
       .at(-1)!;
     const latestSystem = systemOf(latestMain);
-    assert.match(latestSystem, /数据助手（id: helper）：表格与数据整理/);
+    assert.match(latestSystem, /数据助手（id: helper）：负责表格与数据整理/);
     assert.equal(latestSystem.includes("专长：数据处理"), false);
 
     // learnFromDelegation 开关持久化
@@ -486,6 +497,111 @@ test("personal team: 子 Bot 可从委派学习，关闭开关后不再写学习
       secondTurnId + ".json",
     );
     await assert.rejects(() => readFile(secondTraceFile, "utf8"));
+  } finally {
+    await server?.close().catch(() => undefined);
+    await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("personal team: 每日记录工具与按日期归档接口", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-team-journal-"));
+  const dataDir = path.join(workspace, "web");
+  const botsDir = path.join(dataDir, "bots-registry");
+  let server: RunningWebServer | null = null;
+  try {
+    await writeBot(botsDir, "main", {
+      schemaVersion: 1,
+      id: "main",
+      name: "主助手",
+      status: "active",
+    });
+    const provider = new TeamProvider([
+      () => [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_daily_record",
+            name: "daily_record",
+            arguments: JSON.stringify({
+              date: "2026-12-25",
+              title: "完成周报",
+              text: "今天完成了周报，并整理了季度预算。",
+            }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      text("今天的记录已经写好了。"),
+    ]);
+    server = await start(workspace, dataDir, provider);
+    const cookie = await authCookie(server);
+    const headers = { "Content-Type": "application/json", Cookie: cookie };
+
+    const settings = (await (
+      await fetch(server.url + "/api/bots/main/settings", { headers })
+    ).json()) as { availableTools: Array<{ name: string }> };
+    assert.ok(settings.availableTools.some((tool) => tool.name === "daily_record"));
+
+    assert.equal(
+      (await fetch(server.url + BOT + "/turns", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ input: "记一下今天完成了周报", clientTurnId: "ct-team-journal-1" }),
+      })).status,
+      202,
+    );
+    await waitForTurns(server, headers, 1);
+    const turn = (await (
+      await fetch(server.url + BOT + "/conversation", { headers })
+    ).json()) as { turns: Array<{ tools: Array<{ name: string; state: string }> }> };
+    assert.equal(turn.turns[0]?.tools.find((tool) => tool.name === "daily_record")?.state, "done");
+
+    const listed = (await (
+      await fetch(server.url + BOT + "/memory/journal", { headers })
+    ).json()) as { records: Array<{ id: string; topic: string; body: string; date?: string }> };
+    assert.equal(listed.records.length, 1);
+    assert.equal(listed.records[0]?.topic, "daily:2026-12-25");
+    assert.equal(listed.records[0]?.date, "2026-12-25");
+    assert.match(listed.records[0]?.body ?? "", /完成周报/);
+    assert.match(listed.records[0]?.body ?? "", /整理了季度预算/);
+
+    // 相同内容幂等，不重复写
+    const duplicate = await fetch(server.url + BOT + "/memory/journal", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        date: "2026-12-25",
+        title: "完成周报",
+        text: "今天完成了周报，并整理了季度预算。",
+      }),
+    });
+    assert.equal(duplicate.status, 200);
+    const duplicateBody = (await duplicate.json()) as { created: boolean; date: string };
+    assert.equal(duplicateBody.created, false);
+    assert.equal(duplicateBody.date, "2026-12-25");
+
+    // 同一天允许再加一条不同记录
+    const added = await fetch(server.url + BOT + "/memory/journal", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ date: "2026-12-25", text: "晚上散步 30 分钟。" }),
+    });
+    assert.equal(added.status, 200);
+    const addedBody = (await added.json()) as { created: boolean; episode: { body: string } };
+    assert.equal(addedBody.created, true);
+    assert.match(addedBody.episode.body, /散步/);
+
+    const after = (await (
+      await fetch(server.url + BOT + "/memory/journal?limit=10", { headers })
+    ).json()) as { records: Array<{ id: string }> };
+    assert.equal(after.records.length, 2);
+
+    const badDate = await fetch(server.url + BOT + "/memory/journal", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ date: "2026-02-31", text: "无效日期" }),
+    });
+    assert.equal(badDate.status, 422);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

@@ -6,6 +6,7 @@ import type { ConsolidationStore } from "./consolidation.ts";
 import type { RetrievalCache } from "./context-cache.ts";
 import type { EpisodeStore } from "./episodes.ts";
 import type { FactProposalRecord, FactProposalStore } from "./fact-proposals.ts";
+import { isDailyEpisode, journalDateOf, recordDailyEpisode } from "./episodes.ts";
 import { applyFactProjection, stripFactProjection, type FactRecord, type FactStore } from "./facts.ts";
 import type { MemoryStore } from "./memory.ts";
 import { SecretDetectedError } from "@hl/domain-security";
@@ -173,6 +174,33 @@ export const memoryApi = {
     const episodes = await this.episodes.list(botId);
     const size = Math.max(1, Math.min(Math.trunc(limit) || 50, 200));
     return { episodes: episodes.slice().reverse().slice(0, size) };
+  },
+
+  /** 每日记录：只取 topic=daily: 的情景，按日期与创建时间倒序 */
+  async memoryJournal(this: Ctx, botId: string, limit = 100) {
+    await this.ensureState(botId);
+    const episodes = await this.episodes.list(botId);
+    const size = Math.max(1, Math.min(Math.trunc(limit) || 100, 200));
+    const records = episodes
+      .filter((episode) => isDailyEpisode(episode))
+      .sort(
+        (a, b) =>
+          journalDateOf(b).localeCompare(journalDateOf(a)) ||
+          b.createdAt.localeCompare(a.createdAt),
+      )
+      .slice(0, size)
+      .map((episode) => ({ ...episode, date: journalDateOf(episode) }));
+    return { records };
+  },
+
+  /** 手动或工具写入每日记录：同内容幂等，不同内容允许同一天多条 */
+  async recordDailyRecord(
+    this: Ctx,
+    botId: string,
+    input: { text: string; date?: unknown; title?: unknown },
+  ) {
+    await this.ensureState(botId);
+    return recordDailyEpisode(this.episodes, botId, input);
   },
 
   /** 手动修改事实：同键写入新版本，旧条自动撤销 */

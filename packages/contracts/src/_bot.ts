@@ -97,6 +97,9 @@ export interface BotSummary {
   activeTasks?: number;
   budgetUsage?: Usage;
   lastActiveAt: string;
+  /** 当前模型与工作目录（团队名册卡片展示用） */
+  model?: string;
+  workspace?: string;
   /** 调用 computer_* 时是否自动弹出远程桌面画面（只读观看） */
   autoOpenRemoteDesktop?: boolean;
   /** UI 描述符（身份/配置形态）；缺省按 general Bot 处理 */
@@ -126,6 +129,8 @@ export interface BotSettingsView {
   ui?: BotUiDescriptor;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
+  /** 一句职责说明，供主 Bot 团队名册选择助理时参考 */
+  purpose?: string;
   /** 专长标签（个人助理团队分工） */
   specialties?: string[];
   /** 现有分组，供选择或补全 */
