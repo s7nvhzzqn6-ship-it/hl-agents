@@ -280,7 +280,8 @@ export class GatewayEvents {
 
   /** 按用户统计当前用户事件流订阅数（管理指标诊断在线态残留用） */
   subscriberCounts(): Record<string, number> {
-    const counts: Record<string, number> = {};
+    // 无原型对象：避免 userId 恰好是 __proto__ 等特殊 key 时污染原型
+    const counts = Object.create(null) as Record<string, number>;
     for (const [userId, set] of this.clients) {
       if (set.size > 0) counts[userId] = set.size;
     }

@@ -310,7 +310,7 @@ https://:2025 {
 - 备份恢复：`pnpm gateway:restore-backup --data-dir <dir> --list` 列出备份；`pnpm gateway:restore-backup --data-dir <dir> --backup latest` 校验 sha256 后恢复，并自动把恢复前文件备份到 `pre-restore-<时间戳>/`，最后重启 `hl-gateway`
 - 损坏数据保护：Gateway 加载 JSON 状态时如果发现文件损坏，会先隔离为 `<文件名>.corrupt-<时间戳>` 并尝试从最近备份恢复；没有可用备份时拒绝以空数据启动，避免覆盖原数据
 - 审计日志：`GET /api/admin/audit`（支持 `limit` / `action` / `actorUserId` / `targetId`）记录登录、改密、会话撤销、用户管理、Host 注册/移除/轮换 secret、邀请与成员变更等操作
-- 运行指标：`GET /api/admin/metrics` 返回 Host 在线数、SSE/隧道连接数、待处理请求、流量、内存与运行时长；每个响应带 `X-Request-Id`，网关日志输出结构化 `gateway.access` 访问记录
+- 运行指标：`GET /api/admin/metrics` 返回 Host 在线数、SSE/隧道连接数（`connections.userSseByUser` 按用户列出当前用户事件流订阅数，用于诊断在线态残留）、待处理请求、流量、内存与运行时长；每个响应带 `X-Request-Id`，网关日志输出结构化 `gateway.access` 访问记录
 - 主机邀请管理：`GET /api/hosts/:id/invites` 查看该主机的邀请记录（只返回角色、创建人、过期/使用/撤销状态，不返回 token/hash），`DELETE /api/host-invites/:id` 撤销未使用且未过期的邀请；旧数据缺少稳定 ID 时按 tokenHash 派生兼容，不丢失已有邀请
 - 私聊保留上限：单会话默认保留最近 2000 条消息，避免 JSON 状态无限增长
 - 流量看板与保护：管理员 `GET /api/admin/traffic` 查看当日入站/出站/总字节与上限；超过日上限后 2026 入口新请求返回 `429 TRAFFIC_LIMIT_REACHED`，页面显示「今日流量已达上限」，WebSocket 升级返回 429

@@ -98,6 +98,34 @@ test("Gateway 审计日志、运行指标、结构化访问日志与备份校验
     assert.ok(metrics.body.memory.rssBytes > 0);
     assert.ok(metrics.body.auditEntries >= 3);
 
+    // 打开 alice 的用户事件流：指标按用户统计订阅数，关闭后清理
+    const sseController = new AbortController();
+    const sseRes = await fetch(base + "/api/events", {
+      headers: { cookie: aliceCookie },
+      signal: sseController.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    const sseReader = sseRes.body!.getReader();
+    await sseReader.read(); // 读取 ": connected" 首包，确保订阅已建立
+    const withSse = await api(base, "GET", "/api/admin/metrics", { cookie: adminCookie });
+    assert.equal(withSse.body.connections.userSse, 1);
+    assert.equal(withSse.body.connections.userSseByUser[created.body.user.id], 1);
+    sseController.abort();
+    await sseReader.cancel().catch(() => undefined);
+    let cleared = false;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const after = await api(base, "GET", "/api/admin/metrics", { cookie: adminCookie });
+      if (
+        after.body.connections.userSse === 0 &&
+        Object.keys(after.body.connections.userSseByUser).length === 0
+      ) {
+        cleared = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(cleared, true, "关闭 SSE 后 userSseByUser 应清空");
+
     const backup = await api(base, "POST", "/api/admin/backup", { cookie: adminCookie });
     assert.equal(backup.status, 201);
     assert.ok(Array.isArray(backup.body.backup.entries));
