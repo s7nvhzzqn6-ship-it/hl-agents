@@ -12,7 +12,7 @@ import {
 } from "./input.ts";
 import { redactSecrets } from "./redact.ts";
 import { verificationSummary, type BrowserVerificationInfo } from "./browser-verification.ts";
-import { detectBrowserAuthChallenge } from "../browser-auth.ts";
+import { detectBrowserAuthChallenge, detectPromptInjectionRisk } from "../browser-auth.ts";
 
 export { normalizeBrowserUrl };
 
@@ -1088,6 +1088,7 @@ export function createBrowserUiTools(
           title: snap.title,
           text: snap.snapshot ?? "",
         });
+        const injectionRisk = detectPromptInjectionRisk(`${snap.title ?? ""}\n${snap.snapshot ?? ""}`);
         let handoff: { ok?: boolean; id?: string; reason?: string } | undefined;
         if (detection.needsHuman && autoHandoff) {
           handoff = await call<{ ok?: boolean; id?: string; reason?: string }>(
@@ -1112,6 +1113,7 @@ export function createBrowserUiTools(
           `登录/验证检测：${detection.kind}\n` +
           `自动可处理：${detection.autoSolvable ? "是" : "否"}；需要用户接管：${detection.needsHuman ? "是" : "否"}\n` +
           `建议：${detection.guidance}` +
+          (injectionRisk.suspicious ? `\n[安全提示] ${injectionRisk.guidance}` : "") +
           (handoff ? `\n已请求人工接管：${handoff.id ?? "(未返回 id)"}${handoff.reason ? "（" + handoff.reason + "）" : ""}` : "");
         return {
           ok: true,
@@ -1119,6 +1121,7 @@ export function createBrowserUiTools(
           ...(images ? { images } : {}),
           meta: {
             detection,
+            injectionRisk,
             ...(handoff ? { handoff } : {}),
             ...(snap.url ? { url: redactSecrets(snap.url) } : {}),
             ...(snap.title ? { title: snap.title } : {}),

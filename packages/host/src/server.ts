@@ -1977,6 +1977,14 @@ if (method === "POST" && url.pathname === "/api/browser/site-accounts") {
       ...(typeof body.totpRef === "string" ? { totpRef: body.totpRef } : {}),
       ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
     });
+    await ctx.manager.activity.append({
+      kind: "site-account",
+      action: "save",
+      title: `保存站点账号：${account.siteName}`,
+      target: account.domain,
+      botId: account.botId,
+      meta: { accountId: account.id },
+    });
     sendJson(res, 200, { account });
   } catch (error) {
     throw new HttpError(422, "INVALID_SITE_ACCOUNT", error instanceof Error ? error.message : String(error));
@@ -2001,6 +2009,14 @@ if (method === "PATCH" && siteAccountMatch) {
       ...(typeof body.totpRef === "string" ? { totpRef: body.totpRef } : {}),
       ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
     });
+    await ctx.manager.activity.append({
+      kind: "site-account",
+      action: "update",
+      title: `更新站点账号：${account.siteName}`,
+      target: account.domain,
+      botId: account.botId,
+      meta: { accountId: account.id },
+    });
     sendJson(res, 200, { account });
   } catch (error) {
     throw new HttpError(422, "INVALID_SITE_ACCOUNT", error instanceof Error ? error.message : String(error));
@@ -2012,7 +2028,92 @@ if (method === "DELETE" && siteAccountMatch) {
   const existing = (await ctx.siteAccounts.list()).find((entry) => entry.id === id);
   if (!existing) throw new HttpError(404, "SITE_ACCOUNT_NOT_FOUND", "站点账号不存在");
   const removed = await ctx.siteAccounts.remove(existing.botId, id);
+  if (removed) {
+    await ctx.manager.activity.append({
+      kind: "site-account",
+      action: "delete",
+      title: `删除站点账号：${existing.siteName}`,
+      target: existing.domain,
+      botId: existing.botId,
+      meta: { accountId: existing.id },
+    });
+  }
   sendJson(res, 200, { ok: removed });
+  return true;
+}
+if (method === "GET" && url.pathname === "/api/activity") {
+  const limitRaw = Number(url.searchParams.get("limit") ?? 100);
+  const entries = await ctx.manager.activity.list({
+    ...(url.searchParams.get("kind") ? { kind: url.searchParams.get("kind")! } : {}),
+    ...(url.searchParams.get("botId") ? { botId: url.searchParams.get("botId")! } : {}),
+    ...(url.searchParams.get("query") ? { query: url.searchParams.get("query")! } : {}),
+    limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+  });
+  sendJson(res, 200, { entries });
+  return true;
+}
+if (method === "GET" && url.pathname === "/api/action-policy") {
+  sendJson(res, 200, { policy: ctx.manager.actionPolicy.get() });
+  return true;
+}
+if (method === "PATCH" && url.pathname === "/api/action-policy") {
+  const body = await readJson(req);
+  const policy = await ctx.manager.actionPolicy.update({
+    ...(body.mode === "personal-agent" || body.mode === "confirm-all-writes" ? { mode: body.mode } : {}),
+    ...(Array.isArray(body.rules) ? { rules: body.rules } : {}),
+  });
+  await ctx.manager.activity.append({
+    kind: "system",
+    action: "policy_update",
+    title: "更新代理动作策略",
+    detail: `${policy.mode} · ${policy.rules.length} 条规则`,
+  });
+  sendJson(res, 200, { policy });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/action-policy/decide") {
+  const body = await readJson(req);
+  const action = String(body.action ?? "read");
+  if (!["read", "write", "message", "payment", "delete", "admin"].includes(action)) {
+    throw new HttpError(422, "INVALID_ACTION", "动作类型无效");
+  }
+  sendJson(res, 200, {
+    decision: ctx.manager.actionPolicy.decide({
+      action: action as never,
+      ...(typeof body.domain === "string" ? { domain: body.domain } : {}),
+    }),
+  });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/browser/emergency-stop") {
+  const canceledJobs = await ctx.manager.cancelAllWebJobs("user emergency stop");
+  let pausedSpaces = 0;
+  if (ctx.browserRuntime) {
+    try {
+      const spaces = await ctx.browserRuntime.invoke("space.list", {}) as Array<{ id?: string; ownerBotId?: string }>;
+      for (const space of Array.isArray(spaces) ? spaces : []) {
+        if (!space?.id) continue;
+        try {
+          await ctx.browserRuntime.pause(
+            { botId: space.ownerBotId ?? DEFAULT_BOT_ID, turnId: `emergency-${Date.now()}` },
+            space.id,
+          );
+          pausedSpaces += 1;
+        } catch {
+          // 单个 space 暂停失败不影响急停
+        }
+      }
+    } catch {
+      // 浏览器未启用或正在关闭
+    }
+  }
+  await ctx.manager.activity.append({
+    kind: "system",
+    action: "emergency_stop",
+    title: `急停：取消 ${canceledJobs} 个任务、暂停 ${pausedSpaces} 个浏览器会话`,
+    ok: true,
+  });
+  sendJson(res, 200, { ok: true, canceledJobs, pausedSpaces });
   return true;
 }
 if (method === "GET" && url.pathname === "/api/web-jobs") {

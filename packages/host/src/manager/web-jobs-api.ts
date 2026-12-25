@@ -6,9 +6,11 @@ import type {
   WebJobView,
 } from "../web-jobs.ts";
 import type { WebJobStore } from "../web-jobs.ts";
+import type { ActivityStore } from "../activity-log.ts";
 
 interface Ctx {
   webJobs: WebJobStore;
+  activity?: ActivityStore;
 }
 
 const ok = (content: string, meta?: Record<string, unknown>) => ({
@@ -43,7 +45,7 @@ export const webJobsApi = {
     return this.webJobs.getJob(id);
   },
 
-  createWebJob(
+  async createWebJob(
     this: Ctx,
     botId: string,
     input: {
@@ -56,34 +58,102 @@ export const webJobsApi = {
       steps?: Array<{ title: string }>;
     },
   ): Promise<WebJobView> {
-    return this.webJobs.createJob({ ...input, botId });
+    const job = await this.webJobs.createJob({ ...input, botId });
+    await this.activity?.append({
+      kind: "webjob",
+      action: "create",
+      title: `新建网页任务：${job.title}`,
+      detail: job.goal,
+      target: job.domain ?? job.url,
+      botId,
+      meta: { jobId: job.id },
+    });
+    return job;
   },
 
-  updateWebJob(
+  async updateWebJob(
     this: Ctx,
     id: string,
     patch: Parameters<WebJobStore["updateJob"]>[1],
   ): Promise<WebJobView> {
-    return this.webJobs.updateJob(id, patch);
+    const job = await this.webJobs.updateJob(id, patch);
+    if (patch.status) {
+      await this.activity?.append({
+        kind: "webjob",
+        action: `status:${patch.status}`,
+        title: `网页任务更新：${job.title}`,
+        detail: job.error ?? job.checkpoint?.note,
+        target: job.domain ?? job.url,
+        botId: job.botId,
+        ok: patch.status !== "failed",
+        meta: { jobId: job.id, status: patch.status },
+      });
+    }
+    return job;
   },
 
-  cancelWebJob(this: Ctx, id: string): Promise<WebJobView> {
-    return this.webJobs.cancelJob(id);
+  async cancelWebJob(this: Ctx, id: string): Promise<WebJobView> {
+    const job = await this.webJobs.cancelJob(id);
+    await this.activity?.append({
+      kind: "webjob",
+      action: "cancel",
+      title: `取消网页任务：${job.title}`,
+      target: job.domain ?? job.url,
+      botId: job.botId,
+      meta: { jobId: job.id },
+    });
+    return job;
+  },
+
+  async cancelAllWebJobs(this: Ctx, reason = "emergency-stop"): Promise<number> {
+    let count = 0;
+    for (const job of this.webJobs.listJobs({ limit: 300 })) {
+      if (!["queued", "running", "waiting_human", "waiting_approval"].includes(job.status)) continue;
+      await this.webJobs.cancelJob(job.id);
+      count += 1;
+    }
+    if (count > 0) {
+      await this.activity?.append({
+        kind: "system",
+        action: "emergency_stop",
+        title: `急停：取消 ${count} 个进行中的网页任务`,
+        detail: reason,
+        ok: true,
+      });
+    }
+    return count;
   },
 
   listSitePlaybooks(this: Ctx, domain?: string): SitePlaybookView[] {
     return this.webJobs.listPlaybooks(domain);
   },
 
-  saveSitePlaybook(
+  async saveSitePlaybook(
     this: Ctx,
     input: Parameters<WebJobStore["savePlaybook"]>[0],
   ): Promise<SitePlaybookView> {
-    return this.webJobs.savePlaybook(input);
+    const playbook = await this.webJobs.savePlaybook(input);
+    await this.activity?.append({
+      kind: "browser",
+      action: "playbook_save",
+      title: `保存站点手册：${playbook.name}`,
+      target: playbook.domain,
+      meta: { playbookId: playbook.id },
+    });
+    return playbook;
   },
 
-  deleteSitePlaybook(this: Ctx, id: string): Promise<boolean> {
-    return this.webJobs.deletePlaybook(id);
+  async deleteSitePlaybook(this: Ctx, id: string): Promise<boolean> {
+    const removed = await this.webJobs.deletePlaybook(id);
+    if (removed) {
+      await this.activity?.append({
+        kind: "browser",
+        action: "playbook_delete",
+        title: `删除站点手册：${id}`,
+        target: id,
+      });
+    }
+    return removed;
   },
 };
 

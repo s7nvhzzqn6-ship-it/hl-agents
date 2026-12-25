@@ -1,9 +1,11 @@
 import type { Tool } from "@hl/agent-core";
 import type { DocumentView } from "../documents.ts";
 import type { DocumentStore } from "../documents.ts";
+import type { ActivityStore } from "../activity-log.ts";
 
 interface Ctx {
   documents: DocumentStore;
+  activity?: ActivityStore;
 }
 
 const ok = (content: string, meta?: Record<string, unknown>) => ({
@@ -33,17 +35,44 @@ export const documentsApi = {
   getDocument(this: Ctx, id: string): Promise<DocumentView | null> {
     return this.documents.get(id);
   },
-  saveDocument(this: Ctx, input: Parameters<DocumentStore["save"]>[0]): Promise<DocumentView> {
-    return this.documents.save(input);
+  async saveDocument(this: Ctx, input: Parameters<DocumentStore["save"]>[0]): Promise<DocumentView> {
+    const doc = await this.documents.save(input);
+    await this.activity?.append({
+      kind: "document",
+      action: "create",
+      title: `保存文档：${doc.title}`,
+      target: doc.name,
+      meta: { documentId: doc.id, size: doc.size },
+    });
+    return doc;
   },
-  updateDocument(this: Ctx, id: string, input: Parameters<DocumentStore["update"]>[1]): Promise<DocumentView> {
-    return this.documents.update(id, input);
+  async updateDocument(this: Ctx, id: string, input: Parameters<DocumentStore["update"]>[1]): Promise<DocumentView> {
+    const doc = await this.documents.update(id, input);
+    await this.activity?.append({
+      kind: "document",
+      action: "update",
+      title: `更新文档：${doc.title}`,
+      target: doc.name,
+      meta: { documentId: doc.id, size: doc.size },
+    });
+    return doc;
   },
-  readDocumentText(this: Ctx, id: string): Promise<{ document: DocumentView; text: string; truncated: boolean }> {
+  async readDocumentText(this: Ctx, id: string): Promise<{ document: DocumentView; text: string; truncated: boolean }> {
     return this.documents.extractText(id);
   },
-  deleteDocument(this: Ctx, id: string): Promise<boolean> {
-    return this.documents.remove(id);
+  async deleteDocument(this: Ctx, id: string): Promise<boolean> {
+    const existing = await this.documents.get(id);
+    const removed = await this.documents.remove(id);
+    if (removed) {
+      await this.activity?.append({
+        kind: "document",
+        action: "delete",
+        title: `删除文档：${existing?.title ?? id}`,
+        target: existing?.name ?? id,
+        meta: { documentId: id },
+      });
+    }
+    return removed;
   },
 };
 

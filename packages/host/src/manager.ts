@@ -106,6 +106,7 @@ import { webJobsApi, createWebJobTools, type WebJobsApi } from "./manager/index.
 import { documentsApi, createDocumentTools, type DocumentsApi } from "./manager/index.ts";
 import { WebJobStore } from "./web-jobs.ts";
 import { DocumentStore } from "./documents.ts";
+import { ActivityStore, ActionPolicyStore } from "./activity-log.ts";
 import { connectorApi, type ConnectorApi } from "./manager/index.ts";
 import { codeAgentApi, type CodeAgentApi } from "./manager/index.ts";
 import { shellApi, type ShellApi } from "./manager/index.ts";
@@ -383,6 +384,8 @@ export class BotManager {
   private readonly scheduledTasks: ScheduledTaskStore;
   readonly webJobs: WebJobStore;
   readonly documents: DocumentStore;
+  readonly activity: ActivityStore;
+  readonly actionPolicy: ActionPolicyStore;
   readonly workflows: WorkflowStore;
   readonly workflowActiveRuns = new Set<string>();
   private readonly workflowApprovals = new Map<
@@ -589,6 +592,8 @@ export class BotManager {
     this.scheduledTasks = options.scheduledTasks;
     this.webJobs = new WebJobStore(this.store.root);
     this.documents = new DocumentStore(this.store.root);
+    this.activity = new ActivityStore(this.store.root);
+    this.actionPolicy = new ActionPolicyStore(this.store.root);
     this.workflows = options.workflows ?? new WorkflowStore(this.store.root);
     this.factProposals = options.factProposals;
     this.vault = options.vault;
@@ -826,6 +831,7 @@ export class BotManager {
     await this.inbox.pruneLegacyTurnReplies();
     await this.webJobs.load();
     await this.documents.load();
+    await this.actionPolicy.load();
     await this.recomputeUnread();
     // 阶段 3：恢复重启前未完成的委派（目标 Turn 已被标 interrupted），并启动 deadline 扫描。
     void this.recoverDelegations().catch((error) => {

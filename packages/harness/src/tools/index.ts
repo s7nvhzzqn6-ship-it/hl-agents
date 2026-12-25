@@ -14,9 +14,11 @@ export {
 } from "./browser-ui.ts";
 export {
   detectBrowserAuthChallenge,
+  detectPromptInjectionRisk,
   type BrowserAuthChallengeKind,
   type BrowserAuthDetection,
   type BrowserAuthSignals,
+  type BrowserInjectionRisk,
 } from "../browser-auth.ts";
 export {
   VERIFICATION_PROBE_EXPRESSION,
