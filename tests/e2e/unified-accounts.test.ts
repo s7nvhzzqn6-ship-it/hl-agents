@@ -30,6 +30,22 @@ async function api(
   return { status: res.status, body: text ? JSON.parse(text) : null, res };
 }
 
+/** 账号模式下非 owner 需要先被邀请为这台 Host 的成员才能登录本机 Host */
+async function inviteMemberToHost(gwBase: string, adminCookie: string, memberCookie: string): Promise<void> {
+  const hosts = await api(gwBase, "GET", "/api/hosts", { cookie: adminCookie });
+  const hostId = hosts.body.hosts[0]?.id as string | undefined;
+  assert.ok(hostId, "host should be bound");
+  const invite = await api(gwBase, "POST", `/api/hosts/${hostId}/invites`, {
+    cookie: adminCookie,
+    body: { role: "member" },
+  });
+  assert.equal(invite.status, 201);
+  const accepted = await api(gwBase, "POST", `/api/host-invites/${invite.body.invite.token}/accept`, {
+    cookie: memberCookie,
+  });
+  assert.equal(accepted.status, 200);
+}
+
 async function startHost(
   dir: string,
   options: { gatewayUrl?: string; dataDir?: string; botsDir?: string } = {},
@@ -138,6 +154,15 @@ test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 
     assert.equal(adminBot.status, 201);
     const adminBotId = adminBot.body.id as string;
 
+    // 非成员不能登录本机 Host；被邀请为这台 Host 的成员后才可以
+    const aliceGatewayCookie = await gatewayLogin(gwBase, "alice", "alice-pass");
+    const aliceDenied = await api(base, "POST", "/api/auth/login", {
+      body: { username: "alice", password: "alice-pass" },
+    });
+    assert.equal(aliceDenied.status, 403);
+    assert.equal(aliceDenied.body.error.code, "NOT_HOST_MEMBER");
+    await inviteMemberToHost(gwBase, gwAdminCookie, aliceGatewayCookie);
+
     const aliceLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-pass" },
     });
@@ -214,6 +239,8 @@ test("本地设备模式无需登录；切换 Gateway 后只接受 Gateway 账�
     // 旧本地设备模式的无主 Bot 属于 Host owner 的历史数据；Gateway 普通成员看不到
     const gwAdminCookie = await gatewayLogin(gwBase, "admin", "gateway-pass");
     await createGatewayUser(gwBase, gwAdminCookie, "member1", "member-pass", "member");
+    const memberGatewayCookie = await gatewayLogin(gwBase, "member1", "member-pass");
+    await inviteMemberToHost(gwBase, gwAdminCookie, memberGatewayCookie);
     const memberLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "member1", password: "member-pass" },
     });

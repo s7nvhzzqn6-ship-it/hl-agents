@@ -31,6 +31,25 @@ async function loginHost(base: string, username: string, password: string): Prom
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
 }
 
+/** 账号模式下非 owner 需要先被邀请为这台 Host 的成员才能登录本机 Host */
+async function inviteMemberToHost(gwBase: string, adminCookie: string, memberCookie: string): Promise<void> {
+  const hostsRes = await fetch(gwBase + "/api/hosts", { headers: { cookie: adminCookie } });
+  const hosts = (await hostsRes.json()) as { hosts: Array<{ id: string }> };
+  const hostId = hosts.hosts[0]?.id;
+  assert.ok(hostId, "host should be bound");
+  const inviteRes = await fetch(gwBase + `/api/hosts/${hostId}/invites`, {
+    method: "POST",
+    headers: { cookie: adminCookie, "content-type": "application/json" },
+    body: JSON.stringify({ role: "member" }),
+  });
+  const invite = (await inviteRes.json()) as { invite: { token: string } };
+  const acceptRes = await fetch(gwBase + `/api/host-invites/${invite.invite.token}/accept`, {
+    method: "POST",
+    headers: { cookie: memberCookie },
+  });
+  assert.equal(acceptRes.status, 200);
+}
+
 test("伪造/未登录 cookie 在 Gateway 模式下不能访问全局端点", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-security-"));
   let gateway: TestGateway | undefined;
@@ -65,6 +84,8 @@ test("多租户隔离：搜索/收件箱/委派目标都限定在当前用户", 
     server = await start(dir, gwBase);
     const base = server.url.replace(/\/$/, "");
     const owner = await loginHost(base, "root", "rootpass");
+    const memberGatewayCookie = await gatewayLogin(gwBase, "member1", "member1-pass");
+    await inviteMemberToHost(gwBase, adminGatewayCookie, memberGatewayCookie);
     const member = await loginHost(base, "member1", "member1-pass");
 
     const createBot = async (cookie: string, name: string) => {

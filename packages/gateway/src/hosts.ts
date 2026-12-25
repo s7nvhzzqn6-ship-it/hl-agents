@@ -564,6 +564,8 @@ export class HostStore {
     platform: string;
     ownerUserId: string;
     desktopControlUserId: string;
+    /** 可访问该 Host 的全部账号（owner + 成员），Host 侧用于校验本机登录账号是否属于这台电脑 */
+    memberUserIds: string[];
     status: "online" | "offline";
     version?: string;
     endpoint?: string;
@@ -577,6 +579,7 @@ export class HostStore {
       platform: host.platform,
       ownerUserId: host.ownerUserId,
       desktopControlUserId: host.desktopControlUserId,
+      memberUserIds: this.memberUserIds(hostId),
       status: host.status,
       ...(host.version ? { version: host.version } : {}),
       ...(host.endpoint ? { endpoint: host.endpoint } : {}),

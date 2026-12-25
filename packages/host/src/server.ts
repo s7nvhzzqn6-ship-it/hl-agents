@@ -219,7 +219,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       : null);
   /** Host 凭证被 Gateway 吊销（如一账户密码重置）后需重新登录领取新 secret */
   let gatewayHostRejected = false;
-  let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string } | null = null;
+  let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string; memberUserIds?: string[] } | null = null;
   let gatewayHostMetaFetchedAt = 0;
   let gatewayHostMetaInflight: Promise<void> | null = null;
   let managerRef: BotManager | null = null;
@@ -227,8 +227,15 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     const ownerUserId = typeof raw.ownerUserId === "string" ? raw.ownerUserId : undefined;
     const desktopControlUserId = typeof raw.desktopControlUserId === "string" ? raw.desktopControlUserId : undefined;
     if (!desktopControlUserId) return;
+    const memberUserIds = Array.isArray(raw.memberUserIds)
+      ? raw.memberUserIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : undefined;
     const changed = gatewayHostMeta?.desktopControlUserId !== desktopControlUserId;
-    gatewayHostMeta = { ...(ownerUserId ? { ownerUserId } : {}), desktopControlUserId };
+    gatewayHostMeta = {
+      ...(ownerUserId ? { ownerUserId } : {}),
+      desktopControlUserId,
+      ...(memberUserIds ? { memberUserIds } : {}),
+    };
     gatewayHostMetaFetchedAt = Date.now();
     if (changed) {
       try { managerRef?.refreshDesktopControl(); } catch { /* ignore */ }
@@ -284,6 +291,19 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     if (!principal || principal.kind !== "user" || !principal.userId) return false;
     await refreshGatewayHostMeta().catch(() => undefined);
     return Boolean(gatewayHostMeta?.ownerUserId && principal.userId === gatewayHostMeta.ownerUserId);
+  };
+  /** 账号模式下只允许这台 Host 的成员（owner + 受邀成员）访问；本机 loopback 登录同样受限 */
+  const isHostMember = async (userId: string): Promise<boolean> => {
+    if (!gatewayAuthEnabled) return true;
+    await refreshGatewayHostMeta().catch(() => undefined);
+    const members = gatewayHostMeta?.memberUserIds;
+    if (members && members.includes(userId)) return true;
+    // 缓存里没有时强制刷新一次，及时感知刚被邀请的成员
+    await refreshGatewayHostMeta(true).catch(() => undefined);
+    const fresh = gatewayHostMeta?.memberUserIds;
+    if (fresh && fresh.length > 0) return fresh.includes(userId);
+    // 旧版 Gateway 未返回成员列表时只允许绑定的 owner
+    return Boolean(gatewayHostMeta?.ownerUserId && gatewayHostMeta.ownerUserId === userId);
   };
   const nodeRegistry = new NodeRegistry(dataDir);
   await nodeRegistry.load();
@@ -577,6 +597,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
           ? { desktopControlUserId: gatewayHostMeta.desktopControlUserId }
           : {},
       isHostOwner: isHostOwnerPrincipal,
+      isHostMember,
       desktopGatewayStatus: () => desktopGatewayStatus(),
       unbindGatewayHost: (cookieHeader) => unbindGatewayHost(cookieHeader),
       browserRuntime,
@@ -1042,6 +1063,8 @@ interface HandlerContext {
   desktopControlInfo?: () => { desktopControlUserId?: string };
   /** 是否为该 Host 所有者（无 Gateway 独立模式恒为 true） */
   isHostOwner?: (principal: Principal | null) => Promise<boolean>;
+  /** 账号模式下该 Gateway 账号是否为这台 Host 的成员（owner + 受邀成员） */
+  isHostMember?: (userId: string) => Promise<boolean>;
   /** 桌面端 Gateway 连接/绑定状态 */
   desktopGatewayStatus?: () => Record<string, unknown>;
   /** 解绑当前 Host（删除 Gateway Host 记录、停止隧道与本地身份文件） */
@@ -1089,7 +1112,24 @@ function proxyGatewayRequest(
     // 防止客户端伪造的转发头影响 Gateway 的 Origin 判定
     delete headers["x-forwarded-host"];
     delete headers["x-forwarded-proto"];
-    const upstream = transport.request(
+    let finished = false;
+    let upstream!: http.ClientRequest;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      res.off("close", onDownstreamClose);
+      req.off("aborted", onDownstreamClose);
+      resolve();
+    };
+    // 浏览器关闭/刷新页面或入口隧道取消请求时，必须同步断开到 Gateway 的上游连接，
+    // 否则 /gateway-api/api/events 这类 SSE 会在 Gateway 残留订阅并让用户一直显示在线。
+    const onDownstreamClose = (): void => {
+      if (!finished) {
+        if (!res.writableEnded && !upstream.destroyed) upstream.destroy();
+        finish();
+      }
+    };
+    upstream = transport.request(
       {
         protocol: target.protocol,
         hostname: target.hostname,
@@ -1099,6 +1139,11 @@ function proxyGatewayRequest(
         headers,
       },
       (upstreamRes) => {
+        if (finished || res.destroyed) {
+          upstreamRes.destroy();
+          finish();
+          return;
+        }
         const headers: http.OutgoingHttpHeaders = { ...upstreamRes.headers };
         const rawSetCookie = headers["set-cookie"];
         if (rawSetCookie && !requestIsHttps(req)) {
@@ -1107,24 +1152,35 @@ function proxyGatewayRequest(
         }
         res.writeHead(upstreamRes.statusCode ?? 502, headers);
         upstreamRes.pipe(res);
-        upstreamRes.on("end", resolve);
-        upstreamRes.on("error", resolve);
+        upstreamRes.on("end", finish);
+        upstreamRes.on("error", () => {
+          if (!res.writableEnded && !res.destroyed) res.end();
+          finish();
+        });
+        upstreamRes.on("aborted", () => {
+          if (!res.writableEnded && !res.destroyed) res.end();
+          finish();
+        });
       },
     );
     upstream.on("error", () => {
-      if (!res.headersSent) {
-        sendJson(res, 502, {
-          error: { code: "GATEWAY_UNREACHABLE", message: "Gateway 不可达" },
-        });
-      } else if (!res.writableEnded) {
-        res.end();
+      if (!finished) {
+        if (!res.destroyed && !res.headersSent) {
+          sendJson(res, 502, {
+            error: { code: "GATEWAY_UNREACHABLE", message: "Gateway 不可达" },
+          });
+        } else if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+        finish();
       }
-      resolve();
     });
     req.on("error", () => {
-      upstream.destroy();
-      resolve();
+      if (!upstream.destroyed) upstream.destroy();
+      finish();
     });
+    res.on("close", onDownstreamClose);
+    req.on("aborted", onDownstreamClose);
     req.pipe(upstream);
   });
 }
@@ -1226,6 +1282,11 @@ async function handleRequest(
         const code = result.reason === "LOCKED" ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS";
         sendError(res, new HttpError(401, code, code === "ACCOUNT_LOCKED" ? "account temporarily locked" : "invalid credentials"));
         return;
+      }
+      // 账号模式下只允许这台 Host 的成员登录（本机 loopback 同样受限），避免任意 Gateway 账号使用本机模型/工作区
+      if (ctx.isHostMember && !(await ctx.isHostMember(result.user.id))) {
+        await accountAuth.logout(result.cookie).catch(() => undefined);
+        throw new HttpError(403, "NOT_HOST_MEMBER", "该 Gateway 账号不是这台电脑的成员，无法登录本机 Host");
       }
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
@@ -1767,6 +1828,13 @@ async function handleRequest(
   if (!ctx.auth.isAuthorized(req.headers.cookie)) {
     sendError(res, new HttpError(401, "AUTH_REQUIRED", "authentication required"));
     return;
+  }
+  if (ctx.auth.gatewayMode && ctx.isHostMember) {
+    const principal = ctx.auth.authenticate(req.headers.cookie);
+    if (principal?.kind === "user" && principal.userId && !(await ctx.isHostMember(principal.userId))) {
+      sendError(res, new HttpError(403, "NOT_HOST_MEMBER", "当前账号不是这台电脑的成员，无法访问"));
+      return;
+    }
   }
 
   if (req.method && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {

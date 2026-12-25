@@ -100,6 +100,20 @@ test("账号模式：旧无主 main 自动归属 Gateway owner，只保留一个
       })).res,
     );
     await createGatewayUser(gwBase, gwAdminCookie, "alice", "alice-pass", "member");
+    const aliceGatewayCookie = cookieOf(
+      (await api(gwBase, "POST", "/api/auth/login", {
+        body: { username: "alice", password: "alice-pass" },
+      })).res,
+    );
+    const gwHosts = await api(gwBase, "GET", "/api/hosts", { cookie: gwAdminCookie });
+    const gwHostId = gwHosts.body.hosts[0].id as string;
+    const invite = await api(gwBase, "POST", `/api/hosts/${gwHostId}/invites`, {
+      cookie: gwAdminCookie,
+      body: { role: "member" },
+    });
+    await api(gwBase, "POST", `/api/host-invites/${invite.body.invite.token}/accept`, {
+      cookie: aliceGatewayCookie,
+    });
     const aliceLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-pass" },
     });
