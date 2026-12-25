@@ -5,7 +5,6 @@ import {
   LayersIcon,
   LinkIcon,
   MessageSquareIcon,
-  PanelLeftOpenIcon,
   RepeatIcon,
   SettingsIcon,
 } from "../../icons.tsx";
@@ -69,11 +68,9 @@ export function NavStrip({
 export function NavRail({
   destination,
   onNavigate,
-  onExpand,
 }: {
   destination: NavDestination;
   onNavigate: (destination: NavDestination) => void;
-  onExpand?: () => void;
 }) {
   const primary = NAV_DESTINATIONS.filter((entry) => entry.id !== "settings");
   const settings = NAV_DESTINATIONS.find((entry) => entry.id === "settings")!;
@@ -104,17 +101,6 @@ export function NavRail({
       </div>
       <div className="nav-rail-spacer" />
       <div className="nav-rail-group desktop-no-drag">
-        {onExpand ? (
-          <button
-            type="button"
-            aria-label="展开侧栏"
-            title="展开侧栏"
-            onClick={onExpand}
-            className="nav-rail-item"
-          >
-            <PanelLeftOpenIcon size={17} />
-          </button>
-        ) : null}
         <button
           type="button"
           data-destination={settings.id}

@@ -9,6 +9,7 @@ import {
   MenuIcon,
   MicIcon,
   MoreIcon,
+  PanelLeftOpenIcon,
   PanelRightIcon,
   RepeatIcon,
   SearchIcon,
@@ -26,6 +27,8 @@ export function ShellTitlebar({
   density,
   showSidebarMenu,
   onOpenSidebar,
+  sidebarCollapsed,
+  onExpandSidebar,
   voiceCallReady,
   onVoiceCall,
   onOpenSearch,
@@ -46,6 +49,8 @@ export function ShellTitlebar({
   density: "simple" | "advanced";
   showSidebarMenu: boolean;
   onOpenSidebar: () => void;
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
   voiceCallReady?: boolean;
   onVoiceCall: () => void;
   onOpenSearch: () => void;
@@ -155,6 +160,18 @@ export function ShellTitlebar({
 
   return (
     <header className="titlebar shell-titlebar desktop-drag flex shrink-0 items-center gap-2 px-3 sm:px-5">
+      {sidebarCollapsed && onExpandSidebar ? (
+        <button
+          type="button"
+          data-testid="expand-sidebar"
+          onClick={onExpandSidebar}
+          title="展开侧栏（Ctrl/⌘ + B）"
+          aria-label="展开侧栏"
+          className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-2)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] md:flex"
+        >
+          <PanelLeftOpenIcon size={17} />
+        </button>
+      ) : null}
       {showSidebarMenu ? (
         <button
           type="button"
