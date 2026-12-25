@@ -342,7 +342,7 @@ export function Sidebar({
             )
           ) : null}
 
-          {gatewayEnabled && !rail && !workspaceMode ? (() => {
+          {gatewayEnabled && !rail ? (() => {
             const friendGroups = (() => {
               const map = new Map<string, FriendContactView[]>();
               for (const friend of social.friends) {
