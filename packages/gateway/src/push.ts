@@ -3,10 +3,9 @@
  * VAPID 私钥与订阅仅保存在 Gateway 数据目录；通知载荷只含简短标题/正文/深链。
  */
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { generateVAPIDKeys, sendNotification, setVapidDetails } from "web-push";
-import { atomicWriteJson } from "@hl/harness";
+import { JsonPersistQueue, loadJsonState } from "./storage.ts";
 
 export interface GatewayPushPayload {
   title: string;
@@ -55,6 +54,7 @@ function normalizeSubscription(raw: unknown): { endpoint: string; p256dh: string
 export class GatewayPushHub {
   private readonly keysFile: string;
   private readonly subscriptionsFile: string;
+  private readonly writer: JsonPersistQueue;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private vapid: VapidKeys | null = null;
   private subscriptions = new Map<string, StoredSubscription>();
@@ -62,6 +62,7 @@ export class GatewayPushHub {
   constructor(dataDir: string, logger?: (event: Record<string, unknown>) => void) {
     this.keysFile = path.join(dataDir, "gateway-push-vapid.json");
     this.subscriptionsFile = path.join(dataDir, "gateway-push-subscriptions.json");
+    this.writer = new JsonPersistQueue(this.subscriptionsFile, logger);
     this.logger = logger;
   }
 
@@ -70,27 +71,25 @@ export class GatewayPushHub {
     if (this.vapid) {
       setVapidDetails(this.vapid.subject, this.vapid.publicKey, this.vapid.privateKey);
     }
-    try {
-      const raw = JSON.parse(await readFile(this.subscriptionsFile, "utf8")) as unknown;
-      if (Array.isArray(raw)) {
-        for (const item of raw) {
-          if (!item || typeof item !== "object") continue;
-          const record = item as Partial<StoredSubscription>;
-          const normalized = normalizeSubscription({ endpoint: record.endpoint, keys: record.keys });
-          if (!normalized || typeof record.userId !== "string" || !record.userId) continue;
-          this.subscriptions.set(normalized.endpoint, {
-            id: typeof record.id === "string" && record.id ? record.id : this.idFor(normalized.endpoint),
-            userId: record.userId,
-            endpoint: normalized.endpoint,
-            keys: { p256dh: normalized.p256dh, auth: normalized.auth },
-            createdAt: typeof record.createdAt === "number" ? record.createdAt : Date.now(),
-            lastUsedAt: typeof record.lastUsedAt === "number" ? record.lastUsedAt : Date.now(),
-            ...(typeof record.userAgent === "string" && record.userAgent ? { userAgent: record.userAgent.slice(0, 200) } : {}),
-          });
-        }
-      }
-    } catch {
-      this.subscriptions.clear();
+    const loaded = await loadJsonState<unknown[]>(
+      this.subscriptionsFile,
+      (raw) => (Array.isArray(raw) ? raw : null),
+      { logger: this.logger },
+    );
+    for (const item of loaded.data ?? []) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Partial<StoredSubscription>;
+      const normalized = normalizeSubscription({ endpoint: record.endpoint, keys: record.keys });
+      if (!normalized || typeof record.userId !== "string" || !record.userId) continue;
+      this.subscriptions.set(normalized.endpoint, {
+        id: typeof record.id === "string" && record.id ? record.id : this.idFor(normalized.endpoint),
+        userId: record.userId,
+        endpoint: normalized.endpoint,
+        keys: { p256dh: normalized.p256dh, auth: normalized.auth },
+        createdAt: typeof record.createdAt === "number" ? record.createdAt : Date.now(),
+        lastUsedAt: typeof record.lastUsedAt === "number" ? record.lastUsedAt : Date.now(),
+        ...(typeof record.userAgent === "string" && record.userAgent ? { userAgent: record.userAgent.slice(0, 200) } : {}),
+      });
     }
   }
 
@@ -99,18 +98,25 @@ export class GatewayPushHub {
   }
 
   private async loadOrCreateVapid(): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(this.keysFile, "utf8")) as Partial<VapidKeys>;
-      if (typeof raw.publicKey === "string" && raw.publicKey && typeof raw.privateKey === "string" && raw.privateKey) {
-        this.vapid = {
-          publicKey: raw.publicKey,
-          privateKey: raw.privateKey,
-          subject: typeof raw.subject === "string" && raw.subject ? raw.subject : process.env.HL_VAPID_SUBJECT?.trim() || DEFAULT_VAPID_SUBJECT,
-        };
-        return;
-      }
-    } catch {
-      // generate below
+    const loaded = await loadJsonState<Partial<VapidKeys>>(
+      this.keysFile,
+      (raw) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+        const record = raw as Partial<VapidKeys>;
+        if (typeof record.publicKey !== "string" || !record.publicKey) return null;
+        if (typeof record.privateKey !== "string" || !record.privateKey) return null;
+        return record;
+      },
+      { logger: this.logger },
+    );
+    const raw = loaded.data;
+    if (raw) {
+      this.vapid = {
+        publicKey: raw.publicKey!,
+        privateKey: raw.privateKey!,
+        subject: typeof raw.subject === "string" && raw.subject ? raw.subject : process.env.HL_VAPID_SUBJECT?.trim() || DEFAULT_VAPID_SUBJECT,
+      };
+      return;
     }
     const generated = generateVAPIDKeys();
     this.vapid = {
@@ -118,11 +124,12 @@ export class GatewayPushHub {
       privateKey: generated.privateKey,
       subject: process.env.HL_VAPID_SUBJECT?.trim() || DEFAULT_VAPID_SUBJECT,
     };
-    await atomicWriteJson(this.keysFile, this.vapid);
+    // VAPID 新生成后立即持久化；用独立队列文件避免与订阅文件写入耦合
+    await new JsonPersistQueue(this.keysFile, this.logger).persist(this.vapid);
   }
 
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.subscriptionsFile, [...this.subscriptions.values()]);
+    await this.writer.persist([...this.subscriptions.values()]);
   }
 
   status(userId: string): { publicKey: string; subscriptionCount: number } {

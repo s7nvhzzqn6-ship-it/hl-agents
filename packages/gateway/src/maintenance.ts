@@ -210,6 +210,43 @@ export class LoginRateLimiter {
   }
 }
 
+/** 通用固定窗口限流：达到上限时抛 429，用于好友请求/私聊发送/Host 通知等写操作 */
+export class RateLimiter {
+  private readonly maxAttempts: number;
+  private readonly code: string;
+  private readonly message: string;
+  private readonly windowMs: number;
+  private readonly attempts = new Map<string, { count: number; resetAt: number }>();
+
+  constructor(maxAttempts: number, windowMs: number, code: string, message: string) {
+    this.maxAttempts = maxAttempts;
+    this.windowMs = windowMs;
+    this.code = code;
+    this.message = message;
+  }
+
+  private prune(now: number): void {
+    for (const [key, entry] of this.attempts) {
+      if (entry.resetAt <= now) this.attempts.delete(key);
+    }
+  }
+
+  consume(key: string, now = Date.now()): void {
+    this.prune(now);
+    const entry = this.attempts.get(key);
+    if (entry && entry.resetAt > now) {
+      if (entry.count >= this.maxAttempts) throw new HttpError(429, this.code, this.message);
+      entry.count += 1;
+      return;
+    }
+    this.attempts.set(key, { count: 1, resetAt: now + this.windowMs });
+  }
+
+  reset(key: string): void {
+    this.attempts.delete(key);
+  }
+}
+
 export function clientAddress(req: IncomingMessage): string {
   const forwarded = req.headers["x-forwarded-for"];
   const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();

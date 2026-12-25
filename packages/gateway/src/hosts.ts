@@ -2,15 +2,17 @@
  * Gateway 主机注册、成员、邀请、主电脑归属与唯一桌面控制用户。
  * 共享电脑强隔离的运行时在 Host/桌面端实现；Gateway 负责身份、成员关系与权限事实。
  */
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { randomBytes, createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { GatewayHostView, HostBotSummary, HostInviteSummary, HostInviteView, HostMemberRole, User } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
+import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 
 export type { HostBotSummary };
+
+/** Host 正常心跳间隔约 10s；超过该阈值（同时兼容旧版 30s 心跳）未收到心跳即判离线 */
+export const HOST_HEARTBEAT_TIMEOUT_MS = 45_000;
 
 function sanitizeBots(value: unknown): HostBotSummary[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -47,6 +49,8 @@ interface HostRecord {
   bots?: HostBotSummary[];
   createdAt: number;
   lastSeenAt?: number;
+  /** 最近一次 HTTP 心跳或隧道建连时间；超过阈值未刷新即视为离线 */
+  lastHeartbeatAt?: number;
 }
 
 interface HostMemberRecord {
@@ -94,44 +98,53 @@ function isHostRole(value: unknown): value is HostMemberRole {
 export class HostStore {
   private readonly file: string;
   private readonly accounts: GatewayAccounts;
+  private readonly writer: JsonPersistQueue;
+  private readonly logger?: GatewayLogger;
   private state: HostState = { hosts: [], members: [], invites: [], homes: {} };
 
-  constructor(dataDir: string, accounts: GatewayAccounts) {
+  constructor(dataDir: string, accounts: GatewayAccounts, logger?: GatewayLogger) {
     this.file = path.join(dataDir, "gateway-hosts.json");
     this.accounts = accounts;
+    this.logger = logger;
+    this.writer = new JsonPersistQueue(this.file, logger);
   }
 
   async load(): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<HostState>;
-      const rawInvites = Array.isArray(raw.invites) ? (raw.invites as Partial<HostInviteRecord>[]) : [];
-      let migrated = false;
-      const invites: HostInviteRecord[] = [];
-      for (const entry of rawInvites) {
-        if (!entry || typeof entry.tokenHash !== "string" || !entry.tokenHash) continue;
-        const id = typeof entry.id === "string" && entry.id
-          ? entry.id
-          : "inv-" + entry.tokenHash.slice(0, 16);
-        if (typeof entry.id !== "string" || !entry.id) migrated = true;
-        invites.push({
-          ...(entry as HostInviteRecord),
-          id,
-        });
-      }
-      this.state = {
-        hosts: Array.isArray(raw.hosts) ? raw.hosts : [],
-        members: Array.isArray(raw.members) ? raw.members : [],
-        invites,
-        homes: raw.homes && typeof raw.homes === "object" ? raw.homes : {},
-      };
-      if (migrated) await this.persist();
-    } catch {
+    const loaded = await loadJsonState<Partial<HostState>>(
+      this.file,
+      (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<HostState>) : null),
+      { logger: this.logger },
+    );
+    const raw = loaded.data;
+    if (!raw) {
       this.state = { hosts: [], members: [], invites: [], homes: {} };
+      return;
     }
+    const rawInvites = Array.isArray(raw.invites) ? (raw.invites as Partial<HostInviteRecord>[]) : [];
+    let migrated = false;
+    const invites: HostInviteRecord[] = [];
+    for (const entry of rawInvites) {
+      if (!entry || typeof entry.tokenHash !== "string" || !entry.tokenHash) continue;
+      const id = typeof entry.id === "string" && entry.id
+        ? entry.id
+        : "inv-" + entry.tokenHash.slice(0, 16);
+      if (typeof entry.id !== "string" || !entry.id) migrated = true;
+      invites.push({
+        ...(entry as HostInviteRecord),
+        id,
+      });
+    }
+    this.state = {
+      hosts: Array.isArray(raw.hosts) ? raw.hosts : [],
+      members: Array.isArray(raw.members) ? raw.members : [],
+      invites,
+      homes: raw.homes && typeof raw.homes === "object" ? raw.homes : {},
+    };
+    if (migrated) await this.persist();
   }
 
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.file, this.state);
+    await this.writer.persist(this.state);
   }
 
   private memberOf(hostId: string, userId: string): HostMemberRecord | undefined {
@@ -255,6 +268,22 @@ export class HostStore {
   /** 某 Host 的所有者 userId（在线状态与主电脑语义判定用） */
   ownerOfHost(hostId: string): string | undefined {
     return this.state.hosts.find((entry) => entry.id === hostId)?.ownerUserId;
+  }
+
+  /** 用户作为 owner 持有的 Host 数量（注册配额用） */
+  ownedHostCount(userId: string): number {
+    return this.state.hosts.filter((entry) => entry.ownerUserId === userId).length;
+  }
+
+  /** 可接收某 Host 通知的成员 userId（含 owner，去重） */
+  memberUserIds(hostId: string): string[] {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) return [];
+    const ids = new Set<string>([host.ownerUserId]);
+    for (const member of this.state.members) {
+      if (member.hostId === hostId) ids.add(member.userId);
+    }
+    return [...ids];
   }
 
   /** 以该 Host 为主电脑的全部用户（Host 上下线时逐一重算这些用户的在线态） */
@@ -577,7 +606,7 @@ export class HostStore {
   }
 
   /** 用户移除自己的 Host（解绑/清理旧主机；会同时清理成员、邀请与主电脑映射） */
-  async removeHost(userId: string, hostId: string): Promise<void> {
+  async removeHost(userId: string, hostId: string): Promise<string> {
     const member = this.memberOf(hostId, userId);
     if (!member) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
     if (member.role !== "owner") throw new HttpError(403, "FORBIDDEN", "只有主机所有者可以移除主机");
@@ -588,6 +617,35 @@ export class HostStore {
       if (hid === hostId) delete this.state.homes[uid];
     }
     await this.persist();
+    return hostId;
+  }
+
+  /** 心跳时间戳：旧数据缺失 lastHeartbeatAt 时退回到 lastSeenAt，便于升级后平滑过期 */
+  private heartbeatTimestamp(host: HostRecord): number | undefined {
+    const value = host.lastHeartbeatAt ?? host.lastSeenAt;
+    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  }
+
+  /** 心跳是否仍在有效期内（调用方还需结合实时隧道判断是否可访问） */
+  isHeartbeatFresh(hostId: string, now = Date.now(), timeoutMs = HOST_HEARTBEAT_TIMEOUT_MS): boolean {
+    const host = this.state.hosts.find((entry) => entry.id === hostId);
+    if (!host) return false;
+    const last = this.heartbeatTimestamp(host);
+    return last !== undefined && now - last <= timeoutMs;
+  }
+
+  /** 把心跳超时的 online 记录落盘为 offline；返回本次过期的 Host（不覆盖 lastSeenAt，保留最后在线时间） */
+  async expireStaleHosts(now = Date.now(), timeoutMs = HOST_HEARTBEAT_TIMEOUT_MS): Promise<string[]> {
+    const expired: string[] = [];
+    for (const host of this.state.hosts) {
+      if (host.status !== "online") continue;
+      const last = this.heartbeatTimestamp(host);
+      if (last !== undefined && now - last <= timeoutMs) continue;
+      host.status = "offline";
+      expired.push(host.id);
+    }
+    if (expired.length > 0) await this.persist();
+    return expired;
   }
 
   /** 隧道连接/断开时更新在线状态（Host 主动出站 WS 的真实连接状态） */
@@ -595,7 +653,11 @@ export class HostStore {
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) return;
     const next = online ? "online" : "offline";
-    if (host.status === next) return;
+    if (online) host.lastHeartbeatAt = Date.now();
+    if (host.status === next) {
+      if (online) await this.persist();
+      return;
+    }
     host.status = next;
     host.lastSeenAt = Date.now();
     await this.persist();
@@ -606,18 +668,22 @@ export class HostStore {
     return this.homeHostId(userId) === hostId;
   }
 
-  /** 由 Host 隧道使用 hostSecret 更新在线状态 */
+  /**
+   * 由 Host 隧道/事件流使用 hostSecret 上报心跳：
+   * 只刷新存活时间、Bot 摘要与 endpoint；是否在线由隧道实时连接 + 心跳有效期共同决定，
+   * 不再让单独一次 HTTP 心跳覆盖离线状态。
+   */
   async heartbeat(
     hostId: string,
     hostSecret: string,
-    status: "online" | "offline" = "online",
     bots?: unknown,
     endpoint?: unknown,
   ): Promise<void> {
     const host = this.verifyHostSecret(hostId, hostSecret) && this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
-    host.status = status;
-    host.lastSeenAt = Date.now();
+    const now = Date.now();
+    host.lastHeartbeatAt = now;
+    host.lastSeenAt = now;
     const sanitized = sanitizeBots(bots);
     if (sanitized !== undefined) host.bots = sanitized;
     if (typeof endpoint === "string") {
@@ -639,14 +705,35 @@ export class HostStore {
     return { invite, target: this.accounts.requireUserById(targetUserId) };
   }
 
-  async cleanupUser(userId: string): Promise<void> {
-    // 删除账号时移除其成员关系；其作为 owner 的主机需先转移/删除（这里只清理非 owner 成员）
-    this.state.members = this.state.members.filter((entry) => {
-      if (entry.userId !== userId) return true;
-      if (entry.role === "owner") return true;
-      return false;
-    });
+  /**
+   * 删除用户时清理 Host 相关数据：
+   * - 删除该用户作为 owner 的全部 Host（连同成员、邀请、home 映射）；
+   * - 从其他共享 Host 移除该用户成员关系，并回退其桌面控制权；
+   * - 返回用于断开隧道/入口连接的 Host ID 列表。
+   */
+  async cleanupUser(userId: string): Promise<{ deletedHostIds: string[]; touchedHostIds: string[] }> {
+    const deletedHostIds = this.state.hosts
+      .filter((entry) => entry.ownerUserId === userId)
+      .map((entry) => entry.id);
+    const deletedSet = new Set(deletedHostIds);
+    const leftHostIds = this.state.members
+      .filter((entry) => entry.userId === userId && !deletedSet.has(entry.hostId))
+      .map((entry) => entry.hostId);
+    const touchedHostIds = [...new Set([...deletedHostIds, ...leftHostIds])];
+    if (deletedSet.size > 0) {
+      this.state.hosts = this.state.hosts.filter((entry) => !deletedSet.has(entry.id));
+      this.state.members = this.state.members.filter((entry) => !deletedSet.has(entry.hostId));
+      this.state.invites = this.state.invites.filter((entry) => !deletedSet.has(entry.hostId));
+      for (const [uid, hid] of Object.entries(this.state.homes)) {
+        if (deletedSet.has(hid)) delete this.state.homes[uid];
+      }
+    }
+    this.state.members = this.state.members.filter((entry) => entry.userId !== userId);
+    for (const host of this.state.hosts) {
+      if (host.desktopControlUserId === userId) host.desktopControlUserId = host.ownerUserId;
+    }
     delete this.state.homes[userId];
-    await this.persist();
+    if (touchedHostIds.length > 0) await this.persist();
+    return { deletedHostIds, touchedHostIds };
   }
 }

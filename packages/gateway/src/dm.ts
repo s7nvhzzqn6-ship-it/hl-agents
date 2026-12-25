@@ -3,12 +3,11 @@
  * 第一阶段只支持一对一文字；图片/附件与 Bot 消息后续阶段接入。
  */
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BotDmMode, DmBotPolicyView, DmConversationView, DmMessageView } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
+import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 import type { SocialStore } from "./social.ts";
 
 interface DmUserPrefs {
@@ -71,38 +70,43 @@ export class DmStore {
   private readonly file: string;
   private readonly accounts: GatewayAccounts;
   private readonly social: SocialStore;
+  private readonly writer: JsonPersistQueue;
+  private readonly logger?: GatewayLogger;
   private state: DmState = { conversations: [], messages: [], reads: {} };
   private lastTimestamp = 0;
   private readonly maxMessagesPerConversation: number;
 
-  constructor(dataDir: string, accounts: GatewayAccounts, social: SocialStore) {
+  constructor(dataDir: string, accounts: GatewayAccounts, social: SocialStore, logger?: GatewayLogger) {
     this.file = path.join(dataDir, "gateway-dm.json");
     this.accounts = accounts;
     this.social = social;
+    this.logger = logger;
+    this.writer = new JsonPersistQueue(this.file, logger);
     const rawMax = Number(process.env.HL_GATEWAY_DM_MAX_MESSAGES || 2000);
     this.maxMessagesPerConversation = Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : 2000;
   }
 
   async load(): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<DmState>;
-      this.state = {
-        conversations: Array.isArray(raw.conversations) ? raw.conversations : [],
-        messages: Array.isArray(raw.messages) ? raw.messages : [],
-        reads: raw.reads && typeof raw.reads === "object" ? raw.reads : {},
-      };
-      this.lastTimestamp = this.state.messages.reduce(
-        (max, message) => Math.max(max, message.createdAt),
-        0,
-      );
-      let trimmed = false;
-      for (const conversation of this.state.conversations) {
-        if (this.trimConversation(conversation.id)) trimmed = true;
-      }
-      if (trimmed) await this.persist();
-    } catch {
-      this.state = { conversations: [], messages: [], reads: {} };
+    const loaded = await loadJsonState<Partial<DmState>>(
+      this.file,
+      (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<DmState>) : null),
+      { logger: this.logger },
+    );
+    const raw = loaded.data;
+    this.state = {
+      conversations: Array.isArray(raw?.conversations) ? raw!.conversations : [],
+      messages: Array.isArray(raw?.messages) ? raw!.messages : [],
+      reads: raw?.reads && typeof raw.reads === "object" ? raw.reads : {},
+    };
+    this.lastTimestamp = this.state.messages.reduce(
+      (max, message) => Math.max(max, message.createdAt),
+      0,
+    );
+    let trimmed = false;
+    for (const conversation of this.state.conversations) {
+      if (this.trimConversation(conversation.id)) trimmed = true;
     }
+    if (trimmed) await this.persist();
   }
 
   /** 单会话消息保留上限（默认 2000 条，HL_GATEWAY_DM_MAX_MESSAGES 可调），避免 JSON 无限增长 */
@@ -122,7 +126,7 @@ export class DmStore {
   }
 
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.file, this.state);
+    await this.writer.persist(this.state);
   }
 
   private nextTimestamp(): number {
@@ -427,8 +431,18 @@ export class DmStore {
   }
 
   async cleanupUser(userId: string): Promise<void> {
-    // 账号删除时保留对方仍需看到的会话与消息；仅删除该用户的已读游标，避免消息消失
+    // 账号删除：该用户参与的私聊会话一并移除，避免另一方会话列表因找不到参与者而报错
+    const removedIds = new Set(
+      this.state.conversations
+        .filter((conversation) => conversation.userA === userId || conversation.userB === userId)
+        .map((conversation) => conversation.id),
+    );
     for (const reads of Object.values(this.state.reads)) delete reads[userId];
+    if (removedIds.size > 0) {
+      this.state.conversations = this.state.conversations.filter((conversation) => !removedIds.has(conversation.id));
+      this.state.messages = this.state.messages.filter((message) => !removedIds.has(message.conversationId));
+      for (const conversationId of removedIds) delete this.state.reads[conversationId];
+    }
     await this.persist();
   }
 }

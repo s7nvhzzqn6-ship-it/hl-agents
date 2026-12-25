@@ -3,7 +3,6 @@
  * 全部按全局 userId 存储，属于 Gateway 账号级数据。
  */
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   FriendContactView,
@@ -14,8 +13,8 @@ import type {
   UserRole,
 } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";
+import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 
 interface FriendshipRecord {
   id: string;
@@ -86,6 +85,8 @@ function pairKey(a: string, b: string): [string, string] {
 export class SocialStore {
   private readonly file: string;
   private readonly accounts: GatewayAccounts;
+  private readonly writer: JsonPersistQueue;
+  private readonly logger?: GatewayLogger;
   private presence: SocialPresenceProvider = { isOnline: () => false };
   private state: SocialState = {
     friendships: [],
@@ -96,36 +97,32 @@ export class SocialStore {
     privacy: {},
   };
 
-  constructor(dataDir: string, accounts: GatewayAccounts) {
+  constructor(dataDir: string, accounts: GatewayAccounts, logger?: GatewayLogger) {
     this.file = path.join(dataDir, "gateway-social.json");
     this.accounts = accounts;
+    this.logger = logger;
+    this.writer = new JsonPersistQueue(this.file, logger);
   }
 
   async load(): Promise<void> {
-    try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<SocialState>;
-      this.state = {
-        friendships: Array.isArray(raw.friendships) ? raw.friendships : [],
-        requests: Array.isArray(raw.requests) ? raw.requests : [],
-        blocks: Array.isArray(raw.blocks) ? raw.blocks : [],
-        groups: Array.isArray(raw.groups) ? raw.groups : [],
-        contacts: Array.isArray(raw.contacts) ? raw.contacts : [],
-        privacy: raw.privacy && typeof raw.privacy === "object" ? raw.privacy : {},
-      };
-    } catch {
-      this.state = {
-        friendships: [],
-        requests: [],
-        blocks: [],
-        groups: [],
-        contacts: [],
-        privacy: {},
-      };
-    }
+    const loaded = await loadJsonState<Partial<SocialState>>(
+      this.file,
+      (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<SocialState>) : null),
+      { logger: this.logger },
+    );
+    const raw = loaded.data;
+    this.state = {
+      friendships: Array.isArray(raw?.friendships) ? raw!.friendships : [],
+      requests: Array.isArray(raw?.requests) ? raw!.requests : [],
+      blocks: Array.isArray(raw?.blocks) ? raw!.blocks : [],
+      groups: Array.isArray(raw?.groups) ? raw!.groups : [],
+      contacts: Array.isArray(raw?.contacts) ? raw!.contacts : [],
+      privacy: raw?.privacy && typeof raw.privacy === "object" ? raw.privacy : {},
+    };
   }
 
   private async persist(): Promise<void> {
-    await atomicWriteJson(this.file, this.state);
+    await this.writer.persist(this.state);
   }
 
   /** 注入在线状态查询（Gateway 服务启动时接真实 presence，未注入时默认离线） */

@@ -15,6 +15,8 @@ export interface GatewayPresenceDeps {
   hosts: HostStore;
   tunnel: HostTunnelHub;
   social: SocialStore;
+  /** 心跳有效期（默认与 HostStore 一致；测试可注入更短值） */
+  hostHeartbeatTimeoutMs?: number;
 }
 
 export class GatewayPresence {
@@ -31,6 +33,7 @@ export class GatewayPresence {
     if (this.deps.events.subscriberCount(userId) > 0) return true;
     const homeHostId = this.deps.hosts.homeHostId(userId);
     if (!homeHostId) return false;
+    if (!this.deps.hosts.isHeartbeatFresh(homeHostId, Date.now(), this.deps.hostHeartbeatTimeoutMs)) return false;
     return this.deps.hostEvents.hostOnline(homeHostId) || this.deps.tunnel.has(homeHostId);
   }
 
