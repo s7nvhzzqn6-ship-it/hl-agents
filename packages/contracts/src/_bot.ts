@@ -77,6 +77,8 @@ export interface BotSummary {
   /** 自定义头像；旧 Bot 没有时前端按 id 哈希生成 */
   avatar?: BotAvatarStyle;
   purpose?: string;
+  /** 专长标签：主 Bot 选人时参考的轻量能力描述 */
+  specialties?: string[];
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
   /** 是否为用户主 bot（侧栏独立置顶显示；缺省按 id==="main" 兼容） */
@@ -124,6 +126,8 @@ export interface BotSettingsView {
   ui?: BotUiDescriptor;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
+  /** 专长标签（个人助理团队分工） */
+  specialties?: string[];
   /** 现有分组，供选择或补全 */
   groups: string[];
   workspace: string;
@@ -196,6 +200,8 @@ export interface BotSettingsView {
   codeAgentWorkspaceReady: boolean;
   /** 调用 computer_* 时是否自动弹出远程桌面画面（只读观看，不接管） */
   autoOpenRemoteDesktop: boolean;
+  /** 是否允许从被委派任务中沉淀学习/知识/技能（默认 true） */
+  learnFromDelegation?: boolean;
 }
 
 export interface BotMcpServerView {
@@ -210,6 +216,7 @@ export interface BotOptionView {
   id: string;
   name: string;
   group?: string;
+  specialties?: string[];
   status: "active" | "paused" | "retired";
   model: string;
 }

@@ -3604,6 +3604,7 @@ if (segments[1] === "bots" && segments[2]) {
         name: body.name,
         avatar: body.avatar,
         group: body.group,
+        specialties: body.specialties,
         workspace: body.workspace,
         workspaceEnv: body.workspaceEnv,
         workspaceConnectionId: body.workspaceConnectionId,
@@ -3628,6 +3629,7 @@ if (segments[1] === "bots" && segments[2]) {
         codeAgentCapabilitiesWsl: body.codeAgentCapabilitiesWsl,
         codeAgentCapabilitiesRemote: body.codeAgentCapabilitiesRemote,
         autoOpenRemoteDesktop: body.autoOpenRemoteDesktop,
+        learnFromDelegation: body.learnFromDelegation,
         ui: body.ui,
       });
       // 远端 Bot 实际用的是实例上记录的模型（/invoke 按它解析配置）；

@@ -313,6 +313,7 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         soul: promptFingerprint(ctx.soulCache.get(options.botId) ?? ""),
         memory: promptFingerprint(ctx.memoryPrompt(options.botId).content),
         knowledge: promptFingerprint(ctx.knowledgeSummaryCache.get(options.botId) ?? ""),
+        rolePrompt: promptFingerprint(ctx.rolePromptFor(options.botId, options.codeAgent)),
       },
       ...(options.codeAgent
         ? {

@@ -421,6 +421,7 @@ function recordLearning(ctx: Ctx, state: ConversationState, turn: TurnView): voi
         lessons,
         rules,
         preferences,
+        ...(turn.forwardedBy ? { delegated: true } : {}),
       });
       if (!trace) {
         state.learningPhases.delete(turn.id);
@@ -1015,7 +1016,7 @@ export const turnRunner = {
             meta,
             messages: runtimeMessages,
           }).catch(() => undefined);
-          if (!turn.forwardedBy) recordLearning(this, state, turn);
+          if (!turn.forwardedBy || state.profile.learnFromDelegation !== false) recordLearning(this, state, turn);
           await this.completeDelegationBackfill(turn);
           // Bot 可能在本 Turn 中更新了记忆文件
           if (!turn.forwardedBy) await this.afterTurnMemory(state, turn);

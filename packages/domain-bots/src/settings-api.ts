@@ -575,6 +575,7 @@ export const settingsApi = {
       name?: unknown;
       avatar?: unknown;
       group?: unknown;
+      specialties?: unknown;
       workspace?: unknown;
       workspaceEnv?: unknown;
       model?: unknown;
@@ -600,6 +601,7 @@ export const settingsApi = {
       codeAgentCapabilitiesWsl?: unknown;
       codeAgentCapabilitiesRemote?: unknown;
       autoOpenRemoteDesktop?: unknown;
+      learnFromDelegation?: unknown;
       ui?: unknown;
     },
   ): Promise<BotSettingsView> {
@@ -666,6 +668,18 @@ export const settingsApi = {
       state.group = definition.group;
     }
 
+    if (input.specialties !== undefined) {
+      if (!Array.isArray(input.specialties) || input.specialties.some((item) => typeof item !== "string")) {
+        throw new HttpError(422, "INVALID_INPUT", "specialties must be an array of strings");
+      }
+      try {
+        await this.registry.setSpecialties(botId, input.specialties as string[]);
+        await (this as unknown as { refreshBotProfiles?: () => Promise<void> }).refreshBotProfiles?.();
+      } catch (error) {
+        throw new HttpError(422, "INVALID_INPUT", error instanceof Error ? error.message : "invalid specialties");
+      }
+    }
+
     if (input.model !== undefined) {
       if (typeof input.model !== "string" || !input.model.trim() || input.model.trim().length > 120) {
         throw new HttpError(422, "INVALID_INPUT", "model must be a non-empty string");
@@ -730,6 +744,12 @@ export const settingsApi = {
         throw new HttpError(422, "INVALID_INPUT", "autoOpenRemoteDesktop must be a boolean");
       }
       profile.autoOpenRemoteDesktop = input.autoOpenRemoteDesktop;
+    }
+    if (input.learnFromDelegation !== undefined) {
+      if (typeof input.learnFromDelegation !== "boolean") {
+        throw new HttpError(422, "INVALID_INPUT", "learnFromDelegation must be a boolean");
+      }
+      profile.learnFromDelegation = input.learnFromDelegation;
     }
     if (input.maxSteps !== undefined) {
       if (
@@ -1132,6 +1152,7 @@ export const settingsApi = {
     if (nameChanged) {
       // 委派 / @提及按 registry 的名字解析；设置改名必须写回，否则只能用 id 命中
       await this.registry.upsert({ id: botId, name: profile.name });
+      await (this as unknown as { refreshBotProfiles?: () => Promise<void> }).refreshBotProfiles?.();
     }
     const modelChanged = profile.model !== state.profile.model;
     state.profile = profile;

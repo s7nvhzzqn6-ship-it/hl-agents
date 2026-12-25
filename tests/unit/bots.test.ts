@@ -68,6 +68,51 @@ test("bots: remove 删除整个 Bot 目录，且拒绝非法 id", async () => {
   }
 });
 
+test("bots: specialties 规范化、持久化并且可清空", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-bots-specialties-"));
+  try {
+    const registry = new BotRegistry(root);
+    const created = await registry.upsert({
+      id: "dev",
+      name: "开发助手",
+      purpose: "编码与调试",
+      specialties: [" 代码调试 ", "资料检索", "代码调试", "", "a".repeat(40)],
+    });
+    assert.deepEqual(created.specialties, [
+      "代码调试",
+      "资料检索",
+      "a".repeat(24),
+    ]);
+
+    const reloaded = await new BotRegistry(root).get("dev");
+    assert.deepEqual(reloaded?.specialties, created.specialties);
+
+    // 常规 upsert（改名）不应丢失专长
+    await registry.upsert({ id: "dev", name: "开发" });
+    assert.deepEqual((await registry.get("dev"))?.specialties, created.specialties);
+
+    // setSpecialties 覆盖并去重、上限 8 个
+    const replaced = await registry.setSpecialties("dev", [
+      "A1", "a1", "B2", "C3", "D4", "E5", "F6", "G7", "H8", "I9",
+    ]);
+    assert.deepEqual(replaced.specialties, ["A1", "B2", "C3", "D4", "E5", "F6", "G7", "H8"]);
+
+    // 传空数组清空标签，且持久化后不残留旧值
+    await registry.setSpecialties("dev", []);
+    const cleared = await new BotRegistry(root).get("dev");
+    assert.equal(cleared?.specialties, undefined);
+    assert.equal(cleared?.purpose, "编码与调试");
+
+    // 非数组拒绝
+    await assert.rejects(
+      () => registry.setSpecialties("dev", "代码" as unknown as string[]),
+      /specialties must be an array of strings/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("bots: legacy sub and specialist fields are ignored", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-bots-"));
   try {
