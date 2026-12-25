@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { app, session } from "electron";
-import type { FrpConfig } from "@hl/contracts";
+import type { DesktopPreferences, FrpConfig } from "@hl/contracts";
+import { normalizeDesktopPreferences } from "./preferences.ts";
 
 export interface DesktopGatewayConfig {
   /** Gateway 根地址，如 https://111.228.50.55:2025 */
@@ -21,6 +22,8 @@ export interface ClientConfig {
   frp?: FrpConfig;
   /** Gateway 统一账号 / 主机连接配置，由主进程持久化 */
   gateway?: DesktopGatewayConfig;
+  /** 桌面端本机偏好（截屏保护、内置浏览器代理等） */
+  preferences?: DesktopPreferences;
 }
 
 export type ProbeResult = "ok" | "unauthorized" | "offline";
@@ -42,6 +45,9 @@ export async function readClientConfig(): Promise<ClientConfig> {
     const out: ClientConfig = {};
     if (typeof parsed?.hostUrl === "string") out.hostUrl = parsed.hostUrl;
     if (parsed?.frp && typeof parsed.frp === "object") out.frp = parsed.frp;
+    if (parsed?.preferences && typeof parsed.preferences === "object") {
+      out.preferences = normalizeDesktopPreferences(parsed.preferences);
+    }
     if (parsed?.gateway && typeof parsed.gateway === "object") {
       const raw = parsed.gateway as Partial<DesktopGatewayConfig>;
       if (typeof raw.url === "string" && raw.url.trim()) {
@@ -65,6 +71,13 @@ export async function writeClientConfig(patch: ClientConfig): Promise<void> {
     const file = configPath();
     const current = await readClientConfig();
     const merged: ClientConfig = { ...current, ...patch };
+    // 偏好对象按字段合并，避免只改一项时丢掉其它偏好；patch.preferences 省略即保留原值
+    if (patch.preferences) {
+      merged.preferences = normalizeDesktopPreferences({
+        ...(current.preferences ?? {}),
+        ...patch.preferences,
+      });
+    }
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, JSON.stringify(merged, null, 2) + "\n", { mode: 0o600 });
   } catch {

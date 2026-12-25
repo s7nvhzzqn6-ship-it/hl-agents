@@ -15,6 +15,7 @@ import {
   McpManager,
   promptFingerprint,
   redactSecrets,
+  resetLocalOcrCache,
   resolveWorkspacePath,
   runtimeWorkspace,
   wslDistro,
@@ -66,6 +67,7 @@ import type {
   ConnectorToolView,
   ConnectorView,
   MessageView,
+  RuntimeSettings,
   ServerEvent,
   SkillLibraryView,
   SkillSummaryView,
@@ -125,6 +127,8 @@ import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "@hl/domain-bots
 import { MemoryStore } from "@hl/domain-memory";
 import {
   BotSettingsStore,
+  applyRuntimeEnvSettings,
+  defaultRuntimeSettings,
   isModelProvider,
   SettingsStore,
   type BotSettings,
@@ -345,7 +349,16 @@ export class BotManager {
   triggerSeen = new Map<string, number>();
   private readonly config: AppConfig;
   private readonly provider: Provider;
-  private readonly allowBash: boolean;
+  /** 宿主是否具备 bash 能力（安装检测/启动参数）；实际是否注册 bash 工具还受 runtimeSettings.bashEnabled 控制 */
+  private readonly bashCapability: boolean;
+  /** 默认 getter：安装可用且设置开启时才允许 bash 工具 */
+  get allowBash(): boolean {
+    return this.bashCapability && this.runtimeSettings.bashEnabled;
+  }
+  /** 设置页用于提示 Git Bash/宿主的 bash 能力是否可用 */
+  get bashAvailable(): boolean {
+    return this.bashCapability;
+  }
   private readonly requireToolApproval: boolean;
   readonly browserControl?: BrowserControl;
   readonly browserRuntime?: BrowserRuntime;
@@ -357,6 +370,8 @@ export class BotManager {
   private readonly settings: SettingsStore;
   /** 全局电脑操作设置（内存副本，与 settings.json 同步） */
   computerSettings: ComputerUseSettingsView = { ...DEFAULT_COMPUTER_SETTINGS };
+  /** 运行环境与后台任务设置（内存副本，与 settings.json 同步；含向量检索密钥） */
+  runtimeSettings: RuntimeSettings = defaultRuntimeSettings();
   /** 全局语音通话设置（内存副本，含密钥，仅宿主持有） */
   voiceSettings: VoiceSettings = {
     ...DEFAULT_VOICE_SETTINGS,
@@ -477,8 +492,11 @@ export class BotManager {
   /** 后台任务（整合、知识库维护等）：close 必须等它们全部结束 */
   private readonly backgroundTasks = new Set<Promise<unknown>>();
   private readonly states = new Map<string, ConversationState>();
-  /** conversation.json 保留的完整 Turn 数；更早记录只在 log.jsonl */
-  private readonly turnRetention = turnRetention();
+  /** conversation.json 保留的完整 Turn 数；更早记录只在 log.jsonl（随 runtime 设置更新） */
+  private turnRetentionValue = turnRetention();
+  get turnRetention(): number {
+    return this.turnRetentionValue;
+  }
   /** 每个 Bot 上次创建 runtime 时的输入指纹：设置变更时只重建真正受影响的 Bot */
   private readonly runtimeFingerprints = new Map<string, string>();
   /** 前台 Turn 名额与排队；startTurn 仍然只通过 admit/release 使用它 */
@@ -585,7 +603,7 @@ export class BotManager {
     this.injectedCodeAgentViews = options.codeAgentViews;
     this.workspace = options.config.workspace;
     this.provider = options.provider;
-    this.allowBash = options.allowBash;
+    this.bashCapability = options.allowBash;
     this.requireToolApproval = options.requireToolApproval === true;
     this.browserControl = options.browserControl;
     this.computerInputControl = options.computerInputControl;
@@ -619,14 +637,13 @@ export class BotManager {
     this.knowledge =
       options.knowledge ??
       new KnowledgeStore(this.registry.root, {
-        embedding:
-          process.env.HL_EMBEDDING_MODEL || process.env.HL_EMBEDDING_BASE_URL
-            ? {
-                apiKey: process.env.HL_EMBEDDING_API_KEY ?? this.config.apiKey,
-                baseUrl: process.env.HL_EMBEDDING_BASE_URL ?? this.config.baseUrl,
-                model: process.env.HL_EMBEDDING_MODEL || undefined,
-              }
-            : undefined,
+        embedding: this.runtimeSettings.embeddingEnabled
+          ? {
+              apiKey: this.runtimeSettings.embeddingApiKey || this.config.apiKey,
+              baseUrl: this.runtimeSettings.embeddingBaseUrl || this.config.baseUrl,
+              model: this.runtimeSettings.embeddingModel || undefined,
+            }
+          : undefined,
       });
     this.skills = options.skills ?? new SkillLibrary();
     this.inbox = options.inbox;
@@ -696,8 +713,8 @@ export class BotManager {
       },
     ];
     this.model = options.config.model;
-    this.fallbackModel = process.env.HL_FALLBACK_MODEL ?? "";
-    this.fastModel = process.env.HL_FAST_MODEL ?? "";
+    this.fallbackModel = (process.env.HL_FALLBACK_MODEL ?? "").trim();
+    this.fastModel = (process.env.HL_FAST_MODEL ?? "").trim();
     this.defaults = {
       maxSteps: options.config.maxSteps,
       maxToolCalls: options.config.maxToolCalls,
@@ -832,6 +849,9 @@ export class BotManager {
     this.remote.load(saved.remoteConnections);
     this.computerSettings = { ...saved.computer };
     this.voiceSettings = saved.voice;
+    this.runtimeSettings = saved.runtime;
+    this.turnRetentionValue = saved.runtime.turnRetention;
+    applyRuntimeEnvSettings(this.runtimeSettings);
     this.defaults = {
       maxSteps: saved.defaultMaxSteps,
       maxToolCalls: saved.defaultMaxToolCalls,
@@ -933,14 +953,52 @@ export class BotManager {
     timer.unref?.();
   }
 
+  /** 应用运行配置变化：同步旧版环境变量通道、刷新受影响运行时与后台任务。 */
+  applyRuntimeSettings(previous: RuntimeSettings): void {
+    const next = this.runtimeSettings;
+    applyRuntimeEnvSettings(next);
+    this.turnRetentionValue = next.turnRetention;
+    if (previous.ocrEnabled !== next.ocrEnabled || previous.ocrPython !== next.ocrPython) {
+      resetLocalOcrCache();
+    }
+    const runtimeInputsChanged =
+      previous.bashEnabled !== next.bashEnabled ||
+      previous.wslDistro !== next.wslDistro ||
+      previous.searchBaseUrl !== next.searchBaseUrl ||
+      previous.searchAllowPrivate !== next.searchAllowPrivate;
+    if (runtimeInputsChanged) {
+      this.metaHarness = this.buildMetaHarness();
+      this.rebuildAllRuntimes();
+    }
+    if (
+      previous.selfImprovementEnabled !== next.selfImprovementEnabled ||
+      previous.selfImprovementIntervalMs !== next.selfImprovementIntervalMs
+    ) {
+      this.startSelfImprovementWorker();
+    }
+  }
+
+  private stopSelfImprovementWorker(): void {
+    if (this.selfImprovementTimer) {
+      clearInterval(this.selfImprovementTimer);
+      this.selfImprovementTimer = null;
+    }
+    if (this.selfImprovementKickoff) {
+      clearTimeout(this.selfImprovementKickoff);
+      this.selfImprovementKickoff = null;
+    }
+  }
+
   /**
    * 后台自进化 Worker：定期扫描失败/纠正/性能指标并补复盘，不等待用户新提问。
-   * 默认每 5 分钟一次；HL_SELF_IMPROVEMENT_INTERVAL_MS 可覆盖（<=0 关闭）。
+   * 周期与开关来自运行环境设置（缺省每 5 分钟；兼容旧环境变量兜底）。
    */
   private startSelfImprovementWorker(): void {
-    const raw = Number(process.env.HL_SELF_IMPROVEMENT_INTERVAL_MS ?? 5 * 60 * 1000);
-    const intervalMs = Number.isFinite(raw) ? raw : 5 * 60 * 1000;
-    if (intervalMs <= 0) return;
+    this.stopSelfImprovementWorker();
+    if (this.closing) return;
+    const { selfImprovementEnabled, selfImprovementIntervalMs } = this.runtimeSettings;
+    if (!selfImprovementEnabled || selfImprovementIntervalMs <= 0) return;
+    const intervalMs = Math.max(5_000, selfImprovementIntervalMs);
     this.selfImprovementKickoff = setTimeout(() => {
       this.selfImprovementKickoff = null;
       if (this.closing) return;
@@ -950,7 +1008,7 @@ export class BotManager {
     this.selfImprovementTimer = setInterval(() => {
       if (this.closing) return;
       void this.sweepSelfImprovement().catch(() => undefined);
-    }, Math.max(5_000, intervalMs));
+    }, intervalMs);
     this.selfImprovementTimer.unref?.();
   }
 
@@ -1365,8 +1423,8 @@ export class BotManager {
       fallbackProvider: fallback?.provider,
       fallbackModel: fallback?.model,
       allowBash: this.allowBash,
-      webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
-      webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
+      webSearchBaseUrl: this.runtimeSettings.searchBaseUrl || undefined,
+      webSearchAllowPrivate: this.runtimeSettings.searchAllowPrivate,
       imageGenerate: this.imageConfigFor(entry),
       logger: this.logger,
     });
@@ -3970,14 +4028,7 @@ export class BotManager {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
-    if (this.selfImprovementTimer) {
-      clearInterval(this.selfImprovementTimer);
-      this.selfImprovementTimer = null;
-    }
-    if (this.selfImprovementKickoff) {
-      clearTimeout(this.selfImprovementKickoff);
-      this.selfImprovementKickoff = null;
-    }
+    this.stopSelfImprovementWorker();
     this.fileWatcher?.close();
     this.fileWatcher = null;
     this.triggerSeen.clear();

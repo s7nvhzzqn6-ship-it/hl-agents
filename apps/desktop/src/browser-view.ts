@@ -102,13 +102,13 @@ function isLocalOrigin(origin: string): boolean {
 }
 
 /**
- * HL_BROWSER_PROXY：direct（默认，保持原有直连行为）/ system / auto / http(s) 或 socks 代理地址 / Chromium 规则串。
- * 本地开发地址始终绕过代理。
+ * 内置浏览器代理：direct（默认，直连）/ system / auto / http(s) 或 socks 代理地址 / Chromium 规则串。
+ * 本地开发地址始终绕过代理；配置由桌面端偏好提供，旧环境变量仅在未保存设置时兜底。
  */
-function browserProxyConfig(): ProxyConfig {
-  const raw = (process.env.HL_BROWSER_PROXY ?? "direct").trim();
+function browserProxyConfig(proxy: string, bypass: string): ProxyConfig {
+  const raw = proxy.trim();
   if (!raw || raw.toLowerCase() === "direct") return { mode: "direct" };
-  const extra = process.env.HL_BROWSER_PROXY_BYPASS?.trim();
+  const extra = bypass.trim();
   const proxyBypassRules = extra ? `<local>,127.0.0.1,${extra}` : "<local>,127.0.0.1";
   const lower = raw.toLowerCase();
   if (lower === "system") return { mode: "system", proxyBypassRules };
@@ -118,10 +118,10 @@ function browserProxyConfig(): ProxyConfig {
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error(`HL_BROWSER_PROXY 不是有效地址：${raw}`);
+    throw new Error(`内置浏览器代理不是有效地址：${raw}`);
   }
   if (!["http:", "https:", "socks4:", "socks5:"].includes(parsed.protocol)) {
-    throw new Error(`HL_BROWSER_PROXY 不支持的协议：${parsed.protocol}`);
+    throw new Error(`内置浏览器代理不支持的协议：${parsed.protocol}`);
   }
   return { mode: "fixed_servers", proxyRules: raw, proxyBypassRules };
 }
@@ -376,6 +376,10 @@ class BrowserController {
   private browserSessionRef: ReturnType<typeof session.fromPartition> | null = null;
   private proxyReady: Promise<void> | null = null;
   private proxyKey = "";
+  private proxyPreferences = {
+    proxy: process.env.HL_BROWSER_PROXY ?? "direct",
+    bypass: process.env.HL_BROWSER_PROXY_BYPASS ?? "",
+  };
   private window: BrowserWindow | null = null;
   private spaces = new Map<string, BrowserSpace>();
   private currentSpaceId = DEFAULT_SPACE_ID;
@@ -444,9 +448,14 @@ class BrowserController {
     return this.browserSessionRef;
   }
 
-  /** 默认直连；HL_BROWSER_PROXY 变化时下一次导航即重新应用，无需重启。 */
+  /** 更新内置浏览器代理配置；下一次导航 ensureProxyConfigured 会按新配置重新应用。 */
+  setProxyPreferences(preferences: { proxy: string; bypass: string }): void {
+    this.proxyPreferences = { proxy: preferences.proxy, bypass: preferences.bypass };
+  }
+
+  /** 默认直连；偏好变化时下一次导航即重新应用，无需重启。 */
   private async ensureProxyConfigured(): Promise<void> {
-    const config = browserProxyConfig();
+    const config = browserProxyConfig(this.proxyPreferences.proxy, this.proxyPreferences.bypass);
     const key = JSON.stringify(config);
     if (this.proxyReady && this.proxyKey === key) {
       await this.proxyReady;

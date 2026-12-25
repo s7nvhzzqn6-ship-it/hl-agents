@@ -157,6 +157,8 @@ const SETTINGS_SECTION_KEYS = new Set<SettingsSection>([
   "data",
   "computer",
   "voice",
+  "runtime",
+  "desktop",
   "archived",
   "about",
 ]);
@@ -169,6 +171,8 @@ const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   data: "数据备份",
   computer: "电脑操作",
   voice: "语音通话",
+  runtime: "运行环境",
+  desktop: "桌面端",
   archived: "已归档 Bot",
   about: "关于",
 };

@@ -225,3 +225,112 @@ test("settings api: Bot 设置校验、过滤无效工具并持久化", async ()
     await rm(h.dir, { recursive: true, force: true });
   }
 });
+
+test("settings api: 运行环境配置校验、密钥脱敏与持久化", async () => {
+  const envKeys = [
+    "HL_WSL_DISTRO",
+    "HL_WSL_KEEPALIVE",
+    "HL_OCR_DISABLED",
+    "HL_OCR_PYTHON",
+    "HL_BASH_PATH",
+  ] as const;
+  const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  const h = await setup();
+  try {
+    const initial = (await call(h.server, h.cookie, "/api/settings")).json as SettingsView;
+    assert.equal(initial.runtime.bashEnabled, true);
+    assert.equal(initial.runtime.ocrEnabled, true);
+    assert.equal(initial.runtime.turnRetention, 100);
+    assert.equal(initial.runtime.hasEmbeddingApiKey, false);
+    assert.equal("embeddingApiKey" in initial.runtime, false);
+
+    const invalid: Array<Record<string, unknown>> = [
+      { runtime: { unknownField: true } },
+      { runtime: { turnRetention: 10 } },
+      { runtime: { selfImprovementIntervalMs: 10 } },
+      { runtime: { searchBaseUrl: "ftp://example.com" } },
+      { runtime: { embeddingApiKey: 123 } },
+      { runtime: { wslKeepAlive: "yes" } },
+    ];
+    for (const patch of invalid) {
+      const response = await call(h.server, h.cookie, "/api/settings", "PATCH", patch);
+      assert.equal(response.status, 422, JSON.stringify(patch));
+    }
+
+    const updated = await call(h.server, h.cookie, "/api/settings", "PATCH", {
+      runtime: {
+        bashEnabled: false,
+        wslDistro: "Debian",
+        wslKeepAlive: false,
+        bashPath: "C:\\Git\\bin\\bash.exe",
+        headlessBrowser: true,
+        headlessBrowserProfile: "/tmp/hl-profile",
+        searchBaseUrl: "http://127.0.0.1:8888",
+        searchAllowPrivate: true,
+        embeddingEnabled: true,
+        embeddingBaseUrl: "https://embed.example.com/v1",
+        embeddingModel: "embed-1",
+        embeddingApiKey: "secret-embed-key",
+        selfImprovementEnabled: false,
+        selfImprovementIntervalMs: 600_000,
+        turnRetention: 42,
+      },
+    });
+    assert.equal(updated.status, 200);
+    const runtime = (updated.json as SettingsView).runtime;
+    assert.equal(runtime.bashEnabled, false);
+    assert.equal(runtime.wslDistro, "Debian");
+    assert.equal(runtime.wslKeepAlive, false);
+    assert.equal(runtime.bashPath, "C:\\Git\\bin\\bash.exe");
+    assert.equal(runtime.headlessBrowser, true);
+    assert.equal(runtime.headlessBrowserProfile, "/tmp/hl-profile");
+    assert.equal(runtime.searchBaseUrl, "http://127.0.0.1:8888");
+    assert.equal(runtime.searchAllowPrivate, true);
+    assert.equal(runtime.embeddingEnabled, true);
+    assert.equal(runtime.embeddingBaseUrl, "https://embed.example.com/v1");
+    assert.equal(runtime.embeddingModel, "embed-1");
+    assert.equal(runtime.hasEmbeddingApiKey, true);
+    assert.equal(runtime.selfImprovementEnabled, false);
+    assert.equal(runtime.selfImprovementIntervalMs, 600_000);
+    assert.equal(runtime.turnRetention, 42);
+    assert.equal("embeddingApiKey" in runtime, false);
+    assert.equal(JSON.stringify(updated.json).includes("secret-embed-key"), false);
+
+    const persisted = JSON.parse(
+      await readFile(path.join(h.dataDir, "settings.json"), "utf8"),
+    ) as { runtime?: { embeddingApiKey?: string; turnRetention?: number; searchBaseUrl?: string } };
+    assert.equal(persisted.runtime?.embeddingApiKey, "secret-embed-key");
+    assert.equal(persisted.runtime?.turnRetention, 42);
+    assert.equal(persisted.runtime?.searchBaseUrl, "http://127.0.0.1:8888");
+
+    // OCR 配置走同一 runtime 分组；只提交局部字段不会清空其它运行配置
+    const ocr = await call(h.server, h.cookie, "/api/settings", "PATCH", {
+      runtime: { ocrEnabled: false, ocrPython: "py-ocr" },
+    });
+    assert.equal(ocr.status, 200);
+    const afterOcr = (ocr.json as SettingsView).runtime;
+    assert.equal(afterOcr.ocrEnabled, false);
+    assert.equal(afterOcr.ocrPython, "py-ocr");
+    assert.equal(afterOcr.turnRetention, 42);
+    assert.equal(afterOcr.hasEmbeddingApiKey, true);
+
+    const cleared = await call(h.server, h.cookie, "/api/settings", "PATCH", {
+      runtime: { embeddingApiKey: null },
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal((cleared.json as SettingsView).runtime.hasEmbeddingApiKey, false);
+    const afterClear = JSON.parse(
+      await readFile(path.join(h.dataDir, "settings.json"), "utf8"),
+    ) as { runtime?: { embeddingApiKey?: string } };
+    // 空串是“已明确清除”标记，避免下次启动又从环境变量兜底恢复
+    assert.equal(afterClear.runtime?.embeddingApiKey, "");
+  } finally {
+    for (const key of envKeys) {
+      const value = previousEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await h.server.close();
+    await rm(h.dir, { recursive: true, force: true });
+  }
+});

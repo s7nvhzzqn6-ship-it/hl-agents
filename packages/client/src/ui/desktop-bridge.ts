@@ -1,5 +1,11 @@
 /** 桌面壳注入到页面的 bridge；浏览器中不存在 */
-import type { BrowserSpaceView, FrpConfig, FrpStatus } from "@hl/contracts";
+import type {
+  BrowserSpaceView,
+  DesktopPreferences,
+  DesktopPreferencesPatch,
+  FrpConfig,
+  FrpStatus,
+} from "@hl/contracts";
 
 export interface BrowserBounds {
   x: number;
@@ -59,6 +65,13 @@ export interface BrowserBridge {
 }
 
 export interface DesktopBridge {
+  /** 桌面端本机偏好（仅 Electron 桌面端提供） */
+  preferences?: {
+    get: () => Promise<{ ok: boolean; preferences?: DesktopPreferences; message?: string }>;
+    update: (
+      patch: DesktopPreferencesPatch,
+    ) => Promise<{ ok: boolean; preferences?: DesktopPreferences; message?: string }>;
+  };
   setTheme?: (source: "light" | "dark" | "system") => void;
   windowControls?: {
     minimize?: () => void;

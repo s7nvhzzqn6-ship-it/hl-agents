@@ -112,8 +112,8 @@ export async function startEmbeddedHost(options: {
   const serverOptions = {
     config,
     provider,
-    // bash 工具依赖 PATH 里的 bash（Windows 上由 Git Bash 提供）；没有就关掉
-    allowBash: process.env.HL_DESKTOP_BASH === "0" ? false : bashAvailable(),
+    // bash 能力由桌面进程检测可用性；是否启用由全局运行环境设置控制（旧 HL_DESKTOP_BASH=0 仅作默认兜底）
+    allowBash: bashAvailable(),
     // 用户要求默认直接执行，不再逐次弹危险操作确认。
     requireToolApproval: false,
     browserControl: options.browserControl,

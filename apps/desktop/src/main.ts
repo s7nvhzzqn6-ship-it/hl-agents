@@ -25,7 +25,7 @@ import {
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { NsisUpdater } from "electron-updater";
-import type { HostEvent } from "@hl/contracts";
+import type { DesktopPreferences, HostEvent } from "@hl/contracts";
 import {
   connectToHost,
   parseHostInput,
@@ -36,6 +36,11 @@ import {
 } from "./client.ts";
 import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
 import { frpManager, normalizeFrpConfig } from "./frp.ts";
+import {
+  defaultDesktopPreferences,
+  mergeDesktopPreferencesPatch,
+  normalizeDesktopPreferences,
+} from "./preferences.ts";
 import { saveSetupConfig } from "./setup.ts";
 import { createAppWindow, createConnectWindow, createDesktopOverlay, createSetupWindow } from "./windows.ts";
 import { extractOpenFilePaths } from "./open-file.ts";
@@ -451,6 +456,24 @@ let mainWindow: BrowserWindow | null = null;
 let connectWindow: BrowserWindow | null = null;
 let setupWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
+/** 桌面端本机偏好；默认值兼容旧 HL_DESKTOP_ALLOW_CAPTURE / HL_BROWSER_PROXY 环境变量 */
+let desktopPreferences: DesktopPreferences = defaultDesktopPreferences();
+
+async function loadDesktopPreferences(): Promise<void> {
+  const saved = await readClientConfig();
+  desktopPreferences = normalizeDesktopPreferences(saved.preferences);
+  applyDesktopPreferences();
+}
+
+function applyDesktopPreferences(): void {
+  for (const win of [mainWindow, overlayWindow]) {
+    if (win && !win.isDestroyed()) win.setContentProtection(desktopPreferences.hideFromCapture);
+  }
+  browserController.setProxyPreferences({
+    proxy: desktopPreferences.browserProxy,
+    bypass: desktopPreferences.browserProxyBypass,
+  });
+}
 let tray: Tray | null = null;
 let quitting = false;
 let lastInboxId = "";
@@ -553,7 +576,12 @@ function toggleDesktopOverlay(): void {
   const url = new URL(base);
   url.searchParams.set("overlay", "desktop");
   url.searchParams.set("botId", "main");
-  const win = createDesktopOverlay(url.toString(), PRELOAD, url.origin);
+  const win = createDesktopOverlay(
+    url.toString(),
+    PRELOAD,
+    url.origin,
+    desktopPreferences.hideFromCapture,
+  );
   overlayWindow = win;
   win.on("closed", () => {
     overlayWindow = null;
@@ -589,7 +617,13 @@ function showMainWindow(): void {
 
 function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): void {
   activeHostUrl = baseUrl;
-  const win = createAppWindow(baseUrl, allowDevOrigin ? devUiUrl : undefined, PRELOAD, APP_ICON);
+  const win = createAppWindow(
+    baseUrl,
+    allowDevOrigin ? devUiUrl : undefined,
+    PRELOAD,
+    APP_ICON,
+    desktopPreferences.hideFromCapture,
+  );
   mainWindow = win;
   browserController.bindWindow(win);
   win.on("close", (event) => {
@@ -1095,6 +1129,7 @@ async function bootstrap(): Promise<void> {
   // 托盘双击、activate 与 whenReady 可能同时触发；内嵌 host 有进程锁，重复启动会报错
   if (bootstrapStarted) return;
   bootstrapStarted = true;
+  await loadDesktopPreferences();
   const mode = await resolveMode();
   if (mode === "setup") openSetup();
   else if (mode === "client") await runClient();
@@ -1142,6 +1177,23 @@ ipcMain.on("hl:window-close", (event) => {
 ipcMain.handle("hl:window-is-maximized", (event) =>
   mainWindowSender(event) ? (mainWindow?.isMaximized() ?? false) : false,
 );
+
+// ---- 桌面端本机偏好（截屏自动隐藏、内置浏览器代理）----
+ipcMain.handle("hl:desktop-preferences-get", async (event) => {
+  if (!mainWindowSender(event)) return { ok: false, message: "非法请求" };
+  return { ok: true, preferences: { ...desktopPreferences } };
+});
+
+ipcMain.handle("hl:desktop-preferences-update", async (event, input: unknown) => {
+  if (!mainWindowSender(event)) return { ok: false, message: "非法请求" };
+  const merged = mergeDesktopPreferencesPatch(desktopPreferences, input);
+  if (!merged.ok) return merged;
+  const next = merged.preferences;
+  await writeClientConfig({ preferences: next });
+  desktopPreferences = normalizeDesktopPreferences(next);
+  applyDesktopPreferences();
+  return { ok: true, preferences: { ...desktopPreferences } };
+});
 
 /** 右侧浏览器面板：只有主窗口能控制，页面区域坐标由 React 占位元素计算后传入 */
 function parseBrowserBounds(value: unknown): BrowserBounds | null {
@@ -1235,7 +1287,7 @@ ipcMain.handle(
     let defaultPath: string | undefined;
     if (isWsl) {
       try {
-        const distro = defaultWslDistro();
+        const distro = await defaultWslDistro();
         const home = wslHome(distro);
         defaultPath = `\\\\wsl$\\${distro}\\${home.replace(/\//g, "\\").replace(/^\\/, "")}`;
       } catch {
@@ -1261,8 +1313,7 @@ ipcMain.handle(
   },
 );
 
-function defaultWslDistro(): string {
-  if (process.env.HL_WSL_DISTRO?.trim()) return process.env.HL_WSL_DISTRO.trim();
+function detectWslDistro(): string {
   try {
     const out = execFileSync("wsl.exe", ["-l", "-v"], { encoding: "utf8", windowsHide: true, timeout: 8000 });
     const line = out.replace(/\0/g, "").split(/\r?\n/).map((l) => l.trim().replace(/\s+/g, " ")).find((l) => /^\*\s+\S+/.test(l));
@@ -1270,6 +1321,24 @@ function defaultWslDistro(): string {
   } catch {
     return "Ubuntu";
   }
+}
+
+/** 目录选择器与内嵌 host 共用设置：优先读取本机 settings.json 的 runtime.wslDistro，旧环境变量兜底 */
+async function defaultWslDistro(): Promise<string> {
+  try {
+    const file = path.join(desktopHostDataDir(), "settings.json");
+    const raw = JSON.parse(await readFile(file, "utf8")) as {
+      runtime?: { wslDistro?: unknown };
+    };
+    if (raw?.runtime && typeof raw.runtime === "object" && typeof raw.runtime.wslDistro === "string") {
+      const saved = raw.runtime.wslDistro.trim();
+      return saved || detectWslDistro();
+    }
+  } catch {
+    // 没有本地设置文件时回退环境变量/系统默认
+  }
+  if (process.env.HL_WSL_DISTRO?.trim()) return process.env.HL_WSL_DISTRO.trim();
+  return detectWslDistro();
 }
 
 function wslHome(distro: string): string {

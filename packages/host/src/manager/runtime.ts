@@ -40,6 +40,7 @@ import type {
   ComputerUseMode,
   ComputerUseSettingsView,
   HostEvent,
+  RuntimeSettings,
   WorkspaceEnvironment,
 } from "@hl/contracts";
 import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/contracts";
@@ -134,6 +135,8 @@ export interface RuntimeCtx {
   config: AppConfig;
   maxContextChars: number;
   fallbackModel: string;
+  /** 运行环境与后台任务设置；搜索端点等由设置页控制，旧环境变量仅作缺省兜底 */
+  runtimeSettings: RuntimeSettings;
   /** 快模型条目的名字；空表示复用当前模型并关闭思考 */
   fastModel: string;
   /** 快模型 provider/model；视觉定位要求快模型支持图片，否则回退主模型 */
@@ -769,8 +772,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               ...(toolWhitelist === undefined || toolWhitelist.includes("web_search")
                 ? [
                     createWebSearchTool({
-                      baseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
-                      allowPrivateNetwork: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
+                      baseUrl: ctx.runtimeSettings.searchBaseUrl || undefined,
+                      allowPrivateNetwork: ctx.runtimeSettings.searchAllowPrivate,
                     }),
                   ]
                 : []),
@@ -867,8 +870,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               resolveRemote,
             }
           : {}),
-      webSearchBaseUrl: process.env.HL_SEARCH_BASE_URL || undefined,
-      webSearchAllowPrivate: process.env.HL_SEARCH_ALLOW_PRIVATE === "1",
+      webSearchBaseUrl: ctx.runtimeSettings.searchBaseUrl || undefined,
+      webSearchAllowPrivate: ctx.runtimeSettings.searchAllowPrivate,
       imageGenerate,
       ...(ctx.requireToolApproval
         ? {

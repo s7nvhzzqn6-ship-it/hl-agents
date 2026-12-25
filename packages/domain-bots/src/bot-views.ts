@@ -13,6 +13,7 @@ import type {
   CodeAgentProviderView,
   ComputerUseSettingsView,
   ConnectorView,
+  RuntimeSettings,
   SettingsView,
   SkillSummaryView,
   TurnView,
@@ -21,7 +22,12 @@ import type {
 } from "@hl/contracts";
 import { DEFAULT_BOT_ID } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
-import { availableWorkspaceEnv, type BotSettings, type ModelEntry } from "./settings.ts";
+import {
+  availableWorkspaceEnv,
+  runtimeSettingsView,
+  type BotSettings,
+  type ModelEntry,
+} from "./settings.ts";
 import { availableVoiceView } from "./voice-view.ts";
 import { HttpError } from "@hl/contracts";
 
@@ -46,6 +52,8 @@ interface Ctx {
   models: ModelEntry[];
   fallbackModel: string;
   fastModel: string;
+  runtimeSettings: RuntimeSettings;
+  bashAvailable: boolean;
   maxContextChars: number;
   metaHarness: { registry: { list(): Tool[] } };
   browserControl?: BrowserControl;
@@ -402,6 +410,7 @@ export const botViews = {
       uiTheme: this.defaults.uiTheme,
       computer: { ...this.computerSettings },
       voice: availableVoiceView(this.voiceSettings),
+      runtime: runtimeSettingsView(this.runtimeSettings, this.bashAvailable),
       context: "auto-summary",
     };
   },

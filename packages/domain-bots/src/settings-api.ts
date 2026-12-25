@@ -15,6 +15,7 @@ import type {
   ConversationMeta,
   ComputerUseSettingsView,
   HostEvent,
+  RuntimeSettings,
   ServerEvent,
   SettingsView,
 } from "@hl/contracts";
@@ -118,6 +119,106 @@ function validateComputerPatch(raw: Record<string, unknown>): void {
   }
 }
 
+const RUNTIME_BOOL_FIELDS = [
+  "bashEnabled",
+  "wslKeepAlive",
+  "ocrEnabled",
+  "headlessBrowser",
+  "searchAllowPrivate",
+  "embeddingEnabled",
+  "selfImprovementEnabled",
+] as const;
+
+const RUNTIME_TEXT_FIELDS: ReadonlyArray<readonly [string, number]> = [
+  ["wslDistro", 120],
+  ["bashPath", 1000],
+  ["ocrPython", 1000],
+  ["headlessBrowserProfile", 1000],
+  ["embeddingModel", 120],
+];
+
+const RUNTIME_URL_FIELDS = ["searchBaseUrl", "embeddingBaseUrl"] as const;
+
+const RUNTIME_PATCH_FIELDS = new Set<string>([
+  ...RUNTIME_BOOL_FIELDS,
+  ...RUNTIME_TEXT_FIELDS.map(([field]) => field),
+  ...RUNTIME_URL_FIELDS,
+  "embeddingApiKey",
+  "selfImprovementIntervalMs",
+  "turnRetention",
+]);
+
+/** 严格校验 runtime PATCH；密钥空串表示保留，null 清除。 */
+function applyRuntimePatch(current: RuntimeSettings, input: unknown): RuntimeSettings {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new HttpError(422, "INVALID_INPUT", "runtime must be an object");
+  }
+  const raw = input as Record<string, unknown>;
+  const bad = (field: string, detail: string): never => {
+    throw new HttpError(422, "INVALID_INPUT", `runtime.${field} ${detail}`);
+  };
+  for (const key of Object.keys(raw)) {
+    if (!RUNTIME_PATCH_FIELDS.has(key)) bad(key, "是未知字段");
+  }
+  const next = { ...current } as unknown as Record<string, unknown>;
+  for (const field of RUNTIME_BOOL_FIELDS) {
+    if (raw[field] === undefined) continue;
+    if (typeof raw[field] !== "boolean") bad(field, "必须是布尔值");
+    next[field] = raw[field];
+  }
+  for (const [field, max] of RUNTIME_TEXT_FIELDS) {
+    if (raw[field] === undefined) continue;
+    if (typeof raw[field] !== "string") bad(field, "必须是字符串");
+    const value = (raw[field] as string).trim();
+    if (value.length > max) bad(field, `不能超过 ${max} 个字符`);
+    next[field] = value;
+  }
+  for (const field of RUNTIME_URL_FIELDS) {
+    if (raw[field] === undefined) continue;
+    if (typeof raw[field] !== "string") bad(field, "必须是字符串");
+    const value = (raw[field] as string).trim();
+    if (value && (value.length > 500 || !/^https?:\/\//i.test(value))) {
+      bad(field, "必须为空或 http/https 地址（不超过 500 字符）");
+    }
+    next[field] = value;
+  }
+  if (raw.embeddingApiKey !== undefined) {
+    if (raw.embeddingApiKey === null) {
+      // 用空串作为“已明确清除”的落盘标记，避免下次启动又从环境变量兜底恢复
+      next.embeddingApiKey = "";
+    } else if (typeof raw.embeddingApiKey !== "string") {
+      bad("embeddingApiKey", "必须是字符串或 null");
+    } else {
+      const value = raw.embeddingApiKey.trim();
+      if (value.length > 1000) bad("embeddingApiKey", "不能超过 1000 个字符");
+      if (value) next.embeddingApiKey = value;
+    }
+  }
+  if (raw.turnRetention !== undefined) {
+    if (
+      typeof raw.turnRetention !== "number" ||
+      !Number.isInteger(raw.turnRetention) ||
+      raw.turnRetention < 20 ||
+      raw.turnRetention > 500
+    ) {
+      bad("turnRetention", "必须是 20..500 的整数");
+    }
+    next.turnRetention = raw.turnRetention;
+  }
+  if (raw.selfImprovementIntervalMs !== undefined) {
+    if (
+      typeof raw.selfImprovementIntervalMs !== "number" ||
+      !Number.isFinite(raw.selfImprovementIntervalMs) ||
+      raw.selfImprovementIntervalMs < 5_000 ||
+      raw.selfImprovementIntervalMs > 86_400_000
+    ) {
+      bad("selfImprovementIntervalMs", "必须是 5000..86400000 毫秒");
+    }
+    next.selfImprovementIntervalMs = Math.round(raw.selfImprovementIntervalMs as number);
+  }
+  return next as unknown as RuntimeSettings;
+}
+
 interface Ctx {
   config: AppConfig;
   epoch: string;
@@ -143,6 +244,10 @@ interface Ctx {
   computerSettings: ComputerUseSettingsView;
   /** 语音通话设置（内存副本，含密钥，仅宿主持有） */
   voiceSettings: import("@hl/contracts").VoiceSettings;
+  /** 运行环境与后台任务设置（含向量检索密钥，仅宿主持有） */
+  runtimeSettings: RuntimeSettings;
+  /** 应用运行配置变化：同步兼容 env、重建受影响 runtime 与后台任务 */
+  applyRuntimeSettings(previous: RuntimeSettings): void;
   computerResetProbeCache(botId?: string): void;
   registry: BotRegistry;
   states: Map<string, ConversationState>;
@@ -194,9 +299,11 @@ export const settingsApi = {
     uiTheme?: unknown;
     computer?: unknown;
     voice?: unknown;
+    runtime?: unknown;
   }): Promise<SettingsView> {
     let fallbackChanged = false;
     let fastChanged = false;
+    const previousRuntime = this.runtimeSettings;
     let nextModels = this.models;
     if (input.models !== undefined) {
       if (!Array.isArray(input.models)) {
@@ -403,6 +510,13 @@ export const settingsApi = {
       this.voiceSettings = next;
     }
 
+    let runtimeChanged = false;
+    if (input.runtime !== undefined) {
+      const nextRuntime = applyRuntimePatch(this.runtimeSettings, input.runtime);
+      runtimeChanged = JSON.stringify(nextRuntime) !== JSON.stringify(previousRuntime);
+      this.runtimeSettings = nextRuntime;
+    }
+
     const modelsChanged = JSON.stringify(nextModels) !== JSON.stringify(this.models);
     const previousModel = this.model;
     this.models = nextModels;
@@ -431,6 +545,7 @@ export const settingsApi = {
       }
       this.rebuildChangedRuntimes();
     }
+    if (runtimeChanged) this.applyRuntimeSettings(previousRuntime);
 
     await this.settings.save({
       schemaVersion: 2,
@@ -448,6 +563,7 @@ export const settingsApi = {
       uiTheme: this.defaults.uiTheme,
       computer: this.computerSettings,
       voice: this.voiceSettings,
+      runtime: this.runtimeSettings,
     });
     return this.settingsView();
   },

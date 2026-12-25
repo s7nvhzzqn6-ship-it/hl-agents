@@ -18,9 +18,12 @@ import {
 import { BotAvatar } from "./bot-avatar.tsx";
 import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
+import { DesktopSection } from "./global-settings/desktop-section.tsx";
+import { RuntimeSection } from "./global-settings/runtime-section.tsx";
 const ComputerSection = lazy(() => import("./global-settings/computer-section.tsx").then((m) => ({ default: m.ComputerSection })));
 const VoiceSection = lazy(() => import("./global-settings/voice-section.tsx").then((m) => ({ default: m.VoiceSection })));
 import { GeneralSection } from "./global-settings/general-section.tsx";
+import { desktopBridge } from "./desktop-bridge.ts";
 import { t } from "./i18n/index.ts";
 const UsageSection = lazy(() => import("./global-settings/usage-section.tsx").then((m) => ({ default: m.UsageSection })));
 const LogsSection = lazy(() => import("./global-settings/logs-section.tsx").then((m) => ({ default: m.LogsSection })));
@@ -46,6 +49,8 @@ export type SettingsSection =
   | "data"
   | "computer"
   | "voice"
+  | "runtime"
+  | "desktop"
   | "archived"
   | "about";
 
@@ -64,6 +69,8 @@ const SETTINGS_NAV_GROUPS: Array<{
       { key: "models", label: "模型" },
       { key: "computer", label: "电脑操作" },
       { key: "voice", label: "语音通话" },
+      { key: "runtime", label: "运行环境" },
+      { key: "desktop", label: "桌面端" },
     ],
   },
   {
@@ -111,6 +118,14 @@ const SETTINGS_SECTION_META: Record<SettingsSection, { title: string; subtitle: 
   voice: {
     title: "语音通话",
     subtitle: "配置实时语音服务、语音识别与合成；密钥只保存在本机，音频不落盘。",
+  },
+  runtime: {
+    title: "运行环境",
+    subtitle: "配置 bash/WSL、搜索端点、向量检索、无头浏览器、后台自进化与历史保留；旧环境变量仅作未保存时的默认值。",
+  },
+  desktop: {
+    title: "桌面端",
+    subtitle: "配置当前电脑的窗口截屏保护与内置浏览器代理；仅 Electron 桌面端可用。",
   },
   archived: {
     title: "已归档 Bot",
@@ -580,14 +595,16 @@ export function GlobalSettingsDialog({
   })();
 
   const query = navQuery.trim().toLowerCase();
+  const hasDesktopPreferences = Boolean(desktopBridge()?.preferences);
   const filteredGroups = SETTINGS_NAV_GROUPS.map((group) => ({
     ...group,
-    items: query
-      ? group.items.filter(
-          (item) =>
-            item.label.toLowerCase().includes(query) || item.key.toLowerCase().includes(query),
-        )
-      : group.items,
+    items: group.items.filter(
+      (item) =>
+        (item.key !== "desktop" || hasDesktopPreferences) &&
+        (!query ||
+          item.label.toLowerCase().includes(query) ||
+          item.key.toLowerCase().includes(query)),
+    ),
   })).filter((group) => group.items.length > 0);
   const hasNavMatch = filteredGroups.some((group) => group.items.length > 0);
   const sectionMeta = SETTINGS_SECTION_META[section];
@@ -793,6 +810,26 @@ export function GlobalSettingsDialog({
                     ))}
                 </select>
               </section>
+
+              <section className="mt-4 rounded-xl bg-black/[0.03] p-4">
+                <div className="text-[13px] font-medium text-zinc-900">快模型</div>
+                <div className="mt-0.5 text-[12px] text-zinc-500">
+                  用于目标定位、检查点等快判断；留空表示复用当前模型并关闭思考。
+                </div>
+                <select
+                  value={view?.fastModel ?? ""}
+                  disabled={saving || !view}
+                  onChange={(event) => void patch({ fastModel: event.target.value })}
+                  className="mt-3 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[12px] text-zinc-900 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+                >
+                  <option value="">复用当前模型（关闭思考）</option>
+                  {(view?.models ?? []).map((entry) => (
+                    <option key={entry.name} value={entry.name}>
+                      {entry.name} · {entry.model}
+                    </option>
+                  ))}
+                </select>
+              </section>
             </>
           ) : null}
 
@@ -857,6 +894,12 @@ export function GlobalSettingsDialog({
           {section === "voice" ? (
             <VoiceSection active={section === "voice"} onChanged={onChanged} />
           ) : null}
+
+          {/* 运行环境（bash/WSL、搜索、向量检索、无头浏览器、自进化、历史保留） */}
+          {section === "runtime" ? <RuntimeSection /> : null}
+
+          {/* 桌面端（仅 Electron：截屏自动隐藏与内置浏览器代理） */}
+          {section === "desktop" ? <DesktopSection /> : null}
 
           {/* 数据备份 */}
           {section === "data" ? (

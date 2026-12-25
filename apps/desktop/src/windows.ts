@@ -38,6 +38,7 @@ export function createAppWindow(
   devUrl?: string,
   preloadPath?: string,
   iconPath?: string,
+  hideFromCapture = true,
 ): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -61,9 +62,8 @@ export function createAppWindow(
   const origins = new Set<string>([new URL(baseUrl).origin]);
   if (devUrl) origins.add(new URL(devUrl).origin);
   attachGuards(win, origins);
-  // 与悬浮窗一致：主窗口也排除在抓屏之外，避免本机远程桌面画面里套着主窗口形成递归镜像。
-  // 排查界面问题时可用 HL_DESKTOP_ALLOW_CAPTURE=1 临时允许截屏/抓屏。
-  if (process.env.HL_DESKTOP_ALLOW_CAPTURE !== "1") win.setContentProtection(true);
+  // 与悬浮窗一致：主窗口是否排除在抓屏之外由桌面端偏好决定，避免本机远程桌面画面里套着主窗口形成递归镜像。
+  win.setContentProtection(hideFromCapture);
   win.once("ready-to-show", () => {
     // Windows 任务栏图标可能在窗口初始化后才解析，显示前再显式设一次，
     // 避免回退到 electron.exe 的默认图标。
@@ -137,6 +137,7 @@ export function createDesktopOverlay(
   url: string,
   preloadPath: string,
   allowedOrigin: string,
+  hideFromCapture = true,
 ): BrowserWindow {
   const win = new BrowserWindow({
     width: 720,
@@ -161,8 +162,8 @@ export function createDesktopOverlay(
   attachGuards(win, new Set<string>([allowedOrigin]));
   win.setAlwaysOnTop(true, "floating");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  // 关键：本机抓屏拍不到此窗口，消除递归镜像（实测 WDA_EXCLUDEFROMCAPTURE 对 GDI 有效）
-  win.setContentProtection(true);
+  // 与主窗口共用桌面端偏好：默认排除抓屏，关闭开关后允许截屏/录屏
+  win.setContentProtection(hideFromCapture);
   win.once("ready-to-show", () => win.show());
   void win.loadURL(url);
   return win;

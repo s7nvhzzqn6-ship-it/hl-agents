@@ -66,31 +66,20 @@ pnpm desktop             # Electron 桌面端；有配置时内嵌 host
 
 遇到 Cloudflare 等「Verify you are human / 正在进行安全验证」页面时，桌面浏览器与无头运行时都会自动识别并点击真人验证复选框、等待验证通过，并在工具结果里标注人机验证状态；滑块、图片验证码等无法自动通过的验证不尝试破解，仍调用 `browser_handoff` 请用户操作。
 
-代理默认直连。需要走系统或自定义代理时，在启动桌面端前设置环境变量：
+桌面端默认在截屏/录屏时隐藏主窗口和悬浮远程桌面窗，避免内置截图的递归镜像；可在「全局设置 → 桌面端 → 截屏时自动隐藏窗口」随时开关（立即生效）。旧环境变量 `HL_DESKTOP_ALLOW_CAPTURE=1` 仅在从未保存过桌面端配置时作为兜底。
 
-```bash
-# Git Bash
-HL_BROWSER_PROXY=system pnpm desktop
-HL_BROWSER_PROXY=http://127.0.0.1:7890 pnpm desktop
-```
+内置浏览器代理默认直连。需要走系统或自定义代理时，在「全局设置 → 桌面端 → 内置浏览器代理」填写并保存，下次导航即生效，无需重启：
 
-```powershell
-# PowerShell
-$env:HL_BROWSER_PROXY = "system"; pnpm desktop
-```
+- 代理模式或地址：`direct`（默认）、`system`、`auto`、`http://127.0.0.1:7890`、`socks5://127.0.0.1:7890`，或 Chromium 规则串（如 `http=127.0.0.1:7890;https=127.0.0.1:7890`）；
+- 追加绕过规则：可选，本地地址默认绕过。
 
-取值支持 `direct`（默认）、`system`、`auto`、代理 URL（`http` / `https` / `socks4` / `socks5`）以及 Chromium 规则串（如 `http=127.0.0.1:7890;https=127.0.0.1:7890`）。`HL_BROWSER_PROXY_BYPASS` 可追加绕过规则；本地地址默认绕过。下次导航即生效，无需重启。
+旧环境变量 `HL_BROWSER_PROXY` / `HL_BROWSER_PROXY_BYPASS` 仅在未保存过桌面端配置时作为默认值；保存后以设置页为准。
 
 ### 无头浏览器运行时（Web / API）
 
-桌面浏览器依赖 Electron；Web 端或外部程序可通过无头运行时使用同一套 `BrowserRuntime`。默认关闭，显式开启：
+桌面浏览器依赖 Electron；Web 端或外部程序可通过无头运行时使用同一套 `BrowserRuntime`。默认关闭，在「全局设置 → 运行环境 → 无头浏览器」开启并设置持久化 profile 目录，保存后重启宿主生效（首次需先 `pnpm exec playwright install chromium`）。旧环境变量 `HL_HEADLESS_BROWSER=1` / `HL_HEADLESS_BROWSER_PROFILE` 仍可作为未保存配置时的默认值。
 
-```bash
-pnpm exec playwright install chromium
-HL_HEADLESS_BROWSER=1 pnpm web
-```
-
-`HL_HEADLESS_BROWSER_PROFILE` 可指定持久化 profile 目录。无头模式的 Space 使用独立 BrowserContext，创建时复制当前登录态；它不提供可见界面，`browser_handoff` 会明确返回不支持人工交接。
+无头模式的 Space 使用独立 BrowserContext，创建时复制当前登录态；它不提供可见界面，`browser_handoff` 会明确返回不支持人工交接。
 
 启用后浏览器工具会注册到 Web Bot；外部程序也可以调用 host API（需要认证）：
 
@@ -125,7 +114,7 @@ curl -b cookies.txt -H 'content-type: application/json' \
 | `pnpm eval:self-improve` / `pnpm eval:self-improve:real` | 运行自学习评测 |
 | `pnpm demo:mcp` | MCP 示例 server 自检 |
 
-Web host 的参数见 `pnpm web --help`（`--config`、`--no-bash`、`--lan`、`--host`、`--port`、`--public-url`、`--no-bridge`、`--verbose`）；桌面端通过环境变量配置。
+Web host 的参数见 `pnpm web --help`（`--config`、`--no-bash`、`--lan`、`--host`、`--port`、`--public-url`、`--no-bridge`、`--verbose`）；桌面端偏好与运行环境在设置页配置，旧环境变量仅作未保存时的默认值，完整列表见 `docs/CONFIG.md`。
 
 ## OpenUI 效果展示
 
@@ -173,8 +162,8 @@ pnpm desktop
 ```
 
 - 全局配置：`C:\Users\<你>\.hl\config.yaml`；项目内 `.hl\config.yaml` 覆盖它。
-- `bash` 工具使用 Git Bash（Windows 宿主环境）；会跳过 `C:\Windows\System32\bash.exe` 这类 WSL 启动器，找不到 `bash.exe` 时从 PATH 里的 `git.exe` 反推 `<Git>\bin\bash.exe`。仍无法定位时用 `HL_BASH_PATH` 指定完整路径；`HL_DESKTOP_BASH=0` 可强制关闭。
-- 工作目录支持选择运行环境：Windows（Git Bash）、WSL（Linux 环境）或远端 · SSH。在「Bot 设置 → 基本 → 工作区」或「全局设置 → 通用 → 默认工作区」切换；WSL 下需填写发行版内的 Linux 绝对路径（如 `/home/you/project`）。默认使用系统默认 WSL 发行版（自动检测），可用 `HL_WSL_DISTRO` 指定其它发行版。
+- `bash` 工具使用 Git Bash（Windows 宿主环境）；会跳过 `C:\Windows\System32\bash.exe` 这类 WSL 启动器，找不到 `bash.exe` 时从 PATH 里的 `git.exe` 反推 `<Git>\bin\bash.exe`。可在「全局设置 → 运行环境」指定 Git Bash 路径、切换 bash 开关；旧环境变量 `HL_BASH_PATH` / `HL_DESKTOP_BASH=0` 仅作为未保存配置时的默认值。
+- 工作目录支持选择运行环境：Windows（Git Bash）、WSL（Linux 环境）或远端 · SSH。在「Bot 设置 → 基本 → 工作区」或「全局设置 → 通用 → 默认工作区」切换；WSL 下需填写发行版内的 Linux 绝对路径（如 `/home/you/project`）。WSL 发行版与常驻保活可在「全局设置 → 运行环境」配置；旧环境变量 `HL_WSL_DISTRO` / `HL_WSL_KEEPALIVE=0` 仅作为未保存配置时的默认值。
   - `bash` 工具通过 `wsl.exe -d <发行版>` 在 Linux 里执行；文件工具经 `\\wsl$\<发行版>\...` UNC 路径访问同一目录。
   - 编码执行手（pi / CodeBuddy）也按 Bot 的环境切换：WSL 下 pi-acp 与 pi 在 WSL 里启动，MCP 配置、技能目录、`PI_ACP_PI_COMMAND` 脚本全部使用 Linux 路径。首次使用需在 WSL 内安装执行手：打开「Bot 设置 → 编码助手」，切到该 Bot 的 WSL 环境后点「安装」（会装到 WSL 的 `~/.hl/code-agents`）。WSL 里需有 `node`/`npm`；pi 本体可用 `npm i -g @earendil-works/pi-coding-agent` 安装。
   - 切换环境后请重新填写对应格式的路径；运行中不可切换。

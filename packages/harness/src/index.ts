@@ -103,6 +103,7 @@ export {
   REMOTE_HELPER_DIR,
   REMOTE_HELPER_PATH,
   REMOTE_SHOTS_DIR,
+  resetLocalOcrForTest as resetLocalOcrCache,
 } from "./computer/index.ts";
 export type {
   ComputerBackend,

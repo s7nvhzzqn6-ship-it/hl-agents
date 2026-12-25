@@ -71,11 +71,6 @@ function isLoopbackAddress(address: string | undefined): boolean {
   return value === "127.0.0.1" || value === "::1" || value === "localhost";
 }
 
-function headlessBrowserEnabled(): boolean {
-  const raw = (process.env.HL_HEADLESS_BROWSER ?? "").toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes";
-}
-
 export interface WebServerOptions {
   config: AppConfig;
   provider: Provider;
@@ -330,19 +325,20 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   }
   const store = new ConversationStore(dataDir);
   const settings = new SettingsStore(dataDir);
+  // 启动期能力（向量检索/无头浏览器）在创建相关运行时前读取配置；缺省值兼容旧环境变量
+  const bootRuntime = await settings.loadRuntime();
   const inbox = new InboxStore(dataDir);
   const registry = new BotRegistry(botsDir);
   const memory = new MemoryStore(registry.root);
   const knowledge = new KnowledgeStore(registry.root, {
-    // 显式配置 HL_EMBEDDING_MODEL / HL_EMBEDDING_BASE_URL 才启用向量检索
-    embedding:
-      process.env.HL_EMBEDDING_MODEL || process.env.HL_EMBEDDING_BASE_URL
-        ? {
-            apiKey: process.env.HL_EMBEDDING_API_KEY ?? options.config.apiKey,
-            baseUrl: process.env.HL_EMBEDDING_BASE_URL ?? options.config.baseUrl,
-            model: process.env.HL_EMBEDDING_MODEL || undefined,
-          }
-        : undefined,
+    // 设置页开启向量检索才启用（旧环境变量 HL_EMBEDDING_MODEL / HL_EMBEDDING_BASE_URL 作为默认值）
+    embedding: bootRuntime.embeddingEnabled
+      ? {
+          apiKey: bootRuntime.embeddingApiKey || options.config.apiKey,
+          baseUrl: bootRuntime.embeddingBaseUrl || options.config.baseUrl,
+          model: bootRuntime.embeddingModel || undefined,
+        }
+      : undefined,
   });
   const skills = new SkillLibrary({
     root: skillsDir,
@@ -389,9 +385,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   await lock.acquire();
 
   const headlessBrowser =
-    headlessBrowserEnabled() && !options.browserRuntime && !options.browserControl
+    bootRuntime.headlessBrowser && !options.browserRuntime && !options.browserControl
       ? createHeadlessBrowserControl({
-          profileDir: process.env.HL_HEADLESS_BROWSER_PROFILE || undefined,
+          profileDir: bootRuntime.headlessBrowserProfile || undefined,
         })
       : null;
   const browserRuntime =
@@ -4215,6 +4211,7 @@ if (url.pathname === "/api/settings") {
           uiTheme: body.uiTheme,
           computer: body.computer,
           voice: body.voice,
+          runtime: body.runtime,
         }),
     );
     return true;

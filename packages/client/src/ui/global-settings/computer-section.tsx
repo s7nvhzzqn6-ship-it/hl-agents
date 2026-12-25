@@ -7,6 +7,7 @@ import {
   type ComputerUseSettingsView,
 } from "@hl/contracts";
 import { api } from "../../core/index.ts";
+import { Toggle } from "../dialog-shell.tsx";
 
 const MODE_LABEL: Record<ComputerUseMode, string> = {
   disabled: "已禁用",
@@ -51,6 +52,10 @@ export function ComputerSection({
   const [error, setError] = useState<string | null>(null);
   // 速度倍数允许输入 1.1 / 1.2 这类小数，用字符串草稿避免受控 number 输入框丢小数点
   const [speedText, setSpeedText] = useState(String(DEFAULT_COMPUTER_SETTINGS.inputSpeed));
+  // 本地 OCR 属于运行环境设置，但按语义放在电脑操作页；仅改这项时也随本页保存
+  const [ocrSaved, setOcrSaved] = useState({ enabled: true, python: "" });
+  const [ocrEnabled, setOcrEnabled] = useState(true);
+  const [ocrPython, setOcrPython] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -66,6 +71,13 @@ export function ComputerSection({
       setSaved(computer);
       setDraft(computer);
       setSpeedText(String(computer.inputSpeed));
+      const ocr = {
+        enabled: settings.runtime ? settings.runtime.ocrEnabled : true,
+        python: settings.runtime?.ocrPython ?? "",
+      };
+      setOcrSaved(ocr);
+      setOcrEnabled(ocr.enabled);
+      setOcrPython(ocr.python);
       setStatus(nextStatus);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -85,7 +97,11 @@ export function ComputerSection({
     }
   }, []);
 
-  const dirty = Boolean(saved && draft && JSON.stringify(saved) !== JSON.stringify(draft));
+  const ocrDirty =
+    ocrSaved.enabled !== ocrEnabled || ocrSaved.python !== ocrPython.trim();
+  const dirty = Boolean(
+    saved && draft && (JSON.stringify(saved) !== JSON.stringify(draft) || ocrDirty),
+  );
 
   async function save() {
     if (!draft || busy) return;
@@ -93,7 +109,13 @@ export function ComputerSection({
     setError(null);
     setNotice(null);
     try {
-      const next = await api.updateSettings({ computer: draft });
+      const ocrChanged = ocrSaved.enabled !== ocrEnabled || ocrSaved.python !== ocrPython.trim();
+      const next = await api.updateSettings({
+        computer: draft,
+        ...(ocrChanged
+          ? { runtime: { ocrEnabled, ocrPython: ocrPython.trim() } }
+          : {}),
+      });
       const merged: ComputerUseSettingsView = {
         ...DEFAULT_COMPUTER_SETTINGS,
         ...(next.computer ?? draft),
@@ -101,6 +123,12 @@ export function ComputerSection({
       setSaved(merged);
       setDraft(merged);
       setSpeedText(String(merged.inputSpeed));
+      if (next.runtime) {
+        const ocr = { enabled: next.runtime.ocrEnabled, python: next.runtime.ocrPython };
+        setOcrSaved(ocr);
+        setOcrEnabled(ocr.enabled);
+        setOcrPython(ocr.python);
+      }
       await refreshStatus();
       setNotice("电脑操作设置已保存，下一轮对话起生效。");
       onChanged?.();
@@ -490,6 +518,38 @@ export function ComputerSection({
               供 computer_browser 只读列出标签页；0 表示关闭（本项目的 browser_* 工具走自己的浏览器运行时）。
             </p>
           </div>
+          <div>
+            <label className="mb-1.5 block font-medium" htmlFor="computer-ocr-python">
+              本地 OCR Python 路径（空 = 自动探测）
+            </label>
+            <input
+              id="computer-ocr-python"
+              value={ocrPython}
+              disabled={busy}
+              spellCheck={false}
+              placeholder="python"
+              onChange={(event) => setOcrPython(event.target.value)}
+              className={FIELD_CLASS}
+            />
+            <p className="mt-1 text-[12px] text-zinc-500">
+              用于 computer_locate_text / computer_click_text 的本地文字定位；需安装 rapidocr-onnxruntime。
+              旧环境变量 HL_OCR_PYTHON 仅在未保存配置时作为默认值。
+            </p>
+          </div>
+        </div>
+        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-black/[0.03] px-3 py-2.5">
+          <span>
+            <span className="block text-[12px] font-medium text-zinc-700">启用本地 OCR</span>
+            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
+              关闭后跳过本地文字识别，直接回退快模型视觉定位；旧环境变量 HL_OCR_DISABLED=1 仅在未保存配置时作为默认值。
+            </span>
+          </span>
+          <Toggle
+            checked={ocrEnabled}
+            disabled={busy}
+            label="启用本地 OCR"
+            onChange={setOcrEnabled}
+          />
         </div>
         <div className="mt-4 flex items-center gap-3">
           <button
@@ -508,6 +568,8 @@ export function ComputerSection({
                 const restored = saved ? { ...saved } : draft;
                 setDraft(restored);
                 setSpeedText(String(restored.inputSpeed));
+                setOcrEnabled(ocrSaved.enabled);
+                setOcrPython(ocrSaved.python);
               }}
               className="text-[12px] text-zinc-500 underline-offset-2 hover:underline"
             >

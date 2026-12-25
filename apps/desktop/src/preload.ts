@@ -1,9 +1,23 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { DesktopPreferences, DesktopPreferencesPatch } from "@hl/contracts";
 
 // 桌面壳注入页面的最小桥接；主窗口和连接/设置页都使用这份 preload
 contextBridge.exposeInMainWorld("hlDesktop", {
   connect: (input: string): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:connect", input),
+  /** 桌面端本机偏好：截屏自动隐藏、内置浏览器代理；只影响当前电脑 */
+  preferences: {
+    get: (): Promise<{
+      ok: boolean;
+      preferences?: DesktopPreferences;
+      message?: string;
+    }> => ipcRenderer.invoke("hl:desktop-preferences-get"),
+    update: (patch: DesktopPreferencesPatch): Promise<{
+      ok: boolean;
+      preferences?: DesktopPreferences;
+      message?: string;
+    }> => ipcRenderer.invoke("hl:desktop-preferences-update", patch),
+  },
   gateway: {
     status: (): Promise<unknown> => ipcRenderer.invoke("hl:gateway-status"),
     save: (input: unknown): Promise<{ ok: boolean; message?: string; restarting?: boolean }> =>

@@ -69,6 +69,7 @@ interface Ctx {
   };
   computerSettings: ComputerUseSettingsView;
   voiceSettings: import("@hl/contracts").VoiceSettings;
+  runtimeSettings: import("@hl/contracts").RuntimeSettings;
   computerApprovals: Set<string>;
   /** 用户手动接管桌面会话：botId -> 到期时间戳（毫秒） */
   computerTakeovers: Map<string, number>;
@@ -642,6 +643,7 @@ export const computerApi = {
       uiTheme: this.defaults.uiTheme,
       computer: this.computerSettings,
       voice: this.voiceSettings,
+      runtime: this.runtimeSettings,
     });
     this.rebuildChangedRuntimes();
   },

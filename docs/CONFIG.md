@@ -1,6 +1,6 @@
 # 配置
 
-当前只有两类配置：本地 `config.yaml`，以及 Web / 桌面端的全局设置与每 Bot 设置。`packages/harness/src/` 下的 `spaces/`、`org/`、`schedule/`、`memory/` 目录是空占位，尚未实现对应能力；也没有 `roles/*` 或 `bot.yaml`。
+当前有三类配置：本地 `config.yaml`；Web / 桌面端的全局设置（`~/.hl/web/settings.json`，含 `runtime` 运行环境、电脑操作与语音设置）和每 Bot 设置；以及桌面端本机偏好（Electron userData 下的 `desktop.json`，保存截屏自动隐藏与内置浏览器代理，仅影响当前电脑）。`packages/harness/src/` 下的 `spaces/`、`org/`、`schedule/`、`memory/` 目录是空占位，尚未实现对应能力；也没有 `roles/*` 或 `bot.yaml`。
 
 ## 1. 本地配置
 
@@ -109,25 +109,30 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 
 ## 5. 常用环境变量
 
+用户可调的运行行为优先在「全局设置 → 桌面端 / 运行环境 / 电脑操作 / 模型」中配置并写入 `desktop.json` 或 `web/settings.json`。设置页保存过对应字段后以设置页为准；下表中标注“兼容兜底”的旧环境变量仅在对应字段从未保存时作为默认值。密钥类、启动引导类、测试/调试类与 Gateway 部署类变量仍直接读环境变量。
+
 | 变量 | 用途 |
 |---|---|
 | `DEEPSEEK_API_KEY` | host / 桌面端默认 key 来源 |
 | `HL_HOME` | 配置与数据根目录兜底（默认 `~/.hl`，配置里的 `home` 优先） |
 | `HL_CONFIG` | 显式指定本地配置文件路径（跳过默认查找顺序） |
 | `HL_DESKTOP_LAN=1` | 桌面内嵌 host 监听局域网 |
-| `HL_DESKTOP_BASH=0` | 桌面内嵌模式禁用 bash |
-| `HL_BASH_PATH` | 指定 Windows 上 `bash` 工具使用的 Git Bash 路径 |
-| `HL_WSL_DISTRO` | 指定 WSL 发行版；默认使用系统默认发行版 |
-| `HL_WSL_KEEPALIVE=0` | 关闭 WSL 默认发行版保活；默认开启，进入应用后后台让发行版常驻以减少首次访问延迟 |
-| `HL_BROWSER_PROXY` / `HL_BROWSER_PROXY_BYPASS` | 桌面内置浏览器代理与绕过规则（见 README） |
-| `HL_HEADLESS_BROWSER=1` / `HL_HEADLESS_BROWSER_PROFILE` | Web / API 启用无头 Playwright 浏览器运行时与持久化 profile 目录 |
+| `HL_DESKTOP_ALLOW_CAPTURE=1` | 兼容兜底：允许截屏/录屏拍到桌面窗口；界面开关为「桌面端 → 截屏时自动隐藏窗口」（默认开启隐藏） |
+| `HL_DESKTOP_BASH=0` | 兼容兜底：关闭 bash 工具；界面开关为「运行环境 → 启用 bash 工具」 |
+| `HL_BASH_PATH` | 兼容兜底：Windows 上 bash 工具使用的 Git Bash 路径；界面在「运行环境」 |
+| `HL_WSL_DISTRO` | 兼容兜底：WSL 发行版；界面在「运行环境」 |
+| `HL_WSL_KEEPALIVE=0` | 兼容兜底：关闭 WSL 默认发行版保活；界面开关在「运行环境」 |
+| `HL_BROWSER_PROXY` / `HL_BROWSER_PROXY_BYPASS` | 兼容兜底：桌面内置浏览器代理与绕过规则；界面在「桌面端」 |
+| `HL_HEADLESS_BROWSER=1` / `HL_HEADLESS_BROWSER_PROFILE` | 兼容兜底：Web / API 无头 Playwright 浏览器运行时与 profile 目录；界面在「运行环境」，保存后重启生效 |
+| `HL_OCR_DISABLED=1` / `HL_OCR_PYTHON` | 兼容兜底：电脑操作用本地 OCR 开关与 Python 路径；界面在「电脑操作」 |
 | `HL_COMPUTER_STATE_DIR` | 覆盖电脑操作本机临时状态目录（默认 `%TEMP%\hl-computer`） |
 | `HL_CHROME_PATH` | UI 冒烟测试指定 Chromium |
 | `NODE_USE_ENV_PROXY=1` | Electron 下载走代理 / 镜像 |
-| `HL_SEARCH_BASE_URL` | SearXNG 兼容 JSON 搜索端点；不填时 `web_search` 依次尝试 Bing HTML 与 DuckDuckGo HTML。`web_search.queries` 可一次提交最多 8 条查询并并发返回，适合多来源检索 |
-| `HL_SEARCH_ALLOW_PRIVATE=1` | 允许上面的 SearXNG 端点位于内网 |
-| `HL_EMBEDDING_BASE_URL` / `HL_EMBEDDING_MODEL` / `HL_EMBEDDING_API_KEY` | 知识库向量检索的 OpenAI 兼容 embeddings 配置；不填时回落关键词检索 |
-| `HL_FALLBACK_MODEL` | 默认备用模型名（须在模型池内）；主模型失败且未输出内容时自动切换 |
-| `HL_TURN_RETENTION` | `conversation.json` 保留的完整 Turn 数，默认 100，范围 20–500；更早记录通过历史弹窗（`/history`）查看 |
+| `HL_SEARCH_BASE_URL` | 兼容兜底：SearXNG 兼容 JSON 搜索端点；不填时 `web_search` 依次尝试 Bing HTML 与 DuckDuckGo HTML。界面在「运行环境」 |
+| `HL_SEARCH_ALLOW_PRIVATE=1` | 兼容兜底：允许自定义搜索端点位于内网；界面开关在「运行环境」 |
+| `HL_EMBEDDING_BASE_URL` / `HL_EMBEDDING_MODEL` / `HL_EMBEDDING_API_KEY` | 兼容兜底：知识库向量检索的 OpenAI 兼容 embeddings 配置；界面在「运行环境」，保存后重启生效 |
+| `HL_FALLBACK_MODEL` / `HL_FAST_MODEL` | 兼容兜底：默认备用/快模型名（须在模型池内）；界面在「模型」 |
+| `HL_SELF_IMPROVEMENT_INTERVAL_MS` | 兼容兜底：后台自进化扫描周期（≤0 关闭）；界面开关与间隔在「运行环境」 |
+| `HL_TURN_RETENTION` | 兼容兜底：`conversation.json` 保留的完整 Turn 数（默认 100，范围 20–500）；界面在「运行环境」 |
 | `HL_GUARD_REWRITE_CONFIG` | 内容审核拦截后的同义改写规则文件路径；默认 `<dataDir>/guard-rewrite.json` |
 | `HL_DUMP_BLOCKED_REQUEST` | 排查用：把被上游内容审核拦截的完整请求体写入指定文件 |

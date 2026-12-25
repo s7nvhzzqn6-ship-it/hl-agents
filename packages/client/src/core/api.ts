@@ -64,6 +64,7 @@ import type {
   ScheduledTaskView,
   SearchView,
   SettingsView,
+  RuntimeSettingsPatch,
   VoiceSettingsPatch,
   SkillInstallPreviewView,
   UpdateStatusView,
@@ -576,6 +577,7 @@ export const api = {
     }>;
     model?: string;
     fallbackModel?: string;
+    fastModel?: string;
     defaultMaxSteps?: number;
     defaultMaxToolCalls?: number;
     defaultWorkspace?: string;
@@ -586,6 +588,7 @@ export const api = {
     uiTheme?: "light" | "dark" | "system";
     computer?: Partial<ComputerUseSettingsView>;
     voice?: VoiceSettingsPatch;
+    runtime?: RuntimeSettingsPatch;
   }): Promise<SettingsView> =>
     request<SettingsView>("/api/settings", {
       method: "PATCH",

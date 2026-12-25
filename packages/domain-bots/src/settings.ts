@@ -29,6 +29,8 @@ import {
   type ModelProvider,
   type ReasoningEffortSetting,
   type RemoteConnection,
+  type RuntimeSettings,
+  type RuntimeSettingsView,
   type UiFontSize,
   type UsagePricing,
   type UsagePriceTier,
@@ -70,6 +72,145 @@ export interface GlobalSettings {
   computer: ComputerUseSettingsView;
   /** 语音通话设置（全局设置 → 能力 → 语音通话）；含上游密钥，仅宿主持有 */
   voice: VoiceSettings;
+  /** 运行环境与后台任务配置（全局设置 → 运行环境）；含向量检索密钥，仅宿主持有 */
+  runtime: RuntimeSettings;
+}
+
+/** 从旧环境变量读取默认运行配置；设置页保存过对应字段后以设置页为准。 */
+export function defaultRuntimeSettings(env: NodeJS.ProcessEnv = process.env): RuntimeSettings {
+  const retentionRaw = env.HL_TURN_RETENTION?.trim();
+  const retentionParsed = retentionRaw ? Number(retentionRaw) : NaN;
+  const turnRetention = Number.isFinite(retentionParsed)
+    ? Math.min(500, Math.max(20, Math.round(retentionParsed)))
+    : 100;
+  const rawInterval = env.HL_SELF_IMPROVEMENT_INTERVAL_MS?.trim();
+  const intervalParsed = rawInterval ? Number(rawInterval) : NaN;
+  let selfImprovementEnabled = true;
+  let selfImprovementIntervalMs = 5 * 60 * 1000;
+  if (Number.isFinite(intervalParsed)) {
+    if (intervalParsed <= 0) selfImprovementEnabled = false;
+    else {
+      selfImprovementIntervalMs = Math.min(86_400_000, Math.max(5_000, Math.round(intervalParsed)));
+    }
+  }
+  const headlessRaw = (env.HL_HEADLESS_BROWSER ?? "").trim().toLowerCase();
+  const embeddingApiKey = env.HL_EMBEDDING_API_KEY?.trim();
+  return {
+    bashEnabled: env.HL_DESKTOP_BASH !== "0",
+    wslDistro: env.HL_WSL_DISTRO?.trim() ?? "",
+    wslKeepAlive: env.HL_WSL_KEEPALIVE !== "0",
+    bashPath: env.HL_BASH_PATH?.trim() ?? "",
+    ocrEnabled: env.HL_OCR_DISABLED !== "1",
+    ocrPython: env.HL_OCR_PYTHON?.trim() ?? "",
+    headlessBrowser: headlessRaw === "1" || headlessRaw === "true" || headlessRaw === "yes",
+    headlessBrowserProfile: env.HL_HEADLESS_BROWSER_PROFILE?.trim() ?? "",
+    searchBaseUrl: env.HL_SEARCH_BASE_URL?.trim() ?? "",
+    searchAllowPrivate: env.HL_SEARCH_ALLOW_PRIVATE === "1",
+    embeddingEnabled: Boolean(
+      env.HL_EMBEDDING_MODEL?.trim() || env.HL_EMBEDDING_BASE_URL?.trim(),
+    ),
+    embeddingBaseUrl: env.HL_EMBEDDING_BASE_URL?.trim() ?? "",
+    embeddingModel: env.HL_EMBEDDING_MODEL?.trim() ?? "",
+    ...(embeddingApiKey ? { embeddingApiKey } : {}),
+    selfImprovementEnabled,
+    selfImprovementIntervalMs,
+    turnRetention,
+  };
+}
+
+/** 归一化运行配置：文件字段缺失时回落到环境变量默认值；空字符串是显式选择。 */
+export function normalizeRuntimeSettings(
+  value: unknown,
+  fallback: RuntimeSettings = defaultRuntimeSettings(),
+): RuntimeSettings {
+  const raw =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const has = (key: string): boolean => Object.prototype.hasOwnProperty.call(raw, key);
+  const bool = (key: string, fb: boolean): boolean =>
+    has(key) && typeof raw[key] === "boolean" ? (raw[key] as boolean) : fb;
+  const text = (key: string, fb: string, max: number): string =>
+    has(key) && typeof raw[key] === "string" ? (raw[key] as string).trim().slice(0, max) : fb;
+  const url = (key: string, fb: string): string => {
+    if (!has(key) || typeof raw[key] !== "string") return fb;
+    const trimmed = (raw[key] as string).trim();
+    if (!trimmed) return "";
+    return trimmed.length <= 500 && /^https?:\/\//i.test(trimmed) ? trimmed : fb;
+  };
+  const numberIn = (key: string, fb: number, min: number, max: number, integer: boolean): number => {
+    if (!has(key)) return fb;
+    const parsed = raw[key];
+    if (typeof parsed !== "number" || !Number.isFinite(parsed)) return fb;
+    if (integer && !Number.isInteger(parsed)) return fb;
+    return Math.min(max, Math.max(min, parsed));
+  };
+  const out: RuntimeSettings = {
+    bashEnabled: bool("bashEnabled", fallback.bashEnabled),
+    wslDistro: text("wslDistro", fallback.wslDistro, 120),
+    wslKeepAlive: bool("wslKeepAlive", fallback.wslKeepAlive),
+    bashPath: text("bashPath", fallback.bashPath, 1000),
+    ocrEnabled: bool("ocrEnabled", fallback.ocrEnabled),
+    ocrPython: text("ocrPython", fallback.ocrPython, 1000),
+    headlessBrowser: bool("headlessBrowser", fallback.headlessBrowser),
+    headlessBrowserProfile: text(
+      "headlessBrowserProfile",
+      fallback.headlessBrowserProfile,
+      1000,
+    ),
+    searchBaseUrl: url("searchBaseUrl", fallback.searchBaseUrl),
+    searchAllowPrivate: bool("searchAllowPrivate", fallback.searchAllowPrivate),
+    embeddingEnabled: bool("embeddingEnabled", fallback.embeddingEnabled),
+    embeddingBaseUrl: url("embeddingBaseUrl", fallback.embeddingBaseUrl),
+    embeddingModel: text("embeddingModel", fallback.embeddingModel, 120),
+    selfImprovementEnabled: bool("selfImprovementEnabled", fallback.selfImprovementEnabled),
+    selfImprovementIntervalMs: numberIn(
+      "selfImprovementIntervalMs",
+      fallback.selfImprovementIntervalMs,
+      5_000,
+      86_400_000,
+      true,
+    ),
+    turnRetention: numberIn("turnRetention", fallback.turnRetention, 20, 500, true),
+  };
+  if (has("embeddingApiKey")) {
+    if (typeof raw.embeddingApiKey === "string") {
+      // 空字符串表示用户明确清除，防止旧环境变量在下次加载时重新生效
+      out.embeddingApiKey = raw.embeddingApiKey.trim().slice(0, 1000);
+    }
+  } else if (fallback.embeddingApiKey) {
+    out.embeddingApiKey = fallback.embeddingApiKey;
+  }
+  return out;
+}
+
+/** 旧版 harness 工具仍从环境变量读取这些本机工具配置；由宿主在设置加载/保存时同步。 */
+export function applyRuntimeEnvSettings(
+  runtime: RuntimeSettings,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const putOrDelete = (key: string, value: string): void => {
+    if (value) env[key] = value;
+    else delete env[key];
+  };
+  putOrDelete("HL_WSL_DISTRO", runtime.wslDistro.trim());
+  putOrDelete("HL_WSL_KEEPALIVE", runtime.wslKeepAlive ? "" : "0");
+  putOrDelete("HL_BASH_PATH", runtime.bashPath.trim());
+  putOrDelete("HL_OCR_DISABLED", runtime.ocrEnabled ? "" : "1");
+  putOrDelete("HL_OCR_PYTHON", runtime.ocrPython.trim());
+}
+
+/** 公开给设置视图的运行配置：隐藏密钥明文，只保留是否已配置。 */
+export function runtimeSettingsView(
+  runtime: RuntimeSettings,
+  bashAvailable: boolean,
+): RuntimeSettingsView {
+  const { embeddingApiKey, ...rest } = runtime;
+  return {
+    ...rest,
+    hasEmbeddingApiKey: Boolean(embeddingApiKey),
+    bashAvailable,
+  };
 }
 
 function urlOr(value: unknown, fallback: string): string {
@@ -628,6 +769,17 @@ export class SettingsStore {
     this.file = path.join(root, "settings.json");
   }
 
+  /** 启动早期只读取运行环境配置（无头浏览器/向量检索），避免重复解析模型与工作区。 */
+  async loadRuntime(): Promise<RuntimeSettings> {
+    const base = defaultRuntimeSettings();
+    try {
+      const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;
+      return normalizeRuntimeSettings(raw.runtime, base);
+    } catch {
+      return base;
+    }
+  }
+
   async load(fallback: {
     provider: ModelProvider;
     model: string;
@@ -652,8 +804,8 @@ export class SettingsStore {
       defaultWorkspace: fallback.workspace,
       defaultWorkspaceEnv: "windows",
       hostName: "hl",
-      fallbackModel: "",
-      fastModel: "",
+      fallbackModel: (process.env.HL_FALLBACK_MODEL ?? "").trim().slice(0, 80),
+      fastModel: (process.env.HL_FAST_MODEL ?? "").trim().slice(0, 80),
       uiFontSize: "md",
       uiTheme: "dark",
       computer: { ...DEFAULT_COMPUTER_SETTINGS },
@@ -664,6 +816,7 @@ export class SettingsStore {
         tts: { ...DEFAULT_VOICE_TTS },
         realtime: { ...DEFAULT_VOICE_REALTIME },
       },
+      runtime: defaultRuntimeSettings(),
     };
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Record<string, unknown>;
@@ -698,13 +851,18 @@ export class SettingsStore {
         defaultWorkspaceEnv,
         hostName: normalizeName(raw.hostName, "hl"),
         fallbackModel:
-          typeof raw.fallbackModel === "string" ? raw.fallbackModel.trim().slice(0, 80) : "",
+          typeof raw.fallbackModel === "string"
+            ? raw.fallbackModel.trim().slice(0, 80)
+            : base.fallbackModel,
         fastModel:
-          typeof raw.fastModel === "string" ? raw.fastModel.trim().slice(0, 80) : "",
+          typeof raw.fastModel === "string"
+            ? raw.fastModel.trim().slice(0, 80)
+            : base.fastModel,
         uiFontSize: normalizeFontSize(raw.uiFontSize),
         uiTheme: normalizeTheme(raw.uiTheme),
         computer: normalizeComputerSettings(raw.computer, base.computer),
         voice: normalizeVoiceSettings(raw.voice, base.voice),
+        runtime: normalizeRuntimeSettings(raw.runtime, base.runtime),
         ...(typeof raw.defaultWorkspaceConnectionId === "string" && raw.defaultWorkspaceConnectionId.trim()
           ? { defaultWorkspaceConnectionId: raw.defaultWorkspaceConnectionId.trim() }
           : {}),
