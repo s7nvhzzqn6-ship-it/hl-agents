@@ -1087,6 +1087,185 @@
   word-break: break-word;
 }
 
+/* ---------- Friends QR ---------- */
+
+.qr-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.qr-card {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.qr-card-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  padding-top: 16px;
+}
+
+.qr-image-wrap {
+  width: min(100%, 228px);
+  aspect-ratio: 1 / 1;
+  padding: 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: var(--shadow-1);
+}
+
+.qr-image-wrap svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.qr-me {
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.qr-hint {
+  max-width: 280px;
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.qr-meta {
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.qr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qr-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 280px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.qr-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-height: 280px;
+  justify-content: center;
+  text-align: center;
+}
+
+.qr-scan-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qr-video-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 440px;
+  aspect-ratio: 4 / 3;
+  margin: 0 auto;
+  border: 1px dashed var(--hairline-strong);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 52%, var(--surface-1));
+  color: var(--text-3);
+  overflow: hidden;
+}
+
+.qr-video-wrap.is-scanning {
+  border-style: solid;
+  border-color: var(--hairline);
+  background: #000;
+}
+
+.qr-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+
+.qr-video-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.qr-video-placeholder .icon {
+  color: var(--text-3);
+}
+
+.qr-scan-status {
+  min-height: 18px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.qr-scan-status.is-error {
+  color: var(--danger);
+}
+
+.qr-manual-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.qr-manual-form .field {
+  flex: 1 1 220px;
+}
+
+.qr-manual-form .btn {
+  flex: none;
+}
+
+.qr-upload-btn {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.qr-upload-btn:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 /* ---------- DM ---------- */
 
 .dm-shell {
@@ -1777,6 +1956,10 @@
     grid-template-columns: 1fr;
   }
 
+  .qr-grid {
+    grid-template-columns: 1fr;
+  }
+
   .grid-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1931,6 +2114,20 @@
 
   .friend-add-actions .field-hint {
     flex: 1 1 100%;
+  }
+
+  .qr-card-body {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .qr-video-wrap {
+    aspect-ratio: 1 / 1;
+  }
+
+  .qr-manual-form .btn {
+    width: 100%;
+    justify-content: center;
   }
 
   .setting-row {

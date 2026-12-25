@@ -51,6 +51,7 @@ import type {
   ServerEvent,
   UpdateStatusView,
 } from "@hl/contracts";
+import { isGlobalAdminUser } from "@hl/contracts";
 import { SettingsStore } from "@hl/domain-bots";
 import { ConversationStore, HostLock, InboxStore } from "@hl/domain-bots";
 import { SessionStateStore } from "@hl/domain-bots";
@@ -195,6 +196,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     process.env.HL_GATEWAY_URL?.trim() ||
     undefined;
   const gatewayAuthEnabled = Boolean(gatewayBaseUrl);
+  let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string; memberUserIds?: string[] } | null = null;
   const auth = new AccountAuthService({
     ...(gatewayBaseUrl ? { gatewayUrl: gatewayBaseUrl } : {}),
     allowedHosts: [
@@ -204,6 +206,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     ],
     publicUrl: options.publicUrl,
     secure: () => (options.publicUrl ?? "").startsWith("https://"),
+    hostOwnerUserId: () => gatewayHostMeta?.ownerUserId,
   });
   await auth.init();
 
@@ -220,7 +223,6 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       : null);
   /** Host 凭证被 Gateway 吊销（如一账户密码重置）后需重新登录领取新 secret */
   let gatewayHostRejected = false;
-  let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string; memberUserIds?: string[] } | null = null;
   let gatewayHostMetaFetchedAt = 0;
   let gatewayHostMetaInflight: Promise<void> | null = null;
   let managerRef: BotManager | null = null;
@@ -1287,8 +1289,8 @@ async function handleRequest(
         sendError(res, new HttpError(401, code, code === "ACCOUNT_LOCKED" ? "account temporarily locked" : "invalid credentials"));
         return;
       }
-      // 账号模式下只允许这台 Host 的成员登录（本机 loopback 同样受限），避免任意 Gateway 账号使用本机模型/工作区
-      if (ctx.isHostMember && !(await ctx.isHostMember(result.user.id))) {
+      // 账号模式下只允许这台 Host 的成员登录（全局 admin 可进入任意电脑）；本机 loopback 同样受限
+      if (ctx.isHostMember && !isGlobalAdminUser(result.user) && !(await ctx.isHostMember(result.user.id))) {
         await accountAuth.logout(result.cookie).catch(() => undefined);
         throw new HttpError(403, "NOT_HOST_MEMBER", "该 Gateway 账号不是这台电脑的成员，无法登录本机 Host");
       }
@@ -1310,7 +1312,14 @@ async function handleRequest(
       sendError(res, new HttpError(401, "UNAUTHENTICATED", "authentication required"));
       return;
     }
-    sendJson(res, 200, { principal });
+    // 对外只返回契约里的公开字段；globalAdmin 为内部进入标记，不在此暴露
+    sendJson(res, 200, {
+      principal: {
+        kind: principal.kind,
+        ...(principal.userId ? { userId: principal.userId } : {}),
+        ...(principal.role ? { role: principal.role } : {}),
+      },
+    });
     return;
   }
 
@@ -1835,7 +1844,7 @@ async function handleRequest(
   }
   if (ctx.auth.gatewayMode && ctx.isHostMember) {
     const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (principal?.kind === "user" && principal.userId && !(await ctx.isHostMember(principal.userId))) {
+    if (principal?.kind === "user" && principal.userId && !principal.globalAdmin && !(await ctx.isHostMember(principal.userId))) {
       sendError(res, new HttpError(403, "NOT_HOST_MEMBER", "当前账号不是这台电脑的成员，无法访问"));
       return;
     }

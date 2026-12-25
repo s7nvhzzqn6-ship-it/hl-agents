@@ -9,6 +9,7 @@ import type {
   HostInviteSummary,
 } from "@hl/contracts";
 import { gatewayApi } from "../core/gateway-api.ts";
+import { FriendsQrPanel } from "./friend-qr.tsx";
 import { PageHeader } from "./app/primitives.tsx";
 import type { GatewaySocialController } from "./app/use-gateway-social.ts";
 import {
@@ -46,7 +47,7 @@ const primaryBtn =
 const cardCls = "rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)]";
 const checkboxCls = "h-4 w-4 shrink-0 accent-[var(--accent)]";
 
-type FriendsTab = "friends" | "requests" | "add" | "privacy" | "blocks" | "hosts";
+type FriendsTab = "friends" | "requests" | "add" | "qr" | "privacy" | "blocks" | "hosts";
 
 function formatClock(ts: number): string {
   return new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -860,6 +861,17 @@ function FriendsView({
         </>
       ) : null}
 
+      {tab === "qr" ? (
+        <FriendsQrPanel
+          social={social}
+          onAccepted={(friend) => {
+            setNotice(`已通过二维码添加 ${friend.remark || friend.user.name} 为好友`);
+            setQuery("");
+            onTabChange("friends");
+          }}
+        />
+      ) : null}
+
       {tab === "requests" ? (
         <div className="space-y-4">
           <section className={cardCls + " overflow-hidden"}>
@@ -1462,6 +1474,7 @@ export function GatewayPanel({
           { key: "friends", label: `好友 (${social.friends.length})` },
           { key: "requests", label: `请求 (${social.incoming.length})` },
           { key: "add", label: "添加好友" },
+          { key: "qr", label: "二维码" },
           { key: "privacy", label: "隐私设置" },
           { key: "hosts", label: "电脑" },
           { key: "blocks", label: `黑名单 (${social.blocks?.length ?? 0})` },

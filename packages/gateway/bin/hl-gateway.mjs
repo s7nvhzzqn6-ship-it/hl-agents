@@ -16,6 +16,7 @@ const host = process.env.HL_GATEWAY_HOST || "127.0.0.1";
 const publicUrl = process.env.HL_GATEWAY_PUBLIC_URL;
 const entryPort = process.env.HL_GATEWAY_ENTRY_PORT?.trim() ? Number(process.env.HL_GATEWAY_ENTRY_PORT) : undefined;
 const entryHost = process.env.HL_GATEWAY_ENTRY_HOST?.trim() || "127.0.0.1";
+const entryPublicUrl = process.env.HL_GATEWAY_ENTRY_PUBLIC_URL;
 const gateway = await startGateway({
   dataDir,
   port,
@@ -24,6 +25,7 @@ const gateway = await startGateway({
   // 结构化 JSON 日志输出到 stdout（systemd/journald 收集）：访问日志、心跳超时、持久化失败等
   logger: (event) => console.log(JSON.stringify(event)),
   ...(publicUrl ? { publicUrl } : {}),
+  ...(entryPublicUrl ? { entryPublicUrl } : {}),
   ...(entryPort !== undefined ? { entryPort, entryHost } : {}),
 });
 console.log(`HL Gateway listening: ${gateway.url}`);

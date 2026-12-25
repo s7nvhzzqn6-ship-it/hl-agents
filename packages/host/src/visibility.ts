@@ -13,6 +13,7 @@ export function canAccessBot(
   if (!principal) return false;
   if (principal.kind === "anonymous") return true; // M1 单用户兼容
   if (principal.kind === "node") return true; // M4 按部署归属细化，先放行
+  if (principal.globalAdmin) return true; // 全局 admin 从管理后台进入任意电脑时拥有全部 Bot 访问权
   if (!principal.userId) return false;
   // 缺省 ownerUserId 的旧 bot 属于 owner 角色的历史数据（单用户时期遗留）
   if (!ownerUserId || ownerUserId === "__owner__") return principal.role === "owner";

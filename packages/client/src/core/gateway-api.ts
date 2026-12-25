@@ -5,6 +5,8 @@ import type {
   DmMessageView,
   FriendContactView,
   FriendGroupView,
+  FriendInviteSummary,
+  FriendInviteView,
   FriendPrivacyView,
   FriendRequestView,
   GatewayHostView,
@@ -83,6 +85,20 @@ export const gatewayApi = {
     gw<{ request: FriendRequestView; autoAccepted?: FriendContactView }>("/api/friends/requests", {
       method: "POST",
       body: jsonBody(input),
+    }),
+  createFriendInvite: (input: { expiresInMs?: number; maxUses?: number } = {}) =>
+    gw<{ invite: FriendInviteView }>("/api/friend-invites", {
+      method: "POST",
+      body: jsonBody(input),
+    }),
+  friendInvites: () => gw<{ invites: FriendInviteSummary[] }>("/api/friend-invites"),
+  revokeFriendInvite: (id: string) =>
+    gw<{ invite: FriendInviteSummary }>(`/api/friend-invites/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  acceptFriendInvite: (token: string) =>
+    gw<{ friend: FriendContactView }>(`/api/friend-invites/${encodeURIComponent(token)}/accept`, {
+      method: "POST",
     }),
   acceptFriendRequest: (id: string) =>
     gw<{ friend: FriendContactView }>(`/api/friends/requests/${encodeURIComponent(id)}/accept`, {

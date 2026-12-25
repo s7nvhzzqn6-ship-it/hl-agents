@@ -42,6 +42,17 @@ export interface Principal {
   userId?: string;
   nodeId?: string;
   role?: UserRole;
+  /** 全局 admin 管理员（Gateway 管理后台唯一管理账号）；Host 上按主机所有者视图进入 */
+  globalAdmin?: boolean;
+}
+
+/** Gateway 管理后台的全局 admin 账号：用户名 admin 且角色为 owner/admin */
+export function isGlobalAdminUser(user: { name?: string; role?: UserRole } | null | undefined): boolean {
+  if (!user) return false;
+  return (
+    (user.name ?? "").trim().toLowerCase() === "admin" &&
+    (user.role === "owner" || user.role === "admin")
+  );
 }
 
 /** 登录请求与响应 */
