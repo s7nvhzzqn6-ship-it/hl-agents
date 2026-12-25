@@ -14,6 +14,8 @@ export interface GatewayAccountsOptions {
   dataDir: string;
   secure?: boolean | (() => boolean);
   sessionTtlMs?: number;
+  /** 滑动续期最小间隔，默认 12 小时；测试可设为 0 */
+  renewMinIntervalMs?: number;
   admin?: { username: string; password: string };
 }
 
@@ -21,6 +23,7 @@ export class GatewayAccounts {
   readonly users: UserStore;
   readonly sessions: SessionStore;
   private readonly sessionTtlMs: number;
+  private readonly renewMinIntervalMs: number;
   private readonly secure: boolean | (() => boolean);
   private readonly admin?: { username: string; password: string };
   private bootstrapToken: string | null = null;
@@ -29,6 +32,7 @@ export class GatewayAccounts {
     this.users = new UserStore(options.dataDir);
     this.sessions = new SessionStore(options.dataDir);
     this.sessionTtlMs = options.sessionTtlMs ?? 30 * 24 * 60 * 60 * 1000;
+    this.renewMinIntervalMs = Math.max(0, options.renewMinIntervalMs ?? 12 * 60 * 60 * 1000);
     this.secure = options.secure ?? false;
     this.admin = options.admin;
   }
@@ -148,7 +152,7 @@ export class GatewayAccounts {
    * 滑动续期 Gateway 会话：常用设备在活跃时自动顺延 30 天，只有真正续期才返回新的 Set-Cookie。
    * 每 12 小时最多续期一次，避免每个请求都写盘。
    */
-  async renewSession(cookieHeader: string | undefined, minIntervalMs = 12 * 60 * 60 * 1000): Promise<string | null> {
+  async renewSession(cookieHeader: string | undefined, minIntervalMs = this.renewMinIntervalMs): Promise<string | null> {
     const token = this.sessionToken(cookieHeader);
     if (!token) return null;
     const result = await this.sessions.touch(token, this.sessionTtlMs, minIntervalMs);
@@ -179,6 +183,13 @@ export class GatewayAccounts {
     if (!token) return;
     const session = this.sessions.resolve(token);
     if (session) await this.sessions.revoke(session.id);
+  }
+
+  /** 当前请求 cookie 对应的会话 ID（用于“我的登录设备”标记当前设备） */
+  currentSessionId(cookieHeader: string | undefined): string | null {
+    const token = this.sessionToken(cookieHeader);
+    if (!token) return null;
+    return this.sessions.resolve(token)?.id ?? null;
   }
 
   async resetPassword(userId: string, password: string): Promise<void> {

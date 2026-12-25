@@ -14,7 +14,7 @@ import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { GatewayPresence } from "./presence.ts";
 import { HOST_HEARTBEAT_TIMEOUT_MS, HostStore } from "./hosts.ts";
 import { SocialStore } from "./social.ts";
-import { HostTunnelHub } from "./tunnel.ts";
+import { HostTunnelHub, type HostTunnelOptions } from "./tunnel.ts";
 import { GatewayPushHub } from "./push.ts";
 import { clientAddress, GatewayBackupManager, LoginRateLimiter, RateLimiter } from "./maintenance.ts";
 
@@ -122,12 +122,20 @@ export interface GatewayOptions {
   secure?: boolean;
   /** 2026 入口每日中转流量上限（字节）；缺省读 HL_GATEWAY_DAILY_TRAFFIC_LIMIT_MB（默认 10000MB） */
   trafficLimitBytes?: number;
+  /** 每用户每日中转流量上限（字节）；未设置时读 HL_GATEWAY_USER_DAILY_TRAFFIC_LIMIT_MB（默认不单独限制） */
+  userTrafficLimitBytes?: number;
+  /** 隧道并发/缓冲限制（测试或特殊部署可覆盖） */
+  tunnelLimits?: Omit<HostTunnelOptions, "dailyTrafficLimitBytes" | "userDailyTrafficLimitBytes">;
   /** 仅测试/脚本用：预先指定首个 owner（否则读 HL_GATEWAY_ADMIN_USER/PASSWORD 或 bootstrap token） */
   admin?: { username: string; password: string };
   /** Host 心跳有效期（毫秒）；默认 45s，兼容旧版 30s 心跳，同时让休眠/断网 Host 自动离线 */
   hostHeartbeatTimeoutMs?: number;
   /** 后台检查心跳过期的间隔（毫秒）；默认 5s */
   hostHeartbeatSweepMs?: number;
+  /** 登录会话有效期（毫秒）；默认 30 天，测试可覆盖 */
+  sessionTtlMs?: number;
+  /** 会话滑动续期最小间隔（毫秒）；默认 12 小时，测试可设 0 */
+  sessionRenewMinIntervalMs?: number;
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -211,6 +219,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const accounts = new GatewayAccounts({
     dataDir: options.dataDir,
     secure: options.secure ?? options.publicUrl?.startsWith("https://") ?? false,
+    ...(options.sessionTtlMs !== undefined ? { sessionTtlMs: options.sessionTtlMs } : {}),
+    ...(options.sessionRenewMinIntervalMs !== undefined ? { renewMinIntervalMs: options.sessionRenewMinIntervalMs } : {}),
     ...(options.admin ? { admin: options.admin } : {}),
   });
   await accounts.init();
@@ -227,7 +237,11 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const tunnel = new HostTunnelHub(
     hosts,
     options.logger,
-    options.trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: options.trafficLimitBytes } : {},
+    {
+      ...options.tunnelLimits,
+      ...(options.trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: options.trafficLimitBytes } : {}),
+      ...(options.userTrafficLimitBytes !== undefined ? { userDailyTrafficLimitBytes: options.userTrafficLimitBytes } : {}),
+    },
   );
   const hostHeartbeatTimeoutMs = Math.max(200, options.hostHeartbeatTimeoutMs ?? HOST_HEARTBEAT_TIMEOUT_MS);
   const hostHeartbeatSweepMs = Math.max(50, options.hostHeartbeatSweepMs ?? 5_000);
@@ -394,6 +408,19 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
 
       if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
 
+      // 2025 主服务同样滑动续期登录态（排除会重设/清除 Cookie 的认证接口）
+      const skipRenew =
+        pathname === "/api/auth/login" ||
+        pathname === "/api/admin/login" ||
+        pathname === "/api/auth/logout" ||
+        pathname === "/api/auth/change-password" ||
+        pathname === "/api/bootstrap" ||
+        /^\/api\/auth\/users\/[^/]+\/reset-password$/.test(pathname);
+      if (!skipRenew) {
+        const renewed = await accounts.renewSession(req.headers.cookie).catch(() => null);
+        if (renewed && !res.headersSent) res.setHeader("Set-Cookie", renewed);
+      }
+
       if (method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, {
           ok: true,
@@ -503,6 +530,33 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (method === "GET" && pathname === "/api/auth/me") {
         const user = requireUser(req);
         sendJson(res, 200, { user, privacy: social.privacyOf(user.id) });
+        return;
+      }
+      if (method === "GET" && pathname === "/api/me/sessions") {
+        const user = requireUser(req);
+        const currentId = accounts.currentSessionId(req.headers.cookie);
+        const sessions = accounts.sessions.listForUser(user.id).map((session) => ({
+          id: session.id,
+          expiresAt: session.expiresAt,
+          current: session.id === currentId,
+        }));
+        sendJson(res, 200, { sessions });
+        return;
+      }
+      const mySessionMatch = /^\/api\/me\/sessions\/([^/]+)$/.exec(pathname);
+      if (method === "DELETE" && mySessionMatch) {
+        const user = requireUser(req);
+        const sessionId = decodeURIComponent(mySessionMatch[1]!);
+        if (sessionId === accounts.currentSessionId(req.headers.cookie)) {
+          throw new HttpError(409, "CURRENT_SESSION", "当前设备会话请使用退出登录");
+        }
+        const owned = accounts.sessions.listForUser(user.id).some((session) => session.id === sessionId);
+        if (!owned) throw new HttpError(404, "SESSION_NOT_FOUND", "会话不存在或已过期");
+        await accounts.sessions.revoke(sessionId);
+        // 该用户的长连接无法区分会话，统一断开后由有效设备自动重连；被撤销设备将无法再认证
+        events.closeUser(user.id);
+        tunnel.closeEntryConnections([], "会话已撤销，请重新登录", user.id);
+        sendJson(res, 200, { ok: true });
         return;
       }
       if (method === "GET" && pathname === "/api/auth/users") {
@@ -1261,7 +1315,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       selectedHostId: routing.selectedHostId,
       host: selected ? { id: selected.id, name: selected.name, online: true } : null,
       online: Boolean(routing.selectedHostId),
-      trafficLimited: tunnel.trafficExceeded(),
+      trafficLimited: tunnel.trafficExceeded(user.id),
     };
   };
   const entryHostCookie = (req: import("node:http").IncomingMessage, hostId: string): string =>
@@ -1438,7 +1492,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           serveEntry();
           return;
         }
-        if (tunnel.trafficExceeded()) {
+        if (tunnel.trafficExceeded(user.id)) {
           if (isPageRequest) {
             serveEntry();
             return;
@@ -1484,7 +1538,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           entryReject(socket, 401, "Unauthorized");
           return;
         }
-        if (tunnel.trafficExceeded()) {
+        if (tunnel.trafficExceeded(user.id)) {
           entryReject(socket, 429, "Traffic Limit Reached");
           return;
         }
