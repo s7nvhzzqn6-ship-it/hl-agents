@@ -25,6 +25,22 @@ import {
 import { SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN } from "./sidebar-width.ts";
 import type { SidebarController } from "./use-sidebar.ts";
 
+function friendTimeLabel(ts: number): string {
+  const date = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}/${date.getDate()}`;
+  }
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+}
+
 export function Sidebar({
   sidebar,
   bots,
@@ -344,6 +360,7 @@ export function Sidebar({
               });
             })();
             const pending = social.incoming.length;
+            const onlineFriends = social.friends.filter((friend) => friend.online).length;
             return (
               <div className="mb-2">
                 <div className="mb-1 flex items-center gap-1 px-1">
@@ -357,6 +374,15 @@ export function Sidebar({
                     <span className="truncate text-[12px] font-medium text-zinc-500">
                       好友{social.status === "ready" ? ` · ${social.friends.length}` : ""}
                     </span>
+                    {onlineFriends > 0 ? (
+                      <span
+                        className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-zinc-400"
+                        title={`${onlineFriends} 位好友在线`}
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        {onlineFriends}
+                      </span>
+                    ) : null}
                     {pending > 0 ? (
                       <span className="rounded-full bg-rose-500 px-1.5 py-px text-[10px] font-semibold text-white">{pending}</span>
                     ) : null}
@@ -412,30 +438,54 @@ export function Sidebar({
                               <div className="space-y-0.5">
                                 {items.map((friend) => {
                                   const label = friend.remark || friend.user.name;
-                                  const unread =
-                                    social.conversations.find((conversation) =>
-                                      conversation.participants.some((participant) => participant.id === friend.user.id),
-                                    )?.unread ?? 0;
+                                  const conversation = social.conversations.find((entry) =>
+                                    entry.participants.some((participant) => participant.id === friend.user.id),
+                                  );
+                                  const unread = conversation?.unread ?? 0;
+                                  const last = conversation?.lastMessage;
+                                  const preview = last
+                                    ? (last.senderType === "bot" ? "AI 助手：" : "") +
+                                      last.content.replace(/\s+/g, " ").trim()
+                                    : "";
                                   return (
                                     <button
                                       key={friend.user.id}
                                       type="button"
                                       onClick={() => onOpenGatewayDm(friend)}
                                       aria-label={`打开私聊 ${label}`}
-                                      className="source-row group relative flex w-full items-center gap-2 px-2.5 py-1.5 text-left"
+                                      className="source-row group relative flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left"
                                     >
-                                      <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/[0.05] text-[10.5px] font-semibold text-zinc-600">
+                                      <span
+                                        className={
+                                          "relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/[0.05] text-[11px] font-semibold text-zinc-600 " +
+                                          (friend.online ? "ring-2 ring-emerald-500/15" : "")
+                                        }
+                                      >
                                         {(label.trim()[0] || "?").toUpperCase()}
                                         {friend.online ? (
                                           <span
                                             aria-label="在线"
                                             title="在线"
-                                            className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-[var(--surface-1)] bg-emerald-500"
+                                            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--sidebar)] bg-emerald-500"
                                           />
                                         ) : null}
                                       </span>
                                       <span className="min-w-0 flex-1">
-                                        <span className="block truncate text-[13px] font-medium text-zinc-800">{label}</span>
+                                        <span className="flex items-center gap-1.5">
+                                          <span className="truncate text-[13px] font-medium text-zinc-800">{label}</span>
+                                          {last ? (
+                                            <span className="ml-auto shrink-0 text-[10.5px] text-zinc-400">
+                                              {friendTimeLabel(last.createdAt)}
+                                            </span>
+                                          ) : null}
+                                        </span>
+                                        {preview ? (
+                                          <span className="mt-0.5 block truncate text-[11.5px] text-zinc-500">
+                                            {preview}
+                                          </span>
+                                        ) : friend.online ? (
+                                          <span className="mt-0.5 block text-[11px] text-emerald-600/80">在线</span>
+                                        ) : null}
                                       </span>
                                       {unread > 0 ? <UnreadBadge count={unread} /> : null}
                                     </button>
