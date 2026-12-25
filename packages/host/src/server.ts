@@ -2968,6 +2968,25 @@ if (url.pathname === "/api/bots") {
   if (method === "GET") {
     const principal = ctx.auth.authenticate(req.headers.cookie);
     let bots = ctx.manager.botSummaries();
+    const ownerOf = (botId: string) => ctx.manager.getBotOwner(botId);
+    // 账号模式：单用户时期不带 owner 的旧 main 归当前 Gateway owner，避免与 per-user 主 Bot 并存
+    if (ctx.auth.gatewayMode && principal?.kind === "user" && principal.userId && principal.role === "owner") {
+      const legacyMain = bots.find((bot) => bot.id === "main");
+      if (legacyMain) {
+        const legacyOwner = await ownerOf(legacyMain.id);
+        if (!legacyOwner || legacyOwner === "__owner__") {
+          const ownedMainId = await ownedMainBotIdFor(principal, bots, ownerOf);
+          if (!ownedMainId) {
+            try {
+              await ctx.manager.assignBotOwner(legacyMain.id, principal.userId);
+              bots = ctx.manager.botSummaries();
+            } catch {
+              // 迁移失败不阻塞列表；下次请求重试
+            }
+          }
+        }
+      }
+    }
     let visible = await visibleBotIds(ctx, principal, bots);
     // 每个登录用户至少拥有一个自己的主 bot：多用户隔离后新账号开箱即用，不卡空状态。
     // 用 id 兜底重入：并发/重复请求不会重复创建（createBot 冲突时忽略，下次列表即可见）。
@@ -2979,9 +2998,24 @@ if (url.pathname === "/api/bots") {
         visible = await visibleBotIds(ctx, principal, bots);
       } catch { /* 已存在或并发创建：忽略，下次列表自然可见 */ }
     }
+    // 每个用户只标记一个主 Bot：优先归属自己的主 Bot，其次 owner 的旧 main
+    const ownedMainId = await ownedMainBotIdFor(principal, bots, ownerOf);
+    let primaryId = "main";
+    if (principal?.kind === "user" && principal.userId) {
+      const expected = "main-" + principal.userId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
+      if (ownedMainId) {
+        primaryId = ownedMainId;
+      } else if (principal.role === "owner") {
+        const legacyMain = bots.find((bot) => bot.id === "main");
+        const legacyOwner = legacyMain ? await ownerOf(legacyMain.id) : undefined;
+        primaryId = legacyMain && (!legacyOwner || legacyOwner === "__owner__") ? legacyMain.id : expected;
+      } else {
+        primaryId = expected;
+      }
+    }
     const result = bots.filter((bot) => visible.has(bot.id)).map((bot) => ({
       ...bot,
-      primary: bot.id === "main" || (principal?.kind === "user" && !!principal.userId && bot.id === "main-" + principal.userId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase()),
+      primary: bot.id === primaryId,
     }));
     sendJson(res, 200, result);
     return true;
@@ -4310,10 +4344,31 @@ function requireRole(ctx: HandlerContext, req: http.IncomingMessage, action: str
 }
 
 /** 当前主体可见的 Bot id 集合（多租户隔离）。 */
+/** 账号模式下当前用户是否已有自己的主 Bot（main-<hash> 或归属自己的 main） */
+async function ownedMainBotIdFor(
+  principal: import("@hl/contracts").Principal | null,
+  bots: Array<{ id: string; alias?: string }>,
+  ownerOf: (botId: string) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  if (principal?.kind !== "user" || !principal.userId) return undefined;
+  const expected = "main-" + principal.userId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase();
+  for (const bot of bots) {
+    if (bot.id !== expected && bot.id !== "main" && bot.alias !== "main") continue;
+    if ((await ownerOf(bot.id)) === principal.userId) return bot.id;
+  }
+  return undefined;
+}
+
 async function visibleBotIdsForManager(manager: BotManager, principal: import("@hl/contracts").Principal | null): Promise<Set<string>> {
+  const bots = manager.botSummaries();
+  const ownedMainId = await ownedMainBotIdFor(principal, bots, (id) => manager.getBotOwner(id));
   const ids = new Set<string>();
-  for (const bot of manager.botSummaries()) {
-    if (canAccessBot(await manager.getBotOwner(bot.id), principal)) ids.add(bot.id);
+  for (const bot of bots) {
+    const owner = await manager.getBotOwner(bot.id);
+    if (!canAccessBot(owner, principal)) continue;
+    // 账号模式下已有自己的主 Bot 时，不再把单用户时期不带 owner 的旧 main 当作独立 Bot 列出
+    if (ownedMainId && principal?.kind === "user" && bot.id === "main" && (!owner || owner === "__owner__")) continue;
+    ids.add(bot.id);
   }
   return ids;
 }
@@ -4370,10 +4425,15 @@ async function assertBotVisible(ctx: HandlerContext, req: http.IncomingMessage, 
   }
 }
 /** 过滤当前 principal 可见的 bot（多用户隔离：每个用户只看自己名下的 bot） */
-async function visibleBotIds(ctx: HandlerContext, principal: import("@hl/contracts").Principal | null, bots: Array<{ id: string }>): Promise<Set<string>> {
+async function visibleBotIds(ctx: HandlerContext, principal: import("@hl/contracts").Principal | null, bots: Array<{ id: string; alias?: string }>): Promise<Set<string>> {
+  const ownedMainId = await ownedMainBotIdFor(principal, bots, (id) => ctx.manager.getBotOwner(id));
   const ids = new Set<string>();
   for (const bot of bots) {
-    if (canAccessBot(await ctx.manager.getBotOwner(bot.id), principal)) ids.add(bot.id);
+    const owner = await ctx.manager.getBotOwner(bot.id);
+    if (!canAccessBot(owner, principal)) continue;
+    // 账号模式下已有自己的主 Bot 时，不再把单用户时期不带 owner 的旧 main 当作独立 Bot 列出
+    if (ownedMainId && principal?.kind === "user" && bot.id === "main" && (!owner || owner === "__owner__")) continue;
+    ids.add(bot.id);
   }
   return ids;
 }

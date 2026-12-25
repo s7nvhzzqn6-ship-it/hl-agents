@@ -113,6 +113,16 @@ export const botAdmin = {
     this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
     return this.botSummaries().find((entry) => entry.id === bot.id)!;
   },
+
+  /** 把旧的无主 Bot 归属到指定账号（账号模式下迁移单用户时期的 main） */
+  async assignBotOwner(this: Ctx, botId: string, ownerUserId: string): Promise<void> {
+    const def = await this.registry.get(botId);
+    if (!def) throw new HttpError(404, "BOT_NOT_FOUND", "bot not found");
+    if (def.ownerUserId === ownerUserId) return;
+    await this.registry.upsert({ id: def.id, name: def.name, ownerUserId });
+    this.noteBotOwner?.(botId, ownerUserId);
+    this.broadcastHost({ type: "bot.changed", id: botId, action: "updated" });
+  },
 };
 
 export type BotAdmin = {
