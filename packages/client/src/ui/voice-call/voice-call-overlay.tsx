@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import type { BotAvatarStyle, VoiceCallState, VoiceSettingsView } from "@hl/contracts";
 import { BotAvatar } from "../bot-avatar.tsx";
+import { isIOSDevice } from "../app/pwa.ts";
 import { MicIcon, XIcon } from "../icons.tsx";
 import { useVoiceCall, type VoiceCallController } from "./use-voice-call.ts";
 
@@ -46,6 +47,7 @@ export function VoiceCallOverlay({
 }) {
   const call = useVoiceCall({ botId, botName, settings });
   const active = call.phase === "active" || call.phase === "connecting";
+  const ios = isIOSDevice();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -123,6 +125,11 @@ export function VoiceCallOverlay({
           </div>
           <h2 className="mt-3 text-[18px] font-semibold tracking-tight text-white">{botName}</h2>
           <p className="mt-1 text-[13px] text-zinc-400">{phaseLabel(call)}</p>
+          {ios && active ? (
+            <p className="mt-1 max-w-xs text-[11.5px] leading-4 text-zinc-500">
+              iPhone 上通话期间请保持本页在前台，锁屏或切到后台会被系统暂停
+            </p>
+          ) : null}
           <div className="mt-3 h-1.5 w-40 overflow-hidden rounded-full bg-white/10">
             <div
               className={`h-full rounded-full bg-gradient-to-r ${stateTone} transition-[width] duration-100`}
@@ -204,6 +211,26 @@ export function VoiceCallOverlay({
               ))
             )}
           </div>
+
+          {call.audioInterrupted && active ? (
+            <div
+              role="alert"
+              className="mb-2 w-full rounded-2xl border border-amber-300/30 bg-amber-400/10 px-4 py-2.5 text-[12px] text-amber-100"
+              data-testid="voice-call-interrupted"
+            >
+              <div className="font-medium text-amber-100">通话音频被系统中断（来电或切后台）</div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={call.resumeAudio}
+                  className="rounded-lg bg-white/90 px-2.5 py-1 text-[12px] font-medium text-zinc-900 transition hover:bg-white"
+                >
+                  恢复音频
+                </button>
+                <span className="text-zinc-300">如仍无声，请挂断后重新呼叫</span>
+              </div>
+            </div>
+          ) : null}
 
           {call.error ? (
             <div

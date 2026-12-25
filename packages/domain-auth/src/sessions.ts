@@ -75,6 +75,31 @@ export class SessionStore {
     return null;
   }
 
+  /**
+   * 滑动续期：token 有效时把过期时间顺延 ttlMs。
+   * minIntervalMs > 0 时，距上次续期不足该间隔则不写盘，避免每个请求都持久化。
+   */
+  async touch(
+    token: string | undefined,
+    ttlMs: number,
+    minIntervalMs = 0,
+  ): Promise<{ renewed: boolean; expiresAt: number } | null> {
+    if (!token || ttlMs <= 0) return null;
+    const now = Date.now();
+    for (const s of this.sessions.values()) {
+      if (s.token !== token) continue;
+      if (s.expiresAt <= now) return null;
+      const nextExpiresAt = now + ttlMs;
+      if (nextExpiresAt - s.expiresAt < Math.max(0, minIntervalMs)) {
+        return { renewed: false, expiresAt: s.expiresAt };
+      }
+      s.expiresAt = nextExpiresAt;
+      await this.persist();
+      return { renewed: true, expiresAt: nextExpiresAt };
+    }
+    return null;
+  }
+
   /** 撤销单个会话（按 id） */
   async revoke(sessionId: string): Promise<boolean> {
     const ok = this.sessions.delete(sessionId);

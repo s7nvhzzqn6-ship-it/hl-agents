@@ -76,3 +76,14 @@ iPhone 要求：
 - Web Push 只支持可见通知，不支持静默推送或后台同步。
 - PWA 缓存只包含静态壳、字体、图标和静态资源，不缓存 `/api`、`/auth`、SSE、附件或会话内容。
 - 手机端高级工作区面板（远程桌面/浏览器/终端）仍受 iOS 能力限制；截图按钮在 iOS 自动隐藏（无 `getDisplayMedia`）。
+
+## 8. 调试与通知行为
+
+- **页面内调试**（Windows 上无 Safari Web Inspector 时的排查手段）：URL 加 `?debug=1` 后在右上角出现"调试"按钮，可查看 `window.onerror`、`unhandledrejection`、`console.error`，只把错误摘要上报到 Host 运行日志（`channel: "client"`，不含消息正文或 Cookie）。URL 加 `?debug=0` 或在面板内点「关闭调试」可关闭。
+- **浏览器识别**：iOS 上的 Chrome / Firefox / Edge / 微信等内置浏览器不能添加到主屏幕，安装提示会引导改用 Safari 打开。
+- **通知深链**：审批通知为 `/?bot=<id>&approval=<id>`，任务完成/失败为 `/?bot=<id>&turn=<id>`；已打开的页面通过 Service Worker `postMessage` 直接路由并定位/高亮对应卡片，不整页刷新。
+- **会话保持**：Gateway 活跃会话自动滑动续期（最多每 12 小时续期一次，30 天有效期顺延）；用户主动关闭本设备通知后不会在启动时自动重新订阅。
+- **Service Worker 更新**：`sw.js` 当前版本 `hl-pwa-v3`；新版本激活后页面提示"新版本已就绪，刷新后生效"。
+- **自签证书引导**：全局设置 → 手机端与通知里提供 Gateway 根证书下载入口（`/ca.crt`，用户入口 2026 与后台 2025 均提供）和 iOS 信任步骤，自签 IP 部署时可对照操作。
+- **iOS 启动图**：`apps/web/public/splash/` 下为常见 iPhone 竖屏尺寸生成浅色/深色启动图，`apps/web/index.html` 用 `apple-touch-startup-image` 匹配；改设备清单后运行 `node scripts/make-ios-splash.mjs` 重新生成。
+- **自动化冒烟**：`pnpm web:build && pnpm ios:smoke` 用 Chromium 移动仿真检查 16px 输入、横屏字号、visualViewport 键盘避让、通知深链高亮、Service Worker 更新提示与启动图/manifest；真机仍需人工验收锁屏推送、来电中断后的“恢复音频”和自签证书信任。

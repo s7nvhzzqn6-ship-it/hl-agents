@@ -144,6 +144,18 @@ export class GatewayAccounts {
     return { kind: "user", userId: user.id, role: user.role };
   }
 
+  /**
+   * 滑动续期 Gateway 会话：常用设备在活跃时自动顺延 30 天，只有真正续期才返回新的 Set-Cookie。
+   * 每 12 小时最多续期一次，避免每个请求都写盘。
+   */
+  async renewSession(cookieHeader: string | undefined, minIntervalMs = 12 * 60 * 60 * 1000): Promise<string | null> {
+    const token = this.sessionToken(cookieHeader);
+    if (!token) return null;
+    const result = await this.sessions.touch(token, this.sessionTtlMs, minIntervalMs);
+    if (!result?.renewed) return null;
+    return this.cookieHeader(token);
+  }
+
   requireUser(cookieHeader: string | undefined): User {
     const principal = this.authenticate(cookieHeader);
     if (!principal || principal.kind !== "user" || !principal.userId) {

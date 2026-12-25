@@ -6,6 +6,9 @@ import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
 import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, LayersIcon, LinkIcon, ListChecksIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
 import { useAppearance } from "./app/appearance.ts";
+import { DebugOverlay } from "./app/debug.tsx";
+import { useMobileViewportKeyboard } from "./app/mobile-viewport.ts";
+import { setAppBadgeCount, syncPushSubscription } from "./app/pwa.ts";
 import {
   LEGACY_SETTINGS_PAGE_REDIRECT,
   NAV_DESTINATIONS,
@@ -61,13 +64,11 @@ import { useHostSession } from "./app/use-host-session.ts";
 import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
 import { PwaInstallBanner } from "./pwa-banner.tsx";
+import { AuthRequired } from "./auth-required.tsx";
 import type { GatewayPanelView } from "./gateway-panel.tsx";
 import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate } from "./app/router.tsx";
-const AuthRequired = lazy(() =>
-  import("./auth-required.tsx").then((module) => ({ default: module.AuthRequired })),
-);
 const CheckpointPage = lazy(() =>
   import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointPage })),
 );
@@ -203,8 +204,24 @@ const BOT_SETTINGS_TAB_KEYS = new Set<BotSettingsTab>([
   "learning",
 ]);
 
+interface DeepLinkTarget {
+  approvalId?: string;
+  turnId?: string;
+  nonce: number;
+}
+
+function parseDeepLinkTarget(params: URLSearchParams, nonce: number): DeepLinkTarget {
+  const approvalId = params.get("approval")?.trim() || undefined;
+  const turnId = params.get("turn")?.trim() || undefined;
+  const target: DeepLinkTarget = { nonce };
+  if (approvalId) target.approvalId = approvalId;
+  if (turnId) target.turnId = turnId;
+  return target;
+}
+
 export function App() {
   const appearance = useAppearance();
+  useMobileViewportKeyboard();
   const [meta, setMeta] = useState<WebMeta | null>(null);
   const [bots, setBots] = useState<BotSummary[]>([]);
   /** 合并 Bot 列表刷新：内容没变时保持引用不变，避免流式期间整页重复渲染 */
@@ -235,27 +252,34 @@ export function App() {
   const autoReadPendingRef = useRef(false);
   const sidebar = useSidebar();
   const social = useGatewaySocial();
+  const [deepLinkTarget, setDeepLinkTarget] = useState<DeepLinkTarget>(() =>
+    parseDeepLinkTarget(new URLSearchParams(window.location.search), 0),
+  );
+  const [pendingDmPeerId, setPendingDmPeerId] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("dm"),
+  );
+  const [updateReady, setUpdateReady] = useState(false);
+  const handledTurnKeyRef = useRef("");
   const [gatewayPanel, setGatewayPanel] = useState<GatewayPanelView | null>(null);
-  const dmDeepLinkHandledRef = useRef(false);
-  // Push / 通知深链：/?dm=<好友 userId> 打开对应私聊；等待 Gateway 社交状态就绪后再处理
+  // Push / 通知深链：/?dm=<好友 userId> 打开对应私聊；等待 Gateway 社交状态就绪后再处理（也支持 SW postMessage 再次触发）
   useEffect(() => {
-    if (social.status !== "ready" || dmDeepLinkHandledRef.current) return;
-    const params = new URLSearchParams(window.location.search);
-    const peerId = params.get("dm");
-    if (!peerId) return;
-    const friend = social.friends.find((entry) => entry.user.id === peerId);
+    if (!pendingDmPeerId || social.status !== "ready") return;
+    const friend = social.friends.find((entry) => entry.user.id === pendingDmPeerId);
     if (!friend) return;
-    dmDeepLinkHandledRef.current = true;
     if (appearance.shell === "redesign") {
       // 新壳：好友与私聊归属「连接」分区，不再弹旧的全屏覆盖层
       void openPage("connections", friend.user.id);
     } else {
       setGatewayPanel({ kind: "dm", friend });
     }
-    params.delete("dm");
-    const query = params.toString();
-    window.history.replaceState(null, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
-  }, [social.status, social.friends, appearance.shell]);
+    setPendingDmPeerId(null);
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("dm")) {
+      params.delete("dm");
+      const query = params.toString();
+      window.history.replaceState(null, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
+    }
+  }, [pendingDmPeerId, social.status, social.friends, appearance.shell]);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
@@ -395,6 +419,28 @@ export function App() {
     if (!authRequired) return;
     clearConversationCache();
     clearConversationSync();
+  }, [authRequired]);
+
+  // Gateway 入口模式下会话失效也整页回到 `/`，显示与“新开页面”一致的入口登录页；
+  // 本地直连/桌面环境没有入口接口（非 JSON 响应），继续显示内嵌登录页。
+  const entryLoginRedirectRef = useRef(false);
+  useEffect(() => {
+    if (!authRequired || entryLoginRedirectRef.current) return;
+    let cancelled = false;
+    void fetch("/portal-api/state", { credentials: "same-origin", cache: "no-store" })
+      .then((response) => {
+        if (cancelled) return;
+        const contentType = response.headers.get("content-type") ?? "";
+        if (!contentType.includes("application/json")) return;
+        if (response.status === 401 || response.status === 403) {
+          entryLoginRedirectRef.current = true;
+          window.location.replace("/");
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, [authRequired]);
 
   useEffect(() => {
@@ -652,6 +698,94 @@ export function App() {
   useEffect(() => {
     botIdRef.current = botId;
   }, [botId]);
+
+  // iOS PWA 启动/回前台：请求持久化存储、对齐推送订阅（pushsubscriptionchange 在 iOS 上不可靠）
+  useEffect(() => {
+    try {
+      void navigator.storage?.persist?.().catch(() => undefined);
+    } catch {
+      // 忽略不支持的环境
+    }
+    void syncPushSubscription();
+    const onResume = (): void => {
+      if (document.visibilityState === "visible") void syncPushSubscription();
+    };
+    document.addEventListener("visibilitychange", onResume);
+    window.addEventListener("online", onResume);
+    return () => {
+      document.removeEventListener("visibilitychange", onResume);
+      window.removeEventListener("online", onResume);
+    };
+  }, []);
+
+  // 登录成功后（含冷启动后登录）再对齐一次推送订阅；5 分钟内重复调用会被节流
+  useEffect(() => {
+    if (authRequired || !meta) return;
+    void syncPushSubscription();
+  }, [authRequired, meta]);
+
+  // 待审批数显示到主屏图标角标（不支持角标的环境静默忽略）
+  useEffect(() => {
+    setAppBadgeCount(approvalQueue.length);
+  }, [approvalQueue.length]);
+
+  // 新版本 Service Worker 已激活时提示刷新（main.tsx 派发）
+  useEffect(() => {
+    const onReady = (): void => setUpdateReady(true);
+    window.addEventListener("hl:update-ready", onReady);
+    return () => window.removeEventListener("hl:update-ready", onReady);
+  }, []);
+
+  // Service Worker 通知点击：已打开的页面直接路由，不整页刷新
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent): void => {
+      const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (!data || data.type !== "hl:navigate" || typeof data.url !== "string") return;
+      let url: URL;
+      try {
+        url = new URL(data.url, window.location.origin);
+      } catch {
+        return;
+      }
+      if (url.origin !== window.location.origin) return;
+      const params = url.searchParams;
+      const target = parseDeepLinkTarget(params, Date.now());
+      handledTurnKeyRef.current = "";
+      const targetBot = params.get("bot");
+      if (targetBot) switchBotRef.current(targetBot);
+      if (target.approvalId || target.turnId) setDeepLinkTarget(target);
+      const peerId = params.get("dm");
+      if (peerId) setPendingDmPeerId(peerId);
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+
+  // 通知深链：多条待审批时把目标审批排到队首（审批弹窗展示 approvalQueue[0]）
+  useEffect(() => {
+    const targetId = deepLinkTarget.approvalId;
+    if (!targetId) return;
+    setApprovalQueue((current) => {
+      const index = current.findIndex((entry) => entry.id === targetId);
+      if (index <= 0) return current;
+      return [current[index]!, ...current.slice(0, index), ...current.slice(index + 1)];
+    });
+  }, [deepLinkTarget, approvalQueue, setApprovalQueue]);
+
+  // 通知深链：定位到指定的回合并短暂高亮
+  useEffect(() => {
+    const turnId = deepLinkTarget.turnId;
+    if (!turnId || approval || activePage) return;
+    const key = `${turnId}:${deepLinkTarget.nonce}`;
+    if (handledTurnKeyRef.current === key) return;
+    const element = document.getElementById(`turn-${turnId}`);
+    if (!element) return;
+    handledTurnKeyRef.current = key;
+    element.scrollIntoView({ block: "center" });
+    element.classList.add("deep-link-highlight");
+    window.setTimeout(() => element.classList.remove("deep-link-highlight"), 2600);
+  }, [deepLinkTarget, approval, activePage, snapshot, visibleTurnCount]);
 
   const snapshotTurns = snapshot?.turns ?? [];
   const hiddenSnapshotCount = Math.max(0, snapshotTurns.length - visibleTurnCount);
@@ -1676,8 +1810,9 @@ export function App() {
     clearViewCache();
     clearConversationCache();
     clearConversationSync();
-    setAuthRequired(true);
-    void social.refresh();
+    // 退出后整页回到入口 `/`：Gateway 用户入口会显示与“新开页面”一致的入口登录页
+    // （而不是 App 内嵌的登录界面）；本地直连模式则直接重新加载应用。
+    window.location.replace("/");
   }
 
   openSettingsRef.current = () => {
@@ -2298,6 +2433,18 @@ export function App() {
                   >
                     <SparkleIcon size={14} className="text-zinc-400" />
                     插件
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      window.location.reload();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <RepeatIcon size={14} className="text-zinc-400" />
+                    重新加载页面
                   </button>
                 </div>
               ) : null}
@@ -2944,6 +3091,27 @@ export function App() {
           />
         ) : null}
       </Suspense>
+      {updateReady ? (
+        <div
+          className="fixed inset-x-3 bottom-[max(12px,env(safe-area-inset-bottom))] z-[220] flex items-center justify-between gap-3 rounded-xl bg-zinc-900 px-3 py-2 text-[12px] text-white shadow-xl"
+          role="status"
+        >
+          <span>新版本已就绪，刷新后生效</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-white px-2.5 py-1 text-[12px] font-medium text-zinc-900"
+            >
+              刷新
+            </button>
+            <button type="button" onClick={() => setUpdateReady(false)} className="text-zinc-300">
+              稍后
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <DebugOverlay />
     </div>
   );
 }

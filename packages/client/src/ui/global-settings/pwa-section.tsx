@@ -204,6 +204,28 @@ export function PwaSection({ active }: { active?: boolean }): React.JSX.Element 
           </p>
         ) : null}
       </section>
+
+      {ios ? (
+        <section className="rounded-xl bg-black/[0.03] p-4">
+          <div className="text-[11.5px] font-medium text-zinc-500">自签证书（IP 访问）</div>
+          <ol className="mt-2 space-y-1 text-[12px] leading-5 text-zinc-600">
+            <li>1. 把桌面端保存的 Gateway 根证书（默认 ~/.hl/gateway-ca.crt）传到 iPhone，或用下方链接下载。</li>
+            <li>2. 设置 → 通用 → VPN 与设备管理 → 安装描述文件。</li>
+            <li>3. 设置 → 通用 → 关于本机 → 证书信任设置 → 打开对该根证书的完全信任。</li>
+            <li>4. 重新用 Safari 打开 https://&lt;Gateway IP&gt;:2026，确认无证书警告后再添加到主屏幕。</li>
+          </ol>
+          <a
+            href="/ca.crt"
+            download="gateway-ca.crt"
+            className="mt-2 inline-flex h-8 items-center rounded-lg border border-black/10 bg-white px-3 text-[12px] font-medium text-zinc-700 transition hover:bg-black/[0.04]"
+          >
+            下载 Gateway 根证书
+          </a>
+          <p className="mt-2 text-[11.5px] leading-4 text-zinc-400">
+            需通过 Gateway 用户入口访问时可用；如果仍在提示证书不受信任：删除旧描述文件后重新安装根证书，根证书更换后也需要重新信任。
+          </p>
+        </section>
+      ) : null}
     </>
   );
 }

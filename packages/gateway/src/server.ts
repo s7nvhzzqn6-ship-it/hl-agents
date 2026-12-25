@@ -1206,6 +1206,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     `hl_entry_host=${encodeURIComponent(hostId)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 60 * 60}${requestIsHttps(req) ? "; Secure" : ""}`;
   const clearEntryHostCookie = (req: import("node:http").IncomingMessage): string =>
     `hl_entry_host=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${requestIsHttps(req) ? "; Secure" : ""}`;
+  // 入口层滑动续期：手机 PWA 常用时自动顺延 30 天，returning 用户无需定期重新登录。
+  const renewEntrySession = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    try {
+      const renewed = await accounts.renewSession(req.headers.cookie);
+      if (renewed) res.setHeader("Set-Cookie", renewed);
+    } catch {
+      // 续期失败不影响当前请求
+    }
+  };
 
   let entryServer: ReturnType<typeof createServer> | undefined;
   if (options.entryPort !== undefined) {
@@ -1219,6 +1228,23 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Referrer-Policy", "no-referrer");
         if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
+        // 用户入口（2026）同样提供根证书下载：iOS 导入描述文件、桌面端首次信任时使用。
+        if ((method === "GET" || method === "HEAD") && (pathname === "/ca.crt" || pathname === "/api/ca.crt")) {
+          const caFile = process.env.HL_GATEWAY_CA_CERT || "/etc/caddy/certs/root.crt";
+          try {
+            const pem = await readFile(caFile, "utf8");
+            if (!pem.includes("BEGIN CERTIFICATE")) throw new Error("invalid pem");
+            res.writeHead(200, {
+              "Content-Type": "application/x-pem-file",
+              "Cache-Control": "public, max-age=3600",
+              "X-Content-Type-Options": "nosniff",
+            });
+            res.end(method === "HEAD" ? undefined : pem);
+          } catch {
+            plainResponse(res, 404, "CA certificate not configured\n");
+          }
+          return;
+        }
         const serveEntry = (): void => {
           res.writeHead(200, {
             "Content-Type": "text/html; charset=utf-8",
@@ -1237,6 +1263,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             sendJson(res, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
             return;
           }
+          await renewEntrySession(req, res);
           sendJson(res, 200, portalState(user, req.headers.cookie));
           return;
         }
@@ -1254,6 +1281,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         }
         if (method === "POST" && pathname === "/portal-api/select-host") {
           const user = accounts.requireUser(req.headers.cookie);
+          await renewEntrySession(req, res);
           const body = await readJson(req);
           const hostId = requireString(body.hostId, "hostId", 128).trim();
           const view = hosts.listHosts(user.id).find((entry) => entry.id === hostId);
@@ -1282,6 +1310,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             sendJson(res, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
             return;
           }
+          await renewEntrySession(req, res);
           if (method === "GET" && pathname === "/api/push/status") {
             sendJson(res, 200, { ok: true, ...push.status(pushUser.id) });
             return;
@@ -1341,6 +1370,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           sendJson(res, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
           return;
         }
+        if (pathname !== "/api/auth/logout") await renewEntrySession(req, res);
         // /portal 永远展示入口页（切换电脑 / 切换账号 / 查看在线电脑）
         if (pathname === "/portal") {
           serveEntry();

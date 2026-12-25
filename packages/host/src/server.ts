@@ -514,7 +514,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         await notifyPushUsers(recipients, {
           title: "hl · 需要审批",
           body: "点击查看并处理",
-          url: "/?bot=" + encodeURIComponent(event.botId),
+          url: "/?bot=" + encodeURIComponent(event.botId) + "&approval=" + encodeURIComponent(event.id),
           tag: "approval-" + event.id,
         });
       })().catch(() => undefined);
@@ -534,7 +534,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         await notifyPushUsers(recipients, {
           title: turn.status === "done" ? "hl · 任务完成" : "hl · 任务失败",
           body: turn.status === "done" ? "点击查看结果" : "点击查看详情",
-          url: "/?bot=" + encodeURIComponent(botId),
+          url: "/?bot=" + encodeURIComponent(botId) + "&turn=" + encodeURIComponent(turn.id),
           tag: "turn-" + turn.id,
         });
       })().catch((error) => {
@@ -1774,6 +1774,35 @@ async function handleRequest(
       sendError(res, new HttpError(403, "FORBIDDEN", "origin not allowed"));
       return;
     }
+  }
+
+  // 手机端/前端调试错误上报：只收脱敏后的错误摘要，写入 Host 运行日志（Windows 上无 Safari Inspector 时排查用）。
+  if (pathname === "/api/client-log" && method === "POST") {
+    try {
+      const body = await readJson(req, 16 * 1024);
+      const clean = (value: unknown, max: number): string =>
+        typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "";
+      const source = clean(body.source, 60) || "client";
+      const message = clean(body.message, 600);
+      if (!message) {
+        sendJson(res, 200, { ok: true, dropped: true });
+        return;
+      }
+      const stack = clean(body.stack, 2000);
+      const page = clean(body.page, 200);
+      ctx.logger?.({
+        channel: "client",
+        event: "client.error",
+        source,
+        message,
+        ...(stack ? { stack } : {}),
+        ...(page ? { page } : {}),
+      });
+      sendJson(res, 200, { ok: true });
+    } catch (error) {
+      sendError(res, error);
+    }
+    return;
   }
 
   // 桌面 / 终端 / 语音 / 原生浏览器只允许本机唯一桌面控制用户使用

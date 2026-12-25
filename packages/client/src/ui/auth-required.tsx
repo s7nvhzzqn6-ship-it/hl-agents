@@ -1,6 +1,49 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../core/index.ts";
 
+type GatewayPortalLoginResult =
+  | { supported: false }
+  | { supported: true; ok: true }
+  | { supported: true; ok: false; code: string; message: string };
+
+/**
+ * Gateway 用户入口（2026）的登录接口是 `/portal-api/login`，且入口在未登录时不会把
+ * `/api/auth/login` 转发给 Host（会直接返回 401「请先登录」）。
+ * 这里先尝试入口登录；非入口环境（本地直连/桌面）返回 404/非 JSON 时回退到 Host 登录。
+ */
+async function tryGatewayPortalLogin(username: string, password: string): Promise<GatewayPortalLoginResult> {
+  try {
+    const res = await fetch("/portal-api/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!contentType.includes("application/json")) return { supported: false };
+    const payload = (await res.json().catch(() => null)) as
+      | { error?: { code?: string; message?: string } }
+      | null;
+    if (res.ok) return { supported: true, ok: true };
+    if (res.status === 404 || res.status === 405) return { supported: false };
+    const code = payload?.error?.code ?? "";
+    const message = payload?.error?.message ?? "";
+    if (
+      res.status === 401 ||
+      res.status === 403 ||
+      res.status === 422 ||
+      res.status === 429 ||
+      code === "INVALID_CREDENTIALS" ||
+      code === "ACCOUNT_LOCKED"
+    ) {
+      return { supported: true, ok: false, code, message };
+    }
+    return { supported: false };
+  } catch {
+    return { supported: false };
+  }
+}
+
 export function AuthRequired({ onRetry }: { onRetry: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -13,6 +56,18 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
     setBusy(true);
     setError("");
     try {
+      const portal = await tryGatewayPortalLogin(username.trim(), password);
+      if (portal.supported) {
+        if (portal.ok) {
+          // 入口登录成功后整页回到 `/`，由 Gateway 入口按当前账号重新选择/进入 Host
+          window.location.assign("/");
+          return;
+        }
+        if (portal.code === "ACCOUNT_LOCKED") setError("账户已临时锁定，请稍后重试");
+        else if (portal.code === "INVALID_CREDENTIALS") setError("用户名或密码错误");
+        else setError(portal.message || "登录失败");
+        return;
+      }
       await api.login(username.trim(), password);
       onRetry();
     } catch (e) {

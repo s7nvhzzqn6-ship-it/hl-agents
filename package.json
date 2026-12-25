@@ -13,6 +13,7 @@
     "web:ui": "pnpm --dir apps/web dev",
     "web:build": "pnpm --dir apps/web build",
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",
+    "ios:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ios-pwa-smoke.mjs",
     "bootstrap": "node scripts/setup-workspace.mjs",
     "check": "tsc --noEmit",
     "arch:check": "node scripts/check-architecture.mjs && node scripts/check-gateway-tokens.mjs",

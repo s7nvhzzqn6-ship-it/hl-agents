@@ -48,6 +48,16 @@ interface VadState {
   hadSpeech: boolean;
 }
 
+interface WakeLockSentinelLike {
+  released: boolean;
+  release: () => Promise<void>;
+  addEventListener?: (type: "release", listener: () => void) => void;
+}
+
+type WakeLockNavigator = Navigator & {
+  wakeLock?: { request: (type: "screen") => Promise<WakeLockSentinelLike> };
+};
+
 export interface VoiceCallController {
   phase: VoiceCallPhase;
   callState: VoiceCallState;
@@ -59,10 +69,12 @@ export interface VoiceCallController {
   elapsedSec: number;
   level: number;
   playbackActive: boolean;
+  audioInterrupted: boolean;
   toggleMute(): void;
   interrupt(): void;
   hangup(): void;
   retry(): void;
+  resumeAudio(): void;
 }
 
 function voiceWsUrl(botId: string): string {
@@ -81,7 +93,7 @@ export function useVoiceCall(options: {
   botName: string;
   settings: VoiceSettingsView | null;
 }): VoiceCallController {
-  const { botId, settings } = options;
+  const { botId, botName, settings } = options;
   const [phase, setPhase] = useState<VoiceCallPhase>("connecting");
   const [callState, setCallState] = useState<VoiceCallState>("connecting");
   const [engine, setEngine] = useState<VoiceCallEngine | null>(null);
@@ -92,6 +104,7 @@ export function useVoiceCall(options: {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [level, setLevel] = useState(0);
   const [playbackActive, setPlaybackActive] = useState(false);
+  const [audioInterrupted, setAudioInterrupted] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -128,6 +141,7 @@ export function useVoiceCall(options: {
   const assistantDraftRef = useRef(false);
   const closedByUserRef = useRef(false);
   const readyTimerRef = useRef<number | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
 
   const setPhaseSafe = (next: VoiceCallPhase): void => {
     phaseRef.current = next;
@@ -386,6 +400,36 @@ export function useVoiceCall(options: {
     [],
   );
 
+  const releaseWakeLock = useCallback((): void => {
+    const sentinel = wakeLockRef.current;
+    wakeLockRef.current = null;
+    if (sentinel) {
+      try {
+        void sentinel.release().catch(() => undefined);
+      } catch {
+        // 忽略释放失败
+      }
+    }
+  }, []);
+
+  // iPhone 上通话期间保持屏幕常亮（Safari 16.4+；低电量模式或不可见页面可能被拒绝）
+  const acquireWakeLock = useCallback(async (): Promise<void> => {
+    if (typeof navigator === "undefined" || typeof document === "undefined") return;
+    if (document.visibilityState !== "visible") return;
+    const nav = navigator as WakeLockNavigator;
+    if (!nav.wakeLock) return;
+    if (wakeLockRef.current && !wakeLockRef.current.released) return;
+    try {
+      const sentinel = await nav.wakeLock.request("screen");
+      sentinel.addEventListener?.("release", () => {
+        if (wakeLockRef.current === sentinel) wakeLockRef.current = null;
+      });
+      wakeLockRef.current = sentinel;
+    } catch {
+      // 系统可能因低电量等策略拒绝，不影响通话
+    }
+  }, []);
+
   const teardownMedia = useCallback((): void => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
@@ -422,8 +466,11 @@ export function useVoiceCall(options: {
     const ctx = audioCtxRef.current;
     audioCtxRef.current = null;
     if (ctx) {
+      ctx.onstatechange = null;
       void ctx.close().catch(() => undefined);
     }
+    releaseWakeLock();
+    if (mountedRef.current) setAudioInterrupted(false);
     readyRef.current = null;
     audioMetaRef.current = null;
     audioChunksRef.current.clear();
@@ -443,7 +490,7 @@ export function useVoiceCall(options: {
       }
     }
     setPlaybackActiveSafe(false);
-  }, [stopScheduledSources]);
+  }, [stopScheduledSources, releaseWakeLock]);
 
   const handleServerMessage = useCallback(
     (message: VoiceServerMessage): void => {
@@ -651,6 +698,7 @@ export function useVoiceCall(options: {
     setMuted(false);
     mutedRef.current = false;
     setPlaybackActiveSafe(false);
+    if (mountedRef.current) setAudioInterrupted(false);
     epochRef.current = 0;
     itemSeqRef.current = 0;
     assistantDraftRef.current = false;
@@ -673,6 +721,12 @@ export function useVoiceCall(options: {
       const ctx = new AudioContext({ latencyHint: "interactive" });
       audioCtxRef.current = ctx;
       await ctx.resume().catch(() => undefined);
+      ctx.onstatechange = () => {
+        if (audioCtxRef.current !== ctx || !mountedRef.current) return;
+        const state = ctx.state as string;
+        if (state === "running") setAudioInterrupted(false);
+        else if (state === "interrupted" || state === "suspended") setAudioInterrupted(true);
+      };
       if (!ctx.audioWorklet) {
         throw new Error("当前浏览器不支持 AudioWorklet，无法进行实时语音通话");
       }
@@ -691,6 +745,7 @@ export function useVoiceCall(options: {
         return;
       }
       streamRef.current = stream;
+      void acquireWakeLock();
       const source = ctx.createMediaStreamSource(stream);
       mediaSourceRef.current = source;
       const node = new AudioWorkletNode(ctx, "hl-voice-worklet", {
@@ -756,7 +811,7 @@ export function useVoiceCall(options: {
         setPhaseSafe("error");
       }
     }
-  }, [botId, handleBinary, handleServerMessage, sendJson, teardownMedia]);
+  }, [botId, handleBinary, handleServerMessage, sendJson, teardownMedia, acquireWakeLock]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -769,6 +824,72 @@ export function useVoiceCall(options: {
     // 仅在挂载时启动一次通话
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const resumeAudio = useCallback((): void => {
+    const ctx = audioCtxRef.current;
+    if (ctx) {
+      void ctx
+        .resume()
+        .catch(() => undefined)
+        .finally(() => {
+          if (audioCtxRef.current !== ctx || !mountedRef.current) return;
+          if ((ctx.state as string) === "running") setAudioInterrupted(false);
+        });
+    }
+    void acquireWakeLock();
+  }, [acquireWakeLock]);
+
+  // 切回前台时尝试恢复被系统挂起的 AudioContext，并重新申请屏幕常亮
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = (): void => {
+      const ctx = audioCtxRef.current;
+      if (!ctx || document.visibilityState !== "visible") return;
+      if ((ctx.state as string) !== "running") setAudioInterrupted(true);
+      void ctx
+        .resume()
+        .catch(() => undefined)
+        .finally(() => {
+          if (audioCtxRef.current !== ctx || !mountedRef.current) return;
+          if ((ctx.state as string) === "running") setAudioInterrupted(false);
+          else setAudioInterrupted(true);
+        });
+      void acquireWakeLock();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [acquireWakeLock]);
+
+  // 锁屏/控制中心展示语音通话信息（MediaSession 在 iOS Safari 上支持有限，不支持时静默忽略）
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    try {
+      if (phase === "connecting" || phase === "active") {
+        if (typeof MediaMetadata !== "undefined") {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: `与 ${botName} 语音通话`,
+            artist: "hl 语音通话",
+          });
+        }
+        navigator.mediaSession.playbackState = "playing";
+      } else {
+        navigator.mediaSession.metadata = null;
+        navigator.mediaSession.playbackState = "none";
+      }
+    } catch {
+      // 忽略
+    }
+    return () => {
+      try {
+        if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+          navigator.mediaSession.metadata = null;
+          navigator.mediaSession.playbackState = "none";
+        }
+      } catch {
+        // 忽略
+      }
+    };
+  }, [phase, botName]);
 
   const toggleMute = useCallback((): void => {
     const next = !mutedRef.current;
@@ -807,9 +928,11 @@ export function useVoiceCall(options: {
     elapsedSec,
     level,
     playbackActive,
+    audioInterrupted,
     toggleMute,
     interrupt,
     hangup,
     retry,
+    resumeAudio,
   };
 }

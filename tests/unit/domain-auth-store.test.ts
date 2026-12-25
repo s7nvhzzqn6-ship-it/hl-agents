@@ -85,6 +85,26 @@ test("SessionStore: 过期会话不解析且在 load 时清理", async () => {
   }
 });
 
+test("SessionStore: touch 滑动续期且受最小间隔限制", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-auth-"));
+  try {
+    const store = new SessionStore(dir);
+    await store.load();
+    const session = await store.create("u1", 1000);
+    const originalExpiry = session.expiresAt;
+    const first = await store.touch(session.token, 60_000, 0);
+    assert.equal(first?.renewed, true);
+    const expiry = store.resolve(session.token)?.expiresAt ?? 0;
+    assert.ok(expiry > originalExpiry);
+    const throttled = await store.touch(session.token, 60_000, 12 * 60 * 60 * 1000);
+    assert.equal(throttled?.renewed, false);
+    assert.equal(store.resolve(session.token)?.expiresAt, expiry);
+    assert.equal(await store.touch("bogus", 60_000, 0), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("isLocked: 未来截止为锁定，过去为未锁定", () => {
   assert.equal(isLocked(Date.now() + 1000), true);
   assert.equal(isLocked(Date.now() - 1000), false);

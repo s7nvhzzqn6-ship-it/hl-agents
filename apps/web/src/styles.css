@@ -1112,8 +1112,44 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
-@media (max-width: 640px) {
-  /* iOS Safari 聚焦表单元素时会自动放大页面，统一 16px 规避 */
+/* 触摸设备禁用双击缩放延迟；只对交互控件生效，不影响滚动容器 */
+button,
+a,
+input,
+textarea,
+select,
+label,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+/* iOS 键盘弹起时壳高跟随 visual viewport，避免输入框被键盘盖住（见 mobile-viewport.ts） */
+html.keyboard-open .app-shell {
+  position: fixed;
+  top: var(--app-vv-top, 0px);
+  left: 0;
+  right: 0;
+  width: auto !important;
+  height: var(--app-vv-height, 100dvh) !important;
+  padding-bottom: 0;
+}
+
+/* 可编辑区域也统一 16px，防止 iOS 聚焦时自动放大页面 */
+@media (max-width: 768px), (pointer: coarse) {
+  [contenteditable="true"] {
+    font-size: 16px !important;
+  }
+}
+
+/* 通知深链定位到某轮对话时的短暂高亮 */
+.deep-link-highlight {
+  border-radius: 14px;
+  box-shadow: 0 0 0 2px var(--accent, #18181b);
+  transition: box-shadow 0.3s ease;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  /* iOS Safari 聚焦表单元素时会自动放大页面，统一 16px 规避（横屏宽度 >640 时也要生效） */
   input,
   textarea,
   select {

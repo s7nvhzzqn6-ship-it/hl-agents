@@ -1302,6 +1302,16 @@ export const api = {
       body: JSON.stringify({ endpoint }),
     }),
   pushTest: (): Promise<PushSendResult> => request<PushSendResult>("/api/push/test", { method: "POST" }),
+  clientLog: (entry: {
+    source: string;
+    message: string;
+    stack?: string;
+    page?: string;
+  }): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/client-log", {
+      method: "POST",
+      body: JSON.stringify(entry),
+    }),
   connectors: (): Promise<{ connectors: ConnectorView[]; localDirs: string[] }> =>
     request<{ connectors: ConnectorView[]; localDirs: string[] }>("/api/connectors"),
   connectorInstall: (input: {

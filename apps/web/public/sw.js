@@ -1,5 +1,5 @@
 /* HL Agents PWA service worker: caches static shell/assets only, never API/auth/SSE data. */
-const VERSION = "hl-pwa-v2";
+const VERSION = "hl-pwa-v3";
 const SHELL_CACHE = VERSION + "-shell";
 const ASSET_CACHE = VERSION + "-assets";
 const SHELL_URLS = [
@@ -135,17 +135,68 @@ self.addEventListener("notificationclick", (event) => {
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of clients) {
         if (new URL(client.url).origin !== self.location.origin) continue;
-        await client.focus();
+        try {
+          await client.focus();
+          // 已打开的 SPA 自己路由，避免整页刷新丢状态；由页面监听 hl:navigate 处理。
+          client.postMessage({ type: "hl:navigate", url: targetUrl });
+          return;
+        } catch {
+          // 无法 postMessage 时退回 navigate / openWindow
+        }
         if (client.url !== targetUrl && "navigate" in client) {
           try {
             await client.navigate(targetUrl);
+            return;
           } catch {
-            client.postMessage({ type: "hl:navigate", url: targetUrl });
+            // 继续尝试其它窗口
           }
+        } else {
+          return;
         }
-        return;
       }
       await self.clients.openWindow(targetUrl);
+    })(),
+  );
+});
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const bytes = new Uint8Array(raw.length);
+  for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
+  return bytes;
+}
+
+// 浏览器轮换推送订阅时尝试自动补报；不依赖该事件是否触发，页面启动/回前台也会主动对齐。
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const statusRes = await fetch("/api/push/status", { credentials: "same-origin", cache: "no-store" });
+        if (!statusRes.ok) return;
+        const status = await statusRes.json();
+        if (!status || typeof status.publicKey !== "string" || !status.publicKey) return;
+        const subscription =
+          event.newSubscription ||
+          (await self.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(status.publicKey),
+          }));
+        const json = typeof subscription.toJSON === "function" ? subscription.toJSON() : subscription;
+        const endpoint = json.endpoint || subscription.endpoint;
+        const p256dh = json.keys && json.keys.p256dh;
+        const auth = json.keys && json.keys.auth;
+        if (!endpoint || !p256dh || !auth) return;
+        await fetch("/api/push/subscribe", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ subscription: { endpoint, keys: { p256dh, auth } } }),
+        });
+      } catch {
+        // 下次回前台由页面 syncPushSubscription 兜底
+      }
     })(),
   );
 });
