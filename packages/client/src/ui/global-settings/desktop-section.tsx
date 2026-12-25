@@ -185,6 +185,25 @@ export function DesktopSection(): React.JSX.Element {
           旧环境变量 HL_BROWSER_PROXY / HL_BROWSER_PROXY_BYPASS 仅在未保存过桌面端配置时作为默认值。
         </p>
       </section>
+
+      {desktopBridge()?.openRemoteClient ? (
+        <section className={CARD_CLASS}>
+          <div className="text-[12.5px] font-medium text-zinc-800">连接其他电脑</div>
+          <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
+            切换到远程客户端模式：当前桌面端只负责窗口与登录，Bot、工作区、目录、终端和桌面操作都在账号选中的那台在线电脑上执行。
+          </p>
+          <div className="mt-3">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void desktopBridge()?.openRemoteClient?.()}
+              className={BTN_CLASS}
+            >
+              连接其他电脑（远程客户端）…
+            </button>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

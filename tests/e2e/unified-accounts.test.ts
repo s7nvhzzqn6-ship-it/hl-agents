@@ -105,6 +105,9 @@ test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 
     const me = await api(base, "GET", "/api/auth/me", { cookie: adminCookie });
     assert.equal(me.status, 200);
     assert.deepEqual(me.body.principal, { kind: "user", userId: adminId, role: "owner" });
+    const hostMeta = await api(base, "GET", "/api/meta", { cookie: adminCookie });
+    assert.equal(hostMeta.status, 200);
+    assert.equal(hostMeta.body.gatewayMode, true);
 
     // Host 不再提供本地用户管理；账号统一在 Gateway
     for (const [method, pathname] of [

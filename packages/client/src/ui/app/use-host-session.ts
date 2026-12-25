@@ -3,6 +3,7 @@ import type { BotSummary, ConversationSnapshot, ServerEvent, TurnView, WebMeta }
 import { api, ApiError, openConversationStream } from "../../core/index.ts";
 import { applyRun, isMobileClient, type PendingSend } from "./helpers.ts";
 import { showWebNotification } from "./pwa.ts";
+import { desktopBridge } from "../desktop-bridge.ts";
 import {
   readConversationCache,
   reconcileConversationSnapshot,
@@ -122,6 +123,9 @@ export function useHostSession({
     return mobileClientRef.current ? MOBILE_RUN_FLUSH_MS : RUN_FLUSH_MS;
   }, []);
   const resyncRef = useRef<(() => Promise<void>) | null>(null);
+  /** 远程客户端模式没有本机 Host 的 Electron 主进程通知，改由页面事件触发最小通知桥。 */
+  const lastRemoteInboxIdRef = useRef("");
+  const notifiedRemoteApprovalsRef = useRef<Set<string>>(new Set());
 
   // 当前 Bot 的最新快照/活动任务写入内存缓存，切回时首帧直接展示
   useEffect(() => {
@@ -341,6 +345,22 @@ export function useHostSession({
           } else if (event.type === "inbox.changed") {
             refreshBotsSoon();
             setProactiveVersion((value) => value + 1);
+            if (desktopBridge()?.mode === "remote" && event.action === "appended") {
+              void (async () => {
+                try {
+                  const view = await api.inbox();
+                  const entry = view.entries.find((item) => !item.read);
+                  if (!entry || entry.id === lastRemoteInboxIdRef.current) return;
+                  lastRemoteInboxIdRef.current = entry.id;
+                  void showWebNotification(
+                    entry.title || "有新的回复",
+                    entry.detail || entry.title || "HL Agents",
+                  );
+                } catch {
+                  // 通知读取失败不影响会话
+                }
+              })();
+            }
           } else if (event.type === "proactive.changed") {
             setProactiveVersion((value) => value + 1);
           } else if (event.type === "proactive.notification") {
@@ -368,6 +388,13 @@ export function useHostSession({
             setTasksVersion((value) => value + 1);
             refreshBotsSoon(); // 任务态变化更新侧栏与任务中心
           } else if (event.type === "approval.requested") {
+            if (desktopBridge()?.mode === "remote" && !notifiedRemoteApprovalsRef.current.has(event.id)) {
+              notifiedRemoteApprovalsRef.current.add(event.id);
+              void showWebNotification(
+                "需要确认的操作",
+                event.title || event.context || "Bot 请求确认：" + event.tool,
+              );
+            }
             setApprovalQueue((current) =>
               current.some((entry) => entry.id === event.id)
                 ? current
@@ -388,6 +415,7 @@ export function useHostSession({
                   ],
             );
           } else if (event.type === "approval.resolved") {
+            notifiedRemoteApprovalsRef.current.delete(event.id);
             setApprovalQueue((current) => current.filter((entry) => entry.id !== event.id));
           } else if (event.type === "connector.notify") {
             const isWindows = /Windows/i.test(navigator.userAgent);

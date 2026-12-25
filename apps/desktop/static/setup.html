@@ -140,8 +140,9 @@
       <div id="gatewayNote" class="note" hidden></div>
       <button id="verifyBtn" type="submit">验证并继续</button>
       <button id="skipGateway" class="secondary" type="button">暂不连接 Gateway，本地使用</button>
+      <button id="remoteClient" class="secondary" type="button">登录我的其他电脑（远程客户端）</button>
       <button id="connectExisting" class="secondary" type="button">连接已有 Host</button>
-      <div class="hint">不登录 Gateway 也能正常聊天和操作本机文件；只是无法使用好友、私聊和通过手机端连接，之后可在「全局设置 → Gateway 账号」里随时配置。</div>
+      <div class="hint">不登录 Gateway 也能正常聊天和操作本机文件；只是无法使用好友、私聊和通过手机端连接，之后可在「全局设置 → Gateway 账号」里随时配置。选择远程客户端则不启动本机 Host，只用这台设备连接账号名下的其他电脑。</div>
     </form>
 
     <form id="modelStep" hidden>
@@ -197,6 +198,7 @@
       const caCertPath = document.getElementById("caCertPath");
       const verifyBtn = document.getElementById("verifyBtn");
       const skipGateway = document.getElementById("skipGateway");
+      const remoteClientBtn = document.getElementById("remoteClient");
       const connectExisting = document.getElementById("connectExisting");
       const gatewayNote = document.getElementById("gatewayNote");
       const accountPill = document.getElementById("accountPill");
@@ -237,6 +239,7 @@
         verifyBtn.disabled = busy;
         finishBtn.disabled = busy;
         skipGateway.disabled = busy;
+        remoteClientBtn.disabled = busy;
         connectExisting.disabled = busy;
         backBtn.disabled = busy;
         verifyBtn.textContent = busy ? "验证中…" : "验证并继续";
@@ -328,6 +331,16 @@
       connectExisting.addEventListener("click", async () => {
         try {
           await window.hlDesktop.connectExisting();
+        } catch (error) {
+          showNote(gatewayNote, String(error && error.message ? error.message : error), false);
+        }
+      });
+      remoteClientBtn.addEventListener("click", async () => {
+        try {
+          const result = await window.hlDesktop.openRemoteClient();
+          if (result && result.ok === false) {
+            showNote(gatewayNote, result.message || "无法打开远程客户端窗口", false);
+          }
         } catch (error) {
           showNote(gatewayNote, String(error && error.message ? error.message : error), false);
         }

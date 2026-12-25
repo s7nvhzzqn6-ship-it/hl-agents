@@ -1616,10 +1616,17 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     const homeId = hosts.homeHostId(userId);
     const onlineIds = new Set(views.filter((view) => hostOnline(view.id)).map((view) => view.id));
     const cookieHost = entryCookie(cookieHeader, "hl_entry_host");
+    const cookieIsMember = Boolean(cookieHost && views.some((view) => view.id === cookieHost));
     let selected = "";
-    if (cookieHost && onlineIds.has(cookieHost)) selected = cookieHost;
-    else if (homeId && onlineIds.has(homeId)) selected = homeId;
-    else if (onlineIds.size === 1) selected = [...onlineIds][0]!;
+    if (cookieIsMember) {
+      // 用户/桌面端已经明确选中某台电脑：它离线时绝不能静默回退到主电脑或另一台在线电脑，
+      // 否则后续 API、SSE 与创建 Bot 会落到错误的电脑上。
+      if (onlineIds.has(cookieHost)) selected = cookieHost;
+    } else if (homeId && onlineIds.has(homeId)) {
+      selected = homeId;
+    } else if (onlineIds.size === 1) {
+      selected = [...onlineIds][0]!;
+    }
     return {
       hosts: views.map((view) => ({
         id: view.id,

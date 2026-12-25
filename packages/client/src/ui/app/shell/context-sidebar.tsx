@@ -25,6 +25,7 @@ export function ContextSidebar({
   sidebar,
   bot,
   connection,
+  gatewayEnabled = true,
   onOpenPage,
   onOpenWorkspace,
   onOpenAgentOverview,
@@ -34,11 +35,19 @@ export function ContextSidebar({
   sidebar: SidebarController;
   bot: BotSummary;
   connection: Connection;
+  /** 本地匿名模式为 false：隐藏 Gateway / 好友 / PWA 入口 */
+  gatewayEnabled?: boolean;
   onOpenPage: (page: PageKey) => void;
   onOpenWorkspace: () => void;
   onOpenAgentOverview: (botId: string) => void;
 }) {
-  const groups = CONTEXT_NAV[destination] ?? [];
+  const gatewayOnlyIds = new Set(["friends", "gateway", "pwa"]);
+  const groups = (CONTEXT_NAV[destination] ?? [])
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => gatewayEnabled || !gatewayOnlyIds.has(item.id)),
+    }))
+    .filter((group) => group.items.length > 0);
   const phase = displayPhaseOf(bot);
   const presence = botPresence(bot, connection);
   const { drawerOpen, closeDrawer } = sidebar;

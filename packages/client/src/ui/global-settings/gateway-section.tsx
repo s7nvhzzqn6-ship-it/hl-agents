@@ -32,7 +32,7 @@ const btnCls =
 const ghostBtnCls =
   "h-9 shrink-0 whitespace-nowrap rounded-lg border border-black/[0.08] bg-white px-3 text-[12px] text-zinc-700 transition hover:bg-black/[0.04] disabled:opacity-40";
 
-export function GatewaySection() {
+function LocalGatewaySection() {
   const bridge = desktopBridge()?.gateway;
   const [desktop, setDesktop] = useState<DesktopGatewayStatus | null>(null);
   const [host, setHost] = useState<HostGatewayStatus | null>(null);
@@ -318,8 +318,154 @@ export function GatewaySection() {
         </div>
       </section>
 
+      <section className="rounded-2xl bg-black/[0.04] p-4">
+        <div className="text-[13px] font-medium text-zinc-900">连接我的其他电脑</div>
+        <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+          切换为 Gateway 远程客户端：登录账号后选择在线的电脑，在桌面端直接操作那台电脑的 Bot、工作区与终端。
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void desktopBridge()?.openRemoteClient?.()}
+            disabled={busy !== null}
+            className={ghostBtnCls}
+          >
+            以远程客户端登录其他电脑…
+          </button>
+        </div>
+      </section>
+
       {error ? <p className="text-[12px] text-red-600">{error}</p> : null}
       {notice ? <p className="text-[12px] text-emerald-600">{notice}</p> : null}
     </div>
   );
+}
+
+/** 远程客户端模式：只管理“连接哪台电脑 / 账号”，不改动本机 Host 绑定 */
+function RemoteGatewaySection({
+  remote,
+}: {
+  remote: NonNullable<import("../desktop-bridge.ts").DesktopBridge["remote"]>;
+}) {
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof remote.status>> | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await remote.status());
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [remote]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function openSelector(): Promise<void> {
+    setBusy("selector");
+    setError(null);
+    try {
+      const result = await remote.openSelector();
+      if (!result.ok) setError(result.message || "无法打开电脑选择窗口");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function logout(): Promise<void> {
+    if (!window.confirm("退出远程客户端登录并切换账号？不会解绑目标电脑上的 Host。")) return;
+    setBusy("logout");
+    setError(null);
+    try {
+      const result = await remote.logout();
+      if (!result.ok) setError(result.message || "退出登录失败");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function useLocal(): Promise<void> {
+    if (!remote.useLocal) return;
+    if (!window.confirm("切回本机本地匿名模式？需要重启桌面端，远端电脑上的 Bot 与数据不会受影响。")) return;
+    setBusy("local");
+    setError(null);
+    try {
+      const result = await remote.useLocal();
+      if (!result.ok) setError(result.message || "切换本地模式失败");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const selectedHost =
+    status?.hosts?.find((host) => host.id === status.selectedHostId) ??
+    status?.hosts?.find((host) => host.online);
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-2xl bg-black/[0.04] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[13px] font-medium text-zinc-900">Gateway 远程客户端</div>
+            <p className="mt-1 text-[12px] leading-5 text-zinc-500">
+              本机只负责窗口、通知与登录；当前页面的 Bot、工作区、目录、终端和桌面操作都在目标电脑上执行。
+            </p>
+          </div>
+          <button type="button" onClick={() => void load()} disabled={busy !== null} className={ghostBtnCls}>
+            刷新
+          </button>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="rounded-xl border border-black/[0.06] bg-white p-3">
+            <div className="text-[11px] text-zinc-400">Gateway 账号</div>
+            <div className="mt-0.5 text-[13px] font-medium text-zinc-900">
+              {status?.user?.name ?? "未登录"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-black/[0.06] bg-white p-3">
+            <div className="text-[11px] text-zinc-400">目标电脑</div>
+            <div className="mt-0.5 text-[13px] font-medium text-zinc-900">
+              {selectedHost ? selectedHost.name : "—"}
+              <span className={"ml-2 text-[11.5px] " + (selectedHost?.online ? "text-emerald-600" : "text-zinc-400")}>
+                {selectedHost?.online ? "在线" : "离线"}
+              </span>
+            </div>
+          </div>
+          <div className="rounded-xl border border-black/[0.06] bg-white p-3 sm:col-span-2">
+            <div className="text-[11px] text-zinc-400">Gateway 用户入口</div>
+            <div className="mt-0.5 truncate text-[12px] text-zinc-700">{status?.entryUrl ?? "未配置"}</div>
+            {status?.error ? <div className="mt-1 text-[11.5px] text-amber-700">{status.error}</div> : null}
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" onClick={() => void openSelector()} disabled={busy !== null} className={btnCls}>
+            {busy === "selector" ? "打开中…" : "切换电脑 / 切换账号"}
+          </button>
+          <button type="button" onClick={() => void logout()} disabled={busy !== null} className={ghostBtnCls}>
+            {busy === "logout" ? "退出中…" : "退出登录"}
+          </button>
+          {remote.useLocal ? (
+            <button type="button" onClick={() => void useLocal()} disabled={busy !== null} className={ghostBtnCls}>
+              {busy === "local" ? "切换中…" : "切回本机本地匿名模式"}
+            </button>
+          ) : null}
+        </div>
+        {error ? <p className="mt-2 text-[12px] text-red-600">{error}</p> : null}
+      </section>
+    </div>
+  );
+}
+
+export function GatewaySection() {
+  const remote = desktopBridge()?.remote;
+  return remote ? <RemoteGatewaySection remote={remote} /> : <LocalGatewaySection />;
 }

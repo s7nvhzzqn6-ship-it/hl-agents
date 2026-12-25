@@ -53,6 +53,7 @@ export function Sidebar({
   onCreateBot,
   warmSettings,
   social,
+  gatewayEnabled = true,
   onOpenGatewayFriends,
   onOpenGatewayDm,
   mode = "classic",
@@ -69,6 +70,8 @@ export function Sidebar({
   onCreateBot: () => void;
   warmSettings: { onPointerEnter: () => void; onFocus: () => void };
   social: GatewaySocialController;
+  /** 本地匿名模式为 false：隐藏好友/私聊入口，不显示“未配置 Gateway” */
+  gatewayEnabled?: boolean;
   onOpenGatewayFriends: () => void;
   onOpenGatewayDm: (friend: FriendContactView) => void;
 }) {
@@ -339,7 +342,7 @@ export function Sidebar({
             )
           ) : null}
 
-          {!rail && !workspaceMode ? (() => {
+          {gatewayEnabled && !rail && !workspaceMode ? (() => {
             const friendGroups = (() => {
               const map = new Map<string, FriendContactView[]>();
               for (const friend of social.friends) {

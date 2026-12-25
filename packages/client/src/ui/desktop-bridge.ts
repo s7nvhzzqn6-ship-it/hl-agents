@@ -86,6 +86,30 @@ export interface DesktopBridge {
   notifyFileReady?: () => void;
   /** 右侧原生浏览器面板（仅 Electron 桌面端提供） */
   browser?: BrowserBridge;
+  /** 桌面端运行形态：remote = 通过 Gateway 连接远端电脑的客户端壳 */
+  mode?: "local" | "remote";
+  /** 打开 Gateway 远程客户端登录 / 选择电脑窗口（桌面壳注入） */
+  openRemoteClient?: () => Promise<{ ok: boolean; message?: string }>;
+  /** 远程客户端连接管理（仅 remote 模式的桌面端提供） */
+  remote?: {
+    status: () => Promise<{
+      configured: boolean;
+      entryUrl?: string;
+      defaultEntryUrl?: string;
+      loggedIn: boolean;
+      user?: { id?: string; name: string; role: string };
+      hosts?: Array<{ id: string; name: string; role: string; isHome: boolean; online: boolean }>;
+      selectedHostId?: string | null;
+      online?: boolean;
+      trafficLimited?: boolean;
+      error?: string;
+    }>;
+    openSelector: () => Promise<{ ok: boolean; message?: string }>;
+    logout: () => Promise<{ ok: boolean; message?: string }>;
+    useLocal?: () => Promise<{ ok: boolean; message?: string }>;
+  };
+  /** 由主进程弹出系统通知（远程客户端模式） */
+  notify?: (title: string, body: string) => void;
   /** 桌面悬浮远程桌面窗（仅 Electron 桌面端提供） */
   overlay?: {
     toggle: () => void;

@@ -25,7 +25,7 @@ export interface NavDestinationMeta {
 export const NAV_DESTINATIONS: readonly NavDestinationMeta[] = [
   { id: "chats", label: "对话", description: "当前 Bot 的工作台" },
   { id: "agents", label: "智能体", description: "所有 Bot、概览与配置" },
-  { id: "connections", label: "连接", description: "Gateway、好友、手机端与远端节点" },
+  { id: "connections", label: "连接", description: "远端节点与连接配置" },
   { id: "capabilities", label: "能力", description: "技能、MCP、连接器与插件" },
   { id: "library", label: "资源库", description: "知识、记忆、保管库与产物" },
   { id: "routines", label: "例行任务", description: "定时任务、工作流与任务中心" },

@@ -1938,6 +1938,7 @@ if (method === "GET" && url.pathname === "/api/meta") {
   const allowed = ctx.canUseDesktopControl ? await ctx.canUseDesktopControl(principal) : true;
   sendJson(res, 200, {
     ...meta,
+    gatewayMode: ctx.auth.gatewayMode,
     host: { ...meta.host, version: ctx.version, instanceId: ctx.instanceId },
     desktopControl: { allowed, ...ctx.desktopControlInfo?.() },
   });

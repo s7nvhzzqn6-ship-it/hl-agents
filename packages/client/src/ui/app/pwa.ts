@@ -1,4 +1,5 @@
 import { api, type PushStatusView } from "../../core/index.ts";
+import { desktopBridge } from "../desktop-bridge.ts";
 
 /** iOS / iPadOS 判定（iPadOS 13+ 桌面模式伪装成 MacIntel）。 */
 export function isIOSDevice(): boolean {
@@ -192,6 +193,11 @@ export async function showWebNotification(
   body: string,
   url = "/",
 ): Promise<void> {
+  const bridge = desktopBridge();
+  if (bridge?.notify) {
+    bridge.notify(title, body);
+    return;
+  }
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   try {
     const registration = await navigator.serviceWorker?.getRegistration();
