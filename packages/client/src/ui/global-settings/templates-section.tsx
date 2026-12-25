@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  BotTemplate, RemoteBotTemplate, RemoteBotCapability, TemplateImportPreview, TemplateImportResult,
+  BotTemplate, RemoteBotTemplate, RemoteBotCapability, TemplateImportPreview,
 } from "@hl/contracts";
 import { REMOTE_BOT_CAPABILITIES } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";

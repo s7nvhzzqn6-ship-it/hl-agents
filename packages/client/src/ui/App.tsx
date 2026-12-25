@@ -37,7 +37,7 @@ import {
   statusDotClass,
   type PendingSend,
 } from "./app/helpers.ts";
-import { pageChunks, panelChunks, preloadDialog, preloadPage, preloadPanel, preloadUiChunks, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
+import { pageChunks, panelChunks, preloadDialog, preloadPage, preloadPanel, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
 import { HistoryDialog } from "./history-dialog.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
@@ -71,7 +71,7 @@ import { PwaInstallBanner } from "./pwa-banner.tsx";
 import { GatewayPanel, type GatewayPanelView } from "./gateway-panel.tsx";
 import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
-import { useRoute, navigate, type RouteView } from "./app/router.tsx";
+import { useRoute, navigate } from "./app/router.tsx";
 const CheckpointPage = lazy(() =>
   import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointPage })),
 );
@@ -486,7 +486,6 @@ export function App() {
   const [panelActive, setPanelActive] = useState<TurnView | null>(null);
   const [panelInput, setPanelInput] = useState("");
   const [panelSending, setPanelSending] = useState(false);
-  const [panelStopping, setPanelStopping] = useState(false);
   const panelSeqRef = useRef(0);
   /** 面板数据请求序号与当前目标，防止旧响应写进新面板 */
   const panelFetchSeqRef = useRef(0);
@@ -735,14 +734,8 @@ export function App() {
     }
   }
 
-  // 首屏对话快照到达后再空闲预热，避免面板 chunk / 预取请求和首屏渲染抢带宽；
-  // 手机端留给当前对话，按需再加载。
-  const hasSnapshot = snapshot !== null;
 
-  useEffect(() => {
-    if (!meta || !hasSnapshot || isMobileClient()) return;
-    return preloadUiChunks();
-  }, [meta, hasSnapshot]);
+  const hasSnapshot = snapshot !== null;
 
   // 登录后 / 切换 Bot 后预热面板数据：打开时直接有内容，再后台刷新；手机端不做后台预热
   useEffect(() => {
@@ -990,18 +983,6 @@ export function App() {
     }
   }
 
-  async function panelStop(): Promise<void> {
-    if (!panelBotId || panelStopping) return;
-    setPanelStopping(true);
-    try {
-      await api.cancel(panelBotId);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setPanelStopping(false);
-      void refreshPanel(panelBotId);
-    }
-  }
 
   useEffect(() => {
     if (activePage !== "settings") return;

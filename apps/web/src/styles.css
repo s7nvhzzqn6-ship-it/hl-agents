@@ -896,8 +896,8 @@ details summary::-webkit-details-marker {
   color: #7dd3fc;
 }
 
-/* GrokBot 头像：画布比身体大一圈，尾迹可以伸出槽位但不参与布局。 */
-.grok-avatar {
+/* Bot 头像：声明式 SVG + CSS 状态动画，不依赖 JS 帧循环。 */
+.bot-avatar {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -906,11 +906,167 @@ details summary::-webkit-details-marker {
   vertical-align: middle;
 }
 
-.grok-avatar > svg {
+.bot-avatar > svg {
   display: block;
   width: 100%;
   height: 100%;
   overflow: visible;
+}
+
+.bot-avatar-body,
+.bot-avatar-pupil,
+.bot-avatar-lid,
+.bot-avatar-thought,
+.bot-avatar-orbit,
+.bot-avatar-spin,
+.bot-avatar-bang {
+  transform-box: fill-box;
+}
+
+.bot-avatar-body {
+  transform-origin: center;
+  animation: bot-breathe 3.4s ease-in-out infinite;
+}
+
+.bot-avatar-pupil {
+  transform-origin: center;
+  animation: bot-blink 5.2s ease-in-out infinite;
+}
+
+.bot-avatar-lid {
+  opacity: 0;
+  transform-origin: center top;
+}
+
+.bot-avatar-thought,
+.bot-avatar-orbit,
+.bot-avatar-spin,
+.bot-avatar-bang {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bot-avatar-thought {
+  transform-origin: center;
+}
+
+.bot-avatar-orbit,
+.bot-avatar-spin {
+  transform-origin: center;
+}
+
+.bot-avatar[data-phase="thinking"] .bot-avatar-thought {
+  opacity: 1;
+}
+
+.bot-avatar[data-phase="thinking"] .bot-avatar-thought circle {
+  animation: bot-thought 1.1s ease-in-out infinite;
+}
+
+.bot-avatar[data-phase="thinking"] .bot-avatar-thought circle:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.bot-avatar[data-phase="thinking"] .bot-avatar-thought circle:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+.bot-avatar[data-phase="working"] .bot-avatar-spin {
+  opacity: 1;
+  animation: bot-spin 1.1s linear infinite;
+}
+
+.bot-avatar[data-phase="working"] .bot-avatar-body {
+  animation-duration: 1.3s;
+}
+
+.bot-avatar[data-phase="waiting"] .bot-avatar-lid {
+  opacity: 1;
+  transform: scaleY(0.46);
+}
+
+.bot-avatar[data-phase="waiting"] .bot-avatar-body {
+  animation-duration: 4.8s;
+}
+
+.bot-avatar[data-phase="done"] .bot-avatar-orbit {
+  opacity: 1;
+  animation: bot-spin 3.2s linear infinite;
+}
+
+.bot-avatar[data-phase="blocked"] .bot-avatar-bang {
+  opacity: 1;
+  animation: bot-bang 1.1s ease-in-out infinite;
+}
+
+.bot-avatar[data-phase="blocked"] .bot-avatar-body {
+  animation-duration: 1.6s;
+}
+
+.bot-avatar[data-animated="false"] *,
+.bot-avatar[data-paused="true"] * {
+  animation-play-state: paused !important;
+}
+
+.bot-avatar[data-animated="false"] .bot-avatar-spin,
+.bot-avatar[data-animated="false"] .bot-avatar-orbit {
+  animation: none !important;
+}
+
+.bot-avatar[data-low-power="true"] .bot-avatar-body {
+  animation-duration: 4.8s;
+}
+
+@keyframes bot-breathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.015);
+  }
+}
+
+@keyframes bot-blink {
+  0%,
+  44%,
+  48%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  46%,
+  94% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes bot-thought {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.55;
+  }
+  40% {
+    transform: translateY(-9px);
+    opacity: 1;
+  }
+}
+
+@keyframes bot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bot-bang {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.05);
+  }
 }
 
 /* 输入框内的思考强度滑杆：像 CodeBuddy 一样直接在对话入口调节 */

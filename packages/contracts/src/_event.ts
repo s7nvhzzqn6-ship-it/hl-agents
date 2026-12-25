@@ -1,6 +1,6 @@
 import type { RunEvent } from "@hl/agent-core";
-import type { EventOrigin } from "./envelope.ts";
 import type { Usage } from "@hl/ai";
+import type { EventOrigin } from "./envelope.ts";
 
 /** 从 index.ts 拆出的event 契约（纯类型/运行时值按域分组）。 */
 

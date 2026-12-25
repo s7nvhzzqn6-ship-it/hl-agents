@@ -1,4 +1,3 @@
-import type { RunEvent } from "@hl/agent-core";
 import type { Usage } from "@hl/ai";
 
 /** 从 index.ts 拆出的common 契约（纯类型/运行时值按域分组）。 */
@@ -12,7 +11,7 @@ export interface CurrentActivity {
   title?: string;
 }
 
-/** 头像可选形状；与 GrokBot 渲染层的 TB_SHAPES 键保持一致 */
+/** 头像可选形状；与前端 BotAvatar 渲染层的轮廓键保持一致 */
 export interface ConversationMeta {
   botId: string;
   status: ConversationStatus;

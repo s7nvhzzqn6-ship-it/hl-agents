@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectCapabilities, aggregateCapabilities } from "../../packages/host/src/manager/capabilities.ts";
-import type { CapabilityInputs } from "../../packages/host/src/manager/capabilities.ts";
+import { collectCapabilities, aggregateCapabilities } from "@hl/capabilities";
+import type { CapabilityInputs } from "@hl/capabilities";
 import type { Tool, ToolContext } from "@hl/agent-core";
 
 function tool(name: string): Tool {

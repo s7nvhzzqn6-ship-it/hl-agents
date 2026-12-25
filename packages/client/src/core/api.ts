@@ -75,7 +75,6 @@ import type {
   WorkspaceTreeView,
   SkillInstallResultView,
   SkillLibrariesView,
-  SkillLibraryView,
   ConnectorUpdateView,
   ConnectorView,
   SkillSummaryView,

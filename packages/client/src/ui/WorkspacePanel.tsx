@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../core/index.ts";
 import type {
   WorkspaceEntryView,
@@ -32,10 +32,10 @@ import {
   type TabKind,
   type WorkspaceTab,
 } from "./app/workspace-tabs.ts";
-import { BrowserPanel } from "./BrowserPanel.tsx";
-import { RemoteDesktopPanel } from "./remote-desktop-panel.tsx";
-import { TerminalPanel } from "./terminal-panel.tsx";
-import { TaskCenterPanel } from "./task-center-panel.tsx";
+const BrowserPanel = lazy(() => import("./BrowserPanel.tsx").then((m) => ({ default: m.BrowserPanel })));
+const RemoteDesktopPanel = lazy(() => import("./remote-desktop-panel.tsx").then((m) => ({ default: m.RemoteDesktopPanel })));
+const TerminalPanel = lazy(() => import("./terminal-panel.tsx").then((m) => ({ default: m.TerminalPanel })));
+const TaskCenterPanel = lazy(() => import("./task-center-panel.tsx").then((m) => ({ default: m.TaskCenterPanel })));
 import type { BrowserBridge } from "./desktop-bridge.ts";
 
 const WIDTH_RATIO_KEY = "hl.workspace.panel.widthRatio";
@@ -1212,7 +1212,7 @@ export function WorkspacePanel({
 }) {
   const ratioRef = useRef(readRatio(reservedWidth));
   const [width, setWidth] = useState<number>(() => widthFromRatio(ratioRef.current, reservedWidth));
-  const [resizing, setResizing] = useState(false);
+  const [, setResizing] = useState(false);
   const widthRef = useRef(width);
   const reservedRef = useRef(reservedWidth);
   widthRef.current = width;
@@ -1352,6 +1352,13 @@ export function WorkspacePanel({
       ) : null}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center text-[12px] text-[var(--text-3)]">
+              正在加载面板…
+            </div>
+          }
+        >
         {activeTab?.kind === "review" ? (
           <ReviewPane botId={botId} onReview={onReview} panelWidth={panelWidth} />
         ) : null}
@@ -1386,6 +1393,7 @@ export function WorkspacePanel({
           <WorkPanelEmpty onOpen={onOpenTab} files={files} onOpenFile={onOpenFile} />
         ) : null}
         {!activeTab ? <WorkPanelEmpty onOpen={onOpenTab} files={files} onOpenFile={onOpenFile} /> : null}
+        </Suspense>
       </div>
     </section>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import type {
   BotSummary,
   HomeInfo,
@@ -18,12 +18,12 @@ import {
 import { BotAvatar } from "./bot-avatar.tsx";
 import { DialogShell, useDialogLayer } from "./dialog-shell.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
-import { ComputerSection } from "./global-settings/computer-section.tsx";
-import { VoiceSection } from "./global-settings/voice-section.tsx";
+const ComputerSection = lazy(() => import("./global-settings/computer-section.tsx").then((m) => ({ default: m.ComputerSection })));
+const VoiceSection = lazy(() => import("./global-settings/voice-section.tsx").then((m) => ({ default: m.VoiceSection })));
 import { GeneralSection } from "./global-settings/general-section.tsx";
 import { t } from "./i18n/index.ts";
-import { UsageSection } from "./global-settings/usage-section.tsx";
-import { LogsSection } from "./global-settings/logs-section.tsx";
+const UsageSection = lazy(() => import("./global-settings/usage-section.tsx").then((m) => ({ default: m.UsageSection })));
+const LogsSection = lazy(() => import("./global-settings/logs-section.tsx").then((m) => ({ default: m.LogsSection })));
 import { providerLabel, providerPreset } from "./ui-utils.ts";
 import {
   CheckIcon,
@@ -653,6 +653,7 @@ export function GlobalSettingsDialog({
           </div>
           <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
             <div className="settings-content mx-auto w-full max-w-3xl space-y-4 px-4 py-4 pb-[max(20px,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
+            <Suspense fallback={<p className="py-10 text-center text-[12px] text-[var(--text-3)]">正在加载设置…</p>}>
           {/* 模型：多供应商条目 */}
           {section === "models" ? (
             <>
@@ -1129,6 +1130,7 @@ export function GlobalSettingsDialog({
               {error}
             </div>
           ) : null}
+            </Suspense>
             </div>
           </div>
         </div>

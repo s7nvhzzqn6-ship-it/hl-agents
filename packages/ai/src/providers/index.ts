@@ -7,7 +7,6 @@ import { MiMoProvider } from "./mimo.ts";
 import { OllamaProvider } from "./ollama.ts";
 import { OpenCodeGoProvider } from "./opencode-go.ts";
 import { OpenAIProvider } from "./openai.ts";
-import { OpenAICompatibleProvider, ProviderError } from "./openai-compatible.ts";
 import { QwenProvider } from "./qwen.ts";
 
 export {

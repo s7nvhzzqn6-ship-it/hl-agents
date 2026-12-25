@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { extractFactProposals, hasRememberCue } from "../../packages/host/src/fact-extractor.ts";
-import type { FactRecord } from "../../packages/host/src/facts.ts";
+import type { FactRecord } from "@hl/domain-memory";
 
 class ScriptedFacts implements Provider {
   readonly id = "scripted-facts";

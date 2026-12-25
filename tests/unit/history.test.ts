@@ -11,7 +11,7 @@ import {
   type ConversationLogEntry,
   type ConversationRecord,
 } from "../../packages/host/src/store.ts";
-import type { EpisodeRecord } from "../../packages/host/src/episodes.ts";
+import type { EpisodeRecord } from "@hl/domain-memory";
 import { rankHistory } from "../../packages/host/src/history.ts";
 
 function turn(

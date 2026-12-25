@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import type { BotUiDescriptor, BotSettingsView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView, CodeAgentSettings, LearningConfigView, LearningTraceDetailView, LearningView } from "@hl/contracts";
 import { type BotAvatarColor, type BotAvatarShape, type BotAvatarStyle } from "@hl/contracts";
 import { api } from "../core/index.ts";
@@ -14,11 +14,11 @@ import { BotAvatar, defaultAvatar } from "./bot-avatar.tsx";
 import { CheckIcon, FolderIcon } from "./icons.tsx";
 import { SoulTab } from "./bot-settings/soul-tab.tsx";
 import { ToolsTab } from "./bot-settings/tools-tab.tsx";
-import { LearningTab } from "./bot-settings/learning-tab.tsx";
+const LearningTab = lazy(() => import("./bot-settings/learning-tab.tsx").then((m) => ({ default: m.LearningTab })));
 import { DialogShell, Toggle } from "./dialog-shell.tsx";
 import { useDirectoryPicker } from "./use-directory-picker.tsx";
-import { CodeAgentSessionDialog } from "./code-agent-panel.tsx";
-import { CodeAgentConfigDialog } from "./code-agent/config-dialog.tsx";
+const CodeAgentSessionDialog = lazy(() => import("./code-agent-panel.tsx").then((m) => ({ default: m.CodeAgentSessionDialog })));
+const CodeAgentConfigDialog = lazy(() => import("./code-agent/config-dialog.tsx").then((m) => ({ default: m.CodeAgentConfigDialog })));
 import { AvatarPicker } from "./avatar-picker.tsx";
 
 export type BotSettingsTab =
@@ -828,6 +828,7 @@ export function BotSettingsDialog({
       onTab={(key) => setTab(key as typeof tab)}
       presentation={presentation}
     >
+      <Suspense fallback={<p className="py-10 text-center text-[12px] text-[var(--text-3)]">正在加载…</p>}>
       {!view && loadError ? (
         <div className="mb-4 flex items-center gap-3 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-[12px] text-rose-700">
           <span className="min-w-0 flex-1">配置加载失败：{loadError}</span>
@@ -2423,6 +2424,7 @@ export function BotSettingsDialog({
           }}
         />
       ) : null}
+      </Suspense>
     </DialogShell>
   );
 }

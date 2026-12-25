@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../core/index.ts";
-import { DownloadIcon } from "../icons.tsx";
 import type { ArtifactRef } from "./artifacts.ts";
 import type { ArtifactRendererProps } from "./artifact-renderer-types.ts";
 import { formatBytes } from "./helpers.ts";

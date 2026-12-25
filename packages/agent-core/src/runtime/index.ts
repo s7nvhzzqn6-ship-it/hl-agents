@@ -6,7 +6,6 @@ import type {
   ImageInput,
   Message,
   Provider,
-  ProviderEvent,
   ReasoningEffort,
   StopReason,
   ToolCall,

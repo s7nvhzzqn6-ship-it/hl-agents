@@ -12,38 +12,36 @@ export interface PageCapability {
   label: string;
   /** 动态 import 指向的模块；模块导出具名 Page 组件（如 XxxPage） */
   loader: () => Promise<unknown>;
-  /** 是否加入登录后空闲预热队列 */
-  preload?: boolean;
 }
 
 export const PAGE_CAPABILITIES = [
   // Hermes 式一级导航页
-  { key: "agents", label: "智能体", loader: () => import("./pages/agents-page.tsx"), preload: true },
-  { key: "agent", label: "Agent 概览", loader: () => import("./pages/agent-overview-page.tsx"), preload: false },
-  { key: "agentSettings", label: "Agent 配置", loader: () => import("../bot-settings-dialog.tsx"), preload: false },
-  { key: "connections", label: "好友与私聊", loader: () => import("./pages/connections-page.tsx"), preload: false },
-  { key: "gateway", label: "Gateway 账号", loader: () => import("./pages/connection-page.tsx"), preload: false },
-  { key: "wechat", label: "个人微信", loader: () => import("./pages/connection-page.tsx"), preload: false },
-  { key: "pwa", label: "手机端与通知", loader: () => import("./pages/connection-page.tsx"), preload: false },
-  { key: "remote", label: "远程连接", loader: () => import("./pages/connection-page.tsx"), preload: false },
-  { key: "remoteHosts", label: "远端主机 (SSH)", loader: () => import("./pages/connection-page.tsx"), preload: false },
-  { key: "remoteBots", label: "远端 Bot 实例", loader: () => import("./pages/connection-page.tsx"), preload: false },
-  { key: "capabilities", label: "能力", loader: () => import("./pages/capabilities-page.tsx"), preload: true },
-  { key: "templates", label: "模板", loader: () => import("./pages/templates-page.tsx"), preload: true },
-  { key: "library", label: "资源库", loader: () => import("./pages/library-page.tsx"), preload: true },
-  { key: "routines", label: "例行任务", loader: () => import("./pages/routines-page.tsx"), preload: true },
-  { key: "inbox", label: "收件箱", loader: () => import("./pages/inbox-page.tsx"), preload: false },
-  { key: "settings", label: "设置", loader: () => import("../global-settings-dialog.tsx"), preload: true },
+  { key: "agents", label: "智能体", loader: () => import("./pages/agents-page.tsx") },
+  { key: "agent", label: "Agent 概览", loader: () => import("./pages/agent-overview-page.tsx") },
+  { key: "agentSettings", label: "Agent 配置", loader: () => import("../bot-settings-dialog.tsx") },
+  { key: "connections", label: "好友与私聊", loader: () => import("./pages/connections-page.tsx") },
+  { key: "gateway", label: "Gateway 账号", loader: () => import("./pages/connection-page.tsx") },
+  { key: "wechat", label: "个人微信", loader: () => import("./pages/connection-page.tsx") },
+  { key: "pwa", label: "手机端与通知", loader: () => import("./pages/connection-page.tsx") },
+  { key: "remote", label: "远程连接", loader: () => import("./pages/connection-page.tsx") },
+  { key: "remoteHosts", label: "远端主机 (SSH)", loader: () => import("./pages/connection-page.tsx") },
+  { key: "remoteBots", label: "远端 Bot 实例", loader: () => import("./pages/connection-page.tsx") },
+  { key: "capabilities", label: "能力", loader: () => import("./pages/capabilities-page.tsx") },
+  { key: "templates", label: "模板", loader: () => import("./pages/templates-page.tsx") },
+  { key: "library", label: "资源库", loader: () => import("./pages/library-page.tsx") },
+  { key: "routines", label: "例行任务", loader: () => import("./pages/routines-page.tsx") },
+  { key: "inbox", label: "收件箱", loader: () => import("./pages/inbox-page.tsx") },
+  { key: "settings", label: "设置", loader: () => import("../global-settings-dialog.tsx") },
   // 原有能力页
-  { key: "knowledge", label: "知识库", loader: () => import("../knowledge-panel.tsx"), preload: false },
-  { key: "memory", label: "记忆", loader: () => import("../memory-panel.tsx"), preload: false },
-  { key: "vault", label: "保管库", loader: () => import("../vault-panel.tsx"), preload: true },
-  { key: "skills", label: "Skills", loader: () => import("../skills-panel.tsx"), preload: true },
-  { key: "mcp", label: "MCP", loader: () => import("../mcp-panel.tsx"), preload: true },
-  { key: "connectors", label: "连接器", loader: () => import("../connectors-panel.tsx"), preload: true },
-  { key: "scheduled", label: "定时任务", loader: () => import("../scheduled-tasks-panel.tsx"), preload: false },
-  { key: "workflows", label: "工作流", loader: () => import("../workflows-panel.tsx"), preload: false },
-  { key: "plugins", label: "插件", loader: () => import("../plugins-panel.tsx"), preload: false },
+  { key: "knowledge", label: "知识库", loader: () => import("../knowledge-panel.tsx") },
+  { key: "memory", label: "记忆", loader: () => import("../memory-panel.tsx") },
+  { key: "vault", label: "保管库", loader: () => import("../vault-panel.tsx") },
+  { key: "skills", label: "Skills", loader: () => import("../skills-panel.tsx") },
+  { key: "mcp", label: "MCP", loader: () => import("../mcp-panel.tsx") },
+  { key: "connectors", label: "连接器", loader: () => import("../connectors-panel.tsx") },
+  { key: "scheduled", label: "定时任务", loader: () => import("../scheduled-tasks-panel.tsx") },
+  { key: "workflows", label: "工作流", loader: () => import("../workflows-panel.tsx") },
+  { key: "plugins", label: "插件", loader: () => import("../plugins-panel.tsx") },
 ] as const satisfies readonly PageCapability[];
 
 export type RegisteredPageKey = (typeof PAGE_CAPABILITIES)[number]["key"];

@@ -18,7 +18,7 @@ import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
 import { useDirectoryPicker } from "../use-directory-picker.tsx";
-import { BotAvatar, type GrokPhase } from "../bot-avatar.tsx";
+import { BotAvatar, type BotAvatarPhase } from "../bot-avatar.tsx";
 import { BrandMark } from "../brand.tsx";
 import {
   ArrowUpIcon,
@@ -48,7 +48,6 @@ import {
   followBottom,
   presenceDotClass,
   presenceLabel,
-  preview,
   shouldAnimateSidebarAvatar,
   statusLabel,
   workspaceEnvHint,
@@ -3043,7 +3042,7 @@ export const OtherBotRow = memo(function OtherBotRow({
 }: {
   item: BotSummary;
   active: boolean;
-  phase: GrokPhase;
+  phase: BotAvatarPhase;
   presence: BotPresence;
   rail?: boolean;
   onSwitchBot: (botId: string) => void;

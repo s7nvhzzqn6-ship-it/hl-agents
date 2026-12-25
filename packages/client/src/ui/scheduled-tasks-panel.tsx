@@ -118,7 +118,7 @@ function TaskEditor({
   const [targetMode, setTargetMode] = useState<"prompt" | "workflow">(initial?.workflowId ? "workflow" : "prompt");
   const [workflowId, setWorkflowId] = useState(initial?.workflowId ?? workflows[0]?.id ?? "");
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");
-  const [botId, setBotId] = useState(initialBotId);
+  const [botId] = useState(initialBotId);
   const [repeat, setRepeat] = useState<ScheduleRepeat>(initial?.repeat ?? "daily");
   const [weekday, setWeekday] = useState(initial?.weekday ?? 1);
   const [time, setTime] = useState(initial?.time ?? "09:00");

@@ -123,8 +123,6 @@ export function MemoryPage({
   const filteredActive = active.filter(
     (fact) => !factTerm || (fact.key + " " + fact.body).toLowerCase().includes(factTerm),
   );
-  const persistentFacts = filteredActive.filter((fact) => fact.volatility === "persistent");
-  const evolvingFacts = filteredActive.filter((fact) => fact.volatility === "evolving");
   const episodeTerm = episodeQuery.trim().toLowerCase();
   const filteredEpisodes = episodes.filter(
     (episode) =>

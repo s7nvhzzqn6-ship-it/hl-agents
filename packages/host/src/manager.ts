@@ -89,10 +89,10 @@ import {
   rankFactsForQuery,
   stripFactProjection,
   type FactRecord,
-} from "./facts.ts";
-import { EpisodeStore } from "./episodes.ts";
+} from "@hl/domain-memory";
+import { EpisodeStore } from "@hl/domain-memory";
 import { ConnectorLibrary } from "./connector-library.ts";
-import { StablePromptCache, RetrievalCache } from "./context-cache.ts";
+import { StablePromptCache, RetrievalCache } from "@hl/domain-memory";
 import { searchHistory } from "./history.ts";
 import { ConsolidationStore } from "./consolidation.ts";
 import {
@@ -102,27 +102,27 @@ import {
   similarRunsDigest,
   type LearningPhase,
   type LearningRecallHit,
-} from "./learning.ts";
+} from "@hl/domain-intelligence";
 import { ProactiveStore } from "./proactive.ts";
 import { NotificationPreferenceStore } from "./notification-preferences.ts";
-import { formatTurnMeter, type UsagePricing, UsageStore } from "./usage.ts";
-import { DiagnosticsStore } from "./diagnostics.ts";
-import { DiagnosisStore } from "./diagnosis.ts";
-import { diffWorkspaceChanges, type WorkspaceChangeEntry } from "./workspace-changes.ts";
-import { recallLessons } from "./learning-recall.ts";
-import { LearningPreferenceStore } from "./learning-preferences.ts";
-import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "./learning-rules.ts";
-import { SkillOutcomeStore } from "./learning-skill-outcomes.ts";
-import { SkillPromotionStore } from "./learning-skills.ts";
+import { formatTurnMeter, type UsagePricing, UsageStore } from "@hl/domain-observability";
+import { DiagnosticsStore } from "@hl/domain-observability";
+import { DiagnosisStore } from "@hl/domain-intelligence";
+import { diffWorkspaceChanges, type WorkspaceChangeEntry } from "@hl/domain-memory";
+import { recallLessons } from "@hl/domain-intelligence";
+import { LearningPreferenceStore } from "@hl/domain-intelligence";
+import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "@hl/domain-intelligence";
+import { SkillOutcomeStore } from "@hl/domain-intelligence";
+import { SkillPromotionStore } from "@hl/domain-intelligence";
 import {
   parseLearnedRules,
   rollbackLearnedSoul,
   soulSnapshotDir,
   listSoulSnapshots,
-} from "./learning-soul.ts";
-import { CHECKPOINT_RATIOS, updateSessionState } from "./session-writer.ts";
-import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "./bots.ts";
-import { MemoryStore } from "./memory.ts";
+} from "@hl/domain-intelligence";
+import { CHECKPOINT_RATIOS, updateSessionState } from "@hl/domain-bots";
+import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "@hl/domain-bots";
+import { MemoryStore } from "@hl/domain-memory";
 import {
   BotSettingsStore,
   isModelProvider,
@@ -144,13 +144,13 @@ import {
   turnRetention,
   type ConversationRecord,
 } from "./store.ts";
-import { ScheduledTaskStore } from "./scheduled-tasks.ts";
-import { WorkflowStore } from "./workflows.ts";
+import { ScheduledTaskStore } from "@hl/domain-automation";
+import { WorkflowStore } from "@hl/domain-automation";
 import { FileTriggerWatcher } from "./triggers/file-watcher.ts";
-import { FactProposalStore } from "./fact-proposals.ts";
-import { PrivateNotesStore } from "./notes.ts";
-import { KnowledgeStore } from "./knowledge.ts";
-import { CredentialVault, hostAllowed } from "./vault.ts";
+import { FactProposalStore } from "@hl/domain-memory";
+import { PrivateNotesStore } from "@hl/domain-security";
+import { KnowledgeStore } from "@hl/domain-memory";
+import { CredentialVault, hostAllowed } from "@hl/domain-security";
 import { SkillLibrary } from "./skills.ts";
 import { McpServerStore } from "./mcp-servers.ts";
 import { HttpError } from "./manager/index.ts";
@@ -164,7 +164,7 @@ import { pluginApi, type PluginApi } from "./manager/index.ts";
 import { collaborationTools, type CollaborationTools } from "./manager/index.ts";
 import { diagnosticsTools, type DiagnosticsTools } from "./manager/index.ts";
 import { contextTools, type ContextTools } from "./manager/index.ts";
-import type { ContextPlan } from "./context-plan.ts";
+import type { ContextPlan } from "@hl/domain-memory";
 import { memoryTools, type MemoryTools } from "./manager/index.ts";
 import { knowledgeTools, type KnowledgeTools } from "./manager/index.ts";
 import { vaultTools, type VaultTools } from "./manager/index.ts";

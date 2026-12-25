@@ -108,9 +108,6 @@ importers:
       '@hl/client':
         specifier: workspace:*
         version: link:../../packages/client
-      '@openuidev/react-ui':
-        specifier: ^0.20.3
-        version: 0.20.3(@openuidev/react-headless@0.20.3(react@19.3.1)(zustand@4.5.7(@types/react@19.3.3)(react@19.3.1)))(@openuidev/react-lang@1.3.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(csstype@3.2.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)(zustand@4.5.7(@types/react@19.3.3)(react@19.3.1))
       '@xterm/xterm':
         specifier: ^5.5.0
         version: 5.5.0

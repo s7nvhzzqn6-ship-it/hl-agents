@@ -1,15 +1,20 @@
 /**
  * 创建 Bot 时可选的体形轮廓。
  *
- * 上游 GrokBot 的体形只是「圆角矩形」，在 32px 下几乎分辨不出差异。
- * 这里改用封闭曲线路径：花瓣、云朵、水滴、叶片、宝石、星形等，
- * 路径坐标系与引擎一致（中心 114.2705，半径约 100），眼睛仍由引擎裁剪进身体。
+ * 全部使用自研 SVG 路径生成：花瓣、云朵、水滴、叶片、宝石、星形等。
+ * 路径坐标系：中心 114.2705，半径约 100；眼睛布局参数也在这里定义。
  */
 
 import type { BotAvatarShape } from "@hl/contracts";
-import type { GrokShape } from "./grokbot/data.js";
 
-export type AvatarShape = GrokShape & { path: string };
+export interface AvatarShape {
+  path: string;
+  faceX: number;
+  faceY: number;
+  faceScaleX: number;
+  faceScaleY: number;
+  eyeScale: number;
+}
 
 const CENTER = 114.2705;
 const RADIUS = 100;
@@ -103,17 +108,16 @@ function superellipse(count: number, exponent: number): Point[] {
   return points;
 }
 
-function make(path: string, overrides: Partial<GrokShape> = {}): AvatarShape {
+function make(
+  path: string,
+  overrides: Partial<Omit<AvatarShape, "path">> = {},
+): AvatarShape {
   return {
     faceX: -32,
     faceY: 48,
     faceScaleX: 0.88,
     faceScaleY: 0.88,
     eyeScale: 1.08,
-    squashOnTurn: false,
-    radius: "50%",
-    aspectX: 1,
-    aspectY: 1,
     ...overrides,
     path,
   };

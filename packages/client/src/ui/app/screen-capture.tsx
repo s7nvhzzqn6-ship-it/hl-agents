@@ -266,7 +266,7 @@ function CaptureOverlay({
   const [color, setColor] = useState(COLORS[0]);
   const [strokeWidth, setStrokeWidth] = useState(WIDTHS[1]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
-  const [draft, setDraft] = useState<Annotation | null>(null);
+  const [, setDraft] = useState<Annotation | null>(null);
   const [mouse, setMouse] = useState<Point | null>(null);
   const [textInput, setTextInput] = useState<{ point: Point; value: string } | null>(null);
   const [showStyle, setShowStyle] = useState(false);

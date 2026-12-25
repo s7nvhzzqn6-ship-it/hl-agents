@@ -478,8 +478,6 @@ export function VaultPage({
     return byKind;
   }, [items]);
 
-  const visibleDrafts = fFields.filter((field) => !field.removed);
-
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white" data-testid="vault-page">
       <header className="shrink-0 border-b border-black/[0.06] px-3 pb-3 pt-3 sm:px-6 sm:pt-4">

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { emptySessionState } from "@hl/host";
-import { updateSessionState } from "../../packages/host/src/session-writer.ts";
+import { updateSessionState } from "@hl/domain-bots";
 
 class ScriptedWriter implements Provider {
   readonly id = "scripted-writer";
@@ -71,9 +71,7 @@ test("session writer: rejects responses without a JSON object", async () => {
 });
 
 test("json parser: 容忍代码围栏与前后说明文字，跳过干扰花括号", async () => {
-  const { parseJsonObject, tryParseJsonObject } = await import(
-    "../../packages/host/src/json.ts"
-  );
+  const { parseJsonObject, tryParseJsonObject } = await import("@hl/domain-intelligence");
   const parsed = parseJsonObject(
     '说明：这里有个干扰 {不是 JSON}，真正结果是：\n```json\n{"currentTopic":"测试","items":[1,2]}\n```\n以上。',
   );

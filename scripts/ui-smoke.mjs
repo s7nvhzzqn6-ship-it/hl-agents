@@ -86,8 +86,8 @@ try {
   );
   await page.screenshot({ path: "/tmp/hl-web-desktop.png" });
 
-  // —— GrokBot 头像：侧栏必须有 SVG，且状态写在 data-phase 上 ——
-  const grok = await page.locator("aside .grok-avatar").evaluateAll((nodes) => ({
+  // —— Bot 头像：侧栏必须有 SVG，且状态写在 data-phase 上 ——
+  const grok = await page.locator("aside .bot-avatar").evaluateAll((nodes) => ({
     count: nodes.length,
     svg: nodes.every((node) => !!node.querySelector("svg")),
     phased: nodes.every((node) => typeof node.getAttribute("data-phase") === "string"),
@@ -593,12 +593,12 @@ try {
   await settingsDialog.getByRole("button", { name: "头像形状 cloud" }).click();
   await settingsDialog.getByRole("button", { name: "头像颜色 #FF309B" }).click();
   await settingsDialog.getByRole("button", { name: "保存头像" }).click();
-  const settingsPreview = settingsDialog.locator(".grok-avatar").first();
+  const settingsPreview = settingsDialog.locator(".bot-avatar").first();
   await settingsPreview.locator('[fill="#FF309B"]').first().waitFor({ timeout: 5_000 });
   await settingsDialog.getByRole("button", { name: "关闭", exact: true }).click();
   await page.waitForFunction(
     () => {
-      const node = document.querySelector("aside .grok-avatar");
+      const node = document.querySelector("aside .bot-avatar");
       return node ? node.querySelector('[fill="#FF309B"]') !== null : false;
     },
     undefined,
@@ -622,7 +622,7 @@ try {
   await shapeButton.click();
   await colorButton.click();
   await page.waitForTimeout(200);
-  const preview = createDialog.locator(".grok-avatar").first();
+  const preview = createDialog.locator(".bot-avatar").first();
   const create = {
     open: await createDialog.isVisible(),
     idFieldHidden: (await createDialog.getByRole("textbox", { name: "内部 ID" }).count()) === 0,
@@ -648,7 +648,7 @@ try {
   const rendered = await page.evaluate(() => {
     // 行内选择按钮用 aria-label 标识，避免依赖旧的 role=button 结构
     const trigger = document.querySelector('aside button[aria-label="打开 头像预览"]');
-    const avatar = trigger?.parentElement?.querySelector(".grok-avatar");
+    const avatar = trigger?.parentElement?.querySelector(".bot-avatar");
     return Boolean(avatar?.querySelector('[fill="#1084FE"]'));
   });
   const createdGroup = await page.evaluate(async () => {

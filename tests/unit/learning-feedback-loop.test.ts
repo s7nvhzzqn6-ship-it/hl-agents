@@ -24,7 +24,7 @@ import {
   type TurnTrace,
 } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
-import { KnowledgeStore } from "../../packages/host/src/knowledge.ts";
+import { KnowledgeStore } from "@hl/domain-memory";
 
 function traceWithCorrection(corrections: string[]): TurnTrace {
   return {

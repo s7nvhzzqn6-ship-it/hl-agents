@@ -7,7 +7,7 @@
  * pageChunks 显式声明以保留精确模块类型（供 App.tsx 的 lazy 组件推断），
  * 并由 satisfies 校验与注册表始终同步。
  */
-import { PAGE_CAPABILITIES, type RegisteredPageKey } from "./capability-registry.ts";
+import type { RegisteredPageKey } from "./capability-registry.ts";
 
 export type PageKey = RegisteredPageKey;
 
@@ -67,43 +67,4 @@ export function preloadDialog(key: DialogKey): Promise<unknown> {
 /** 预热右侧重面板（含终端/产物渲染器） */
 export function preloadPanel(key: PanelKey): Promise<unknown> {
   return panelChunks[key]();
-}
-
-let cancelWarmup: (() => void) | null = null;
-
-/**
- * 登录后空闲预热：先取设置入口能直接点到的几个面板，再按顺序补齐其余页面。
- * 串行 + 小间隔，避免和首屏请求抢带宽。返回取消函数。
- */
-export function preloadUiChunks(delayMs = 600): () => void {
-  if (cancelWarmup) return cancelWarmup;
-  let cancelled = false;
-  let timer = 0;
-  const queue: Array<() => Promise<unknown>> = [
-    dialogChunks.settings,
-    dialogChunks.botSettings,
-    ...PAGE_CAPABILITIES.filter((cap) => cap.preload).map((cap) => cap.loader),
-    panelChunks.artifact,
-    panelChunks.workspace,
-  ];
-  const next = (): void => {
-    if (cancelled) return;
-    const job = queue.shift();
-    if (!job) {
-      cancelWarmup = null;
-      return;
-    }
-    void job()
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) timer = window.setTimeout(next, 80);
-      });
-  };
-  timer = window.setTimeout(next, delayMs);
-  cancelWarmup = () => {
-    cancelled = true;
-    window.clearTimeout(timer);
-    cancelWarmup = null;
-  };
-  return cancelWarmup;
 }

@@ -7,7 +7,7 @@ import type {
   WorkspaceEnvironment,
 } from "@hl/contracts";
 import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/contracts";
-import type { GrokPhase } from "../bot-avatar.tsx";
+import type { BotAvatarPhase } from "../bot-avatar.tsx";
 
 /** degraded = SSE 长连不通但 HTTP 会话可用（例如移动网络/第三方浏览器缓冲 SSE） */
 export type Connection = "connecting" | "open" | "degraded" | "reconnecting";
@@ -292,7 +292,7 @@ export function markCompletionSeen(bot: BotSummary | undefined): void {
  * 侧栏头像是否播放持续动画：当前 Bot 或正在执行/等待确认的 Bot。
  * 仅“刚完成”状态不再长期播放循环动画，避免多个 Bot 同时消耗手机端主线程。
  */
-export function shouldAnimateSidebarAvatar(active: boolean, phase: GrokPhase): boolean {
+export function shouldAnimateSidebarAvatar(active: boolean, phase: BotAvatarPhase): boolean {
   return (
     active ||
     phase === "thinking" ||
@@ -303,7 +303,7 @@ export function shouldAnimateSidebarAvatar(active: boolean, phase: GrokPhase): b
 }
 
 /** 把宿主的活动态 + 最近终态折叠成侧栏头像要显示的六态。 */
-export function displayPhaseOf(bot: BotSummary): GrokPhase {
+export function displayPhaseOf(bot: BotSummary): BotAvatarPhase {
   const active = bot.phase ?? (bot.runtime === "running" ? "thinking" : "idle");
   if (active !== "idle") return active;
   const last = bot.lastTurn;

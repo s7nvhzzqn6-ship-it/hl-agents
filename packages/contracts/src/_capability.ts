@@ -1,5 +1,3 @@
-import type { RunEvent } from "@hl/agent-core";
-import type { Usage } from "@hl/ai";
 
 /** 从 index.ts 拆出的capability 契约（纯类型/运行时值按域分组）。 */
 

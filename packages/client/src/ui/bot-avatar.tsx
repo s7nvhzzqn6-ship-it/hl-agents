@@ -1,28 +1,16 @@
 /**
- * GrokBot 头像：身份由颜色和体形表达，状态由动作表达。
+ * Bot 身份头像：声明式 SVG + CSS 动画。
  *
- * 渲染层来自 dsh-grok-buddy（BSD-3-Clause，见同目录 LICENSE），
- * 这里只保留纯 SVG/动画部分，自己负责 React 生命周期与暂停策略。
+ * 身份由颜色和体形表达，状态由 data-phase 对应的 CSS 动画表达；
+ * 不再通过命令式 JS 定时改 SVG 属性，也不依赖任何第三方渲染模块。
  */
-
 import { memo, useEffect, useRef } from "react";
 import { BOT_AVATAR_COLORS, type BotAvatarStyle } from "@hl/contracts";
 import { AVATAR_SHAPES } from "./avatar-shapes.ts";
-import { TB_EXPRESSIONS } from "./grokbot/data.js";
-import { createBot, runBot, setBotInk, setBotState } from "./grokbot/engine.js";
 
-export type GrokPhase = "idle" | "thinking" | "working" | "waiting" | "done" | "blocked";
+export type BotAvatarPhase = "idle" | "thinking" | "working" | "waiting" | "done" | "blocked";
 
-const PHASE_MOTION: Record<GrokPhase, string> = {
-  idle: "rest",
-  thinking: "tri-dot",
-  working: "spin",
-  waiting: "half-lidded",
-  done: "orbit",
-  blocked: "bang",
-};
-
-const PHASE_LABEL: Record<GrokPhase, string> = {
+const PHASE_LABEL: Record<BotAvatarPhase, string> = {
   idle: "待命",
   thinking: "思考中",
   working: "正在处理",
@@ -31,7 +19,7 @@ const PHASE_LABEL: Record<GrokPhase, string> = {
   blocked: "已阻止",
 };
 
-/** 8 个官方身份色与对应体形；顺序固定，改顺序会让已有 Bot 换脸。 */
+/** 14 个官方身份色与对应体形；顺序固定，改顺序会让已有 Bot 换脸。 */
 const IDENTITIES = [
   { shape: "blob", ink: "#1084FE" },
   { shape: "hex", ink: "#6D5EF6" },
@@ -44,7 +32,10 @@ const IDENTITIES = [
 ] as const;
 
 const EYE_FILL = "#fcfcfc";
+const PUPIL_FILL = "#111827";
 const DONE_TTL_MS = 5 * 60_000;
+const VIEWBOX = "14.27 14.27 200 200";
+const CENTER = 114.2705;
 
 function hashSeed(value: string): number {
   let hash = 0x811c9dc5;
@@ -78,21 +69,12 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 手机 / 触屏：头像动画降到约 10fps，减少持续 SVG 属性变更对滚动的干扰 */
 function isLowPowerScreen(): boolean {
   return (
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
     window.matchMedia("(max-width: 768px), (pointer: coarse)").matches
   );
-}
-
-interface AvatarRunner {
-  stop(): void;
-  pause(): void;
-  resume(): void;
-  step?(time?: number): void;
-  repaintStatic?: (() => void) | null;
 }
 
 export const BotAvatar = memo(function BotAvatar({
@@ -112,7 +94,7 @@ export const BotAvatar = memo(function BotAvatar({
   seed?: string;
   /** 创建 Bot 时选择的头像；缺省沿用 id 哈希身份 */
   avatar?: BotAvatarStyle;
-  phase?: GrokPhase;
+  phase?: BotAvatarPhase;
   size?: number;
   working?: boolean;
   animated?: boolean;
@@ -123,90 +105,52 @@ export const BotAvatar = memo(function BotAvatar({
   colorOverride?: string;
 }) {
   const hostRef = useRef<HTMLSpanElement | null>(null);
-  const instanceRef = useRef<ReturnType<typeof createBot> | null>(null);
-  const runnerRef = useRef<AvatarRunner | null>(null);
-  const resolvedPhase: GrokPhase = phase ?? (working ? "working" : "idle");
-  const phaseRef = useRef(resolvedPhase);
-  phaseRef.current = resolvedPhase;
-
+  const resolvedPhase: BotAvatarPhase = phase ?? (working ? "working" : "idle");
   const fallback = identityOf(seed || name);
-  const shape =
-    (avatar ? AVATAR_SHAPES[avatar.shape] : undefined) ??
-    AVATAR_SHAPES[fallback.shape] ??
-    AVATAR_SHAPES.blob;
+  const shapeKey =
+    (avatar ? avatar.shape : undefined) ??
+    (fallback.shape as BotAvatarStyle["shape"]);
+  const shape = AVATAR_SHAPES[shapeKey] ?? AVATAR_SHAPES.blob;
   const ink =
     colorOverride && /^#[0-9a-fA-F]{6}$/.test(colorOverride)
       ? colorOverride
       : avatar?.color && (BOT_AVATAR_COLORS as readonly string[]).includes(avatar.color)
         ? avatar.color
         : fallback.ink;
-  const motion = PHASE_MOTION[resolvedPhase];
   const dimmed = muted ?? (animated && resolvedPhase === "idle");
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
-    const instance = createBot({
-      shape,
-      expressions: TB_EXPRESSIONS,
-      bodyFill: ink,
-      eyeFill: EYE_FILL,
-      size,
-    });
-    setBotState(instance, PHASE_MOTION[phaseRef.current]);
-    host.replaceChildren(instance.svg);
-    instanceRef.current = instance;
-
-    const runner = runBot(instance, {
-      reduced: !animated || prefersReducedMotion(),
-      // 侧栏/顶栏同时有多个头像：限制到约 30fps，避免持续 60fps 修改 SVG 拖慢长对话
-      frameMs: isLowPowerScreen() ? 100 : 33,
-    }) as unknown as AvatarRunner;
-    runnerRef.current = runner;
-
-    let observer: IntersectionObserver | null = null;
-    let onVisibility: (() => void) | null = null;
-    if (animated && !prefersReducedMotion()) {
-      if (typeof IntersectionObserver === "function") {
-        observer = new IntersectionObserver(
-          (entries) => {
-            for (const entry of entries) {
-              if (entry.isIntersecting) runner.resume();
-              else runner.pause();
-            }
-          },
-          { threshold: 0.01 },
-        );
-        observer.observe(host);
-      }
-      onVisibility = () => {
-        if (document.visibilityState === "visible") runner.resume();
-        else runner.pause();
-      };
-      document.addEventListener("visibilitychange", onVisibility);
-    }
-
-    return () => {
-      observer?.disconnect();
-      if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
-      runner.stop();
-      host.replaceChildren();
-      runnerRef.current = null;
-      instanceRef.current = null;
+    if (!host || !animated || prefersReducedMotion()) return;
+    if (typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          host.dataset.paused = entry.isIntersecting ? "false" : "true";
+        }
+      },
+      { threshold: 0.01 },
+    );
+    observer.observe(host);
+    const onVisibility = (): void => {
+      if (document.visibilityState !== "visible") host.dataset.paused = "true";
+      else host.dataset.paused = host.getBoundingClientRect().height > 0 ? "false" : "true";
     };
-  }, [animated, ink, shape, size]);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [animated, size]);
 
-  useEffect(() => {
-    const instance = instanceRef.current;
-    if (!instance) return;
-    setBotState(instance, motion);
-    runnerRef.current?.repaintStatic?.();
-  }, [motion]);
-
-  useEffect(() => {
-    const instance = instanceRef.current;
-    if (instance) setBotInk(instance, ink, EYE_FILL);
-  }, [ink]);
+  const eyeSpacing = Math.max(16, 28 * shape.faceScaleX);
+  const eyeY = CENTER + (shape.faceY - 48) * 0.35;
+  const eyeRx = Math.max(8, 12 * shape.faceScaleY);
+  const eyeRy = Math.max(10, 17 * shape.faceScaleY);
+  const pupilRx = Math.max(3, eyeRx * 0.42);
+  const pupilRy = Math.max(4, eyeRy * 0.46);
+  const pupilY = eyeY + 1.5;
+  const lowPower = isLowPowerScreen();
 
   return (
     <span
@@ -215,15 +159,79 @@ export const BotAvatar = memo(function BotAvatar({
       aria-label={`${name} 头像，${PHASE_LABEL[resolvedPhase]}`}
       data-phase={resolvedPhase}
       data-animated={animated ? "true" : "false"}
-      className={"grok-avatar " + className}
+      data-paused="false"
+      data-low-power={lowPower ? "true" : "false"}
+      className={"bot-avatar " + className}
       style={{
         width: size,
         height: size,
         opacity: dimmed ? 0.72 : 1,
         transition: "opacity 180ms ease",
       }}
-    />
+    >
+      <svg viewBox={VIEWBOX} aria-hidden="true" focusable="false">
+        <g className="bot-avatar-body">
+          <path d={shape.path} fill={ink} className="bot-avatar-shape" />
+        </g>
+
+        <g className="bot-avatar-eyes">
+          <g className="bot-avatar-eye" transform={`translate(${CENTER - eyeSpacing} ${eyeY})`}>
+            <ellipse rx={eyeRx} ry={eyeRy} fill={EYE_FILL} />
+            <ellipse className="bot-avatar-pupil" cy={pupilY - eyeY} rx={pupilRx} ry={pupilRy} fill={PUPIL_FILL} />
+            <rect
+              className="bot-avatar-lid"
+              x={-eyeRx - 1}
+              y={-eyeRy - 1}
+              width={eyeRx * 2 + 2}
+              height={eyeRy * 2 + 2}
+              rx={eyeRx}
+              fill={ink}
+            />
+          </g>
+          <g className="bot-avatar-eye" transform={`translate(${CENTER + eyeSpacing} ${eyeY})`}>
+            <ellipse rx={eyeRx} ry={eyeRy} fill={EYE_FILL} />
+            <ellipse className="bot-avatar-pupil" cy={pupilY - eyeY} rx={pupilRx} ry={pupilRy} fill={PUPIL_FILL} />
+            <rect
+              className="bot-avatar-lid"
+              x={-eyeRx - 1}
+              y={-eyeRy - 1}
+              width={eyeRx * 2 + 2}
+              height={eyeRy * 2 + 2}
+              rx={eyeRx}
+              fill={ink}
+            />
+          </g>
+        </g>
+
+        <g className="bot-avatar-thought" fill={EYE_FILL}>
+          <circle cx={CENTER - 28} cy={CENTER - 54} r={6} />
+          <circle cx={CENTER} cy={CENTER - 66} r={6} />
+          <circle cx={CENTER + 28} cy={CENTER - 54} r={6} />
+        </g>
+
+        <g className="bot-avatar-orbit">
+          <circle cx={CENTER} cy={CENTER} r={88} fill="none" stroke={ink} strokeOpacity={0.35} strokeWidth={3} strokeDasharray="18 18" />
+          <circle cx={CENTER + 88} cy={CENTER} r={7} fill={EYE_FILL} />
+        </g>
+
+        <g className="bot-avatar-spin">
+          <path
+            d={`M ${CENTER + 82} ${CENTER - 20} A 84 84 0 0 1 ${CENTER + 82} ${CENTER + 20}`}
+            fill="none"
+            stroke={EYE_FILL}
+            strokeOpacity={0.85}
+            strokeWidth={7}
+            strokeLinecap="round"
+          />
+        </g>
+
+        <g className="bot-avatar-bang">
+          <rect x={CENTER - 5} y={CENTER - 88} width={10} height={30} rx={5} fill={EYE_FILL} />
+          <circle cx={CENTER} cy={CENTER - 44} r={6} fill={EYE_FILL} />
+        </g>
+      </svg>
+    </span>
   );
 });
 
-export { DONE_TTL_MS, PHASE_LABEL as GROK_PHASE_LABEL };
+export { DONE_TTL_MS, PHASE_LABEL as BOT_PHASE_LABEL };

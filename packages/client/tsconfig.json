@@ -5,7 +5,8 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["node"],
     "allowJs": true,
-    "noEmit": true
+    "noEmit": true,
+    "noUnusedLocals": true
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"],
   // 覆盖根 tsconfig 继承下来的 packages/client/src/ui/** 排除，让 check:web 覆盖 App 与 UI

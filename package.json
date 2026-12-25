@@ -16,6 +16,7 @@
     "bootstrap": "node scripts/setup-workspace.mjs",
     "check": "tsc --noEmit",
     "arch:check": "node scripts/check-architecture.mjs && node scripts/check-gateway-tokens.mjs",
+    "stats": "node scripts/code-stats.mjs",
     "check:web": "tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "eval:memory": "node --import ./scripts/workspace-ts-loader.mjs scripts/memory-eval.mjs",
     "eval:self-improve": "node --import ./scripts/workspace-ts-loader.mjs scripts/eval-self-improve.ts",

@@ -43,11 +43,11 @@ import type {
   WorkspaceEnvironment,
 } from "@hl/contracts";
 import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/contracts";
-import { collectCapabilities, aggregateCapabilities } from "./capabilities.ts";
+import { collectCapabilities, aggregateCapabilities } from "@hl/capabilities";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "./code-agent-api.ts";
 import type { ModelEntry } from "../settings.ts";
-import type { StablePromptCache } from "../context-cache.ts";
+import type { StablePromptCache } from "@hl/domain-memory";
 import { generateSystemPrompt, type LibrarySpec } from "@openuidev/lang-core";
 import openuiChatSpec from "../openui-chat.spec.json" with { type: "json" };
 

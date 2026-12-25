@@ -33,7 +33,7 @@ export function KnowledgePage({
   const [tab, setTab] = useState<"docs" | "index" | "maintenance">("docs");
   const [filter, setFilter] = useState<KnowledgeType | "all">("all");
   const [query, setQuery] = useState("");
-  const [submittedQuery, setSubmittedQuery] = useState("");
+  const [, setSubmittedQuery] = useState("");
   const [results, setResults] = useState<KnowledgeSearchResultView[] | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
