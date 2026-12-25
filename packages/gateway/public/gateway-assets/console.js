@@ -41,8 +41,8 @@ const HOST_ROLE_RANK = { owner: 0, admin: 1, member: 2, viewer: 3 };
 const DM_MODE_DESC = {
   off: "关闭：主 Bot 不读取这段私聊。",
   listen: "仅监听：主电脑会收到新消息，但不会自动回复。",
-  draft: "生成草稿：主 Bot 生成一条回复草稿，由你决定是否发送。",
-  reply: "自动回复：主 Bot 获得授权后可以自动回复对方（受对方开关限制）。",
+  draft: "生成草稿：只生成草稿，是否发送由你决定。",
+  reply: "自动回复：获授权后自动回复，仍受对方开关限制。",
 };
 
 function freshState() {
@@ -967,7 +967,7 @@ function renderFriendAdd() {
         <span class="field-label">验证消息（可选）</span>
         <input class="input" name="message" maxlength="200" placeholder="介绍一下自己，或直接发送请求…" autocomplete="off" />
       </label>
-      <div class="row">
+      <div class="row friend-add-actions">
         <button type="submit" class="btn btn-primary">${icon("send", 14)}向 ${esc(user.name)} 发送好友请求</button>
         <span class="field-hint">对方拒绝、已拉黑或关闭搜索时，请求会被服务端拒绝。</span>
       </div>
@@ -1220,7 +1220,7 @@ function renderDmPage() {
       </div>
       ${draftHtml}
       <form id="dm-send-form" class="composer">
-        <textarea id="dm-input" class="textarea" name="content" data-focus-key="dm-composer" rows="1" maxlength="4000" placeholder="输入文字消息，Enter 发送，Shift+Enter 换行…" autocomplete="off">${esc(S.dmDraft)}</textarea>
+        <textarea id="dm-input" class="textarea" name="content" data-focus-key="dm-composer" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送…" title="Enter 发送，Shift+Enter 换行" autocomplete="off">${esc(S.dmDraft)}</textarea>
         <button type="submit" class="btn btn-primary" ${S.dmSending ? "disabled" : ""}>${S.dmSending ? `<span class="spinner"></span>` : icon("send", 15)}${S.dmSending ? "发送中" : "发送"}</button>
       </form>`;
   }

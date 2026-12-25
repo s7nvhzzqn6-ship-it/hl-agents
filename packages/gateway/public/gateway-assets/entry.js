@@ -256,15 +256,13 @@ function renderPortal(state, message = "") {
           <span class="host-pick-icon">${icon("monitor", 17)}</span>
           <div class="host-pick-copy">
             <div class="host-pick-name">
-              <span class="status-dot ${online ? "is-online" : "is-offline"}"></span>
-              <span>${esc(host.name || host.id)}</span>
+              <span class="host-pick-title"><span class="status-dot ${online ? "is-online" : "is-offline"}"></span><span>${esc(host.name || host.id)}</span></span>
               ${host.isHome ? `<span class="badge badge-accent">主电脑</span>` : ""}
               ${host.role === "owner" ? "" : `<span class="badge">${esc(hostRoleText(host))}</span>`}
             </div>
             <div class="host-pick-meta">
               <span>${online ? "在线" : "离线 · 需要电脑登录才能连接"}</span>
-              <span>·</span>
-              <span>${esc(hostRoleText(host))}</span>
+              ${host.role === "owner" ? `<span>·</span><span>${esc(hostRoleText(host))}</span>` : ""}
             </div>
           </div>
           ${

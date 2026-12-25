@@ -52,20 +52,24 @@
   gap: 9px;
 }
 
-.entry-brand .brand-text {
+.entry-brand .brand-text,
+.entry-card-brand .brand-text {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   line-height: 1.25;
 }
 
-.entry-brand .brand-name {
+.entry-brand .brand-name,
+.entry-card-brand .brand-name {
   color: var(--text-1);
   font-size: 13px;
   font-weight: 650;
   letter-spacing: -0.015em;
 }
 
-.entry-brand .brand-sub {
+.entry-brand .brand-sub,
+.entry-card-brand .brand-sub {
   color: var(--text-3);
   font-size: 9.5px;
   font-weight: 600;
@@ -442,6 +446,18 @@
   line-height: 1.4;
 }
 
+.host-pick-title {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.host-pick-title .status-dot {
+  flex: none;
+  margin-top: 5px;
+}
+
 .host-pick-meta {
   display: flex;
   align-items: center;
@@ -544,7 +560,12 @@
     padding: 18px;
   }
 
-  .entry-topbar .theme-btn span {
+  .entry-topbar .theme-btn [data-theme-label] {
     display: none;
+  }
+
+  .host-pick {
+    gap: 8px;
+    padding: 10px;
   }
 }
