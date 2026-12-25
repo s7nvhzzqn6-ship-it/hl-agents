@@ -2274,6 +2274,8 @@ export function App() {
               setCheckpointOpen(true);
             }}
             onOpenAgentOverview={() => openAgentOverview(botId)}
+            onOpenDocuments={() => void openPage("documents")}
+            onOpenWebJobs={() => void openPage("webjobs")}
             onOpenSafety={() => void openSettings("safety")}
             workspaceOpen={workspaceOpen}
             onToggleWorkspace={toggleWorkspacePanel}
@@ -2448,6 +2450,26 @@ export function App() {
                   >
                     <ClockIcon size={14} className="text-zinc-400" />
                     检查点
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void openPage("documents")}
+                    {...warmPage("documents")}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <FileTextIcon size={14} className="text-zinc-400" />
+                    文档
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void openPage("webjobs")}
+                    {...warmPage("webjobs")}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-zinc-700 transition hover:bg-black/[0.05]"
+                  >
+                    <RepeatIcon size={14} className="text-zinc-400" />
+                    网页任务
                   </button>
                   <button
                     type="button"

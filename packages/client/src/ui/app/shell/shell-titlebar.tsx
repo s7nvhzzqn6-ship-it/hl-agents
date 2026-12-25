@@ -3,12 +3,14 @@ import type { BotSummary } from "@hl/contracts";
 import { BotAvatar } from "../../bot-avatar.tsx";
 import {
   ClockIcon,
+  FileTextIcon,
   ListChecksIcon,
   LockIcon,
   MenuIcon,
   MicIcon,
   MoreIcon,
   PanelRightIcon,
+  RepeatIcon,
   SearchIcon,
   SparkleIcon,
 } from "../../icons.tsx";
@@ -32,6 +34,8 @@ export function ShellTitlebar({
   onToggleBotPanel,
   onOpenCheckpoints,
   onOpenAgentOverview,
+  onOpenDocuments,
+  onOpenWebJobs,
   onOpenSafety,
   workspaceOpen,
   onToggleWorkspace,
@@ -50,6 +54,8 @@ export function ShellTitlebar({
   onToggleBotPanel: () => void;
   onOpenCheckpoints: () => void;
   onOpenAgentOverview: () => void;
+  onOpenDocuments: () => void;
+  onOpenWebJobs: () => void;
   onOpenSafety: () => void;
   workspaceOpen: boolean;
   onToggleWorkspace: () => void;
@@ -120,6 +126,18 @@ export function ShellTitlebar({
       icon: <ClockIcon size={14} className="text-[var(--text-3)]" />,
       onClick: onOpenCheckpoints,
       testId: "open-checkpoints",
+    },
+    {
+      id: "documents",
+      label: "文档",
+      icon: <FileTextIcon size={14} className="text-[var(--text-3)]" />,
+      onClick: onOpenDocuments,
+    },
+    {
+      id: "webjobs",
+      label: "网页任务",
+      icon: <RepeatIcon size={14} className="text-[var(--text-3)]" />,
+      onClick: onOpenWebJobs,
     },
     {
       id: "safety",
