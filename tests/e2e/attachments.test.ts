@@ -94,7 +94,13 @@ class RecordingProvider implements Provider {
     this.requests.push(JSON.parse(JSON.stringify(request)) as CompletionRequest);
     this.index += 1;
     if (this.index === 1) {
-      const user = [...request.messages].reverse().find((message) => message.role === "user");
+      const user = [...request.messages]
+        .reverse()
+        .find(
+          (message) =>
+            message.role === "user" &&
+            !(typeof message.content === "string" && message.content.startsWith("以下是系统注入的上下文")),
+        );
       const attachPath = attachmentPathFrom(user?.content ?? "");
       assert.ok(attachPath, "attachment path should be present in the user message");
       yield {
@@ -192,7 +198,13 @@ test("attachments: upload, serve, inject into model input and read by tools", as
 
     const firstRequest = provider.requests[0];
     assert.ok(firstRequest);
-    const firstUser = [...firstRequest.messages].reverse().find((message) => message.role === "user");
+    const firstUser = [...firstRequest.messages]
+      .reverse()
+      .find(
+        (message) =>
+          message.role === "user" &&
+          !(typeof message.content === "string" && message.content.startsWith("以下是系统注入的上下文")),
+      );
     assert.ok(firstUser);
     assert.ok(firstUser!.content.includes("[附件]"));
     for (const attachment of [image, video, notes]) {

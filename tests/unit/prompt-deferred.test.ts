@@ -185,11 +185,14 @@ test("runtime: 连续单发 bash 多步后在请求里临时注入效率提示�
   for await (const _event of runtime.run("go", new AbortController().signal)) {
     // consume
   }
-  // 第 4 次请求（step=4）才注入提示；前 3 次没有
+  // 第 4 次请求（step=4）才在请求尾部注入提示；前 3 次没有
   assert.doesNotMatch(JSON.stringify(provider.requests[0]!.messages), /执行效率提示/);
-  const userMessage = provider.requests[3]!.messages.find((message) => message.role === "user");
-  assert.match(userMessage?.content ?? "", /执行效率提示/);
-  // 提示只存在于请求副本，不污染持久消息
+  const injected = provider.requests[3]!.messages.at(-1);
+  assert.equal(injected?.role, "user");
+  assert.match(injected?.content ?? "", /以下是系统注入的上下文/);
+  assert.match(injected?.content ?? "", /执行效率提示/);
+  // 真实 user 消息保持原样；提示只存在于请求副本，不污染持久消息
+  assert.equal(provider.requests[3]!.messages[1]?.content, "go");
   assert.doesNotMatch(JSON.stringify(runtime.snapshotMessages()), /执行效率提示/);
 });
 

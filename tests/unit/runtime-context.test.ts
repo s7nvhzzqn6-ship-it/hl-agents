@@ -55,7 +55,19 @@ test("runtime: 超过窗口的旧工具回显折叠为摘要，最近窗口保�
   for await (const _event of runtime.run("go", new AbortController().signal)) {
     // consume
   }
+  // 同一回合内不折叠旧工具结果，避免每一步都改写历史前缀导致缓存失效
+  const firstTurnTools = runtime.getMessages().filter((message) => message.role === "tool");
+  assert.equal(firstTurnTools.length, 10);
+  assert.equal(
+    firstTurnTools.every((message) => message.content === bigContent),
+    true,
+    "同一回合内历史工具回显应保持原文",
+  );
 
+  // 下一回合开始时才折叠旧回显：前 2 条折叠，最近 8 条保持原文
+  for await (const _event of runtime.run("next", new AbortController().signal)) {
+    // consume
+  }
   const toolMessages = runtime
     .getMessages()
     .filter((message) => message.role === "tool");
@@ -67,7 +79,7 @@ test("runtime: 超过窗口的旧工具回显折叠为摘要，最近窗口保�
     assert.equal(toolMessages[index]?.content, bigContent, `最近工具结果 ${index} 必须保持原文`);
   }
 
-  // 最后一次模型请求里旧回显已经被折叠，而最近 8 条仍是原文
+  // 新回合模型请求里旧回显已经被折叠，而最近 8 条仍是原文
   const finalRequestTools = (provider.requests.at(-1)?.messages ?? []).filter(
     (message) => message.role === "tool",
   );
@@ -125,6 +137,10 @@ test("runtime: 大量历史工具回显与参数受总预算约束，不会按�
     staleToolArgTotalChars: 8_000,
   });
   for await (const _event of runtime.run("go", new AbortController().signal)) {
+    // consume
+  }
+  // 下一回合开始时才执行一次历史折叠
+  for await (const _event of runtime.run("next", new AbortController().signal)) {
     // consume
   }
 
@@ -228,13 +244,16 @@ test("runtime: 上一轮与当前轮工具细节优先保留，更早历史才�
   for (let index = 5; index <= 12; index += 1) {
     assert.match(byId.get(`NOW-${index}`) ?? "", /^NOW-\d+-v{1600}-NOWEND$/);
   }
-  // 上一轮与当前轮较早的结果保留详细头部，不再被压到几十字符
+  // 上一轮工具回显仍在保留窗口内，细节完整保留
   const prevContent = byId.get("PREV-1") ?? "";
   assert.ok(prevContent.length > 400, `上一轮工具回显应保留细节，实际 ${prevContent.length}`);
-  assert.match(prevContent, /PREV-1-v+\n…\[较早工具回显已折叠\]…/);
-  // 更早历史被重点压缩
+  assert.match(prevContent, /PREV-1-v+-PREVEND$/);
+  // 更早历史在回合边界按总预算折叠，明显短于保留窗口内的原文
   const oldContent = byId.get("OLD-1") ?? "";
-  assert.ok(oldContent.length < 160, `更早历史应被大幅折叠，实际 ${oldContent.length}`);
+  assert.ok(
+    oldContent.length < prevContent.length / 2,
+    `更早历史应被明显折叠，实际 ${oldContent.length} vs ${prevContent.length}`,
+  );
   assert.match(oldContent, /较早工具回显已折叠/);
 });
 
@@ -294,6 +313,94 @@ test("runtime: 超长工具输出保留头尾并落盘完整文本，旧实现�
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
+});
+
+test("runtime: 动态上下文只追加在请求尾部，跨回合历史前缀保持字节一致", async () => {
+  class CaptureProvider implements Provider {
+    readonly id = "capture";
+    readonly requests: CompletionRequest[] = [];
+    private calls = 0;
+    async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+      this.requests.push(JSON.parse(JSON.stringify(request)) as CompletionRequest);
+      this.calls += 1;
+      if (this.calls === 1) {
+        yield {
+          type: "tool_call",
+          call: { id: "call-1", name: "echo", arguments: "{}" },
+        };
+        yield { type: "done", stopReason: "tool_use" };
+        return;
+      }
+      yield { type: "text", delta: "ok-" + this.calls };
+      yield { type: "done", stopReason: "end" };
+    }
+  }
+  const tools = new ToolRegistry();
+  tools.register({
+    name: "echo",
+    description: "echo",
+    inputSchema: { type: "object" },
+    risk: "read",
+    idempotent: true,
+    async run() {
+      return { ok: true, content: "tool-output" };
+    },
+  });
+  const provider = new CaptureProvider();
+  const runtime = new AgentRuntime({
+    provider,
+    model: "m",
+    tools,
+    systemPrompt: "sys",
+    workspace: os.tmpdir(),
+    maxSteps: 5,
+  });
+  runtime.setDynamicContext("DYNAMIC-TURN-1");
+  for await (const _event of runtime.run("第一问", new AbortController().signal)) {
+    // consume
+  }
+  // 同一回合内，第二步请求的前缀与第一步请求的真实消息一致（未被注入内容污染）
+  const firstRequest = provider.requests[0]!;
+  const secondRequest = provider.requests[1]!;
+  assert.equal(firstRequest.messages.at(-1)?.content.startsWith("以下是系统注入的上下文"), true);
+  assert.deepEqual(
+    secondRequest.messages.slice(0, 2),
+    firstRequest.messages.slice(0, 2),
+    "system + user 前缀应在工具步骤间保持一致",
+  );
+  assert.equal(
+    secondRequest.messages.some((message) => message.content.startsWith("以下是系统注入的上下文")),
+    true,
+  );
+  // 持久化历史里没有动态上下文
+  const savedHistory = runtime.snapshotMessages().map((message) => ({
+    role: message.role,
+    content: message.content,
+  }));
+  assert.equal(
+    savedHistory.some((message) => message.content.includes("DYNAMIC-TURN-1")),
+    false,
+  );
+
+  runtime.setDynamicContext("DYNAMIC-TURN-2");
+  for await (const _event of runtime.run("第二问", new AbortController().signal)) {
+    // consume
+  }
+  const thirdRequest = provider.requests[2]!;
+  // 上一回合已发送过（并持久化）的全部消息，在下一回合请求里逐字节一致
+  assert.deepEqual(
+    thirdRequest.messages.slice(0, savedHistory.length).map((message) => ({
+      role: message.role,
+      content: message.content,
+    })),
+    savedHistory,
+  );
+  const trailing = thirdRequest.messages.at(-1)!;
+  assert.equal(trailing.role, "user");
+  assert.match(trailing.content, /以下是系统注入的上下文/);
+  assert.match(trailing.content, /DYNAMIC-TURN-2/);
+  assert.doesNotMatch(trailing.content, /DYNAMIC-TURN-1/);
+  assert.equal(thirdRequest.messages.at(-2)?.content, "第二问");
 });
 
 test("runtime: 自适应思考强度按轮选择并整轮保持不变", async () => {

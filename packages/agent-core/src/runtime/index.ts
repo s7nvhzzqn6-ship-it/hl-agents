@@ -409,6 +409,8 @@ const COMPACT_ARG_MARKER = "\n…[参数已折叠]…\n";
 const MAX_STREAM_ACTIONS = 8;
 /** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
 const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
+/** 追加在请求末尾的本轮动态上下文消息前缀；不写入持久历史，保持前缀缓存稳定 */
+export const INJECTED_CONTEXT_PREFIX = "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n";
 
 export class AgentRuntime {
   private readonly provider: Provider;
@@ -814,6 +816,8 @@ export class AgentRuntime {
       return;
     }
     try {
+    // 旧工具回显只在回合开始时折叠一次；回合内重复改写历史会持续打掉前缀缓存。
+    this.pruneStaleToolResults();
     let toolCalls = 0;
     let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
     const usageCalls: UsageCall[] = [];
@@ -867,7 +871,6 @@ export class AgentRuntime {
       this.drainQueuedUserMessages();
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
-      this.pruneStaleToolResults();
       // 弱模型经常把可批处理的步骤拆成多轮单发 bash，模型往返才是任务慢的主因。
       // 连续单发 bash ≥2 步时在本次请求里临时提示合批/并行/走技能批量流程（不写入历史）。
       const singleBash = lastStepCalls.length === 1 && lastStepCalls[0]?.name === "bash";
@@ -1532,21 +1535,12 @@ export class AgentRuntime {
   private requestMessages(rebuild = false, shrinkFraction?: number): Message[] {
     const system = this.messages[0]?.role === "system" ? this.messages[0] : undefined;
     const userText = this.injectedUserText();
-    const applyUser = (messages: Message[], userIndex: number): Message[] => {
-      if (!userText) return messages;
-      const message = messages[userIndex];
-      if (!message || message.role !== "user") return messages;
-      const next = [...messages];
-      next[userIndex] = {
-        ...message,
-        content:
-          "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n" +
-          userText +
-          "\n\n用户问题：\n" +
-          message.content,
-      };
-      return next;
-    };
+    // 动态上下文只追加在请求末尾，不改写任何已持久化的历史消息：
+    // 上一回合发送过的前缀在下一回合仍保持字节一致，才能复用供应商的前缀缓存。
+    const appendInjected = (messages: Message[]): Message[] =>
+      userText
+        ? [...messages, { role: "user" as const, content: INJECTED_CONTEXT_PREFIX + userText }]
+        : messages;
     if (rebuild) {
       // 400/溢出保底：只保留 system + 当前轮 user，丢弃历史里可能畸形/超长的消息。
       const index = this.turnUserIndex;
@@ -1554,24 +1548,24 @@ export class AgentRuntime {
       let messages: Message[] = system ? [system] : [];
       if (current?.role === "user") messages.push(current);
       else messages.push({ role: "user", content: "" });
-      messages = applyUser(messages, messages.length - 1);
-      return normalizeToolMessageOrder(this.pruneHistoryImages(messages));
+      return appendInjected(
+        normalizeToolMessageOrder(this.pruneHistoryImages(messages)),
+      );
     }
     const fraction = shrinkFraction ?? this.shrinkFraction;
     let base: Message[];
-    let userIndex = this.turnUserIndex;
     if (fraction !== undefined && fraction < 1) {
-      const shifted = this.selectShrunkMessages(fraction);
-      base = shifted.messages;
-      userIndex = shifted.userIndex;
+      base = this.selectShrunkMessages(fraction).messages;
     } else {
       base = this.messages;
     }
-    let messages = applyUser(base, userIndex);
+    const messages = [...base];
     // 历史可能来自旧版本落盘数据：发出前兜底修复 tool_calls/tool 错位，
     // 保证上游看到的每一条 tool_call 都紧跟对应结果。
     const imageLimit = this.dropAllImages ? 0 : this.maxRequestImages;
-    return normalizeToolMessageOrder(this.pruneHistoryImages(messages, imageLimit));
+    return appendInjected(
+      normalizeToolMessageOrder(this.pruneHistoryImages(messages, imageLimit)),
+    );
   }
 
   /** 只给模型保留最近若干张图片；更早的图片消息降级为文字，避免每步重复发送 base64 图片 */
