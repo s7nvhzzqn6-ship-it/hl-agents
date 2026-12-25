@@ -1998,6 +1998,18 @@ ipcMain.handle("hl:use-local-mode", async (event) => {
   return { ok: true };
 });
 
+// 本地匿名模式切回 Gateway 本机 Host 模式：需要已有保存的 Gateway 配置，重启后进入登录页
+ipcMain.handle("hl:use-gateway-host-mode", async (event) => {
+  if (!mainWindowSender(event)) return { ok: false, message: "非法请求" };
+  const config = await readClientConfig();
+  if (!config.gateway?.url) {
+    return { ok: false, message: "尚未保存 Gateway 账号配置，请先在首次配置向导中填写 Gateway 地址与账号" };
+  }
+  await writeClientConfig({ connectionMode: "gateway-host" });
+  setTimeout(() => hardQuit(true), 120);
+  return { ok: true };
+});
+
 ipcMain.handle("hl:remote-close", async (event) => {
   if (!remoteWindowSender(event)) return { ok: false, message: "非法请求" };
   const win = remoteWindow;

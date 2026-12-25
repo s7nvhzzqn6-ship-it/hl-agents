@@ -14,7 +14,7 @@ import {
  * 全局设置 → 桌面端（仅 Electron）：本机桌面偏好，只影响当前电脑，不随 Host 同步。
  * 包含截屏/录屏时自动隐藏窗口与内置浏览器代理；旧环境变量仅在未保存配置时兜底。
  */
-export function DesktopSection(): React.JSX.Element {
+export function DesktopSection({ gatewayEnabled = true }: { gatewayEnabled?: boolean }): React.JSX.Element {
   const bridge = desktopBridge()?.preferences;
   const [saved, setSaved] = useState<DesktopPreferences | null>(null);
   const [draft, setDraft] = useState<DesktopPreferences | null>(null);
@@ -200,6 +200,30 @@ export function DesktopSection(): React.JSX.Element {
               className={BTN_CLASS}
             >
               连接其他电脑（远程客户端）…
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {!gatewayEnabled && desktopBridge()?.useGatewayHostMode ? (
+        <section className={CARD_CLASS}>
+          <div className="text-[12.5px] font-medium text-zinc-800">连接 Gateway 账号</div>
+          <p className="mt-1 text-[11.5px] leading-5 text-zinc-500">
+            当前是本地匿名模式（不连接 Gateway）。切回 Gateway 本机 Host 模式后会重启桌面端并进入登录页，使用已保存的 Gateway 地址与账号登录。
+          </p>
+          <div className="mt-3">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => {
+                if (!window.confirm("切回 Gateway 本机 Host 模式？桌面端会重启并进入 Gateway 登录页。")) return;
+                void desktopBridge()?.useGatewayHostMode?.().then((result) => {
+                  if (result && !result.ok) setError(result.message || "切换失败");
+                });
+              }}
+              className={BTN_CLASS}
+            >
+              切回 Gateway 本机 Host 模式…
             </button>
           </div>
         </section>

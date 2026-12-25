@@ -92,6 +92,8 @@ export interface DesktopBridge {
   openRemoteClient?: () => Promise<{ ok: boolean; message?: string }>;
   /** 切换到本机本地匿名模式并重启桌面端（桌面壳注入） */
   useLocalMode?: () => Promise<{ ok: boolean; message?: string }>;
+  /** 从本地匿名模式切回 Gateway 本机 Host 模式并重启桌面端（桌面壳注入） */
+  useGatewayHostMode?: () => Promise<{ ok: boolean; message?: string }>;
   /** 远程客户端连接管理（仅 remote 模式的桌面端提供） */
   remote?: {
     status: () => Promise<{

@@ -899,7 +899,7 @@ export function GlobalSettingsDialog({
           {section === "runtime" ? <RuntimeSection /> : null}
 
           {/* 桌面端（仅 Electron：截屏自动隐藏与内置浏览器代理） */}
-          {section === "desktop" ? <DesktopSection /> : null}
+          {section === "desktop" ? <DesktopSection gatewayEnabled={meta.gatewayMode !== false} /> : null}
 
           {/* 数据备份 */}
           {section === "data" ? (

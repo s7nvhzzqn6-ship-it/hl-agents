@@ -42,6 +42,9 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   /** 切换到本机本地匿名模式并重启桌面端 */
   useLocalMode: (): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:use-local-mode"),
+  /** 从本地匿名模式切回 Gateway 本机 Host 模式并重启桌面端 */
+  useGatewayHostMode: (): Promise<{ ok: boolean; message?: string }> =>
+    ipcRenderer.invoke("hl:use-gateway-host-mode"),
   /** 仅远程客户端登录/选电脑窗口使用的控制接口 */
   remoteClient: {
     status: (): Promise<unknown> => ipcRenderer.invoke("hl:remote-status"),
