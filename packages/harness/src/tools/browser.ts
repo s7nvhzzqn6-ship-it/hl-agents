@@ -1,11 +1,6 @@
 import type { Tool, ToolContext, ToolResult } from "@hl/agent-core";
 import { fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
-import {
-  assertAllowedUrl,
-  parseHeaders,
-  parseVaultHeaders,
-  readBody,
-} from "./http.ts";
+import { assertAllowedUrl, parseHeaders, parseVaultHeaders } from "./http.ts";
 import type { VaultResolver } from "./bash.ts";
 import { redactSecrets } from "./redact.ts";
 

@@ -24,6 +24,7 @@ export async function buildRemoteAgentWorker() {
     write: false,
     logLevel: "silent",
     sourcemap: false,
+    loader: { ".py": "text", ".ps1": "text", ".cs": "text", ".swift": "text" },
   });
   await mkdir(OUT_DIR, { recursive: true });
   const code = result.outputFiles?.[0]?.text ?? "";
@@ -42,7 +43,7 @@ export async function buildRemoteAgentWorker() {
   const agentResult = await build({
     absWorkingDir: path.resolve(HOST_DIR, "..", ".."),
     entryPoints: [path.join(HOST_DIR, "src", "remote-node-agent.ts")],
-    bundle: true, platform: "node", target: "node22", format: "esm", write: false, logLevel: "silent", sourcemap: false,
+    bundle: true, platform: "node", target: "node22", format: "esm", write: false, logLevel: "silent", sourcemap: false, loader: { ".py": "text", ".ps1": "text", ".cs": "text", ".swift": "text" },
   });
   const agentCode = agentResult.outputFiles?.[0]?.text ?? "";
   await writeFile(NODE_AGENT_TS_FILE, [

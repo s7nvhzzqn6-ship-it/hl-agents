@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../core/index.ts";
+import { LabeledInput, Segmented, SelectInput, TextInput } from "../app/ui/controls.tsx";
 import type {
   RemoteAuthMethod,
   RemoteConnection,
@@ -73,6 +74,16 @@ export function RemoteConnectionsSection() {
   const [privateKeyName, setPrivateKeyName] = useState("");
   const [testStatus, setTestStatus] = useState<Record<string, { ok: boolean; message?: string }>>({});
 
+  function clearCredentialDrafts(): void {
+    setPasswordInput("");
+    setPasswordSource("input");
+    setPasswordQuery("");
+    setPrivateKeyInput("");
+    setPrivateKeyName("");
+    setKeyQuery("");
+    setShowAllCredentials(false);
+  }
+
   const load = useCallback(async () => {
     setError(null);
     try {
@@ -137,14 +148,8 @@ export function RemoteConnectionsSection() {
     setNotice(null);
     setError(null);
     setForm(emptyForm());
-    setPasswordInput("");
     setKeySource("file");
-    setPrivateKeyInput("");
-    setPrivateKeyName("");
-    setKeyQuery("");
-    setPasswordQuery("");
-    setPasswordSource("input");
-    setShowAllCredentials(false);
+    clearCredentialDrafts();
     setShowAdvanced(false);
   }
 
@@ -164,26 +169,15 @@ export function RemoteConnectionsSection() {
       passphraseRef: conn.passphraseRef ?? "",
       timeoutSeconds: conn.timeoutSeconds ?? 15,
     });
-    setPasswordInput("");
     setKeySource("file");
-    setPrivateKeyInput("");
-    setPrivateKeyName("");
-    setKeyQuery("");
-    setPasswordQuery("");
-    setPasswordSource("input");
-    setShowAllCredentials(false);
+    clearCredentialDrafts();
     setShowAdvanced(Boolean(conn.passphraseRef));
   }
 
   function closeForm(): void {
     setShowForm(false);
     setEditing(false);
-    setPasswordInput("");
-    setPasswordSource("input");
-    setPasswordQuery("");
-    setPrivateKeyInput("");
-    setPrivateKeyName("");
-    setShowAllCredentials(false);
+    clearCredentialDrafts();
     setError(null);
   }
 
@@ -254,6 +248,30 @@ export function RemoteConnectionsSection() {
     return null;
   }
 
+  function changeAuth(auth: RemoteAuthMethod): void {
+    setForm({ ...form, auth, credentialRef: "", passphraseRef: "" });
+    clearCredentialDrafts();
+    setError(null);
+  }
+
+  function validateForm(): string | null {
+    const invalid = targetError();
+    if (invalid) return invalid;
+    if (form.auth === "password" && passwordSource === "input" && !editing && !passwordInput.trim()) {
+      return "请输入 SSH 密码";
+    }
+    if (form.auth === "password" && passwordSource === "vault" && !form.credentialRef) {
+      return "请从保管库选择一个密码条目";
+    }
+    if (form.auth === "privateKey" && keySource === "file" && !editing && !privateKeyInput.trim()) {
+      return "请选择本地私钥文件";
+    }
+    if (form.auth === "privateKey" && keySource === "vault" && !form.credentialRef) {
+      return "请从保管库选择一把私钥";
+    }
+    return null;
+  }
+
   /** 由表单构造落盘 payload；credentialOverride 用于刚输入的凭证先存保管库后回填 */
   function buildPayload(credentialOverride?: string): RemoteConnection {
     const ref = (credentialOverride ?? form.credentialRef ?? "").trim();
@@ -271,25 +289,9 @@ export function RemoteConnectionsSection() {
   }
 
   async function save(): Promise<void> {
-    const invalid = targetError();
+    const invalid = validateForm();
     if (invalid) {
       setError(invalid);
-      return;
-    }
-    if (form.auth === "password" && passwordSource === "input" && !editing && !passwordInput.trim()) {
-      setError("请输入 SSH 密码");
-      return;
-    }
-    if (form.auth === "password" && passwordSource === "vault" && !form.credentialRef) {
-      setError("请从保管库选择一个密码条目");
-      return;
-    }
-    if (form.auth === "privateKey" && keySource === "file" && !editing && !privateKeyInput.trim()) {
-      setError("请选择本地私钥文件");
-      return;
-    }
-    if (form.auth === "privateKey" && keySource === "vault" && !form.credentialRef) {
-      setError("请从保管库选择一把私钥");
       return;
     }
     setBusy("save");
@@ -326,25 +328,9 @@ export function RemoteConnectionsSection() {
 
   /** 不保存的预检：密码方式若刚输入明文，先存保管库并回填，避免随后保存重复建条目 */
   async function test(): Promise<void> {
-    const invalid = targetError();
+    const invalid = validateForm();
     if (invalid) {
       setError(invalid);
-      return;
-    }
-    if (form.auth === "password" && passwordSource === "input" && !editing && !passwordInput.trim()) {
-      setError("请输入 SSH 密码");
-      return;
-    }
-    if (form.auth === "password" && passwordSource === "vault" && !form.credentialRef) {
-      setError("请从保管库选择一个密码条目");
-      return;
-    }
-    if (form.auth === "privateKey" && keySource === "file" && !editing && !privateKeyInput.trim()) {
-      setError("请选择本地私钥文件");
-      return;
-    }
-    if (form.auth === "privateKey" && keySource === "vault" && !form.credentialRef) {
-      setError("请从保管库选择一把私钥");
       return;
     }
     setBusy("test");
@@ -470,24 +456,19 @@ export function RemoteConnectionsSection() {
     }
     return (
       <div className="space-y-1.5">
-        <input
-          className={input}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索标题 / 字段 / 标签…"
-        />
-        <select
+        <TextInput className={input} value={query} onChange={setQuery} placeholder="搜索标题 / 字段 / 标签…" />
+        <SelectInput
           className={input}
           value={form.credentialRef ?? ""}
-          onChange={(e) => setForm({ ...form, credentialRef: e.target.value })}
-        >
-          <option value="">选择{name}字段…</option>
-          {options.map((option) => (
-            <option key={option.ref} value={option.ref}>
-              [{KIND_LABEL[option.kind] ?? option.kind}] {option.label}
-            </option>
-          ))}
-        </select>
+          onChange={(value) => setForm({ ...form, credentialRef: value })}
+          options={[
+            { value: "", label: `选择${name}字段…` },
+            ...options.map((option) => ({
+              value: option.ref,
+              label: `[${KIND_LABEL[option.kind] ?? option.kind}] ${option.label}`,
+            })),
+          ]}
+        />
         <div className="flex items-center justify-between text-[11px] text-zinc-400">
           <span>
             {showAllCredentials ? "显示全部字段" : `带 ${tag} 标签：${taggedCount} 个`} · 当前 {options.length}
@@ -589,83 +570,23 @@ export function RemoteConnectionsSection() {
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="space-y-1">
-              <span className={label}>用户名</span>
-              <input
-                className={input}
-                value={form.user}
-                onChange={(e) => setForm({ ...form, user: e.target.value })}
-                placeholder="root"
-                spellCheck={false}
-              />
-            </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className={label}>主机 IP / 域名</span>
-              <input
-                className={`${input} font-mono`}
-                value={form.host}
-                onChange={(e) => setForm({ ...form, host: e.target.value })}
-                placeholder="192.168.1.10 或 server.example.com"
-                spellCheck={false}
-              />
-            </label>
+            <LabeledInput label="用户名" value={form.user} onChange={(value) => setForm({ ...form, user: value })} placeholder="root" spellCheck={false} />
+            <LabeledInput className="sm:col-span-2" label="主机 IP / 域名" mono value={form.host} onChange={(value) => setForm({ ...form, host: value })} placeholder="192.168.1.10 或 server.example.com" spellCheck={false} />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="space-y-1">
-              <span className={label}>端口</span>
-              <input
-                className={input}
-                type="number"
-                min={1}
-                max={65535}
-                value={form.port}
-                onChange={(e) => setForm({ ...form, port: Number(e.target.value) })}
-              />
-            </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className={label}>
-                名称 <span className="font-normal text-zinc-400">（可选，默认用 用户名@主机）</span>
-              </span>
-              <input
-                className={input}
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="生产服务器"
-              />
-            </label>
+            <LabeledInput label="端口" type="number" min={1} max={65535} value={form.port} onChange={(value) => setForm({ ...form, port: Number(value) })} />
+            <LabeledInput
+              className="sm:col-span-2"
+              label={<>名称 <span className="font-normal text-zinc-400">（可选，默认用 用户名@主机）</span></>}
+              value={form.name}
+              onChange={(value) => setForm({ ...form, name: value })}
+              placeholder="生产服务器"
+            />
           </div>
 
           <div className="space-y-1">
             <span className={label}>认证方式</span>
-            <div className="flex gap-1 rounded-lg bg-black/[0.04] p-1">
-              {AUTH_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  title={option.hint}
-                  onClick={() => {
-                    // 换认证方式必须清掉旧凭证引用，否则 buildPayload 会把它带到新方式，
-                    // storeCredential 又按旧 ref 命中并覆盖保管库里的其它类型条目。
-                    setForm({ ...form, auth: option.value, credentialRef: "", passphraseRef: "" });
-                    setPasswordInput("");
-                    setPasswordSource("input");
-                    setPasswordQuery("");
-                    setPrivateKeyInput("");
-                    setPrivateKeyName("");
-                    setKeyQuery("");
-                    setShowAllCredentials(false);
-                    setError(null);
-                  }}
-                  className={`h-7 flex-1 rounded-md text-[12px] transition ${
-                    form.auth === option.value
-                      ? "bg-white font-medium text-zinc-900 shadow-sm"
-                      : "text-zinc-500 hover:text-zinc-800"
-                  }`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+            <Segmented value={form.auth} ariaLabel="认证方式" options={AUTH_OPTIONS.map((option) => ({ value: option.value, label: option.label, title: option.hint }))} onChange={changeAuth} />
             <p className="text-[11px] text-zinc-400">
               {AUTH_OPTIONS.find((option) => option.value === form.auth)?.hint}
             </p>
@@ -673,45 +594,17 @@ export function RemoteConnectionsSection() {
 
           {form.auth === "password" ? (
             <div className="space-y-2">
-              <div className="flex gap-1 rounded-lg bg-black/[0.04] p-1">
-                <button
-                  type="button"
-                  onClick={() => setPasswordSource("input")}
-                  className={`h-7 flex-1 rounded-md text-[12px] transition ${
-                    passwordSource === "input"
-                      ? "bg-white font-medium text-zinc-900 shadow-sm"
-                      : "text-zinc-500 hover:text-zinc-800"
-                  }`}
-                >
-                  直接输入
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPasswordSource("vault")}
-                  className={`h-7 flex-1 rounded-md text-[12px] transition ${
-                    passwordSource === "vault"
-                      ? "bg-white font-medium text-zinc-900 shadow-sm"
-                      : "text-zinc-500 hover:text-zinc-800"
-                  }`}
-                >
-                  从保管库选
-                </button>
-              </div>
+              <Segmented value={passwordSource} ariaLabel="密码来源" options={[ { value: "input", label: "直接输入" }, { value: "vault", label: "从保管库选" }, ]} onChange={setPasswordSource} />
               {passwordSource === "input" ? (
-                <label className="block space-y-1">
-                  <span className={label}>密码</span>
-                  <input
-                    className={input}
-                    type="password"
-                    autoComplete="off"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder={editing && form.credentialRef ? "留空表示沿用已保存的密码" : "输入 SSH 登录密码"}
-                  />
-                  <span className="text-[11px] text-zinc-400">
-                    保存时加密写入保管库并打上 ssh-password 标签；同名条目直接覆盖，不会重复创建。
-                  </span>
-                </label>
+                <LabeledInput
+                  label="密码"
+                  type="password"
+                  autoComplete="off"
+                  value={passwordInput}
+                  onChange={setPasswordInput}
+                  placeholder={editing && form.credentialRef ? "留空表示沿用已保存的密码" : "输入 SSH 登录密码"}
+                  hint="保存时加密写入保管库并打上 ssh-password 标签；同名条目直接覆盖，不会重复创建。"
+                />
               ) : credentialPicker(
                   PASSWORD_TAG,
                   passwordQuery,
@@ -723,30 +616,7 @@ export function RemoteConnectionsSection() {
 
           {form.auth === "privateKey" ? (
             <div className="space-y-2">
-              <div className="flex gap-1 rounded-lg bg-black/[0.04] p-1">
-                <button
-                  type="button"
-                  onClick={() => setKeySource("file")}
-                  className={`h-7 flex-1 rounded-md text-[12px] transition ${
-                    keySource === "file"
-                      ? "bg-white font-medium text-zinc-900 shadow-sm"
-                      : "text-zinc-500 hover:text-zinc-800"
-                  }`}
-                >
-                  本地私钥文件
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setKeySource("vault")}
-                  className={`h-7 flex-1 rounded-md text-[12px] transition ${
-                    keySource === "vault"
-                      ? "bg-white font-medium text-zinc-900 shadow-sm"
-                      : "text-zinc-500 hover:text-zinc-800"
-                  }`}
-                >
-                  从保管库选
-                </button>
-              </div>
+              <Segmented value={keySource} ariaLabel="私钥来源" options={[ { value: "file", label: "本地私钥文件" }, { value: "vault", label: "从保管库选" }, ]} onChange={setKeySource} />
 
               {keySource === "file" ? (
                 <label className="block space-y-1">
@@ -784,15 +654,7 @@ export function RemoteConnectionsSection() {
             </button>
             {showAdvanced ? (
               <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1">
-                  <span className={label}>超时（秒）</span>
-                  <input
-                    className={input}
-                    type="number"
-                    value={form.timeoutSeconds ?? 15}
-                    onChange={(e) => setForm({ ...form, timeoutSeconds: Number(e.target.value) })}
-                  />
-                </label>
+                <LabeledInput label="超时（秒）" type="number" value={form.timeoutSeconds ?? 15} onChange={(value) => setForm({ ...form, timeoutSeconds: Number(value) })} />
                 {form.auth === "privateKey" ? (
                   <label className="space-y-1">
                     <span className={label}>私钥口令（仅加密私钥需要）</span>

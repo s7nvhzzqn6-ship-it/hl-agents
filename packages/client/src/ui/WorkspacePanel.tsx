@@ -37,63 +37,10 @@ const RemoteDesktopPanel = lazy(() => import("./remote-desktop-panel.tsx").then(
 const TerminalPanel = lazy(() => import("./terminal-panel.tsx").then((m) => ({ default: m.TerminalPanel })));
 const TaskCenterPanel = lazy(() => import("./task-center-panel.tsx").then((m) => ({ default: m.TaskCenterPanel })));
 import type { BrowserBridge } from "./desktop-bridge.ts";
-
-const WIDTH_RATIO_KEY = "hl.workspace.panel.widthRatio";
-const LEGACY_WIDTH_KEY = "hl.workspace.panel.width";
-const DEFAULT_RATIO = 0.58;
-const MIN_WIDTH = 380;
-const MIN_CHAT_WIDTH = 320;
+import { useRendererText } from "./app/use-renderer-text.ts";
+import { useSidePanelWidth } from "./app/use-side-panel-width.ts";
 
 export { INITIAL_WORKSPACE_TABS, WORKSPACE_TAB_KINDS, type TabKind, type WorkspaceTab };
-
-function availableWidth(reserved: number): number {
-  return Math.max(MIN_WIDTH + MIN_CHAT_WIDTH, window.innerWidth - reserved);
-}
-
-function maxPanelWidth(reserved: number): number {
-  return Math.max(MIN_WIDTH, availableWidth(reserved) - MIN_CHAT_WIDTH);
-}
-
-function clampWidth(value: number, reserved: number): number {
-  return Math.max(MIN_WIDTH, Math.min(value, maxPanelWidth(reserved)));
-}
-
-function clampRatio(ratio: number): number {
-  return Math.max(0.15, Math.min(0.85, ratio));
-}
-
-function readRatio(reserved: number): number {
-  try {
-    const raw = localStorage.getItem(WIDTH_RATIO_KEY);
-    if (raw) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed > 0) return clampRatio(parsed);
-    }
-    // 迁移旧版保存的固定像素宽度。
-    const legacy = localStorage.getItem(LEGACY_WIDTH_KEY);
-    if (legacy) {
-      const parsed = Number(legacy);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        return clampRatio(parsed / Math.max(1, window.innerWidth - reserved));
-      }
-    }
-  } catch {
-    // 存储不可用时用默认比例
-  }
-  return DEFAULT_RATIO;
-}
-
-function widthFromRatio(ratio: number, reserved: number): number {
-  return clampWidth(Math.round(availableWidth(reserved) * ratio), reserved);
-}
-
-function persistRatio(ratio: number): void {
-  try {
-    localStorage.setItem(WIDTH_RATIO_KEY, String(clampRatio(ratio)));
-  } catch {
-    // 存储不可用时只在本次会话生效
-  }
-}
 
 export function TabIcon({ kind }: { kind: TabKind }) {
   if (kind === "new") return <PlusIcon size={13} />;
@@ -1139,35 +1086,6 @@ function FileViewer({
   );
 }
 
-/** 供工作面板复用：加载产物正文（文本/PDF/Word 等渲染器需要）。 */
-function useRendererText(
-  file: ArtifactRef | null,
-  load: ((file: ArtifactRef) => Promise<string>) | undefined,
-  seq: number,
-  fileKey: string,
-): { text: string | null; error: string | null } {
-  const [state, setState] = useState<{ text: string | null; error: string | null }>({ text: null, error: null });
-  useEffect(() => {
-    if (!file || !load) {
-      setState({ text: null, error: null });
-      return;
-    }
-    let alive = true;
-    setState({ text: null, error: null });
-    void load(file)
-      .then((value) => {
-        if (alive) setState({ text: value, error: null });
-      })
-      .catch((caught: unknown) => {
-        if (alive) setState({ text: null, error: caught instanceof Error ? caught.message : String(caught) });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [fileKey, load, seq]);
-  return state;
-}
-
 /** 右侧工作区：多标签界面壳，文件与管理能力复用现有产物读写接口。 */
 export function WorkspacePanel({
   botId,
@@ -1210,57 +1128,20 @@ export function WorkspacePanel({
   onOpenBot?: (botId: string) => void;
   reservedWidth?: number;
 }) {
-  const ratioRef = useRef(readRatio(reservedWidth));
-  const [width, setWidth] = useState<number>(() => widthFromRatio(ratioRef.current, reservedWidth));
-  const [, setResizing] = useState(false);
-  const widthRef = useRef(width);
-  const reservedRef = useRef(reservedWidth);
-  widthRef.current = width;
-  reservedRef.current = reservedWidth;
-
-  useEffect(() => {
-    const onResize = (): void => {
-      setWidth(widthFromRatio(ratioRef.current, reservedRef.current));
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  useEffect(() => {
-    setWidth(widthFromRatio(ratioRef.current, reservedWidth));
-  }, [reservedWidth]);
-
-  function startResize(event: React.PointerEvent<HTMLDivElement>): void {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = widthRef.current;
-    let next = startWidth;
-    setResizing(true);
-    const onMove = (moveEvent: PointerEvent): void => {
-      next = clampWidth(startWidth - (moveEvent.clientX - startX), reservedRef.current);
-      setWidth(next);
-    };
-    const onUp = (): void => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      document.body.style.userSelect = "";
-      setResizing(false);
-      const ratio = next / availableWidth(reservedRef.current);
-      ratioRef.current = clampRatio(ratio);
-      persistRatio(ratio);
-    };
-    document.body.style.userSelect = "none";
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  }
+  const panel = useSidePanelWidth({
+    mode: "ratio",
+    storageKey: "hl.workspace.panel.widthRatio",
+    legacyStorageKey: "hl.workspace.panel.width",
+    defaultRatio: 0.58,
+    minWidth: 380,
+    minChatWidth: 320,
+    reservedWidth,
+  });
+  const { width, startResize } = panel;
 
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
   const panelWidth = maximized
-    ? Math.max(MIN_WIDTH, window.innerWidth - reservedWidth)
+    ? Math.max(panel.minWidth, window.innerWidth - reservedWidth)
     : width;
 
   return (

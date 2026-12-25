@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
 
 // Node 22.18+ / 25 默认拒绝剥离 node_modules 下的 TypeScript。
 // 工作区包在 tsconfig 里走 paths 指向源码，这里让运行时做同样的解析。
@@ -32,5 +34,15 @@ registerHooks({
     return source
       ? nextResolve(new URL(source, packagesRoot).href, context)
       : nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (/\.(py|ps1|cs|swift)$/.test(url)) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: "export default " + JSON.stringify(readFileSync(fileURLToPath(url), "utf8")) + ";",
+      };
+    }
+    return nextLoad(url, context);
   },
 });

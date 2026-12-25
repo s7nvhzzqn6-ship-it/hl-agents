@@ -333,7 +333,6 @@ export function improvementFeedbackDigest(
     .join("\n");
 }
 
-export type ImprovementSyncKind = ImprovementKind;
 
 export interface SyncImprovementLedgerInput {
   botId: string;

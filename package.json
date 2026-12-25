@@ -30,7 +30,6 @@
     "desktop:smoke": "node scripts/desktop-smoke.mjs",
     "desktop:dist": "pnpm web:build && pnpm --dir apps/desktop dist",
     "version:set": "node scripts/set-version.mjs",
-    "helper:sync": "node scripts/sync-linux-helper.mjs",
     "tokens:sync": "node scripts/check-gateway-tokens.mjs --write",
     "tokens:check": "node scripts/check-gateway-tokens.mjs"
   },

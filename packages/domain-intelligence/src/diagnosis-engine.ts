@@ -2,7 +2,7 @@ import type { Provider } from "@hl/ai";
 import type { DiagnosisMetricView, DiagnosisRouteView, DiagnosisVerdict } from "@hl/contracts";
 import { tryParseJsonObject } from "./json.ts";
 import type { TurnTrace } from "./learning.ts";
-import { buildLightDigest, deriveVerdict, type ScreenResult } from "./diagnosis.ts";
+import { buildLightDigest, type ScreenResult } from "./diagnosis.ts";
 
 /** 轻度诊断输出：最小判定 + 双向路由建议 */
 export interface LightDiagnosis {

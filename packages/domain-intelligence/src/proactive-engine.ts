@@ -1,4 +1,4 @@
-import type { Provider, ProviderEvent, Usage } from "@hl/ai";
+import type { Provider, Usage } from "@hl/ai";
 import type { HostEvent } from "@hl/contracts";
 import type { UsageStore } from "@hl/domain-observability";
 import type { ConnectorCallInput } from "@hl/domain-bots";
@@ -9,7 +9,7 @@ import { listTraces, type LearningStore } from "./learning.ts";
 import type { LearningRuleStore } from "./learning-rules.ts";
 import { DEFAULT_BOT_ID } from "@hl/domain-bots";
 import type { InboxStore } from "@hl/domain-bots";
-import { formatSessionState, isEmptySessionState, type SessionState } from "@hl/domain-bots";
+import { formatSessionState, isEmptySessionState } from "@hl/domain-bots";
 import type { ModelEntry } from "@hl/domain-bots";
 import type { ConsolidationItem } from "@hl/domain-memory";
 import type { ConversationState } from "@hl/domain-bots";

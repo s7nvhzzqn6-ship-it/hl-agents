@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { InboxStore } from "../../packages/host/src/store.ts";
-import { inboxApi } from "../../packages/host/src/manager/inbox.ts";
-import { collaborationTools } from "../../packages/host/src/manager/tools/collaboration-tools.ts";
-import { NotificationPreferenceStore } from "../../packages/host/src/notification-preferences.ts";
+import { InboxStore } from "@hl/domain-bots";
+import { inboxApi } from "@hl/domain-bots";
+import { collaborationTools } from "@hl/domain-bots";
+import { NotificationPreferenceStore } from "@hl/domain-intelligence";
 
 function makeCtx(root: string) {
   const events: unknown[] = [];

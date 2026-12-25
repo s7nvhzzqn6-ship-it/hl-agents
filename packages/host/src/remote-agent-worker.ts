@@ -13,19 +13,7 @@
  */
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import {
-  readFile,
-  writeFile,
-  mkdir,
-  readdir,
-  stat,
-  lstat,
-  realpath,
-  rename,
-  rm,
-  chmod,
-  open,
-} from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir, stat, lstat, realpath, rename, rm, chmod } from "node:fs/promises";
 import type { Stats, Dirent } from "node:fs";
 import path from "node:path";
 import { exec } from "node:child_process";

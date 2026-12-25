@@ -371,7 +371,6 @@ export function formatBytes(size: number): string {
   return (size / (1024 * 1024)).toFixed(1) + " MB";
 }
 
-
 export function pendingTurn(
   clientTurnId: string,
   input: string,
@@ -430,7 +429,6 @@ export function formatTokens(value: number): string {
 export function formatClock(value: number): string {
   return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
-
 
 const followFrames = new WeakMap<HTMLElement, number>();
 
@@ -494,15 +492,6 @@ export function statusLabel(phase: string): string {
   if (phase === "done") return "刚完成";
   if (phase === "blocked") return "已阻止";
   return "待命";
-}
-
-export function statusPillClass(phase: string): string {
-  if (phase === "working") return "border-black/[0.08] bg-black/[0.07] text-zinc-800";
-  if (phase === "thinking") return "border-sky-500/20 bg-sky-400/[0.10] text-sky-700";
-  if (phase === "waiting") return "border-amber-500/30 bg-amber-400/[0.18] text-amber-700";
-  if (phase === "blocked") return "border-rose-500/30 bg-rose-400/[0.08] text-rose-600";
-  if (phase === "done") return "border-emerald-500/20 bg-emerald-400/[0.12] text-emerald-700";
-  return "border-black/[0.08] bg-black/[0.03] text-zinc-500";
 }
 
 /** 标题栏的状态圆点：语义与状态胶囊一致，但只用一个小色点，不抢身份信息的视觉权重 */
@@ -611,5 +600,3 @@ export function workspaceEnvHint(env: WorkspaceEnvironment, platform?: string): 
   if (platform === "win32") return "填写或选择 Windows 绝对路径，命令使用 Git Bash 执行。";
   return "填写或选择宿主机上的绝对路径，命令在本机执行。";
 }
-
-

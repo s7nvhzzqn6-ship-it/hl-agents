@@ -45,25 +45,3 @@ export function BrandMark({
     </svg>
   );
 }
-
-export function BrandWordmark({
-  size = 28,
-  className = "",
-  style,
-}: {
-  size?: number;
-  className?: string;
-  style?: CSSProperties;
-}) {
-  return (
-    <span
-      className={"inline-flex items-center gap-2 " + className}
-      style={style}
-    >
-      <BrandMark size={size} />
-      <span className="font-semibold tracking-tight" style={{ fontSize: Math.round(size * 0.54) }}>
-        hl
-      </span>
-    </span>
-  );
-}

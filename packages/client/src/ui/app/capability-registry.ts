@@ -43,8 +43,3 @@ export const PAGE_CAPABILITIES = [
 ] as const satisfies readonly PageCapability[];
 
 export type RegisteredPageKey = (typeof PAGE_CAPABILITIES)[number]["key"];
-
-/** 按 key 取登记项 */
-export function pageCapability(key: string): PageCapability | undefined {
-  return PAGE_CAPABILITIES.find((cap) => cap.key === key);
-}

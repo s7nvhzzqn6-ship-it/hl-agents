@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { extractFactProposals, hasRememberCue } from "../../packages/host/src/fact-extractor.ts";
+import { extractFactProposals, hasRememberCue } from "@hl/domain-memory";
 import type { FactRecord } from "@hl/domain-memory";
 
 class ScriptedFacts implements Provider {

@@ -146,14 +146,3 @@ export function verificationDigest(verification: LearningVerification | undefine
 }
 
 /** 粗粒度效率摘要：用于学习视图/复盘判断某轮是否过慢或步骤过多，不是评分本身。 */
-export function efficiencyOf(trace: Pick<TurnTrace, "durationMs" | "steps" | "toolCalls">): {
-  durationMs: number;
-  steps: number;
-  toolCalls: number;
-} {
-  return {
-    durationMs: Math.max(0, trace.durationMs || 0),
-    steps: Math.max(0, trace.steps || 0),
-    toolCalls: Math.max(0, trace.toolCalls || 0),
-  };
-}

@@ -1,7 +1,6 @@
 import type { Tool } from "@hl/agent-core";
 import { redactSecrets } from "@hl/harness";
 import type { ConversationState } from "@hl/domain-bots";
-import type { ContextPlan } from "./context-plan.ts";
 import { hasInstructionOverride } from "@hl/domain-intelligence";
 
 interface Ctx {

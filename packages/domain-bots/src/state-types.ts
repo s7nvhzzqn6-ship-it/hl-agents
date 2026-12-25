@@ -8,26 +8,8 @@
 import type { Message, ReasoningEffort, Usage } from "@hl/ai";
 import type { AgentRuntime } from "@hl/agent-core";
 import type { ImageInput } from "@hl/ai";
-import type {
-  AttachmentView,
-  BotAvatarStyle,
-  BotUiDescriptor,
-  BotStatus,
-  CodeAgentCapabilitySettings,
-  CodeAgentProvider,
-  CodeAgentSettings,
-  ComputerUseSettingsView,
-  ConversationStatus,
-  HostEvent,
-  MessageView,
-  ModelProvider,
-  ReasoningEffortSetting,
-  ServerEvent,
-  TurnView,
-  UsagePricing,
-  WorkspaceEnvironment,
-} from "@hl/contracts";
-import type { AppConfig, SkillRegistry } from "@hl/harness";
+import type { AttachmentView, BotAvatarStyle, BotUiDescriptor, BotStatus, CodeAgentCapabilitySettings, CodeAgentProvider, CodeAgentSettings, ConversationStatus, MessageView, ModelProvider, ReasoningEffortSetting, ServerEvent, TurnView, UsagePricing, WorkspaceEnvironment } from "@hl/contracts";
+import type { SkillRegistry } from "@hl/harness";
 import type { FactRecord, ContextPlan } from "@hl/domain-memory";
 import type { LearningPhase, LearningRecallHit } from "@hl/domain-intelligence";
 
@@ -142,11 +124,6 @@ export interface SessionState {
 }
 
 /** SessionStateStore 的结构化契约（host 的 SessionStateStore 类满足此接口） */
-export interface SessionStateStoreLike {
-  filePath(botId: string): string;
-  read(botId: string): Promise<SessionState | null>;
-  write(botId: string, state: SessionState): Promise<void>;
-}
 
 /** 已预处理的附件内容 */
 export interface PreparedAttachmentContent {

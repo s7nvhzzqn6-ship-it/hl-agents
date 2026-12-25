@@ -39,29 +39,3 @@ export interface FsmDefinition<TState, TPayload = unknown> {
   /** 终止态判定 */
   isTerminal?: (state: TState) => boolean;
 }
-
-/** 持久化快照：含代次与序号，支持崩溃恢复 */
-export interface FsmSnapshot<TState> {
-  version: number;
-  fsmId: string;
-  state: TState;
-  seq: number;
-  updatedAt: number;
-  /** 挂起态令牌（如有） */
-  suspended?: SuspendedToken;
-}
-
-/** 状态机运行实例接口（由宿主实现） */
-export interface FsmRuntime<TState, TPayload = unknown> {
-  readonly definition: FsmDefinition<TState, TPayload>;
-  readonly snapshot: FsmSnapshot<TState>;
-  dispatch(event: FsmEvent<TPayload>): Promise<TransitionResult<TState>>;
-  restore(snapshot: FsmSnapshot<TState>): Promise<void>;
-}
-
-/** 挂起态令牌：外部事件恢复的锚点（审批/等待/排队统一抽象） */
-export interface SuspendedToken {
-  kind: "approval" | "wait" | "queue" | "steer";
-  id: string;
-  resumeAt?: number;
-}

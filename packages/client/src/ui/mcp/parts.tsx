@@ -1,37 +1,7 @@
+export { Toggle as Switch } from "../app/ui/controls.tsx";
 import type { McpToolView } from "@hl/contracts";
 import { WrenchIcon } from "../icons.tsx";
 
-export function Switch({
-  checked,
-  disabled,
-  label,
-  onChange,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  label: string;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={
-        "relative h-7 w-12 shrink-0 rounded-full transition " +
-        (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
-        (disabled ? " opacity-40" : "")
-      }
-    >
-      <span
-        className="absolute top-1 h-5 w-5 rounded-full bg-white shadow"
-      />
-    </button>
-  );
-}
 
 export function ToolRows({ tools }: { tools: McpToolView[] }) {
   if (tools.length === 0) {

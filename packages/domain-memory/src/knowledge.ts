@@ -16,7 +16,7 @@ import type {
   KnowledgeView,
 } from "@hl/contracts";
 import { localGitConfig, transientGitError } from "./local-git.ts";
-import { assertNoSecret, containsSecret, SecretDetectedError } from "@hl/domain-security";
+import { assertNoSecret, containsSecret } from "@hl/domain-security";
 
 const exec = promisify(execFile);
 const SAFE_BOT = /^[A-Za-z0-9._:-]+$/;

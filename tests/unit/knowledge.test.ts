@@ -11,7 +11,7 @@ import {
   parseKnowledgeMarkdown,
   serializeKnowledgeMarkdown,
 } from "@hl/host";
-import { knowledgeTools } from "../../packages/host/src/manager/tools/knowledge-tools.ts";
+import { knowledgeTools } from "@hl/domain-memory";
 
 async function tempRoot(): Promise<string> {
   return await mkdtemp(path.join(os.tmpdir(), "hl-knowledge-"));

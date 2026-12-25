@@ -136,10 +136,6 @@ export function buildInputAudioAppend(pcm: Uint8Array): Record<string, unknown> 
   return { type: "input_audio_buffer.append", audio: encodeAudioBase64(pcm) };
 }
 
-export function buildInputAudioCommit(): Record<string, unknown> {
-  return { type: "input_audio_buffer.commit" };
-}
-
 export function buildResponseCreate(): Record<string, unknown> {
   return { type: "response.create" };
 }
@@ -329,16 +325,6 @@ export function mapRealtimeServerEvent(raw: unknown): RealtimeBackendEvent | nul
     default:
       return null;
   }
-}
-
-export interface BargeInState {
-  /** 当前正在生成的助手 response id */
-  responseId?: string;
-  /** 当前助手音频 item（用于 truncate） */
-  itemId?: string;
-  contentIndex: number;
-  /** 被打断时实际已播放毫秒数（客户端上报，缺省按 host 估算） */
-  playedMs: number;
 }
 
 /**

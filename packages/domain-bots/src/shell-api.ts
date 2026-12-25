@@ -187,6 +187,35 @@ function attachPty(
   };
 }
 
+/** 无原生 pty 时的 pipe 兜底：stdout/stderr 接到同一终端 sink，并覆写 kill。 */
+function attachPipeChild(
+  session: ShellSession,
+  botId: string,
+  child: ChildProcessWithoutNullStreams,
+  shellLabel: string,
+): void {
+  session.view.shell = shellLabel;
+  installSink(session, botId, (sink) => {
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => sink.onData(chunk));
+    child.stderr.on("data", (chunk: string) => sink.onData(chunk));
+    child.on("error", (error) => sink.onData("\r\n[终端错误] " + error.message + "\r\n"));
+    child.on("close", (code, signal) => sink.onExit(code, signal ? String(signal) : null));
+  });
+  session.write = (data: string) => child.stdin.write(data);
+  const originalKill = session.kill;
+  session.kill = () => {
+    if (!session.alive) return;
+    originalKill();
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+  };
+}
+
 async function spawnWindowsShell(
   session: ShellSession,
   botId: string,
@@ -219,26 +248,7 @@ async function spawnWindowsShell(
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  session.view.shell = shell + " (pipe)";
-  installSink(session, botId, (sink) => {
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => sink.onData(chunk));
-    child.stderr.on("data", (chunk: string) => sink.onData(chunk));
-    child.on("error", (error) => sink.onData("\r\n[终端错误] " + error.message + "\r\n"));
-    child.on("close", (code, signal) => sink.onExit(code, signal ? String(signal) : null));
-  });
-  session.write = (data: string) => child.stdin.write(data);
-  const originalKill = session.kill;
-  session.kill = () => {
-    if (!session.alive) return;
-    originalKill();
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // ignore
-    }
-  };
+  attachPipeChild(session, botId, child, shell + " (pipe)");
 }
 
 async function spawnWslShell(
@@ -285,26 +295,7 @@ async function spawnWslShell(
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
-  session.view.shell = "wsl.exe -d " + distro + " bash (pipe)";
-  installSink(session, botId, (sink) => {
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => sink.onData(chunk));
-    child.stderr.on("data", (chunk: string) => sink.onData(chunk));
-    child.on("error", (error) => sink.onData("\r\n[终端错误] " + error.message + "\r\n"));
-    child.on("close", (code, signal) => sink.onExit(code, signal ? String(signal) : null));
-  });
-  session.write = (data: string) => child.stdin.write(data);
-  const originalKill = session.kill;
-  session.kill = () => {
-    if (!session.alive) return;
-    originalKill();
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // ignore
-    }
-  };
+  attachPipeChild(session, botId, child, "wsl.exe -d " + distro + " bash (pipe)");
 }
 
 async function openRemoteShell(

@@ -4,7 +4,7 @@ import { createLibrary, defineComponent, Renderer, type Library } from "@openuid
 import { openuiChatLibrary } from "@openuidev/react-ui/genui-lib";
 import type { ToolDataView } from "@hl/contracts";
 import { z } from "zod/v4";
-import { OpenUIStreamingContext } from "./openui-markdown.ts";
+import { OpenUIStreamingContext, officialTableLang } from "./openui-markdown.ts";
 
 export { OpenUIStreamingContext };
 
@@ -226,33 +226,6 @@ export const openuiDataLibrary = createLibrary({
   components: [DataTable],
 });
 
-function openuiString(value: string): string {
-  return JSON.stringify(value);
-}
-
-function officialCell(value: string): string {
-  if (value.startsWith("✅")) return `Tag(${openuiString(value.slice(1).trim() || "完成")}, null, "sm", "success")`;
-  if (value.startsWith("⚠")) return `Tag(${openuiString(value.replace(/^⚠️?\s*/, "") || "注意")}, null, "sm", "warning")`;
-  if (value.startsWith("❌")) return `Tag(${openuiString(value.slice(1).trim() || "失败")}, null, "sm", "danger")`;
-  return openuiString(value);
-}
-
-/** 用官方聊天组件库生成 Card + CardHeader + Table 程序。 */
-function officialTableLang(title: string, description: string, columns: string[], rows: string[][]): string {
-  const columnVars = columns.map((_, index) => `col${index}`);
-  return [
-    "root = Card([header, table])",
-    `header = CardHeader(${openuiString(title)}, ${openuiString(description)})`,
-    `table = Table([${columnVars.join(", ")}])`,
-    ...columns.map(
-      (column, index) =>
-        `col${index} = Col(${openuiString(column)}, [${rows
-          .map((row) => officialCell(row[index] ?? ""))
-          .join(", ")}])`,
-    ),
-  ].join("\n");
-}
-
 /** 把工具结果解析出的表格数据序列化成 OpenUI Lang，交给 Renderer 渲染。 */
 export function openuiLangForData(title: string, data: ToolDataView): string {
   const description = data.truncated
@@ -272,32 +245,6 @@ export function ToolDataBlock({ title, data }: { title: string; data: ToolDataVi
   if (!code) return null;
   return <OpenUIBlock code={code} label="工具数据列表" />;
 }
-
-/**
- * 可粘贴到 Bot 的 SOUL.md，让模型在用户要求“可视化展示 / 仪表盘 / 卡片”时输出 OpenUI Lang。
- * 前端会把 ```openui 代码块渲染成真正的 React 界面。
- */
-export const openuiShowcasePrompt = openuiShowcaseLibrary.prompt({
-  preamble: "你是数据可视化助手。普通回答使用 Markdown；需要可视化时输出 OpenUI Lang。",
-  additionalRules: [
-    "只有用户明确要求图表、看板、卡片、表格或可视化展示时才输出 OpenUI Lang；普通回答仍用 Markdown。",
-    "OpenUI Lang 必须放在 ```openui 代码块里，代码块前后可以有简短 Markdown 说明。",
-    "看板类输出以 root = Showcase(...) 开始，只用 Showcase、MetricTile、ProgressBar、Insight 四个组件。",
-    "表格 / 清单类输出以 root = DataTable(标题, 说明, [列名...], [[行...], ...]) 开始，不要再输出 Markdown 表格。",
-    "不要在代码块外重复输出 OpenUI Lang 源码。",
-  ],
-  examples: [
-    [
-      "root = Showcase(\"实时看板\", \"渠道增长周报\", \"本周新增与转化同步提升。\", [m1], [b1], [i1])",
-      "m1 = MetricTile(\"新增用户\", \"1,284\", \"+18.6%\")",
-      "b1 = ProgressBar(\"移动端\", 78, \"主要增长来源\")",
-      "i1 = Insight(\"建议\", \"把预算向高转化时段倾斜\")",
-    ].join("\n"),
-    [
-      "root = DataTable(\"样本文件\", \"共 6 条\", [\"文件\", \"类型\", \"大小\"], [[\"http-sample.pcap\", \"HTTP 会话\", \"1,147 B\"], [\"mpls-sample.pcap\", \"MPLS 双层标签\", \"195 B\"]])",
-    ].join("\n"),
-  ],
-});
 
 /** 聊天正文里的 OpenUI 代码块：实时渲染，保留“查看源码”以便核对模型输出。 */
 export function OpenUIBlock({

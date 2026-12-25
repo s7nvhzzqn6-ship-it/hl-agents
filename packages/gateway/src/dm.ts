@@ -5,13 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type {
-  BotDmMode,
-  DmBotPolicyView,
-  DmConversationView,
-  DmMessageView,
-  User,
-} from "@hl/contracts";
+import type { BotDmMode, DmBotPolicyView, DmConversationView, DmMessageView } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import { atomicWriteJson } from "@hl/harness";
 import type { GatewayAccounts } from "./accounts.ts";

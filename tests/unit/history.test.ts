@@ -10,9 +10,9 @@ import {
   turnRetention,
   type ConversationLogEntry,
   type ConversationRecord,
-} from "../../packages/host/src/store.ts";
+} from "@hl/domain-bots";
 import type { EpisodeRecord } from "@hl/domain-memory";
-import { rankHistory } from "../../packages/host/src/history.ts";
+import { rankHistory } from "@hl/domain-bots";
 
 function turn(
   id: string,

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { PluginRegistry, type PluginRecord } from "../../packages/host/src/plugin-registry.ts";
+import { PluginRegistry, type PluginRecord } from "@hl/domain-bots";
 import type { ToolContext } from "@hl/agent-core";
 
 function ctx(): ToolContext {

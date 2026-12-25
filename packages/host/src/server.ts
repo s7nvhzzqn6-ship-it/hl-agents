@@ -31,12 +31,12 @@ import { BotRegistry, DEFAULT_BOT_ID } from "@hl/domain-bots";
 import { createHeadlessBrowserControl } from "./browser-runtime-headless.ts";
 import { MemoryStore } from "@hl/domain-memory";
 import { KnowledgeStore } from "@hl/domain-memory";
-import { SkillLibrary } from "./skills.ts";
-import { ConnectorLibrary } from "./connector-library.ts";
-import { McpServerStore } from "./mcp-servers.ts";
+import { SkillLibrary } from "@hl/domain-bots";
+import { ConnectorLibrary } from "@hl/domain-bots";
+import { McpServerStore } from "@hl/domain-bots";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
-import { PluginRegistry } from "./plugin-registry.ts";
-import { extractWorkspaceText } from "./manager/attachment-content.ts";
+import { PluginRegistry } from "@hl/domain-bots";
+import { extractWorkspaceText } from "@hl/domain-bots";
 import type {
   ApiErrorBody,
   User,
@@ -50,12 +50,12 @@ import type {
   ServerEvent,
   UpdateStatusView,
 } from "@hl/contracts";
-import { SettingsStore } from "./settings.ts";
-import { ConversationStore, HostLock, InboxStore } from "./store.ts";
-import { SessionStateStore } from "./session-state.ts";
+import { SettingsStore } from "@hl/domain-bots";
+import { ConversationStore, HostLock, InboxStore } from "@hl/domain-bots";
+import { SessionStateStore } from "@hl/domain-bots";
 import { FactStore } from "@hl/domain-memory";
 import { EpisodeStore } from "@hl/domain-memory";
-import { ConsolidationStore } from "./consolidation.ts";
+import { ConsolidationStore } from "@hl/domain-memory";
 import { nextRunAfter, ScheduledTaskStore } from "@hl/domain-automation";
 import { WorkflowStore } from "@hl/domain-automation";
 import { FactProposalStore } from "@hl/domain-memory";
@@ -576,6 +576,12 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       home: options.home,
       logger: options.logger,
       refreshNodeBots,
+    }).catch((error) => {
+      if (res.headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      sendError(res, error);
     });
   });
   // 浏览器会复用 keep-alive 连接；把服务端超时设得比客户端更长，避免
@@ -1338,20 +1344,12 @@ async function handleRequest(
   // ---- 模板管理 ----
   // 远端部署模板：owner/admin 全局
   if (pathname === "/api/remote-bot-templates" && req.method === "GET") {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
+    const principal = requireNodeManage(ctx, req);
     sendJson(res, 200, { templates: ctx.remoteBotTemplates.list() });
     return;
   }
   if (pathname === "/api/remote-bot-templates" && req.method === "PUT") {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
+    const principal = requireNodeManage(ctx, req);
     try {
       const body = await readJson(req) as { id?: unknown; name: unknown; description?: unknown; capabilities: unknown };
       sendJson(res, 200, { template: await ctx.remoteBotTemplates.upsert(body) });
@@ -1414,11 +1412,7 @@ async function handleRequest(
   }
   const remoteTemplateDelete = pathname.match(/^\/api\/remote-bot-templates\/([^/]+)$/);
   if (remoteTemplateDelete && req.method === "DELETE") {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
+    const principal = requireNodeManage(ctx, req);
     try {
       const ok = await ctx.remoteBotTemplates.remove(decodeURIComponent(remoteTemplateDelete[1]));
       sendJson(res, ok ? 200 : 404, { ok });
@@ -1427,22 +1421,14 @@ async function handleRequest(
   }
   // Bot 模板：按 ownerUserId 隔离
   if (pathname === "/api/bot-templates" && req.method === "GET") {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!principal || !ctx.auth.isAuthorized(req.headers.cookie)) {
-      sendError(res, new HttpError(401, "AUTH_REQUIRED", "authentication required"));
-      return;
-    }
+    const principal = requireAuthPrincipal(ctx, req);
     const owner = principal.kind === "user" ? principal.userId : undefined;
     sendJson(res, 200, { templates: ctx.botTemplates.list(owner) });
     return;
   }
   const botTemplateRoute = pathname.match(/^\/api\/bot-templates\/([^/]+)$/);
   if (botTemplateRoute && (req.method === "PATCH" || req.method === "DELETE")) {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!principal || !ctx.auth.isAuthorized(req.headers.cookie)) {
-      sendError(res, new HttpError(401, "AUTH_REQUIRED", "authentication required"));
-      return;
-    }
+    const principal = requireAuthPrincipal(ctx, req);
     const owner = principal.kind === "user" ? principal.userId : undefined;
     try {
       const id = decodeURIComponent(botTemplateRoute[1]);
@@ -1499,11 +1485,7 @@ async function handleRequest(
   }
   const archiveImport = pathname === "/api/templates/import" || pathname === "/api/templates/import/preview";
   if (archiveImport && req.method === "POST") {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!principal || !ctx.auth.isAuthorized(req.headers.cookie)) {
-      sendError(res, new HttpError(401, "AUTH_REQUIRED", "authentication required"));
-      return;
-    }
+    const principal = requireAuthPrincipal(ctx, req);
     const preview = pathname.endsWith("/preview");
     const deps: TemplateImportDeps = {
       dataDir: ctx.backupRoots.dataDir,
@@ -1542,11 +1524,7 @@ async function handleRequest(
 
   // 新增远端 Bot 实例：选 SSH 主机下发 worker（需 owner/admin）
   if (pathname === "/api/nodes/deploy" && req.method === "POST") {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
+    const principal = requireNodeManage(ctx, req);
     try {
       const body = await readJson(req);
       const connectionId = typeof body.connectionId === "string" ? body.connectionId.trim() : "";
@@ -1608,11 +1586,7 @@ async function handleRequest(
     /^\/api\/nodes\/([a-z0-9-]+)(?:\/(agent\/(upgrade|rollback|versions)|drain|undrain|probe|credentials\/rotate|state|bots(?:\/([A-Za-z0-9._:-]+)(?:\/(start|stop|restart|logs|health|credentials\/rotate))?)?))?$/i,
   );
   if (nodeMatch && nodeMatch[1]) {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
+    const principal = requireNodeManage(ctx, req);
     const nodeId = nodeMatch[1];
     const owner = principal?.kind === "user" ? principal.userId : undefined;
     if (!ctx.nodeRegistry.canAccess(nodeId, owner)) { sendError(res, new HttpError(404, "NODE_NOT_FOUND", "remote node not found")); return; }
@@ -1751,11 +1725,7 @@ async function handleRequest(
 
   // 节点管理（需 owner/admin）
   if (pathname === "/api/nodes" && req.method === "GET") {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
+    const principal = requireNodeManage(ctx, req);
     // 新版 worker 是 HTTP 服务，不再回连控制面：用 /health 探测真实在线状态
     const instances = ctx.nodeRegistry.listInstances();
     const probed = await Promise.all(instances.map(async (instance) => ({
@@ -1771,11 +1741,7 @@ async function handleRequest(
 
   const nodeToken = pathname.match(/^\/api\/nodes\/([a-z0-9-]+)\/token$/i);
   if (nodeToken && (req.method === "POST" || req.method === "DELETE")) {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) {
-      sendError(res, new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden"));
-      return;
-    }
+    const principal = requireNodeManage(ctx, req);
     const instanceId = nodeToken[1];
     if (req.method === "POST") {
       const token = await ctx.nodeRegistry.issueToken(instanceId);
@@ -3083,8 +3049,7 @@ if (segments[1] === "bots" && segments[2]) {
 
   // M4：SSH 部署通道
   if (segments[3] === "deployment" && method === "GET" && segments.length === 4) {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    const principal = requireNodeManage(ctx, req);
     const deployment = await ctx.manager.getBotDeploymentView(botId);
     const ownerNodeId = deployment.ownerNodeId;
     sendJson(res, 200, {
@@ -3097,8 +3062,7 @@ if (segments[1] === "bots" && segments[2]) {
 
   // 绑定已有远端 Bot 实例：只登记归属与远端目录，不下发/启动远端代码
   if (segments[3] === "deployment" && method === "POST" && segments.length === 4) {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    const principal = requireNodeManage(ctx, req);
     ctx.manager.botDetail(botId);
     const body = await readJson(req);
     const instanceId = typeof body.instanceId === "string" ? body.instanceId.trim() : "";
@@ -3125,8 +3089,7 @@ if (segments[1] === "bots" && segments[2]) {
 
   // 撤回远端部署：清除归属，回到本机执行
   if (segments[3] === "undeploy" && method === "POST" && segments.length === 4) {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    const principal = requireNodeManage(ctx, req);
     ctx.manager.botDetail(botId);
     await releaseBotDeployment(ctx, botId);
     sendJson(res, 200, { ok: true, deployment: await ctx.manager.getBotDeploymentView(botId) });
@@ -3134,8 +3097,7 @@ if (segments[1] === "bots" && segments[2]) {
   }
 
   if (segments[3] === "deploy" && method === "POST" && segments.length === 4) {
-    const principal = ctx.auth.authenticate(req.headers.cookie);
-    if (!ctx.auth.authorize(principal, "node:manage")) throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+    const principal = requireNodeManage(ctx, req);
     const body = await readJson(req);
     let nodeId = typeof body.nodeId === "string" ? body.nodeId.trim() : "";
     const workspace = typeof body.workspace === "string" ? body.workspace.trim() : "";
@@ -4275,6 +4237,24 @@ async function routeHandler_push_61(req: http.IncomingMessage, res: http.ServerR
 function requirePrincipal(ctx: HandlerContext, req: http.IncomingMessage): import("@hl/contracts").Principal {
   const principal = ctx.auth.authenticate(req.headers.cookie);
   if (!principal) throw new HttpError(401, "UNAUTHENTICATED", "authentication required");
+  return principal;
+}
+
+/** 管理端点：要求 node:manage 权限，失败抛出与旧响应一致的 HttpError。 */
+function requireNodeManage(ctx: HandlerContext, req: http.IncomingMessage): import("@hl/contracts").Principal {
+  const principal = ctx.auth.authenticate(req.headers.cookie);
+  if (!ctx.auth.authorize(principal, "node:manage")) {
+    throw new HttpError(principal ? 403 : 401, principal ? "FORBIDDEN" : "UNAUTHENTICATED", "forbidden");
+  }
+  return principal!;
+}
+
+/** 普通登录态端点：与旧 `authenticate + isAuthorized` 判定一致。 */
+function requireAuthPrincipal(ctx: HandlerContext, req: http.IncomingMessage): import("@hl/contracts").Principal {
+  const principal = ctx.auth.authenticate(req.headers.cookie);
+  if (!principal || !ctx.auth.isAuthorized(req.headers.cookie)) {
+    throw new HttpError(401, "AUTH_REQUIRED", "authentication required");
+  }
   return principal;
 }
 

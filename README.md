@@ -104,7 +104,6 @@ curl -b cookies.txt -H 'content-type: application/json' \
 | `pnpm desktop:start` | 构建后直接启动 Electron |
 | `pnpm desktop:dist` | 构建 Windows 安装包到 `apps/desktop/release/` |
 | `pnpm version:set x.y.z` | 统一根包与所有子包版本号 |
-| `pnpm helper:sync` | 由 `linux-helper.py` 重新生成 `linux-helper.ts` |
 | `pnpm check` / `pnpm check:web` | TypeScript 类型检查 |
 | `pnpm test` / `pnpm test:serial` | 单元测试、契约测试与端到端测试（串行模式） |
 | `pnpm web:smoke` / `pnpm desktop:smoke` | UI 冒烟测试 |

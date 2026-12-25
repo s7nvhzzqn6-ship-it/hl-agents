@@ -36,6 +36,7 @@ export async function buildMain() {
     // 它未编译出 .node 时 esbuild 无法静态解析，标为 external 让运行时按可选依赖处理。
     external: ["electron", "playwright", "playwright-core", "cpu-features", "node-pty"],
     sourcemap: true,
+    loader: { ".py": "text", ".ps1": "text", ".cs": "text", ".swift": "text" },
     logLevel: "info",
   };
 

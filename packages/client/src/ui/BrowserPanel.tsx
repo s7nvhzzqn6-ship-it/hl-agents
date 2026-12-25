@@ -1,57 +1,7 @@
 import { normalizeBrowserUrl, type BrowserSpaceView } from "@hl/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowserBridge, BrowserBounds, BrowserState } from "./desktop-bridge.ts";
-
-const WIDTH_RATIO_KEY = "hl.browser.panel.widthRatio";
-const LEGACY_WIDTH_KEY = "hl.browser.panel.width";
-const DEFAULT_RATIO = 0.45;
-const MIN_WIDTH = 360;
-const MIN_CHAT_WIDTH = 380;
-
-function availableWidth(reserved: number): number {
-  return Math.max(MIN_WIDTH + MIN_CHAT_WIDTH, window.innerWidth - reserved);
-}
-
-function clampWidth(value: number, reserved: number): number {
-  const max = Math.max(MIN_WIDTH, availableWidth(reserved) - MIN_CHAT_WIDTH);
-  return Math.max(MIN_WIDTH, Math.min(value, max));
-}
-
-function clampRatio(ratio: number): number {
-  return Math.max(0.15, Math.min(0.85, ratio));
-}
-
-function readRatio(reserved: number): number {
-  try {
-    const raw = localStorage.getItem(WIDTH_RATIO_KEY);
-    if (raw) {
-      const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed > 0) return clampRatio(parsed);
-    }
-    const legacy = localStorage.getItem(LEGACY_WIDTH_KEY);
-    if (legacy) {
-      const parsed = Number(legacy);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        return clampRatio(parsed / Math.max(1, window.innerWidth - reserved));
-      }
-    }
-  } catch {
-    // 存储不可用时用默认比例
-  }
-  return DEFAULT_RATIO;
-}
-
-function widthFromRatio(ratio: number, reserved: number): number {
-  return clampWidth(Math.round(availableWidth(reserved) * ratio), reserved);
-}
-
-function persistRatio(ratio: number): void {
-  try {
-    localStorage.setItem(WIDTH_RATIO_KEY, String(clampRatio(ratio)));
-  } catch {
-    // 存储不可用时只在本次会话生效
-  }
-}
+import { useSidePanelWidth } from "./app/use-side-panel-width.ts";
 
 function spaceStatusLabel(status: BrowserSpaceView["status"]): string {
   switch (status) {
@@ -99,8 +49,16 @@ export function BrowserPanel({
   /** 嵌入工作区“浏览器”标签时使用：占满容器，不再自己管宽度和面板关闭。 */
   embedded?: boolean;
 }) {
-  const ratioRef = useRef(readRatio(reservedWidth));
-  const [width, setWidth] = useState<number>(() => widthFromRatio(ratioRef.current, reservedWidth));
+  const panel = useSidePanelWidth({
+    mode: "ratio",
+    storageKey: "hl.browser.panel.widthRatio",
+    legacyStorageKey: "hl.browser.panel.width",
+    defaultRatio: 0.45,
+    minWidth: 360,
+    minChatWidth: 380,
+    reservedWidth,
+  });
+  const { width, startResize, nudgeWidth } = panel;
   const [state, setState] = useState<BrowserState>(EMPTY_STATE);
   const [spaces, setSpaces] = useState<BrowserSpaceView[]>([]);
   const [draft, setDraft] = useState("");
@@ -108,12 +66,7 @@ export function BrowserPanel({
   const [handoff, setHandoff] = useState<{ id: string; reason: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
-  const widthRef = useRef(width);
-  const reservedRef = useRef(reservedWidth);
   const lastUrlRef = useRef("");
-  const cleanupResizeRef = useRef<() => void>(() => undefined);
-  widthRef.current = width;
-  reservedRef.current = reservedWidth;
 
   const syncBounds = useCallback(() => {
     const element = hostRef.current;
@@ -154,7 +107,6 @@ export function BrowserPanel({
       offState();
       offSpaces();
       offHandoff();
-      cleanupResizeRef.current();
       void bridge.close();
     };
   }, [bridge]);
@@ -167,62 +119,14 @@ export function BrowserPanel({
   }, [editing, state.url]);
 
   useEffect(() => {
-    const onResize = (): void => {
-      setWidth(widthFromRatio(ratioRef.current, reservedRef.current));
-      syncBounds();
-    };
-    window.addEventListener("resize", onResize);
     const observer = new ResizeObserver(syncBounds);
     if (hostRef.current) observer.observe(hostRef.current);
+    window.addEventListener("resize", syncBounds);
     return () => {
-      window.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", syncBounds);
       observer.disconnect();
     };
   }, [syncBounds]);
-
-  useEffect(() => {
-    setWidth(widthFromRatio(ratioRef.current, reservedWidth));
-  }, [reservedWidth]);
-
-  function startResize(event: React.PointerEvent<HTMLDivElement>): void {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = widthRef.current;
-    let next = startWidth;
-    const cleanup = (): void => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      document.body.style.userSelect = "";
-      cleanupResizeRef.current = () => undefined;
-    };
-    const onMove = (move: PointerEvent): void => {
-      next = clampWidth(startWidth - (move.clientX - startX), reservedRef.current);
-      setWidth(next);
-    };
-    const onUp = (): void => {
-      cleanup();
-      const ratio = next / availableWidth(reservedRef.current);
-      ratioRef.current = clampRatio(ratio);
-      persistRatio(ratio);
-    };
-    cleanupResizeRef.current = cleanup;
-    document.body.style.userSelect = "none";
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  }
-
-  function nudgeWidth(delta: number): void {
-    const next = clampWidth(widthRef.current + delta, reservedRef.current);
-    widthRef.current = next;
-    setWidth(next);
-    const ratio = next / availableWidth(reservedRef.current);
-    ratioRef.current = clampRatio(ratio);
-    persistRatio(ratio);
-  }
 
   function run<T>(task: () => Promise<T | null>): void {
     setError(null);
@@ -271,7 +175,7 @@ export function BrowserPanel({
           aria-orientation="vertical"
           aria-label="调整浏览器面板宽度"
           aria-valuenow={width}
-          aria-valuemin={MIN_WIDTH}
+          aria-valuemin={panel.minWidth}
           tabIndex={0}
           onPointerDown={startResize}
           onKeyDown={(event) => {

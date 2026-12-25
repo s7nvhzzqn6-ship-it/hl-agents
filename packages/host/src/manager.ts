@@ -5,77 +5,16 @@ import path from "node:path";
 import { createProvider, ProviderError } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
-import {
-  buildSystemPrompt,
-  connectorHintText,
-  createConnectorTools,
-  createHarness,
-  createSkillTools,
-  loadConfig,
-  McpManager,
-  promptFingerprint,
-  redactSecrets,
-  resetLocalOcrCache,
-  resolveWorkspacePath,
-  runtimeWorkspace,
-  wslDistro,
-  type BrowserControl,
-  type BrowserRuntime,
-  type ComputerInputControl,
-  type SkillAuthor,
-  type WorkspaceFs,
-  CheckpointStore,
-} from "@hl/harness";
+import { createHarness, loadConfig, McpManager, redactSecrets, resetLocalOcrCache, resolveWorkspacePath, runtimeWorkspace, wslDistro, type BrowserControl, type BrowserRuntime, type ComputerInputControl, type SkillAuthor, type WorkspaceFs, CheckpointStore } from "@hl/harness";
 import { workspaceFsFor } from "@hl/harness";
-import {
-  CodeAgentConfigStore,
-  CodeAgentSessionStore,
-  createCodeAgentTools,
-  agentRuntimeEnv,
-  ensurePiMcpAdapter,
-  piMcpAdapterEntry,
-  resolveAgentRuntimeEnv,
-  resolveExecutorModel,
-  runtimePath,
-  toLinuxPath,
-  wslHome,
-  type AgentRuntimeEnv,
-} from "@hl/code-agents";
-import { appendFile, chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { atomicWrite, type AppConfig, type HarnessOptions, type McpServerConfig, type SkillRegistry } from "@hl/harness";
-import { RemoteRegistry } from "./remote-registry.ts";
+import { CodeAgentConfigStore, CodeAgentSessionStore, ensurePiMcpAdapter, piMcpAdapterEntry, resolveAgentRuntimeEnv, resolveExecutorModel, runtimePath, toLinuxPath, wslHome, type AgentRuntimeEnv } from "@hl/code-agents";
+import { chmod, copyFile, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { atomicWrite, type AppConfig, type McpServerConfig, type SkillRegistry } from "@hl/harness";
+import { RemoteRegistry } from "@hl/domain-bots";
 import { NodeExecutorClient, NodeExecutorWorkspaceFs, type NodeExecutorOptions } from "./node-executor.ts";
-import type {
-  AttachmentView,
-  BotDeployment,
-  CodeAgentCapabilitySettings,
-  CodeAgentProvider,
-  CodeAgentProviderView,
-  CodeAgentSettings,
-  WorkspaceEnvironment,
-} from "@hl/contracts";
-import type {
-  BotSettingsView,
-  CheckpointView,
-  CheckpointRestoreView,
-  ConversationMeta,
-  ConversationSnapshot,
-  ContextUsageView,
-  HostEvent,
-  LearningView,
-  LearningTraceDetailView,
-  ConnectorToolView,
-  ConnectorView,
-  MessageView,
-  RuntimeSettings,
-  ServerEvent,
-  SkillLibraryView,
-  SkillSummaryView,
-  StartTurnResult,
-  TurnFileView,
-  TurnView,
-} from "@hl/contracts";
-import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type BotStatus, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
+import type { BotDeployment, CodeAgentCapabilitySettings, CodeAgentProvider, CodeAgentProviderView, CodeAgentSettings, WorkspaceEnvironment } from "@hl/contracts";
+import type { BotSettingsView, CheckpointView, CheckpointRestoreView, ConversationMeta, ConversationSnapshot, ContextUsageView, HostEvent, LearningView, LearningTraceDetailView, ConnectorToolView, ConnectorView, RuntimeSettings, ServerEvent, SkillLibraryView, SkillSummaryView, StartTurnResult, TurnFileView, TurnView } from "@hl/contracts";
+import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
 import {
   compactCeilingChars,
   compactKeepChars,
@@ -84,33 +23,20 @@ import {
   messagesChars,
   planCompaction,
   summarizeHistory,
-} from "./compact.ts";
-import { SessionStateStore, formatSessionState, type SessionState } from "./session-state.ts";
-import {
-  FactStore,
-  rankFactsForQuery,
-  stripFactProjection,
-  type FactRecord,
-} from "@hl/domain-memory";
+} from "@hl/domain-bots";
+import { SessionStateStore, formatSessionState } from "@hl/domain-bots";
+import { FactStore, rankFactsForQuery, stripFactProjection } from "@hl/domain-memory";
 import { EpisodeStore } from "@hl/domain-memory";
-import { ConnectorLibrary } from "./connector-library.ts";
+import { ConnectorLibrary } from "@hl/domain-bots";
 import { StablePromptCache, RetrievalCache } from "@hl/domain-memory";
-import { searchHistory } from "./history.ts";
-import { ConsolidationStore } from "./consolidation.ts";
-import {
-  ImprovementLedgerStore,
-  LearningStore,
-  listTraces,
-  similarRunsDigest,
-  type LearningPhase,
-  type LearningRecallHit,
-} from "@hl/domain-intelligence";
-import { ProactiveStore } from "./proactive.ts";
-import { NotificationPreferenceStore } from "./notification-preferences.ts";
+import { searchHistory } from "@hl/domain-bots";
+import { ConsolidationStore } from "@hl/domain-memory";
+import { ImprovementLedgerStore, LearningStore, listTraces, similarRunsDigest, type LearningRecallHit } from "@hl/domain-intelligence";
+import { ProactiveStore } from "@hl/domain-intelligence";
+import { NotificationPreferenceStore } from "@hl/domain-intelligence";
 import { formatTurnMeter, type UsagePricing, UsageStore } from "@hl/domain-observability";
 import { DiagnosticsStore } from "@hl/domain-observability";
 import { DiagnosisStore } from "@hl/domain-intelligence";
-import { diffWorkspaceChanges, type WorkspaceChangeEntry } from "@hl/domain-memory";
 import { recallLessons } from "@hl/domain-intelligence";
 import { LearningPreferenceStore } from "@hl/domain-intelligence";
 import { LearningConfigStore, LearningRuleStore, type LearningConfig } from "@hl/domain-intelligence";
@@ -125,50 +51,34 @@ import {
 import { CHECKPOINT_RATIOS, updateSessionState } from "@hl/domain-bots";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "@hl/domain-bots";
 import { MemoryStore } from "@hl/domain-memory";
-import {
-  BotSettingsStore,
-  applyRuntimeEnvSettings,
-  defaultRuntimeSettings,
-  isModelProvider,
-  SettingsStore,
-  type BotSettings,
-} from "./settings.ts";
+import { applyRuntimeEnvSettings, defaultRuntimeSettings, isModelProvider, SettingsStore, type BotSettings } from "@hl/domain-bots";
 import type {
   ConversationState,
   QueuedTurn,
   RuntimeOptions,
 } from "@hl/domain-bots";
-import type { ModelEntry } from "./settings.ts";
-import {
-  ConversationStore,
-  InboxStore,
-  isArtifactTarget,
-  normalizeArtifactPath,
-  trimConversationTurns,
-  turnRetention,
-  type ConversationRecord,
-} from "./store.ts";
+import type { ModelEntry } from "@hl/domain-bots";
+import { ConversationStore, InboxStore, isArtifactTarget, normalizeArtifactPath, turnRetention } from "@hl/domain-bots";
 import { ScheduledTaskStore } from "@hl/domain-automation";
 import { WorkflowStore } from "@hl/domain-automation";
-import { FileTriggerWatcher } from "./triggers/file-watcher.ts";
+import { FileTriggerWatcher } from "@hl/domain-automation";
 import { FactProposalStore } from "@hl/domain-memory";
 import { PrivateNotesStore } from "@hl/domain-security";
 import { KnowledgeStore } from "@hl/domain-memory";
 import { CredentialVault, hostAllowed } from "@hl/domain-security";
-import { SkillLibrary } from "./skills.ts";
-import { McpServerStore } from "./mcp-servers.ts";
+import { SkillLibrary } from "@hl/domain-bots";
+import { McpServerStore } from "@hl/domain-bots";
 import { HttpError } from "./manager/index.ts";
 import { knowledgeApi, type KnowledgeApi } from "./manager/index.ts";
 import { vaultApi, type VaultApi } from "./manager/index.ts";
 import { skillsApi, type SkillsApi } from "./manager/index.ts";
 import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/index.ts";
 import { CapabilityChangeCoordinator } from "./manager/index.ts";
-import { PluginRegistry } from "./plugin-registry.ts";
+import { PluginRegistry } from "@hl/domain-bots";
 import { pluginApi, type PluginApi } from "./manager/index.ts";
 import { collaborationTools, type CollaborationTools } from "./manager/index.ts";
 import { diagnosticsTools, type DiagnosticsTools } from "./manager/index.ts";
 import { contextTools, type ContextTools } from "./manager/index.ts";
-import type { ContextPlan } from "@hl/domain-memory";
 import { memoryTools, type MemoryTools } from "./manager/index.ts";
 import { knowledgeTools, type KnowledgeTools } from "./manager/index.ts";
 import { vaultTools, type VaultTools } from "./manager/index.ts";
@@ -218,7 +128,6 @@ import { turnRunner, type TurnRunner } from "./manager/index.ts";
 import { botAdmin, type BotAdmin } from "./manager/index.ts";
 import { botLifecycle, type BotLifecycle } from "./manager/index.ts";
 import { turnStart, type TurnStart } from "./manager/index.ts";
-import type { prepareAttachmentContent } from "./manager/index.ts";
 import { workspaceFileUrl } from "./manager/index.ts";
 import {
   broadcast as broadcastCtx,
@@ -231,14 +140,7 @@ import {
   subscribe as subscribeCtx,
   type ConversationCtx,
 } from "./manager/index.ts";
-import {
-  createDelegationBackfill,
-  DelegationLedger,
-  type BackfillCtx,
-  type DelegationBackfill,
-  type DelegationBackfillBook,
-  type DelegationRecord,
-} from "./manager/index.ts";
+import { createDelegationBackfill, DelegationLedger, type BackfillCtx, type DelegationBackfillBook } from "./manager/index.ts";
 export { MAX_UPLOAD_BYTES } from "./manager/index.ts";
 
 
@@ -3547,41 +3449,33 @@ export class BotManager {
     return await this.cancel(botId, turnId);
   }
 
-  async cancel(botId: string, turnId?: string): Promise<string> {
-    const state = await this.ensureState(botId);
-    // 排队中的任务直接撤下，不进 runtime，也不占执行名额。
+  private async cancelQueuedTurn(state: ConversationState, turnId?: string): Promise<string | null> {
     const queuedIndex = turnId
       ? state.queuedTurns.findIndex((entry) => entry.turn.id === turnId)
       : -1;
-    if (queuedIndex >= 0) {
-      const [queued] = state.queuedTurns.splice(queuedIndex, 1);
-      const turn = queued!.turn;
-      turn.status = "interrupted";
-      turn.endedAt = Date.now();
-      delete turn.queued;
-      state.record.clientTurns[turn.clientTurnId] = {
-        turnId: turn.id,
-        status: "interrupted",
-        retryable: true,
-      };
-      if (
-        !state.record.turns.some(
-          (entry) => entry.status === "running" && !entry.forwardedTo,
-        ) &&
-        state.queuedTurns.length === 0
-      ) {
-        state.record.status = "idle";
-      }
-      await this.saveNow(state);
-      this.broadcast(state, (seq) => ({
-        type: "turn.end",
-        turnId: turn.id,
-        status: "interrupted",
-        seq,
-      }));
-      await this.completeDelegationBackfill(turn);
-      return turn.id;
+    if (queuedIndex < 0) return null;
+    const [queued] = state.queuedTurns.splice(queuedIndex, 1);
+    const turn = queued!.turn;
+    turn.status = "interrupted";
+    turn.endedAt = Date.now();
+    delete turn.queued;
+    state.record.clientTurns[turn.clientTurnId] = { turnId: turn.id, status: "interrupted", retryable: true };
+    if (
+      !state.record.turns.some((entry) => entry.status === "running" && !entry.forwardedTo) &&
+      state.queuedTurns.length === 0
+    ) {
+      state.record.status = "idle";
     }
+    await this.saveNow(state);
+    this.broadcast(state, (seq) => ({ type: "turn.end", turnId: turn.id, status: "interrupted", seq }));
+    await this.completeDelegationBackfill(turn);
+    return turn.id;
+  }
+
+  async cancel(botId: string, turnId?: string): Promise<string> {
+    const state = await this.ensureState(botId);
+    const queued = await this.cancelQueuedTurn(state, turnId);
+    if (queued) return queued;
     const turn = turnId
       ? state.record.turns.find(
           (entry) => entry.id === turnId && entry.status === "running" && !entry.forwardedTo,
@@ -3601,38 +3495,8 @@ export class BotManager {
    */
   async interruptTurn(botId: string, turnId?: string): Promise<string | null> {
     const state = await this.ensureState(botId);
-    const queuedIndex = turnId
-      ? state.queuedTurns.findIndex((entry) => entry.turn.id === turnId)
-      : -1;
-    if (queuedIndex >= 0) {
-      const [queued] = state.queuedTurns.splice(queuedIndex, 1);
-      const turn = queued!.turn;
-      turn.status = "interrupted";
-      turn.endedAt = Date.now();
-      delete turn.queued;
-      state.record.clientTurns[turn.clientTurnId] = {
-        turnId: turn.id,
-        status: "interrupted",
-        retryable: true,
-      };
-      if (
-        !state.record.turns.some(
-          (entry) => entry.status === "running" && !entry.forwardedTo,
-        ) &&
-        state.queuedTurns.length === 0
-      ) {
-        state.record.status = "idle";
-      }
-      await this.saveNow(state);
-      this.broadcast(state, (seq) => ({
-        type: "turn.end",
-        turnId: turn.id,
-        status: "interrupted",
-        seq,
-      }));
-      await this.completeDelegationBackfill(turn);
-      return turn.id;
-    }
+    const queued = await this.cancelQueuedTurn(state, turnId);
+    if (queued) return queued;
     const turn = turnId
       ? state.record.turns.find(
           (entry) => entry.id === turnId && entry.status === "running" && !entry.forwardedTo,
@@ -4806,4 +4670,3 @@ BotManager.prototype.reloadMcp = async function reloadMcp(
 ) {
   await mcpReload(mcpCtx(this), action, name);
 };
-

@@ -15,9 +15,7 @@ import {
 } from "./app/navigation.ts";
 import type { ConnectionPageKey } from "./app/pages/connection-page.tsx";
 import { NavRail } from "./app/shell/nav-rail.tsx";
-import { ContextSidebar } from "./app/shell/context-sidebar.tsx";
 import { ShellTitlebar } from "./app/shell/shell-titlebar.tsx";
-import { VoiceCallOverlay } from "./voice-call/voice-call-overlay.tsx";
 
 import {
   CHAT_HISTORY_PAGE_SIZE,
@@ -39,17 +37,13 @@ import {
 } from "./app/helpers.ts";
 import { pageChunks, panelChunks, preloadDialog, preloadPage, preloadPanel, type DialogKey, type PageKey } from "./app/chunk-preload.ts";
 import { prefetchData } from "./app/prefetch-data.ts";
-import { HistoryDialog } from "./history-dialog.tsx";
 import { ResizablePanel } from "./dialog-resize.tsx";
-import { SearchDialog, type CommandAction } from "./search-dialog.tsx";
-import { ShortcutHelpDialog } from "./shortcut-help-dialog.tsx";
+import type { CommandAction } from "./search-dialog.tsx";
 import {
   AuthRequired,
   BootScreen,
-  BotPanelDialog,
   CompactionNotice,
   ConversationSkeleton,
-  CreateBotDialog,
   EmptyState,
   PageLoading,
   TurnBlock,
@@ -68,12 +62,26 @@ import { useHostSession } from "./app/use-host-session.ts";
 import { useModelContext } from "./app/use-model-context.ts";
 import { useSidebar } from "./app/use-sidebar.ts";
 import { PwaInstallBanner } from "./pwa-banner.tsx";
-import { GatewayPanel, type GatewayPanelView } from "./gateway-panel.tsx";
+import type { GatewayPanelView } from "./gateway-panel.tsx";
 import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate } from "./app/router.tsx";
 const CheckpointPage = lazy(() =>
   import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointPage })),
+);
+const HistoryDialog = lazy(() => import("./history-dialog.tsx").then((module) => ({ default: module.HistoryDialog })));
+const SearchDialog = lazy(() => import("./search-dialog.tsx").then((module) => ({ default: module.SearchDialog })));
+const ShortcutHelpDialog = lazy(() =>
+  import("./shortcut-help-dialog.tsx").then((module) => ({ default: module.ShortcutHelpDialog })),
+);
+const CreateBotDialog = lazy(() => import("./app/dialogs.tsx").then((module) => ({ default: module.CreateBotDialog })));
+const BotPanelDialog = lazy(() => import("./app/dialogs.tsx").then((module) => ({ default: module.BotPanelDialog })));
+const ContextSidebar = lazy(() =>
+  import("./app/shell/context-sidebar.tsx").then((module) => ({ default: module.ContextSidebar })),
+);
+const GatewayPanel = lazy(() => import("./gateway-panel.tsx").then((module) => ({ default: module.GatewayPanel })));
+const VoiceCallOverlay = lazy(() =>
+  import("./voice-call/voice-call-overlay.tsx").then((module) => ({ default: module.VoiceCallOverlay })),
 );
 
 // 页面挂载后常驻：切换只切显隐，避免每次点开都重新挂载、重新拉数据。
@@ -1731,7 +1739,7 @@ export function App() {
             刷新
           </button>
           {creatingBot ? (
-            <CreateBotDialog
+            <Suspense fallback={null}><CreateBotDialog
               groups={[]}
               onClose={() => setCreatingBot(false)}
               onCreated={(created) => {
@@ -1740,6 +1748,7 @@ export function App() {
                 void api.bots().then(applyBots);
               }}
             />
+            </Suspense>
           ) : null}
         </div>
       </div>
@@ -1945,16 +1954,18 @@ export function App() {
         <NavRail destination={destination} onNavigate={navigateDestination} />
       ) : null}
       {redesignShell && destination === "settings" ? null : redesignShell && contextSidebarVisible ? (
-        <ContextSidebar
-          destination={destination}
-          activePage={activePage}
-          sidebar={sidebar}
-          bot={bot}
-          connection={connection}
-          onOpenPage={(page) => void openPage(page)}
-          onOpenWorkspace={() => openWorkspaceForBot(botId)}
-          onOpenAgentOverview={openAgentOverview}
-        />
+        <Suspense fallback={<aside className="context-sidebar" aria-hidden="true" />}>
+          <ContextSidebar
+            destination={destination}
+            activePage={activePage}
+            sidebar={sidebar}
+            bot={bot}
+            connection={connection}
+            onOpenPage={(page) => void openPage(page)}
+            onOpenWorkspace={() => openWorkspaceForBot(botId)}
+            onOpenAgentOverview={openAgentOverview}
+          />
+        </Suspense>
       ) : (
         <Sidebar
         mode={redesignShell ? "workspace" : "classic"}
@@ -2663,6 +2674,7 @@ export function App() {
         </Suspense>
         </div>
         {gatewayPanel ? (
+          <Suspense fallback={null}>
           <GatewayPanel
             social={social}
             view={gatewayPanel}
@@ -2670,10 +2682,12 @@ export function App() {
             onOpenFriends={() => setGatewayPanel({ kind: "friends" })}
             onOpenDm={(friend) => setGatewayPanel({ kind: "dm", friend })}
           />
+          </Suspense>
         ) : null}
       </main>
 
       {botPanelOpen ? (
+        <Suspense fallback={null}>
         <BotPanelDialog
           bots={bots}
           currentBotId={botId}
@@ -2694,6 +2708,7 @@ export function App() {
           onSend={() => void panelSend()}
           scrollRef={panelScrollRef}
         />
+        </Suspense>
       ) : null}
 
       {approval ? (
@@ -2798,6 +2813,7 @@ export function App() {
       ) : null}
 
       {creatingBot ? (
+        <Suspense fallback={null}>
         <CreateBotDialog
           groups={botGroupOptions}
           onClose={() => setCreatingBot(false)}
@@ -2807,43 +2823,58 @@ export function App() {
             void api.bots().then(applyBots);
           }}
         />
+        </Suspense>
       ) : null}
-      <HistoryDialog
-        open={historyOpen}
-        botId={botId}
-        botName={bot.name}
-        botAvatar={bot.avatar}
-        focusTurnId={historyFocusId}
-        onClose={() => {
-          setHistoryOpen(false);
-          setHistoryFocusId(null);
-        }}
-      />
-      <SearchDialog
-        open={searchOpen}
-        activeBotId={botId}
-        onClose={() => setSearchOpen(false)}
-        onSelect={openSearchHit}
-        actions={commandActions}
-      />
-      <ShortcutHelpDialog
-        open={helpOpen}
-        onClose={() => setHelpOpen(false)}
-        commands={composer.quickCommands}
-        onChange={composer.updateQuickCommands}
-      />
+      {historyOpen ? (
+        <Suspense fallback={null}>
+          <HistoryDialog
+            open
+            botId={botId}
+            botName={bot.name}
+            botAvatar={bot.avatar}
+            focusTurnId={historyFocusId}
+            onClose={() => {
+              setHistoryOpen(false);
+              setHistoryFocusId(null);
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {searchOpen ? (
+        <Suspense fallback={null}>
+          <SearchDialog
+            open
+            activeBotId={botId}
+            onClose={() => setSearchOpen(false)}
+            onSelect={openSearchHit}
+            actions={commandActions}
+          />
+        </Suspense>
+      ) : null}
+      {helpOpen ? (
+        <Suspense fallback={null}>
+          <ShortcutHelpDialog
+            open
+            onClose={() => setHelpOpen(false)}
+            commands={composer.quickCommands}
+            onChange={composer.updateQuickCommands}
+          />
+        </Suspense>
+      ) : null}
       {voiceCallOpen ? (
-        <VoiceCallOverlay
-          botId={bot.id}
-          botName={bot.name}
-          botAvatar={bot.avatar}
-          settings={voiceSettings}
-          onClose={() => setVoiceCallOpen(false)}
-          onOpenVoiceSettings={() => {
-            setVoiceCallOpen(false);
-            void openSettings("voice");
-          }}
-        />
+        <Suspense fallback={null}>
+          <VoiceCallOverlay
+            botId={bot.id}
+            botName={bot.name}
+            botAvatar={bot.avatar}
+            settings={voiceSettings}
+            onClose={() => setVoiceCallOpen(false)}
+            onOpenVoiceSettings={() => {
+              setVoiceCallOpen(false);
+              void openSettings("voice");
+            }}
+          />
+        </Suspense>
       ) : null}
       <Suspense fallback={null}>
         {workspaceOpen ? (
@@ -2912,5 +2943,3 @@ export function App() {
     </div>
   );
 }
-
-/** 创建新 Bot：先选头像（形状 + 颜色）与名字，再一次性提交 */

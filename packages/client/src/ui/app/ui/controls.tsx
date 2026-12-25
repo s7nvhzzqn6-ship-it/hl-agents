@@ -2,7 +2,22 @@
  * 新壳基础控件：统一按钮、徽标、卡片与空状态。
  * 只引用语义 token，浅色/深色与强调色切换无需分支。
  */
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type {
+  ButtonHTMLAttributes,
+  InputHTMLAttributes,
+  ReactNode,
+  SelectHTMLAttributes,
+} from "react";
+
+export const FIELD_CLASS =
+  "w-full rounded-lg border border-black/10 bg-white px-2.5 py-2 text-[13px] text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-emerald-500 disabled:opacity-50";
+export const LABEL_CLASS = "mb-1.5 block text-[11.5px] font-medium text-zinc-500";
+export const CARD_CLASS = "rounded-xl bg-black/[0.03] p-4";
+export const PANEL_CARD_CLASS = "rounded-xl bg-white p-4 ring-1 ring-black/[0.06]";
+export const BTN_CLASS =
+  "rounded-lg bg-zinc-900 px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40";
+export const OUTLINE_BTN_CLASS =
+  "rounded-lg border border-black/10 bg-white px-3 py-1.5 text-[12px] font-medium text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-50";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 type ButtonSize = "sm" | "md";
@@ -43,6 +58,201 @@ export function Button({
       {...props}
     >
       {children}
+    </button>
+  );
+}
+
+export function TextInput({
+  value,
+  onChange,
+  className = FIELD_CLASS,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "className"> & {
+  value?: string | number;
+  onChange?: (value: string) => void;
+  className?: string;
+}) {
+  return (
+    <input {...props} value={value} onChange={onChange ? (event) => onChange(event.target.value) : undefined} className={className} />
+  );
+}
+
+export function SelectInput({
+  value,
+  onChange,
+  className = FIELD_CLASS,
+  options,
+  children,
+  ...props
+}: Omit<SelectHTMLAttributes<HTMLSelectElement>, "value" | "onChange" | "className" | "children"> & {
+  value?: string | number;
+  onChange?: (value: string) => void;
+  className?: string;
+  options?: Array<{ value: string; label: ReactNode; disabled?: boolean }>;
+  children?: ReactNode;
+}) {
+  return (
+    <select
+      {...props}
+      value={value}
+      onChange={onChange ? (event) => onChange(event.target.value) : undefined}
+      className={className}
+    >
+      {options
+        ? options.map((option) => (
+            <option key={option.value} value={option.value} disabled={option.disabled}>
+              {option.label}
+            </option>
+          ))
+        : children}
+    </select>
+  );
+}
+
+export function LabeledInput({
+  label,
+  hint,
+  mono = false,
+  className = "",
+  inputClassName = "",
+  value,
+  onChange,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "className"> & {
+  label: ReactNode;
+  hint?: ReactNode;
+  mono?: boolean;
+  className?: string;
+  inputClassName?: string;
+  value?: string | number;
+  onChange?: (value: string) => void;
+}) {
+  return (
+    <label className={"block " + className}>
+      <span className="text-[12px] text-zinc-500">{label}</span>
+      <TextInput
+        {...props}
+        value={value}
+        onChange={onChange}
+        className={
+          "mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none " +
+          (mono ? "font-mono " : "") +
+          inputClassName
+        }
+      />
+      {hint ? <span className="mt-1 block text-[11px] leading-4 text-zinc-400">{hint}</span> : null}
+    </label>
+  );
+}
+
+export function FormField({
+  label,
+  htmlFor,
+  hint,
+  children,
+}: {
+  label: ReactNode;
+  htmlFor?: string;
+  hint?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <label className={LABEL_CLASS} htmlFor={htmlFor}>
+        {label}
+      </label>
+      {children}
+      {hint ? <p className="mt-1 text-[11.5px] leading-4 text-zinc-500">{hint}</p> : null}
+    </div>
+  );
+}
+
+const NOTICE_TONE: Record<"error" | "success" | "info" | "warning", string> = {
+  error: "border-rose-200 bg-rose-50 text-rose-700",
+  success: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  info: "border-sky-200 bg-sky-50 text-sky-700",
+  warning: "border-amber-200 bg-amber-50 text-amber-800",
+};
+
+export function Notice({
+  tone = "error",
+  message,
+}: {
+  tone?: "error" | "success" | "info" | "warning";
+  message: ReactNode;
+}) {
+  if (!message) return null;
+  return (
+    <div className={`rounded-xl border px-3 py-2 text-[12.5px] ${NOTICE_TONE[tone]}`}>
+      {message}
+    </div>
+  );
+}
+
+export function ToggleRow({
+  title,
+  description,
+  checked,
+  disabled,
+  label,
+  onChange,
+  align = "start",
+  className = "",
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+  align?: "start" | "center";
+  className?: string;
+}) {
+  return (
+    <div
+      className={
+        "flex justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06] " +
+        (align === "center" ? "items-center " : "items-start ") +
+        className
+      }
+    >
+      <span className="min-w-0">
+        <span className="block text-[12px] font-medium text-zinc-700">{title}</span>
+        {description ? (
+          <span className="mt-0.5 block text-[11.5px] leading-4 text-zinc-500">{description}</span>
+        ) : null}
+      </span>
+      <Toggle checked={checked} disabled={disabled} label={label} onChange={onChange} />
+    </div>
+  );
+}
+
+export function Toggle({
+  checked,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={
+        "relative h-7 w-12 shrink-0 rounded-full transition " +
+        (checked ? "bg-zinc-900" : "bg-black/[0.18]") +
+        (disabled ? " opacity-40" : "")
+      }
+    >
+      <span className="absolute top-1 h-5 w-5 rounded-full bg-white shadow-sm" />
     </button>
   );
 }

@@ -11,11 +11,6 @@ export interface SequencedEvent<TEvent> {
   ts: number;
 }
 
-export interface Reducer<TState, TEvent> {
-  /** 纯函数：折叠单个事件，返回新状态（不得有副作用） */
-  apply(state: TState, event: TEvent): TState;
-}
-
 /** 事件环（ring buffer）接口：有界、可回放 */
 export interface EventRing<TEvent> {
   readonly maxSize: number;

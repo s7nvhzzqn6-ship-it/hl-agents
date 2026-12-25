@@ -15,7 +15,6 @@ import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } f
 import type { BotRegistry } from "./bots.ts";
 import { HttpError } from "@hl/contracts";
 import { BotSettingsStore, type BotSettings } from "./settings.ts";
-import type { ModelEntry } from "./settings.ts";
 import { FactStore, type FactRecord } from "@hl/domain-memory";
 import type { MemoryStore } from "@hl/domain-memory";
 import type { SessionStateStore } from "./session-state.ts";
@@ -439,7 +438,7 @@ export async function resetConversation(ctx: ConversationCtx, botId: string, arc
     return snapshot(ctx, botId);
   }
 
-export async function subscribe(ctx: ConversationCtx, 
+export async function subscribe(ctx: ConversationCtx,
     botId: string,
     after: number | undefined,
     send: (event: ServerEvent) => void,

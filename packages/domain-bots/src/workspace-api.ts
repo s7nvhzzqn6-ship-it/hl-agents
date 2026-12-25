@@ -1,11 +1,6 @@
 import { gitDiff, gitStatus } from "@hl/code-agents";
 import type { AgentRuntimeEnv } from "@hl/code-agents";
-import {
-  resolveWorkspacePath,
-  runtimeWorkspace,
-  type WorkspaceEnvironment,
-  type WorkspaceFs,
-} from "@hl/harness";
+import { resolveWorkspacePath, type WorkspaceEnvironment, type WorkspaceFs } from "@hl/harness";
 import type {
   TurnChangeView,
   WorkspaceGitDiffView,

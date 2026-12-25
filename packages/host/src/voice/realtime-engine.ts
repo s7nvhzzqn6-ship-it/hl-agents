@@ -1,15 +1,6 @@
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import {
-  buildFunctionCallOutput,
-  buildInputAudioAppend,
-  buildRealtimeSessionUpdate,
-  buildResponseCreate,
-  encodeAudioBase64,
-  mapRealtimeServerEvent,
-  RealtimeBargeInController,
-  realtimeWsUrl,
-} from "@hl/ai";
+import { buildFunctionCallOutput, buildInputAudioAppend, buildRealtimeSessionUpdate, buildResponseCreate, mapRealtimeServerEvent, RealtimeBargeInController, realtimeWsUrl } from "@hl/ai";
 import type { VoiceSettings } from "@hl/contracts";
 import type { BotManager } from "../manager.ts";
 import { runDelegation } from "./delegation.ts";

@@ -20,6 +20,7 @@ import { useDirectoryPicker } from "./use-directory-picker.tsx";
 const CodeAgentSessionDialog = lazy(() => import("./code-agent-panel.tsx").then((m) => ({ default: m.CodeAgentSessionDialog })));
 const CodeAgentConfigDialog = lazy(() => import("./code-agent/config-dialog.tsx").then((m) => ({ default: m.CodeAgentConfigDialog })));
 import { AvatarPicker } from "./avatar-picker.tsx";
+import { RemoteBotTokenPanel } from "./app/remote-bot-token.tsx";
 
 export type BotSettingsTab =
   | "general"
@@ -1193,51 +1194,16 @@ export function BotSettingsDialog({
                     </span>
                   </div>
                 ) : null}
-                <div className="mt-2 rounded-xl bg-black/[0.03] px-3 py-2">
-                  {issuedToken ? (
-                    <div className="space-y-1">
-                      <div className="text-[11.5px] font-medium text-zinc-600">
-                        接入凭证（仅显示一次）
-                      </div>
-                      <div className="break-all font-mono text-[11px] text-zinc-800">
-                        HL_NODE_INSTANCE_ID={issuedToken.instanceId}
-                      </div>
-                      <div className="break-all font-mono text-[11px] text-zinc-800">
-                        HL_NODE_CREDENTIAL={issuedToken.token}
-                      </div>
-                      <div className="text-[11px] leading-4 text-zinc-500">
-                        在远端实例配置以上环境变量并启动后，会自动出现在实例列表里。
-                      </div>
-                    </div>
-                  ) : tokenOpen ? (
-                    <div className="flex gap-2">
-                      <input
-                        value={tokenInstance}
-                        onChange={(event) => setTokenInstance(event.target.value)}
-                        placeholder="远端实例 ID，如 node-mybot"
-                        aria-label="远端实例 ID"
-                        spellCheck={false}
-                        className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.06] bg-white px-2 font-mono text-[12px] text-zinc-800 focus:border-black/[0.16] focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={tokenBusy || !tokenInstance.trim()}
-                        onClick={() => void issueNodeToken()}
-                        className="h-8 shrink-0 rounded-lg bg-zinc-900 px-3 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:opacity-40"
-                      >
-                        {tokenBusy ? "生成中…" : "生成"}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setTokenOpen(true)}
-                      className="text-[11.5px] text-zinc-600 underline decoration-black/20 underline-offset-2 transition hover:text-zinc-900"
-                    >
-                      还没有远端 Bot？生成接入凭证
-                    </button>
-                  )}
-                </div>
+                <RemoteBotTokenPanel
+                  className="mt-2"
+                  issuedToken={issuedToken}
+                  tokenOpen={tokenOpen}
+                  tokenInstance={tokenInstance}
+                  onTokenInstance={setTokenInstance}
+                  tokenBusy={tokenBusy}
+                  onIssue={() => void issueNodeToken()}
+                  onOpen={() => setTokenOpen(true)}
+                />
               </div>
             ) : null}
             <div className="mt-2 flex gap-2">
@@ -2435,4 +2401,3 @@ const SOUL_BLOCKS: Record<"role" | "voice" | "principle" | "boundary", string> =
   principle: "## 工作原则\n- 动手前先确认目标\n- 完成后报告结果与依据",
   boundary: "## 边界\n- 不执行未经确认的破坏性操作\n- 不编造事实",
 };
-

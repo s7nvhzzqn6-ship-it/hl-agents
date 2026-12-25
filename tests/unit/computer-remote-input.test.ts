@@ -250,12 +250,10 @@ test("remote linux: capability 接受 screencast 或 gnome-screenshot 作为采�
   );
 });
 
-test("remote linux: linux-helper.ts 与 linux-helper.py 保持同步", () => {
-  const script = path.resolve(import.meta.dirname, "..", "..", "scripts", "sync-linux-helper.mjs");
-  const result = spawnSync(process.execPath, [script, "--check"], { encoding: "utf8" });
-  assert.equal(
-    result.status,
-    0,
-    result.stderr || result.stdout || "linux-helper.ts 已过期，请执行 pnpm helper:sync",
+test("remote linux: linux-helper.ts 直接读取 linux-helper.py", () => {
+  const py = readFileSync(
+    path.resolve(import.meta.dirname, "..", "..", "packages", "harness", "src", "computer", "linux-helper.py"),
+    "utf8",
   );
+  assert.equal(LINUX_HELPER_PY, py);
 });

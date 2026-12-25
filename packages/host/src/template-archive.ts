@@ -14,10 +14,9 @@ import type {
   TemplateArchiveManifest, TemplateImportPreview, TemplateImportResult, TemplateImportConflict,
 } from "@hl/contracts";
 import { HttpError, REMOTE_BOT_CAPABILITIES } from "@hl/contracts";
-import { atomicWriteJson } from "@hl/harness";
-import type { SkillLibrary } from "./skills.ts";
-import type { ConnectorLibrary } from "./connector-library.ts";
-import type { McpServerStore } from "./mcp-servers.ts";
+import type { SkillLibrary } from "@hl/domain-bots";
+import type { ConnectorLibrary } from "@hl/domain-bots";
+import type { McpServerStore } from "@hl/domain-bots";
 
 const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 100 * 1024 * 1024;

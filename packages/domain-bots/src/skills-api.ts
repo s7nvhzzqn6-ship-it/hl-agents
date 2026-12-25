@@ -32,14 +32,6 @@ function normalizeEnv(value: unknown): WorkspaceEnvironment {
 }
 
 /** 空技能库视图：远端未配置或扫描失败时返回 */
-export function emptySkillLibraryView(): SkillLibraryView {
-  return {
-    skills: [],
-    localDirs: [],
-    warnings: [],
-    scannedAt: new Date(0).toISOString(),
-  };
-}
 
 function mapSkillError(error: unknown): never {
   if (error instanceof SkillLibraryError) {

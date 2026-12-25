@@ -18,9 +18,9 @@ export interface RouteView {
   panelTab?: string;
 }
 
+/** 把 hash（形如 "#?p=knowledge&d=settings&a=general&pn=workspace&pt=review"）解析为视图。 */
 export const EMPTY_ROUTE: RouteView = { page: null, dialog: null, panel: null };
 
-/** 把 hash（形如 "#?p=knowledge&d=settings&a=general&pn=workspace&pt=review"）解析为视图。 */
 export function parseHash(hash: string): RouteView {
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
   const q = raw.startsWith("?") ? raw.slice(1) : raw;

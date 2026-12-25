@@ -9,7 +9,7 @@ import type {
 import { MODEL_PROVIDER_PRESETS, providerSupportsImages, type ModelProvider } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { useAppearance, type AccentPreset, type DensityMode, type ShellMode } from "./app/appearance.ts";
-import { Segmented } from "./app/ui/controls.tsx";
+import { LabeledInput, Segmented } from "./app/ui/controls.tsx";
 import {
   loadVoiceSettings,
   saveVoiceSettings,
@@ -928,16 +928,7 @@ export function GlobalSettingsDialog({
                 <p className="mt-1.5 text-[12px] leading-5 text-zinc-600">
                   导入后会覆盖当前数据；需要重启 host 或桌面端才生效，运行中的对话不会被立即覆盖。
                 </p>
-                <input
-                  ref={backupInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) void restoreBackupFile(file);
-                  }}
-                />
+                <input ref={backupInputRef} type="file" accept="application/json,.json" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void restoreBackupFile(file); }} />
                 <button
                   type="button"
                   onClick={() => backupInputRef.current?.click()}
@@ -1181,12 +1172,7 @@ export function GlobalSettingsDialog({
     </DialogShell>
     {modelEditorOpen ? (
       <div className="fixed inset-0 z-[60] flex items-center justify-center px-4">
-        <button
-          type="button"
-          aria-label="关闭模型编辑"
-          onClick={() => setModelEditorOpen(false)}
-          className="absolute inset-0 bg-black/40 backdrop-blur-sm"
-        />
+        <button type="button" aria-label="关闭模型编辑" onClick={() => setModelEditorOpen(false)} className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
         <ResizablePanel
           storageKey="hl.dialog.size.model-editor"
           defaultWidth={672}
@@ -1264,16 +1250,7 @@ export function GlobalSettingsDialog({
                 </span>
               </label>
 
-              <label className="block">
-                <span className="text-[12px] text-zinc-500">名字（Bot 选用时的标识）</span>
-                <input
-                  value={mName}
-                  onChange={(event) => setMName(event.target.value)}
-                  spellCheck={false}
-                  placeholder="如 快速模型"
-                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-              </label>
+              <LabeledInput label="名字（Bot 选用时的标识）" value={mName} onChange={setMName} spellCheck={false} placeholder="如 快速模型" />
 
               <label className="block sm:col-span-2" data-model-combo>
                 <span className="text-[12px] text-zinc-500">
@@ -1299,10 +1276,7 @@ export function GlobalSettingsDialog({
                     aria-expanded={modelDropdownOpen}
                     className="absolute right-1 top-1 flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition hover:bg-black/[0.05]"
                   >
-                    <ChevronDownIcon
-                      size={12}
-                      className={modelDropdownOpen ? "rotate-180 transition" : "transition"}
-                    />
+                    <ChevronDownIcon size={12} className={modelDropdownOpen ? "rotate-180 transition" : "transition"} />
                   </button>
                   {modelDropdownOpen ? (
                     <div className="menu-popover thin-scroll absolute z-20 mt-1 max-h-52 w-full overflow-y-auto p-1">
@@ -1333,93 +1307,48 @@ export function GlobalSettingsDialog({
                 </div>
               </label>
 
-              <label className="block sm:col-span-2">
-                <span className="text-[12px] text-zinc-500">接口地址</span>
-                <input
-                  value={mBaseUrl}
-                  onChange={(event) => setMBaseUrl(event.target.value)}
-                  spellCheck={false}
-                  aria-label="接口地址"
-                  placeholder="https://api.deepseek.com"
-                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-              </label>
+              <LabeledInput
+                className="sm:col-span-2"
+                label="接口地址"
+                mono
+                value={mBaseUrl}
+                onChange={setMBaseUrl}
+                spellCheck={false}
+                aria-label="接口地址"
+                placeholder="https://api.deepseek.com"
+              />
 
-              <label className="block sm:col-span-2">
-                <span className="text-[12px] text-zinc-500">
-                  API Key{editingName ? "（留空保持原密钥）" : ""}
-                </span>
-                <input
-                  value={mApiKey}
-                  onChange={(event) => setMApiKey(event.target.value)}
-                  type="password"
-                  spellCheck={false}
-                  placeholder="sk-…"
-                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-              </label>
+              <LabeledInput
+                className="sm:col-span-2"
+                label={`API Key${editingName ? "（留空保持原密钥）" : ""}`}
+                mono
+                type="password"
+                value={mApiKey}
+                onChange={setMApiKey}
+                spellCheck={false}
+                placeholder="sk-…"
+              />
 
-              <label className="block sm:col-span-2">
-                <span className="text-[12px] text-zinc-500">
-                  备用 Key（主 Key 报 401 时自动切换；从保管库复制 vault:// 引用）
-                </span>
-                <input
-                  value={mFallbackApiKeyRef}
-                  onChange={(event) => setMFallbackApiKeyRef(event.target.value)}
-                  spellCheck={false}
-                  placeholder="vault://cred-…（留空表示不启用）"
-                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-                <span className="mt-1 block text-[11px] text-zinc-400">
-                  只保存引用，密钥本身加密存放在保管库；主 Key 鉴权失败时自动用这把 Key 重试同一模型。
-                </span>
-              </label>
+              <LabeledInput
+                className="sm:col-span-2"
+                label="备用 Key（主 Key 报 401 时自动切换；从保管库复制 vault:// 引用）"
+                hint="只保存引用，密钥本身加密存放在保管库；主 Key 鉴权失败时自动用这把 Key 重试同一模型。"
+                mono
+                value={mFallbackApiKeyRef}
+                onChange={setMFallbackApiKeyRef}
+                spellCheck={false}
+                placeholder="vault://cred-…（留空表示不启用）"
+              />
 
-              <label className="block">
-                <span className="text-[12px] text-zinc-500">输入单价（每百万 token）</span>
-                <input
-                  value={mInputPrice}
-                  onChange={(event) => setMInputPrice(event.target.value)}
-                  inputMode="decimal"
-                  placeholder="留空表示不计费用"
-                  aria-label="输入单价"
-                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-              </label>
+              <LabeledInput label="输入单价（每百万 token）" inputMode="decimal" placeholder="留空表示不计费用" aria-label="输入单价" value={mInputPrice} onChange={setMInputPrice} mono />
 
-              <label className="block">
-                <span className="text-[12px] text-zinc-500">缓存命中单价（每百万 token）</span>
-                <input
-                  value={mCachePrice}
-                  onChange={(event) => setMCachePrice(event.target.value)}
-                  inputMode="decimal"
-                  placeholder="留空则按输入单价计"
-                  aria-label="缓存命中单价"
-                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-              </label>
+              <LabeledInput label="缓存命中单价（每百万 token）" inputMode="decimal" placeholder="留空则按输入单价计" aria-label="缓存命中单价" value={mCachePrice} onChange={setMCachePrice} mono />
 
-              <label className="block">
-                <span className="text-[12px] text-zinc-500">输出单价（每百万 token）</span>
-                <input
-                  value={mOutputPrice}
-                  onChange={(event) => setMOutputPrice(event.target.value)}
-                  inputMode="decimal"
-                  placeholder="留空表示不计费用"
-                  aria-label="输出单价"
-                  className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-              </label>
+              <LabeledInput label="输出单价（每百万 token）" inputMode="decimal" placeholder="留空表示不计费用" aria-label="输出单价" value={mOutputPrice} onChange={setMOutputPrice} mono />
 
               <div className="sm:col-span-2 rounded-lg border border-black/[0.08] px-3 py-2.5">
                 <label className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={mPeakEnabled}
-                    onChange={(event) => setMPeakEnabled(event.target.checked)}
-                    aria-label="启用高峰时段单价"
-                  />
+                  <input type="checkbox" className="mt-0.5" checked={mPeakEnabled} onChange={(event) => setMPeakEnabled(event.target.checked)} aria-label="启用高峰时段单价" />
                   <span className="text-[12px] leading-4 text-zinc-600">
                     <span className="block text-[12px] text-zinc-800">高峰时段使用不同单价</span>
                     按调用时间自动选档：北京时间工作日 9:00-12:00、14:00-18:00 为高峰，其余为空闲。DeepSeek 高峰价通常为空闲价的两倍。
@@ -1427,60 +1356,17 @@ export function GlobalSettingsDialog({
                 </label>
                 {mPeakEnabled ? (
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <label className="block">
-                      <span className="text-[12px] text-zinc-500">高峰输入单价</span>
-                      <input
-                        value={mPeakInputPrice}
-                        onChange={(event) => setMPeakInputPrice(event.target.value)}
-                        inputMode="decimal"
-                        aria-label="高峰输入单价"
-                        className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="text-[12px] text-zinc-500">高峰缓存命中单价</span>
-                      <input
-                        value={mPeakCachePrice}
-                        onChange={(event) => setMPeakCachePrice(event.target.value)}
-                        inputMode="decimal"
-                        placeholder="留空同高峰输入价"
-                        aria-label="高峰缓存命中单价"
-                        className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="text-[12px] text-zinc-500">高峰输出单价</span>
-                      <input
-                        value={mPeakOutputPrice}
-                        onChange={(event) => setMPeakOutputPrice(event.target.value)}
-                        inputMode="decimal"
-                        aria-label="高峰输出单价"
-                        className="mt-1 h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 font-mono text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                      />
-                    </label>
+                    <LabeledInput label="高峰输入单价" inputMode="decimal" aria-label="高峰输入单价" value={mPeakInputPrice} onChange={setMPeakInputPrice} mono />
+                    <LabeledInput label="高峰缓存命中单价" inputMode="decimal" placeholder="留空同高峰输入价" aria-label="高峰缓存命中单价" value={mPeakCachePrice} onChange={setMPeakCachePrice} mono />
+                    <LabeledInput label="高峰输出单价" inputMode="decimal" aria-label="高峰输出单价" value={mPeakOutputPrice} onChange={setMPeakOutputPrice} mono />
                   </div>
                 ) : null}
               </div>
 
-              <label className="flex flex-col gap-1 text-[12px] text-zinc-600 sm:col-span-2">
-                <span>上下文窗口（tokens，可选）</span>
-                <input
-                  value={mContextWindow}
-                  onChange={(event) => setMContextWindow(event.target.value)}
-                  inputMode="numeric"
-                  placeholder="例如 128000；留空则按 Bot 的上下文预算估算"
-                  className="h-9 w-full rounded-lg border border-black/[0.08] bg-white px-2.5 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none"
-                />
-              </label>
+              <LabeledInput className="sm:col-span-2" label="上下文窗口（tokens，可选）" value={mContextWindow} onChange={setMContextWindow} inputMode="numeric" placeholder="例如 128000；留空则按 Bot 的上下文预算估算" />
 
               <label className="flex items-start gap-2 rounded-lg border border-black/[0.08] px-3 py-2 sm:col-span-2">
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={mSupportsImages}
-                  onChange={(event) => setMSupportsImages(event.target.checked)}
-                  aria-label="支持图片输入"
-                />
+                <input type="checkbox" className="mt-0.5" checked={mSupportsImages} onChange={(event) => setMSupportsImages(event.target.checked)} aria-label="支持图片输入" />
                 <span className="text-[12px] leading-4 text-zinc-600">
                   <span className="block text-[12px] text-zinc-800">支持图片输入</span>
                   勾选后会把图片作为多模态内容发给模型；模型或网关不支持视觉时请关闭，否则请求会失败。

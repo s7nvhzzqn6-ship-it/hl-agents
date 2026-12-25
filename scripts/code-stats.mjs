@@ -27,7 +27,7 @@ const isProd = (p) => /^(packages|apps)\//.test(p) && !p.startsWith("packages/ga
 const isTest = (p) => p.startsWith("tests/");
 const isScript = (p) => p.startsWith("scripts/");
 const isGenerated = (p) =>
-  /linux-helper\.ts$|remote-agent-worker-bundle\.ts$|remote-node-agent-bundle\.ts$/.test(p);
+  /remote-agent-worker-bundle\.ts$|remote-node-agent-bundle\.ts$/.test(p);
 const sum = (pred) => rows.filter((r) => pred(r.path)).reduce((a, r) => a + r.lines, 0);
 
 const summary = {

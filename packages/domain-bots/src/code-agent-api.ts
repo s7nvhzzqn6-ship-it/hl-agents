@@ -27,13 +27,7 @@ import { runtimeWorkspace, wslDistro } from "@hl/harness";
 import type { AppConfig, SkillRegistry } from "@hl/harness";
 import type { AgentRuntimeEnv } from "@hl/code-agents";
 import type { WorkspaceEnvironment } from "@hl/contracts";
-import type {
-  CodeAgentConfigView,
-  CodeAgentProvider,
-  CodeAgentProviderConfig,
-  CodeAgentProviderView,
-  CodeAgentProvidersView,
-} from "@hl/contracts";
+import type { CodeAgentConfigView, CodeAgentProvider, CodeAgentProviderView, CodeAgentProvidersView } from "@hl/contracts";
 import type { BotSettings, ModelEntry } from "./settings.ts";
 import type { ConversationStore } from "./store.ts";
 import type { CredentialVault } from "@hl/domain-security";
@@ -444,7 +438,7 @@ export const codeAgentApi = {
    * 更新某家的全局配置。apiKey 明文单独走 Vault，配置里只存引用。
    * 传空字符串 apiKey 表示清除凭据；不传表示保持原样。
    */
-  async updateCodeAgentConfig(this: Ctx, 
+  async updateCodeAgentConfig(this: Ctx,
     provider: string,
     input: Record<string, unknown> & { apiKey?: string },
   ): Promise<CodeAgentConfigView> {
@@ -504,7 +498,7 @@ export const codeAgentApi = {
   },
 
   /** 某 Bot 的执行记录列表；按 provider 过滤，避免切换执行手后串台 */
-  async codeAgentRuns(this: Ctx, 
+  async codeAgentRuns(this: Ctx,
     botId: string,
     provider?: string,
   ): Promise<Array<{ taskId: string; updatedAt: number; bytes: number; provider?: CodeAgentProvider }>> {

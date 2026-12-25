@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import type { TurnView } from "@hl/contracts";
 import { DiagnosticsStore } from "@hl/host";
-import { adminTools } from "../../packages/host/src/manager/tools/admin-tools.ts";
-import { diagnosticsTools } from "../../packages/host/src/manager/tools/diagnostics-tools.ts";
-import { delegationDetailLine } from "../../packages/host/src/manager/delegation-backfill.ts";
+import { adminTools } from "@hl/domain-bots";
+import { diagnosticsTools } from "@hl/domain-observability";
+import { delegationDetailLine } from "@hl/domain-bots";
 
 const toolContext = {
   turnId: "turn",

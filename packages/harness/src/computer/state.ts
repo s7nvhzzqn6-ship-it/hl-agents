@@ -127,15 +127,3 @@ export function clearGuardFiles(stateDir: string): void {
 }
 
 /** 抢提示条启动锁；返回 false 表示另一个调用刚拉起提示条，本次不要重复启动 */
-export function takeGuardLock(stateDir: string): boolean {
-  try {
-    const paths = computerPaths(stateDir);
-    const startedAt = existsSync(paths.lock) ? statSync(paths.lock).mtimeMs : 0;
-    if (Date.now() - startedAt < GUARD_LOCK_MS) return false;
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(paths.lock, String(Date.now()), "utf8");
-    return true;
-  } catch {
-    return false;
-  }
-}

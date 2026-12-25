@@ -4,44 +4,12 @@ import { artifactKind, artifactKindLabel } from "./app/artifact-kinds.ts";
 import { artifactRenderers } from "./app/artifact-renderers.tsx";
 import { artifactKey, type ArtifactRef } from "./app/artifacts.ts";
 import { formatBytes } from "./app/helpers.ts";
+import { useRendererText } from "./app/use-renderer-text.ts";
+import { useSidePanelWidth } from "./app/use-side-panel-width.ts";
 
-const WIDTH_KEY = "hl.artifact.panel.width";
 const ZOOM_KEY = "hl.artifact.panel.zoom";
-const MIN_WIDTH = 360;
-const MIN_CHAT_WIDTH = 380;
 const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 2.5;
-
-function maxPanelWidth(reserved: number): number {
-  return Math.max(MIN_WIDTH, window.innerWidth - reserved - MIN_CHAT_WIDTH);
-}
-
-function clampWidth(value: number, reserved: number): number {
-  return Math.max(MIN_WIDTH, Math.min(value, maxPanelWidth(reserved)));
-}
-
-function defaultWidth(reserved: number): number {
-  return clampWidth(Math.round((window.innerWidth - reserved) * 0.5), reserved);
-}
-
-function readWidth(reserved: number): number {
-  try {
-    const raw = localStorage.getItem(WIDTH_KEY);
-    if (!raw) return defaultWidth(reserved);
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? clampWidth(parsed, reserved) : defaultWidth(reserved);
-  } catch {
-    return defaultWidth(reserved);
-  }
-}
-
-function persistWidth(value: number): void {
-  try {
-    localStorage.setItem(WIDTH_KEY, String(value));
-  } catch {
-    // 存储不可用时只在本次会话生效
-  }
-}
 
 function clampZoom(value: number): number {
   return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number(value.toFixed(2))));
@@ -64,35 +32,6 @@ function persistZoom(value: number): void {
   } catch {
     // 存储不可用时只在本次会话生效
   }
-}
-
-/** 面板统一读取正文，渲染器保持无状态；seq 递增可强制重新读取（保存后刷新） */
-function useRendererText(
-  file: ArtifactRef | null,
-  load: ((file: ArtifactRef) => Promise<string>) | undefined,
-  seq: number,
-  fileKey: string,
-): { text: string | null; error: string | null } {
-  const [state, setState] = useState<{ text: string | null; error: string | null }>({ text: null, error: null });
-  useEffect(() => {
-    if (!file || !load) {
-      setState({ text: null, error: null });
-      return;
-    }
-    let alive = true;
-    setState({ text: null, error: null });
-    void load(file)
-      .then((value) => {
-        if (alive) setState({ text: value, error: null });
-      })
-      .catch((caught: unknown) => {
-        if (alive) setState({ text: null, error: caught instanceof Error ? caught.message : String(caught) });
-      });
-    return () => {
-      alive = false;
-    };
-  }, [fileKey, load, seq]);
-  return state;
 }
 
 /** 与聊天区分栏的产物预览面板：可拖拽分隔条、多 Tab、按类型展示、统一缩放 */
@@ -132,11 +71,18 @@ export function ArtifactPanel({
   /** 左侧导航占用的宽度，用于保证聊天区始终可用 */
   reservedWidth?: number;
 }) {
-  const [width, setWidth] = useState<number>(() => readWidth(reservedWidth));
+  const panel = useSidePanelWidth({
+    mode: "pixel",
+    storageKey: "hl.artifact.panel.width",
+    defaultRatio: 0.5,
+    minWidth: 360,
+    minChatWidth: 380,
+    reservedWidth,
+  });
+  const { width, resizing, startResize, nudgeWidth, resetWidth } = panel;
   const [zoom, setZoom] = useState<number>(readZoom);
   const [wrap, setWrap] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [resizing, setResizing] = useState(false);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 768);
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -146,10 +92,6 @@ export function ArtifactPanel({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
-  const widthRef = useRef(width);
-  widthRef.current = width;
-  const reservedRef = useRef(reservedWidth);
-  reservedRef.current = reservedWidth;
   const pickerRef = useRef(pickerOpen);
   pickerRef.current = pickerOpen;
   const editingRef = useRef(editing);
@@ -157,17 +99,10 @@ export function ArtifactPanel({
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const onResize = (): void => {
-      setNarrow(window.innerWidth < 768);
-      setWidth((current) => clampWidth(current, reservedRef.current));
-    };
+    const onResize = (): void => setNarrow(window.innerWidth < 768);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-
-  useEffect(() => {
-    setWidth((current) => clampWidth(current, reservedWidth));
-  }, [reservedWidth]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -201,39 +136,6 @@ export function ArtifactPanel({
   useEffect(() => {
     persistZoom(zoom);
   }, [zoom]);
-
-  function startResize(event: React.PointerEvent<HTMLDivElement>): void {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    const startX = event.clientX;
-    const startWidth = widthRef.current;
-    let next = startWidth;
-    setResizing(true);
-    const onMove = (moveEvent: PointerEvent): void => {
-      next = clampWidth(startWidth - (moveEvent.clientX - startX), reservedRef.current);
-      setWidth(next);
-    };
-    const onUp = (): void => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      document.body.style.userSelect = "";
-      setResizing(false);
-      persistWidth(next);
-    };
-    document.body.style.userSelect = "none";
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  }
-
-  function nudgeWidth(delta: number): void {
-    const next = clampWidth(widthRef.current + delta, reservedRef.current);
-    widthRef.current = next;
-    setWidth(next);
-    persistWidth(next);
-  }
 
   function changeZoom(value: number): void {
     setZoom(clampZoom(value));
@@ -368,12 +270,12 @@ export function ArtifactPanel({
           aria-orientation="vertical"
           aria-label="拖动调整产物预览宽度"
           aria-valuenow={width}
-          aria-valuemin={MIN_WIDTH}
-          aria-valuemax={maxPanelWidth(reservedWidth)}
+          aria-valuemin={panel.minWidth}
+          aria-valuemax={panel.maxWidth}
           tabIndex={0}
           title="拖动调整宽度，双击恢复默认"
           onPointerDown={startResize}
-          onDoubleClick={() => nudgeWidth(defaultWidth(reservedWidth) - widthRef.current)}
+          onDoubleClick={resetWidth}
           onKeyDown={(event) => {
             if (event.key === "ArrowLeft") {
               event.preventDefault();

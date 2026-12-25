@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,13 +13,11 @@ import type {
   ConnectorUpdateView,
   ConnectorView,
 } from "@hl/contracts";
-import { atomicWriteJson, expandHome } from "./settings.ts";
+import { atomicWriteJson } from "./settings.ts";
+import { decodeUrlPart, downloadArchive, extractArchive, findManifestDirs, isDirectory, normalizeRelativeSubdir, parseLibrarySource, pathExists, resolveLocalDir as resolveLocalDirFs, sanitizeTree, type ErrorFactory } from "./library-fs.ts";
 
 const run = promisify(execFile);
 
-const MAX_ARCHIVE_BYTES = 20 * 1024 * 1024;
-const MAX_EXTRACTED_BYTES = 50 * 1024 * 1024;
-const MAX_EXTRACTED_FILES = 2_000;
 const MAX_PENDING = 100;
 const HEARTBEAT_MS = 60_000;
 const MAX_POLL_MS = 25_000;
@@ -142,6 +140,10 @@ export class ConnectorLibraryError extends Error {
   }
 }
 
+const failSource: ErrorFactory = (message) => {
+  throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", message);
+};
+
 /** 对整个包目录取哈希：只比 connector.json 会漏掉运行时脚本的变更。 */
 async function hashTree(dir: string): Promise<string> {
   const hash = createHash("sha256");
@@ -180,115 +182,17 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function decode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
 
-function normalizeRelative(value?: string): string | undefined {
-  if (!value) return undefined;
-  const parts = value.replace(/\\/g, "/").split("/").filter(Boolean);
-  if (parts.some((part) => part === "..")) {
-    throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", "subdir must not contain ..");
-  }
-  return parts.join("/") || undefined;
-}
 
-/** 与 Skills 同源的 URL 归一：GitHub tree/blob、通用 git、zip/tar.gz、单文件 */
+/** 与 Skills 同源的 URL 归一：GitHub tree/blob、通用 git、zip/tar.gz、单文件。 */
 export function parseConnectorSource(
   input: string,
   refOverride?: string,
   subdirOverride?: string,
 ): ConnectorSourceSpec {
-  const trimmed = input.trim();
-  if (!trimmed) {
-    throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", "url is required");
-  }
-  let url: URL;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    throw new ConnectorLibraryError(
-      422,
-      "CONNECTOR_SOURCE_INVALID",
-      "url must be an absolute http(s) url",
-    );
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ConnectorLibraryError(
-      422,
-      "CONNECTOR_SOURCE_INVALID",
-      "url must use http or https",
-    );
-  }
-  if (url.hostname === "github.com" || url.hostname === "www.github.com") {
-    const segments = url.pathname.split("/").filter(Boolean);
-    const owner = segments[0];
-    const repo = segments[1]?.replace(/\.git$/i, "");
-    if (!owner || !repo) {
-      throw new ConnectorLibraryError(
-        422,
-        "CONNECTOR_SOURCE_INVALID",
-        "github url must be /owner/repo",
-      );
-    }
-    let ref = refOverride;
-    let subdir = subdirOverride;
-    if (segments[2] === "tree" && segments[3]) {
-      ref = refOverride ?? decode(segments[3]);
-      subdir = subdirOverride ?? segments.slice(4).map(decode).join("/");
-    } else if (segments[2] === "blob" && segments[3]) {
-      ref = refOverride ?? decode(segments[3]);
-      const rest = segments.slice(4).map(decode);
-      if (rest[rest.length - 1]?.toLowerCase() === "connector.json") rest.pop();
-      subdir = subdirOverride ?? rest.join("/");
-    }
-    const resolvedRef = ref?.trim() || "HEAD";
-    const refPath = resolvedRef.split("/").map(encodeURIComponent).join("/");
-    return {
-      kind: "github",
-      displayUrl: trimmed,
-      url: `https://codeload.github.com/${owner}/${repo}/tar.gz/${refPath}`,
-      gitUrl: `https://github.com/${owner}/${repo}.git`,
-      ref: resolvedRef,
-      subdir: normalizeRelative(subdir),
-    };
-  }
-  if (/\.git$/i.test(url.pathname)) {
-    return {
-      kind: "git",
-      displayUrl: trimmed,
-      url: trimmed,
-      gitUrl: trimmed,
-      subdir: normalizeRelative(subdirOverride),
-    };
-  }
-  const pathname = url.pathname.toLowerCase();
-  if (pathname.endsWith(".json")) {
-    return { kind: "file", displayUrl: trimmed, url: trimmed };
-  }
-  if (
-    url.hostname === "codeload.github.com" ||
-    pathname.endsWith(".zip") ||
-    pathname.endsWith(".tar.gz") ||
-    pathname.endsWith(".tgz")
-  ) {
-    return {
-      kind: "archive",
-      displayUrl: trimmed,
-      url: trimmed,
-      subdir: normalizeRelative(subdirOverride),
-    };
-  }
-  throw new ConnectorLibraryError(
-    422,
-    "CONNECTOR_SOURCE_INVALID",
-    "unsupported url: use github repo, git url, zip/tar.gz archive or connector.json link",
-  );
+  return parseLibrarySource(input, refOverride, subdirOverride, ".json", "connector.json", failSource);
 }
+
 
 function parseTool(raw: unknown): ConnectorToolSpec | null {
   if (!isRecord(raw)) return null;
@@ -425,92 +329,9 @@ function normalizeManifest(raw: unknown, base: ConnectorManifest): ConnectorMani
   return { schemaVersion: 1, connectors, localDirs, snapshots };
 }
 
-async function pathExists(target: string): Promise<boolean> {
-  try {
-    await stat(target);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
-async function isDirectory(target: string): Promise<boolean> {
-  const info = await stat(target).catch(() => null);
-  return info?.isDirectory() === true;
-}
 
-async function sanitizeTree(root: string): Promise<void> {
-  let files = 0;
-  let bytes = 0;
-  const walk = async (dir: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const target = path.join(dir, entry.name);
-      const info = await lstat(target);
-      if (info.isSymbolicLink()) {
-        await rm(target, { force: true });
-        continue;
-      }
-      if (info.isDirectory()) {
-        await walk(target);
-        continue;
-      }
-      if (!info.isFile()) {
-        await rm(target, { force: true });
-        continue;
-      }
-      files += 1;
-      bytes += info.size;
-      if (files > MAX_EXTRACTED_FILES || bytes > MAX_EXTRACTED_BYTES) {
-        throw new ConnectorLibraryError(
-          422,
-          "CONNECTOR_SOURCE_INVALID",
-          "archive is too large after extraction",
-        );
-      }
-    }
-  };
-  await walk(root);
-}
 
-async function findConnectorDirs(root: string, subdir?: string): Promise<string[]> {
-  let base = root;
-  if (subdir) {
-    base = path.join(root, subdir);
-    if (!(await isDirectory(base))) {
-      const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-      const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
-      if (dirs.length === 1) {
-        const nested = path.join(root, dirs[0]!.name, subdir);
-        if (await isDirectory(nested)) base = nested;
-      }
-    }
-  } else {
-    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-    const hasManifest = entries.some((entry) => entry.isFile() && entry.name === "connector.json");
-    const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
-    if (!hasManifest && dirs.length === 1) base = path.join(root, dirs[0]!.name);
-  }
-  const found: string[] = [];
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > 4 || found.length > 50) return;
-    const info = await stat(path.join(dir, "connector.json")).catch(() => null);
-    if (info?.isFile()) {
-      found.push(dir);
-      return;
-    }
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name === "node_modules" || entry.name === ".git" || entry.name.startsWith(".")) {
-        continue;
-      }
-      await walk(path.join(dir, entry.name), depth + 1);
-    }
-  };
-  await walk(base, 0);
-  return found;
-}
 
 export interface ConnectorLibraryOptions {
   root?: string;
@@ -641,7 +462,7 @@ export class ConnectorLibrary {
     const known = new Set(manifest.connectors.map((record) => record.id));
     const roots = [path.join(this.root, "local"), ...manifest.localDirs];
     for (const root of roots) {
-      const dirs = await findConnectorDirs(root);
+      const dirs = await findManifestDirs(root, "connector.json", undefined, 4, 51);
       for (const dir of dirs) {
         try {
           const raw = await readFile(path.join(dir, "connector.json"), "utf8");
@@ -723,7 +544,7 @@ export class ConnectorLibrary {
     if (existing) return existing;
     const roots = [path.join(this.root, "local"), ...manifest.localDirs];
     for (const root of roots) {
-      const dirs = await findConnectorDirs(root);
+      const dirs = await findManifestDirs(root, "connector.json", undefined, 4, 51);
       for (const dir of dirs) {
         try {
           const raw = await readFile(path.join(dir, "connector.json"), "utf8");
@@ -1089,7 +910,7 @@ export class ConnectorLibrary {
         const tmp = path.join(this.installedRoot(), `.tmp-${id}-${randomUUID()}`);
         try {
           await cp(candidate.dir, tmp, { recursive: true });
-          await sanitizeTree(tmp);
+          await sanitizeTree(tmp, failSource);
           await rename(tmp, target);
         } catch (caught) {
           await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
@@ -1137,7 +958,7 @@ export class ConnectorLibrary {
     const tmp = path.join(this.installedRoot(), ".tmp-" + pkg.id + "-" + randomUUID().slice(0, 8));
     try {
       await cp(input.stagedDir, tmp, { recursive: true });
-      await sanitizeTree(tmp);
+      await sanitizeTree(tmp, failSource);
       await rename(tmp, target);
     } catch (caught) {
       await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
@@ -1258,7 +1079,7 @@ export class ConnectorLibrary {
       const tmp = path.join(this.installedRoot(), `.tmp-${id}-${randomUUID()}`);
       const backup = path.join(this.installedRoot(), `.old-${id}-${randomUUID()}`);
       await cp(candidate.dir, tmp, { recursive: true });
-      await sanitizeTree(tmp);
+      await sanitizeTree(tmp, failSource);
       const moved = await pathExists(target);
       if (moved) await rename(target, backup);
       try {
@@ -1308,7 +1129,7 @@ export class ConnectorLibrary {
     const tmp = path.join(this.installedRoot(), `.tmp-${id}-${randomUUID()}`);
     const backup = path.join(this.installedRoot(), `.old-${id}-${randomUUID()}`);
     await cp(source, tmp, { recursive: true });
-    await sanitizeTree(tmp);
+    await sanitizeTree(tmp, failSource);
     const moved = await pathExists(target);
     if (moved) await rename(target, backup);
     try {
@@ -1344,7 +1165,7 @@ export class ConnectorLibrary {
       `${record.id}-${this.now().getTime()}-${randomUUID().slice(0, 8)}`,
     );
     await cp(path.join(this.installedRoot(), record.id), dir, { recursive: true });
-    await sanitizeTree(dir);
+    await sanitizeTree(dir, failSource);
     manifest.snapshots.push({
       id: record.id,
       path: path.relative(this.root, dir),
@@ -1437,7 +1258,7 @@ export class ConnectorLibrary {
   private async collectCandidates(spec: ConnectorSourceSpec, workspace: string): Promise<Candidate[]> {
     if (spec.kind === "file") {
       const file = path.join(workspace, "connector.json");
-      await this.download(spec.url, file);
+      await downloadArchive(spec.url, file, { fetcher: this.fetcher, timeoutMs: this.timeoutMs, allowPrivateNetwork: this.allowPrivateNetwork, userAgent: "hl-agents-connector-installer", fail: failSource });
       const raw = await readFile(file, "utf8");
       const pkg = parseConnectorPackage(JSON.parse(raw));
       return pkg ? [{ dir: workspace, pkg, raw }] : [];
@@ -1457,42 +1278,19 @@ export class ConnectorLibrary {
         ],
         { timeout: this.timeoutMs },
       );
-      const dirs = await findConnectorDirs(repo, spec.subdir);
+      const dirs = await findManifestDirs(repo, "connector.json", spec.subdir, 4, 51);
       return await this.readCandidates(dirs);
     }
     const archive = path.join(
       workspace,
       spec.kind === "github" ? "source.tar.gz" : "source." + (spec.url.toLowerCase().includes(".zip") ? "zip" : "tar.gz"),
     );
-    await this.download(spec.url, archive);
+    await downloadArchive(spec.url, archive, { fetcher: this.fetcher, timeoutMs: this.timeoutMs, allowPrivateNetwork: this.allowPrivateNetwork, userAgent: "hl-agents-connector-installer", fail: failSource });
     const stage = path.join(workspace, "stage");
     await mkdir(stage, { recursive: true, mode: 0o700 });
-    // Git Bash 的 tar/unzip 会把 Windows 绝对路径里的 "C:" 当成远程主机；
-    // 统一在归档所在目录执行，并传相对路径。
-    const cwd = path.dirname(archive);
-    const relativeArchive = path.basename(archive);
-    const relativeStage = path.relative(cwd, stage).split(path.sep).join("/");
-    try {
-      if (/\.zip$/i.test(archive)) {
-        await run("unzip", ["-q", relativeArchive, "-d", relativeStage], {
-          cwd,
-          timeout: this.timeoutMs,
-        });
-      } else {
-        await run("tar", ["-xzf", relativeArchive, "-C", relativeStage], {
-          cwd,
-          timeout: this.timeoutMs,
-        });
-      }
-    } catch (caught) {
-      throw new ConnectorLibraryError(
-        422,
-        "CONNECTOR_SOURCE_INVALID",
-        `extract failed: ${caught instanceof Error ? caught.message : String(caught)}`,
-      );
-    }
-    await sanitizeTree(stage);
-    const dirs = await findConnectorDirs(stage, spec.subdir);
+    await extractArchive(archive, stage, this.timeoutMs, failSource);
+    await sanitizeTree(stage, failSource);
+    const dirs = await findManifestDirs(stage, "connector.json", spec.subdir, 4, 51);
     return await this.readCandidates(dirs);
   }
 
@@ -1512,56 +1310,9 @@ export class ConnectorLibrary {
     return out;
   }
 
-  private async download(url: string, dest: string): Promise<void> {
-    let current = new URL(url);
-    for (let hop = 0; hop < 5; hop += 1) {
-      await assertAllowedUrl(current, this.allowPrivateNetwork);
-      const response = await this.fetcher(current, {
-        redirect: "manual",
-        headers: { "user-agent": "hl-agents-connector-installer" },
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
-        if (!location) {
-          throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", "redirect without location");
-        }
-        current = new URL(location, current);
-        continue;
-      }
-      if (!response.ok) {
-        throw new ConnectorLibraryError(
-          422,
-          "CONNECTOR_SOURCE_INVALID",
-          `download failed: HTTP ${response.status}`,
-        );
-      }
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.byteLength > MAX_ARCHIVE_BYTES) {
-        throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", "archive exceeds 20MB");
-      }
-      await writeFile(dest, buffer, { mode: 0o600 });
-      return;
-    }
-    throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", "too many redirects");
-  }
+
 
   private async resolveLocalDir(input: string, mustExist: boolean): Promise<string> {
-    const expanded = expandHome(input.trim());
-    if (!expanded) {
-      throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", "path is required");
-    }
-    if (!path.isAbsolute(expanded)) {
-      throw new ConnectorLibraryError(
-        422,
-        "CONNECTOR_SOURCE_INVALID",
-        "local dir must be an absolute path",
-      );
-    }
-    const resolved = path.resolve(expanded);
-    if (mustExist && !(await isDirectory(resolved))) {
-      throw new ConnectorLibraryError(422, "CONNECTOR_SOURCE_INVALID", "local dir does not exist");
-    }
-    return resolved;
+    return await resolveLocalDirFs(input, mustExist, failSource);
   }
 }

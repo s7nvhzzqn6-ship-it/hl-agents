@@ -178,7 +178,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - `packages/harness/src/computer/live-stream.ts`：二进制帧解码 / 编码、输入事件到行协议映射（含滚轮像素累计）、子进程与 SSH 双工流包装。
 - `packages/harness/src/computer/remote-linux.ts`：远端 Linux 后端（复用 SSH 连接执行 helper、SFTP 上传、截图拉回本机缓存、实时流 SSH 双工通道、急停 / 提示条 / 自检映射）。
 - `packages/harness/src/computer/linux-helper.py`：远端 Python helper 源码（会话发现、gnome-screenshot、uinput 相对 / 绝对指针与键盘、`_inputserver` 常驻输入服务、`_live` 常驻实时流、AT-SPI、tkinter 提示条、急停状态）。**这是唯一需要手工编辑的入口**，可用 Python 工具链查看与格式化。
-- `packages/harness/src/computer/linux-helper.ts`：由 `pnpm helper:sync` 从上面的 `.py` 生成的 TS 包装（多行模板字面量，便于阅读）。**不要手工编辑**，改完 `.py` 重新生成即可；`tests/unit/computer-remote-input.test.ts` 会校验两者一致。
+- `packages/harness/src/computer/linux-helper.ts`：一个轻量 TS 包装，直接导入同目录的 `linux-helper.py` 文本（Node 加载器与 esbuild 都支持），不再生成重复副本。
 - `packages/harness/src/computer/state.ts`：本机急停标记、提示条 pid / 锁、锁定与清理。
 - `packages/harness/src/computer/live.ts`：远程桌面按需抓帧与 HTTP 输入事件到 `input.ps1` 协议的映射。
 - `packages/harness/src/computer/local-ocr.ts`：本地 OCR 定位（RapidOCR / PP-OCRv4 ONNX 常驻 Python 子进程，逐行 JSON 协议，空闲 2 分钟退出、缺失时冷却回退）。

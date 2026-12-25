@@ -11,7 +11,7 @@ import {
   COMPACT_SOFT_RATIO,
   type ContextPlan,
 } from "@hl/host";
-import { contextTools } from "../../packages/host/src/manager/tools/context-tools.ts";
+import { contextTools } from "@hl/domain-memory";
 
 test("context plan sections carry focus and needs, skip empty ones", () => {
   const plan: ContextPlan = {

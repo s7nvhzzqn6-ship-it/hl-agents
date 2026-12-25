@@ -37,7 +37,6 @@ const zhCN: Dict = {
 const dictionaries: Record<string, Dict> = { "zh-CN": zhCN };
 
 let currentLocale: Locale = "zh-CN";
-const listeners = new Set<() => void>();
 
 export function t(key: string): string {
   const dict = dictionaries[currentLocale] ?? dictionaries["zh-CN"]!;
@@ -51,15 +50,8 @@ export function getLocale(): Locale {
 export function setLocale(locale: Locale): void {
   if (!dictionaries[locale]) return;
   currentLocale = locale;
-  for (const listener of listeners) listener();
 }
 
 export function registerDictionary(locale: string, dict: Dict): void {
   dictionaries[locale] = { ...(dictionaries[locale] ?? {}), ...dict };
-  for (const listener of listeners) listener();
-}
-
-export function subscribeLocale(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
 }

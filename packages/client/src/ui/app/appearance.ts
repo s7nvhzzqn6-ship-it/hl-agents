@@ -130,7 +130,3 @@ export function useAppearance(): AppearanceState & {
     setAccent: (accent) => commit({ accent }),
   };
 }
-
-export function readAppearance(): AppearanceState {
-  return getSnapshot();
-}

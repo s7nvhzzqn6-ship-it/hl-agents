@@ -8,7 +8,7 @@ import {
   consolidationRunner,
   dueConsolidationItems,
   pendingReflectTurnIds,
-} from "../../packages/host/src/manager/consolidation-runner.ts";
+} from "@hl/domain-memory";
 
 test("consolidation queue: failed items back off and become dead letters", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-consolidation-retry-"));

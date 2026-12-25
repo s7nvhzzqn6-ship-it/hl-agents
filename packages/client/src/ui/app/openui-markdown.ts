@@ -21,7 +21,7 @@ function officialCell(value: string): string {
 }
 
 /** 用官方聊天组件库生成 Card + CardHeader + Table 程序。 */
-function officialTableLang(title: string, description: string, columns: string[], rows: string[][]): string {
+export function officialTableLang(title: string, description: string, columns: string[], rows: string[][]): string {
   const columnVars = columns.map((_, index) => `col${index}`);
   return [
     "root = Card([header, table])",

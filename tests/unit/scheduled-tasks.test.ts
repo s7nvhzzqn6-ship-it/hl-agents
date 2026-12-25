@@ -9,7 +9,7 @@ import {
   nextRunAfter,
   ScheduledTaskStore,
 } from "@hl/host";
-import { automationTools } from "../../packages/host/src/manager/tools/automation-tools.ts";
+import { automationTools } from "@hl/domain-automation";
 
 const REFERENCE = new Date(2026, 0, 2, 13, 30, 0, 0); // 周五
 

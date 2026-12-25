@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -26,13 +26,11 @@ import type {
   SkillVersionView,
   SkillView,
 } from "@hl/contracts";
-import { atomicWriteJson, expandHome, normalizeSkillDirEntry } from "./settings.ts";
+import { atomicWriteJson, normalizeSkillDirEntry } from "./settings.ts";
+import { decodeUrlPart, downloadArchive, extractArchive, findManifestDirs, isDirectory, normalizeRelativeSubdir, parseLibrarySource, pathExists, resolveLocalDir as resolveLocalDirFs, sanitizeTree, type ErrorFactory } from "./library-fs.ts";
 
 const run = promisify(execFile);
 
-const MAX_ARCHIVE_BYTES = 20 * 1024 * 1024;
-const MAX_EXTRACTED_BYTES = 50 * 1024 * 1024;
-const MAX_EXTRACTED_FILES = 2_000;
 const MAX_CANDIDATES = 50;
 const MAX_SNAPSHOTS_PER_SKILL = 5;
 const MAX_AUTHORED_PER_BOT = 20;
@@ -64,6 +62,10 @@ export class SkillLibraryError extends Error {
     this.code = code;
   }
 }
+
+const failSource: ErrorFactory = (message) => {
+  throw new SkillLibraryError("SKILL_SOURCE_INVALID", message);
+};
 
 export interface ManagedSkillRecord {
   name: string;
@@ -138,107 +140,17 @@ function hashContent(text: string): string {
   return "sha256:" + createHash("sha256").update(text).digest("hex");
 }
 
-function normalizeRelative(value?: string): string | undefined {
-  if (!value) return undefined;
-  const parts = value.replace(/\\/g, "/").split("/").filter(Boolean);
-  if (parts.some((part) => part === "..")) {
-    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "subdir must not contain ..");
-  }
-  return parts.join("/") || undefined;
-}
 
-function decode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
 
-/**
- * 把用户输入的地址归一成可执行的来源：
- * GitHub 仓库/tree 子目录、通用 git URL、zip/tar.gz 直链、单个 SKILL.md。
- */
+/** 把用户输入的地址归一成可执行的来源（GitHub / git / 归档 / SKILL.md）。 */
 export function parseSkillSource(
   input: string,
   refOverride?: string,
   subdirOverride?: string,
 ): SkillSourceSpec {
-  const trimmed = input.trim();
-  if (!trimmed) throw new SkillLibraryError("SKILL_SOURCE_INVALID", "url is required");
-  let url: URL;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "url must be an absolute http(s) url");
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "url must use http or https");
-  }
-
-  if (url.hostname === "github.com" || url.hostname === "www.github.com") {
-    const segments = url.pathname.split("/").filter(Boolean);
-    const owner = segments[0];
-    const repo = segments[1]?.replace(/\.git$/i, "");
-    if (!owner || !repo) {
-      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "github url must be /owner/repo");
-    }
-    let ref = refOverride;
-    let subdir = subdirOverride;
-    if (segments[2] === "tree" && segments[3]) {
-      ref = refOverride ?? decode(segments[3]);
-      subdir = subdirOverride ?? segments.slice(4).map(decode).join("/");
-    } else if (segments[2] === "blob" && segments[3]) {
-      ref = refOverride ?? decode(segments[3]);
-      const rest = segments.slice(4).map(decode);
-      if (rest[rest.length - 1]?.toLowerCase() === "skill.md") rest.pop();
-      subdir = subdirOverride ?? rest.join("/");
-    }
-    const resolvedRef = ref?.trim() || "HEAD";
-    const safeSubdir = normalizeRelative(subdir);
-    const refPath = resolvedRef.split("/").map(encodeURIComponent).join("/");
-    return {
-      kind: "github",
-      displayUrl: trimmed,
-      url: `https://codeload.github.com/${owner}/${repo}/tar.gz/${refPath}`,
-      gitUrl: `https://github.com/${owner}/${repo}.git`,
-      ref: resolvedRef,
-      subdir: safeSubdir,
-    };
-  }
-
-  if (/\.git$/i.test(url.pathname)) {
-    return {
-      kind: "git",
-      displayUrl: trimmed,
-      url: trimmed,
-      gitUrl: trimmed,
-      subdir: normalizeRelative(subdirOverride),
-    };
-  }
-
-  const pathname = url.pathname.toLowerCase();
-  if (pathname.endsWith(".md")) {
-    return { kind: "file", displayUrl: trimmed, url: trimmed };
-  }
-  if (
-    url.hostname === "codeload.github.com" ||
-    pathname.endsWith(".zip") ||
-    pathname.endsWith(".tar.gz") ||
-    pathname.endsWith(".tgz")
-  ) {
-    return {
-      kind: "archive",
-      displayUrl: trimmed,
-      url: trimmed,
-      subdir: normalizeRelative(subdirOverride),
-    };
-  }
-  throw new SkillLibraryError(
-    "SKILL_SOURCE_INVALID",
-    "unsupported url: use github repo, git url, zip/tar.gz archive or a SKILL.md link",
-  );
+  return parseLibrarySource(input, refOverride, subdirOverride, ".md", "SKILL.md", failSource);
 }
+
 
 function defaultLocalDirs(root: string): string[] {
   return [path.join(os.homedir(), ".codebuddy", "skills"), path.join(root, "local")];
@@ -349,95 +261,11 @@ function normalizeRecord(raw: unknown): ManagedSkillRecord | null {
   };
 }
 
-async function pathExists(target: string): Promise<boolean> {
-  try {
-    await stat(target);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
-async function isDirectory(target: string): Promise<boolean> {
-  const info = await stat(target).catch(() => null);
-  return info?.isDirectory() === true;
-}
 
 /** 解压后清理非普通文件（符号链接、设备文件），并限制体积与数量 */
-async function sanitizeTree(root: string): Promise<void> {
-  let files = 0;
-  let bytes = 0;
-  const walk = async (dir: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const target = path.join(dir, entry.name);
-      const info = await lstat(target);
-      if (info.isSymbolicLink()) {
-        await rm(target, { force: true });
-        continue;
-      }
-      if (info.isDirectory()) {
-        await walk(target);
-        continue;
-      }
-      if (!info.isFile()) {
-        await rm(target, { force: true });
-        continue;
-      }
-      files += 1;
-      bytes += info.size;
-      if (files > MAX_EXTRACTED_FILES || bytes > MAX_EXTRACTED_BYTES) {
-        throw new SkillLibraryError(
-          "SKILL_SOURCE_INVALID",
-          "archive is too large after extraction",
-        );
-      }
-    }
-  };
-  await walk(root);
-}
 
 /** 递归找含 SKILL.md 的目录；找到后不再向下，限制深度与数量 */
-async function findSkillDirs(root: string, subdir?: string): Promise<string[]> {
-  let base = root;
-  if (subdir) {
-    base = path.join(root, subdir);
-    if (!(await isDirectory(base))) {
-      const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-      const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
-      if (dirs.length === 1) {
-        const nested = path.join(root, dirs[0]!.name, subdir);
-        if (await isDirectory(nested)) base = nested;
-      }
-    }
-  } else {
-    // GitHub tarball 解压后通常有一层 repo-ref/ 目录
-    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
-    const hasSkill = entries.some((entry) => entry.isFile() && entry.name === "SKILL.md");
-    const dirs = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
-    if (!hasSkill && dirs.length === 1) base = path.join(root, dirs[0]!.name);
-  }
-
-  const found: string[] = [];
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > 5 || found.length >= MAX_CANDIDATES) return;
-    const info = await stat(path.join(dir, "SKILL.md")).catch(() => null);
-    if (info?.isFile()) {
-      found.push(dir);
-      return;
-    }
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name === "node_modules" || entry.name === ".git" || entry.name.startsWith(".")) {
-        continue;
-      }
-      await walk(path.join(dir, entry.name), depth + 1);
-    }
-  };
-  await walk(base, 0);
-  return found;
-}
 
 function candidateWhenToUse(meta: ParsedSkill["meta"]): string {
   const cue = meta.triggers.slice(0, 3).join(" / ") || meta.description || meta.name;
@@ -1048,7 +876,7 @@ export class SkillLibrary {
       const tmp = path.join(this.installedRoot(), `.tmp-${name}-${randomUUID()}`);
       const backup = path.join(this.installedRoot(), `.old-${name}-${randomUUID()}`);
       await cp(candidate.dir, tmp, { recursive: true });
-      await sanitizeTree(tmp);
+      await sanitizeTree(tmp, failSource);
       const moved = await pathExists(target);
       if (moved) await rename(target, backup);
       try {
@@ -1103,7 +931,7 @@ export class SkillLibrary {
     const tmp = path.join(this.installedRoot(), `.tmp-${name}-${randomUUID()}`);
     const backup = path.join(this.installedRoot(), `.old-${name}-${randomUUID()}`);
     await cp(source, tmp, { recursive: true });
-    await sanitizeTree(tmp);
+    await sanitizeTree(tmp, failSource);
     const moved = await pathExists(target);
     if (moved) await rename(target, backup);
     try {
@@ -1394,7 +1222,7 @@ export class SkillLibrary {
     }
     const tmp = path.join(this.installedRoot(), ".tmp-" + name + "-" + randomUUID().slice(0, 8));
     await cp(input.stagedDir, tmp, { recursive: true });
-    await sanitizeTree(tmp);
+    await sanitizeTree(tmp, failSource);
     await rename(tmp, target);
     const now = new Date().toISOString();
     const record: ManagedSkillRecord = {
@@ -1461,17 +1289,9 @@ export class SkillLibrary {
     return changed;
   }
 
+
   private async resolveLocalDir(input: string, mustExist: boolean): Promise<string> {
-    const expanded = expandHome(input.trim());
-    if (!expanded) throw new SkillLibraryError("SKILL_SOURCE_INVALID", "path is required");
-    if (!path.isAbsolute(expanded)) {
-      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "local dir must be an absolute path");
-    }
-    const resolved = path.resolve(expanded);
-    if (mustExist && !(await isDirectory(resolved))) {
-      throw new SkillLibraryError("SKILL_SOURCE_INVALID", "local dir does not exist");
-    }
-    return resolved;
+    return await resolveLocalDirFs(input, mustExist, failSource);
   }
 
   /**
@@ -1570,7 +1390,7 @@ export class SkillLibrary {
       const tmp = path.join(this.installedRoot(), `.tmp-${name}-${randomUUID()}`);
       try {
         await cp(candidate.dir, tmp, { recursive: true });
-        await sanitizeTree(tmp);
+        await sanitizeTree(tmp, failSource);
         await rename(tmp, target);
       } catch (error) {
         await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
@@ -1620,7 +1440,7 @@ export class SkillLibrary {
   ): Promise<Candidate[]> {
     if (spec.kind === "file") {
       const file = path.join(workspace, "SKILL.md");
-      await this.download(spec.url, file);
+      await downloadArchive(spec.url, file, { fetcher: this.fetcher, timeoutMs: this.timeoutMs, allowPrivateNetwork: this.allowPrivateNetwork, userAgent: "hl-agents-skill-installer", fail: failSource });
       const raw = await readFile(file, "utf8");
       const parsed = parseSkillMarkdown(raw);
       return parsed ? [{ dir: workspace, raw, parsed }] : [];
@@ -1641,7 +1461,7 @@ export class SkillLibrary {
         ],
         { timeout: this.timeoutMs },
       );
-      const dirs = await findSkillDirs(repo, spec.subdir);
+      const dirs = await findManifestDirs(repo, "SKILL.md", spec.subdir, 5, 50);
       return await this.readCandidates(dirs, await this.remoteCommit(spec.gitUrl, spec.ref));
     }
 
@@ -1649,11 +1469,12 @@ export class SkillLibrary {
       workspace,
       spec.kind === "github" ? "source.tar.gz" : archiveName(spec.url),
     );
-    await this.download(spec.url, archive);
+    await downloadArchive(spec.url, archive, { fetcher: this.fetcher, timeoutMs: this.timeoutMs, allowPrivateNetwork: this.allowPrivateNetwork, userAgent: "hl-agents-skill-installer", fail: failSource });
     const stage = path.join(workspace, "stage");
     await mkdir(stage, { recursive: true, mode: 0o700 });
-    await this.extract(archive, stage);
-    const dirs = await findSkillDirs(stage, spec.subdir);
+    await extractArchive(archive, stage, this.timeoutMs, failSource);
+    await sanitizeTree(stage, failSource);
+    const dirs = await findManifestDirs(stage, "SKILL.md", spec.subdir, 5, 50);
     return await this.readCandidates(dirs, await this.remoteCommit(spec.gitUrl, spec.ref));
   }
 
@@ -1674,65 +1495,7 @@ export class SkillLibrary {
     return out;
   }
 
-  private async download(url: string, dest: string): Promise<void> {
-    let current = new URL(url);
-    for (let hop = 0; hop < 5; hop += 1) {
-      await assertAllowedUrl(current, this.allowPrivateNetwork);
-      const response = await this.fetcher(current, {
-        redirect: "manual",
-        headers: { "user-agent": "hl-agents-skill-installer" },
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
-        if (!location) {
-          throw new SkillLibraryError("SKILL_SOURCE_INVALID", "redirect without location");
-        }
-        current = new URL(location, current);
-        continue;
-      }
-      if (!response.ok) {
-        throw new SkillLibraryError(
-          "SKILL_SOURCE_INVALID",
-          `download failed: HTTP ${response.status}`,
-        );
-      }
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.byteLength > MAX_ARCHIVE_BYTES) {
-        throw new SkillLibraryError("SKILL_SOURCE_INVALID", "archive exceeds 20MB");
-      }
-      await writeFile(dest, buffer, { mode: 0o600 });
-      return;
-    }
-    throw new SkillLibraryError("SKILL_SOURCE_INVALID", "too many redirects");
-  }
 
-  private async extract(archive: string, dest: string): Promise<void> {
-    // Git Bash 的 tar/unzip 会把 Windows 绝对路径里的 "C:" 当成远程主机；
-    // 统一在归档所在目录执行，并传相对路径。
-    const cwd = path.dirname(archive);
-    const relativeArchive = path.basename(archive);
-    const relativeDest = path.relative(cwd, dest).split(path.sep).join("/");
-    try {
-      if (/\.zip$/i.test(archive)) {
-        await run("unzip", ["-q", relativeArchive, "-d", relativeDest], {
-          cwd,
-          timeout: this.timeoutMs,
-        });
-      } else {
-        await run("tar", ["-xzf", relativeArchive, "-C", relativeDest], {
-          cwd,
-          timeout: this.timeoutMs,
-        });
-      }
-    } catch (error) {
-      throw new SkillLibraryError(
-        "SKILL_SOURCE_INVALID",
-        `extract failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    await sanitizeTree(dest);
-  }
 
   private async remoteCommit(gitUrl?: string, ref?: string): Promise<string | undefined> {
     if (!gitUrl) return undefined;
@@ -1779,7 +1542,7 @@ export class SkillLibrary {
       `${record.name}-${this.now().getTime()}-${randomUUID().slice(0, 8)}`,
     );
     await cp(path.join(this.installedRoot(), record.name), dir, { recursive: true });
-    await sanitizeTree(dir);
+    await sanitizeTree(dir, failSource);
     manifest.snapshots.push({
       name: record.name,
       path: path.relative(this.root, dir),

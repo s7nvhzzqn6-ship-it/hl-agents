@@ -1067,7 +1067,7 @@ test("code agents: 终端接管占用 workspace 时 code_task 返回 BUSY", asyn
 
 test("执行手凭据优先级：执行手 > Bot 模型条目 > 全局", async () => {
   const { codeAgentEnvForBot } = await import(
-    "../../packages/host/src/manager/code-agent-api.ts"
+    "@hl/domain-bots"
   );
   const globalEnv = { PI_CODING_AGENT_DIR: "/tmp/pi", DEEPSEEK_API_KEY: "global-key" };
   const botModel = { name: "deepseek", provider: "deepseek", model: "deepseek-v3", apiKey: "bot-key" } as never;
@@ -1096,7 +1096,7 @@ test("执行手凭据优先级：执行手 > Bot 模型条目 > 全局", async (
 
 test("pi per-bot 配置：只在 Bot 条目改了 provider/baseUrl/key 时覆盖", async () => {
   const { resolveBotPiConfig } = await import(
-    "../../packages/host/src/manager/code-agent-api.ts"
+    "@hl/domain-bots"
   );
   const base = {
     globalProvider: "deepseek",
@@ -1134,7 +1134,7 @@ test("pi per-bot 配置目录：provider/baseUrl/key 三者对齐且不落盘密
   const botId = path.basename(root);
   try {
     const { codeAgentApi } = await import(
-      "../../packages/host/src/manager/code-agent-api.ts"
+      "@hl/domain-bots"
     );
     const ctx = {
       store: { root },

@@ -21,7 +21,6 @@ import type {
 } from "@hl/contracts";
 import { COMPUTER_TASK_TOOL_NAME } from "@hl/contracts";
 import type { BotRegistry } from "./bots.ts";
-import { availableVoiceView } from "./voice-view.ts";
 import {
   isReasoningEffortSetting,
   MAX_STEPS_LIMIT,

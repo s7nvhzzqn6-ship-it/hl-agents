@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -47,7 +46,6 @@ import {
 } from "@hl/harness";
 
 /** 模型条目：一个可调用的模型（支持多供应商） */
-
 
 /** 全局配置（左下角设置）：模型条目 + 默认模型 + 通用默认值 */
 export interface GlobalSettings {
@@ -407,7 +405,6 @@ export function normalizeComputerSettings(
 
 /** 每 Bot 配置（右键 Bot 卡片）：名字、工作目录、选用模型、运行限制 */
 
-
 export const MAX_STEPS_LIMIT = 999;
 export const MAX_TOOL_CALLS_LIMIT = 999;
 
@@ -588,18 +585,6 @@ export function normalizeReasoningEffort(
   fallback: ReasoningEffortSetting,
 ): ReasoningEffortSetting {
   return isReasoningEffortSetting(value) ? value : fallback;
-}
-
-export function normalizeModelList(value: unknown, fallback: string[]): string[] {
-  if (!Array.isArray(value)) return fallback;
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string") continue;
-    const model = item.trim();
-    if (!model || model.length > 120 || out.includes(model)) continue;
-    out.push(model);
-  }
-  return out.length ? out : fallback;
 }
 
 export function normalizeName(value: unknown, fallback: string): string {

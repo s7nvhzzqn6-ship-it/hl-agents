@@ -46,8 +46,8 @@ import type {
 import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/contracts";
 import { collectCapabilities, aggregateCapabilities } from "@hl/capabilities";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
-import { codeAgentEnvForBot } from "./code-agent-api.ts";
-import type { ModelEntry } from "../settings.ts";
+import { codeAgentEnvForBot } from "@hl/domain-bots";
+import type { ModelEntry } from "@hl/domain-bots";
 import type { StablePromptCache } from "@hl/domain-memory";
 import { generateSystemPrompt, type LibrarySpec } from "@openuidev/lang-core";
 import openuiChatSpec from "../openui-chat.spec.json" with { type: "json" };
@@ -170,7 +170,7 @@ export interface RuntimeCtx {
   /** 自建技能写入能力；只有 Bot 自己能改自己的技能 */
   skillAuthorFor(botId: string): SkillAuthor;
   codeAgentCapabilitiesFor(profile: ConversationState["profile"], env: WorkspaceEnvironment): RuntimeOptions["codeAgentCapabilities"];
-  remoteRegistry(): import("../remote-registry.ts").RemoteRegistry;
+  remoteRegistry(): import("@hl/domain-bots").RemoteRegistry;
   /** 节点 Bot 子进程执行器配置；null 表示本机执行（阶段 2b） */
   nodeExecutorFor?(botId: string): Promise<import("../node-executor.ts").NodeExecutorOptions | null>;
   /** 同步查询节点 Bot 的远端工作区；null 表示本机执行 */

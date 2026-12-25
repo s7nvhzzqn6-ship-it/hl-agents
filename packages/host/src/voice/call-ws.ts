@@ -13,10 +13,6 @@ function currentActiveCallCount(): number {
   return activeCalls.size;
 }
 
-export function activeVoiceCallCount(): number {
-  return currentActiveCallCount();
-}
-
 function safeBotId(raw: string): string | null {
   let botId: string;
   try {

@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { Message, Usage } from "@hl/ai";
+import type { Usage } from "@hl/ai";
 import type { ConversationHistoryEntry, ConversationHistoryView, ConversationStatus, TurnView } from "@hl/contracts";
 import type { ConversationRecord } from "./state-types.ts";
 export type { ConversationRecord } from "./state-types.ts";

@@ -26,7 +26,7 @@ import {
   blockedCategoryLabel,
   completedOpsLine,
   userFacingError,
-} from "../../packages/host/src/manager/turn-runner.ts";
+} from "@hl/domain-bots";
 
 test("mcp overlay: Escape 从草稿、导入、预设再到详情", () => {
   const none = { draft: false, importOpen: false, catalogOpen: false, detail: false };

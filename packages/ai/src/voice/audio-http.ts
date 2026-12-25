@@ -13,10 +13,6 @@ export class VoiceHttpError extends Error {
   }
 }
 
-export interface VoiceAudioFormatName {
-  format: string;
-}
-
 export interface AudioChunk {
   data: Uint8Array;
   mime: string;

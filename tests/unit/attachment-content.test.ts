@@ -4,7 +4,7 @@ import type { AttachmentView } from "@hl/contracts";
 import {
   extractWorkspaceText,
   prepareAttachmentContent,
-} from "../../packages/host/src/manager/attachment-content.ts";
+} from "@hl/domain-bots";
 
 /** 构造仅含 word/document.xml 的最小 docx（store 模式 ZIP） */
 function makeDocx(bodyText: string): Buffer {

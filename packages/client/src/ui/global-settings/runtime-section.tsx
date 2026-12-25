@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import type { RuntimeSettingsPatch, RuntimeSettingsView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
-import { Toggle } from "../dialog-shell.tsx";
-
-const FIELD_CLASS =
-  "w-full rounded-lg border border-black/10 bg-white px-2.5 py-2 text-[13px] outline-none focus:border-emerald-500";
-const LABEL_CLASS = "mb-1.5 block text-[11.5px] font-medium text-zinc-500";
-const CARD_CLASS = "rounded-xl bg-black/[0.03] p-4";
-const BTN_CLASS =
-  "rounded-lg bg-zinc-900 px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40";
+import {
+  BTN_CLASS,
+  CARD_CLASS,
+  FIELD_CLASS,
+  FormField,
+  Notice,
+  TextInput,
+  ToggleRow,
+} from "../app/ui/controls.tsx";
 
 function minutesFromMs(ms: number): string {
   return String(Math.round((ms / 60_000) * 100) / 100);
@@ -114,82 +115,32 @@ export function RuntimeSection(): React.JSX.Element {
 
   return (
     <div className="space-y-4">
-      {error ? (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12.5px] text-rose-700">
-          {error}
-        </div>
-      ) : null}
-      {notice ? (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-700">
-          {notice}
-        </div>
-      ) : null}
+      <Notice message={error} />
+      <Notice tone="success" message={notice} />
 
       <section className={CARD_CLASS}>
         <div className="text-[12.5px] font-medium text-zinc-800">终端与 WSL</div>
         {!draft.bashAvailable ? (
-          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] leading-5 text-amber-800">
-            当前宿主启动时未检测到可用的 bash（Windows 需安装 Git Bash）；启用开关后仍需安装 bash 并重启宿主。
-          </div>
+          <Notice tone="warning" message="当前宿主启动时未检测到可用的 bash（Windows 需安装 Git Bash）；启用开关后仍需安装 bash 并重启宿主。" />
         ) : null}
-        <div className="mt-3 flex items-start justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
-          <span>
-            <span className="block text-[12px] font-medium text-zinc-700">启用 bash 工具</span>
-            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
-              关闭后不向 Bot 注册 bash 工具；旧环境变量 HL_DESKTOP_BASH=0 作为未保存配置时的默认值
-            </span>
-          </span>
-          <Toggle
-            checked={draft.bashEnabled}
-            disabled={busy}
-            label="启用 bash 工具"
-            onChange={(next) => update("bashEnabled", next)}
-          />
-        </div>
+        <ToggleRow
+          className="mt-3"
+          title="启用 bash 工具"
+          description="关闭后不向 Bot 注册 bash 工具；旧环境变量 HL_DESKTOP_BASH=0 作为未保存配置时的默认值"
+          checked={draft.bashEnabled}
+          disabled={busy}
+          label="启用 bash 工具"
+          onChange={(next) => update("bashEnabled", next)}
+        />
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-wsl-distro">
-              WSL 发行版（空 = 系统默认）
-            </label>
-            <input
-              id="runtime-wsl-distro"
-              value={draft.wslDistro}
-              disabled={busy}
-              spellCheck={false}
-              placeholder="Ubuntu"
-              onChange={(event) => update("wslDistro", event.target.value)}
-              className={FIELD_CLASS}
-            />
-          </div>
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-bash-path">
-              Git Bash 路径（空 = 自动探测）
-            </label>
-            <input
-              id="runtime-bash-path"
-              value={draft.bashPath}
-              disabled={busy}
-              spellCheck={false}
-              placeholder={"C:\\Program Files\\Git\\bin\\bash.exe"}
-              onChange={(event) => update("bashPath", event.target.value)}
-              className={FIELD_CLASS}
-            />
-          </div>
+          <FormField label="WSL 发行版（空 = 系统默认）" htmlFor="runtime-wsl-distro">
+            <TextInput id="runtime-wsl-distro" value={draft.wslDistro} disabled={busy} spellCheck={false} placeholder="Ubuntu" onChange={(value) => update("wslDistro", value)} />
+          </FormField>
+          <FormField label="Git Bash 路径（空 = 自动探测）" htmlFor="runtime-bash-path">
+            <TextInput id="runtime-bash-path" value={draft.bashPath} disabled={busy} spellCheck={false} placeholder={"C:\\Program Files\\Git\\bin\\bash.exe"} onChange={(value) => update("bashPath", value)} />
+          </FormField>
         </div>
-        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
-          <span>
-            <span className="block text-[12px] font-medium text-zinc-700">保持 WSL 常驻</span>
-            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
-              进入应用后后台让默认 WSL 发行版保持运行，减少首次访问的冷启动延迟
-            </span>
-          </span>
-          <Toggle
-            checked={draft.wslKeepAlive}
-            disabled={busy}
-            label="保持 WSL 常驻"
-            onChange={(next) => update("wslKeepAlive", next)}
-          />
-        </div>
+        <ToggleRow className="mt-3" title="保持 WSL 常驻" description="进入应用后后台让默认 WSL 发行版保持运行，减少首次访问的冷启动延迟" checked={draft.wslKeepAlive} disabled={busy} label="保持 WSL 常驻" onChange={(next) => update("wslKeepAlive", next)} />
         <p className="mt-2 text-[11.5px] leading-5 text-zinc-500">
           旧环境变量 HL_WSL_DISTRO、HL_BASH_PATH、HL_WSL_KEEPALIVE 仅在未保存配置时作为默认值。
         </p>
@@ -198,94 +149,55 @@ export function RuntimeSection(): React.JSX.Element {
       <section className={CARD_CLASS}>
         <div className="text-[12.5px] font-medium text-zinc-800">网页搜索与向量检索</div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-search-base-url">
-              自定义搜索端点（SearXNG 兼容 JSON，可留空）
-            </label>
-            <input
+          <FormField label="自定义搜索端点（SearXNG 兼容 JSON，可留空）" htmlFor="runtime-search-base-url">
+            <TextInput
               id="runtime-search-base-url"
               value={draft.searchBaseUrl}
               disabled={busy}
               spellCheck={false}
               placeholder="https://searx.example.com"
-              onChange={(event) => update("searchBaseUrl", event.target.value)}
-              className={FIELD_CLASS}
+              onChange={(value) => update("searchBaseUrl", value)}
             />
-          </div>
-          <div className="flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
-            <span>
-              <span className="block text-[12px] font-medium text-zinc-700">允许内网搜索端点</span>
-              <span className="mt-0.5 block text-[11.5px] text-zinc-500">仅对上方自定义端点生效</span>
-            </span>
-            <Toggle
-              checked={draft.searchAllowPrivate}
-              disabled={busy}
-              label="允许内网搜索端点"
-              onChange={(next) => update("searchAllowPrivate", next)}
-            />
-          </div>
+          </FormField>
+          <ToggleRow align="center" title="允许内网搜索端点" description="仅对上方自定义端点生效" checked={draft.searchAllowPrivate} disabled={busy} label="允许内网搜索端点" onChange={(next) => update("searchAllowPrivate", next)} />
         </div>
-        <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
-          <span>
-            <span className="block text-[12px] font-medium text-zinc-700">启用知识库向量检索</span>
-            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
-              OpenAI 兼容 embeddings；未配置或不可用时回落到关键词检索（重启宿主后生效）
-            </span>
-          </span>
-          <Toggle
-            checked={draft.embeddingEnabled}
-            disabled={busy}
-            label="启用知识库向量检索"
-            onChange={(next) => update("embeddingEnabled", next)}
-          />
-        </div>
+        <ToggleRow
+          className="mt-4"
+          title="启用知识库向量检索"
+          description="OpenAI 兼容 embeddings；未配置或不可用时回落到关键词检索（重启宿主后生效）"
+          checked={draft.embeddingEnabled}
+          disabled={busy}
+          label="启用知识库向量检索"
+          onChange={(next) => update("embeddingEnabled", next)}
+        />
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-embedding-base-url">
-              Embeddings 接口地址（空 = 跟随默认模型供应商）
-            </label>
-            <input
+          <FormField label="Embeddings 接口地址（空 = 跟随默认模型供应商）" htmlFor="runtime-embedding-base-url">
+            <TextInput
               id="runtime-embedding-base-url"
               value={draft.embeddingBaseUrl}
               disabled={busy}
               spellCheck={false}
               placeholder="https://api.openai.com/v1"
-              onChange={(event) => update("embeddingBaseUrl", event.target.value)}
-              className={FIELD_CLASS}
+              onChange={(value) => update("embeddingBaseUrl", value)}
             />
-          </div>
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-embedding-model">
-              Embeddings 模型（空 = 默认 text-embedding-3-small）
-            </label>
-            <input
-              id="runtime-embedding-model"
-              value={draft.embeddingModel}
-              disabled={busy}
-              spellCheck={false}
-              placeholder="text-embedding-3-small"
-              onChange={(event) => update("embeddingModel", event.target.value)}
-              className={FIELD_CLASS}
-            />
-          </div>
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-embedding-key">
-              Embeddings API Key
-            </label>
-            <input
+          </FormField>
+          <FormField label="Embeddings 模型（空 = 默认 text-embedding-3-small）" htmlFor="runtime-embedding-model">
+            <TextInput id="runtime-embedding-model" value={draft.embeddingModel} disabled={busy} spellCheck={false} placeholder="text-embedding-3-small" onChange={(value) => update("embeddingModel", value)} />
+          </FormField>
+          <FormField label="Embeddings API Key" htmlFor="runtime-embedding-key">
+            <TextInput
               id="runtime-embedding-key"
               type="password"
               value={embeddingKey}
               disabled={busy}
               autoComplete="new-password"
               placeholder={draft.hasEmbeddingApiKey ? "已配置，留空保持不变" : "未配置，留空则跟随默认模型 Key"}
-              onChange={(event) => {
-                setEmbeddingKey(event.target.value);
-                if (event.target.value.trim()) setClearEmbeddingKey(false);
+              onChange={(value) => {
+                setEmbeddingKey(value);
+                if (value.trim()) setClearEmbeddingKey(false);
               }}
-              className={FIELD_CLASS}
             />
-          </div>
+          </FormField>
           <div className="flex items-end pb-2">
             {draft.hasEmbeddingApiKey ? (
               <label className="flex items-center gap-2 text-[12px] text-zinc-600">
@@ -310,34 +222,26 @@ export function RuntimeSection(): React.JSX.Element {
 
       <section className={CARD_CLASS}>
         <div className="text-[12.5px] font-medium text-zinc-800">无头浏览器（Web / API）</div>
-        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
-          <span>
-            <span className="block text-[12px] font-medium text-zinc-700">启用无头浏览器运行时</span>
-            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
-              供 Web 端和外部程序使用 browser_* 工具；需先安装 Playwright Chromium，重启宿主后生效
-            </span>
-          </span>
-          <Toggle
-            checked={draft.headlessBrowser}
-            disabled={busy}
-            label="启用无头浏览器运行时"
-            onChange={(next) => update("headlessBrowser", next)}
-          />
-        </div>
-        <div className="mt-3">
-          <label className={LABEL_CLASS} htmlFor="runtime-headless-profile">
-            持久化 profile 目录（可留空）
-          </label>
-          <input
+        <ToggleRow
+          className="mt-3"
+          title="启用无头浏览器运行时"
+          description="供 Web 端和外部程序使用 browser_* 工具；需先安装 Playwright Chromium，重启宿主后生效"
+          checked={draft.headlessBrowser}
+          disabled={busy}
+          label="启用无头浏览器运行时"
+          onChange={(next) => update("headlessBrowser", next)}
+        />
+        <FormField label="持久化 profile 目录（可留空）" htmlFor="runtime-headless-profile">
+          <TextInput
             id="runtime-headless-profile"
+            className={FIELD_CLASS + " mt-3"}
             value={draft.headlessBrowserProfile}
             disabled={busy}
             spellCheck={false}
             placeholder="留空使用临时目录"
-            onChange={(event) => update("headlessBrowserProfile", event.target.value)}
-            className={FIELD_CLASS}
+            onChange={(value) => update("headlessBrowserProfile", value)}
           />
-        </div>
+        </FormField>
         <p className="mt-2 text-[11.5px] leading-5 text-zinc-500">
           旧环境变量 HL_HEADLESS_BROWSER、HL_HEADLESS_BROWSER_PROFILE 仅在未保存配置时作为默认值。
         </p>
@@ -345,70 +249,29 @@ export function RuntimeSection(): React.JSX.Element {
 
       <section className={CARD_CLASS}>
         <div className="text-[12.5px] font-medium text-zinc-800">后台任务与历史</div>
-        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
-          <span>
-            <span className="block text-[12px] font-medium text-zinc-700">启用后台自进化</span>
-            <span className="mt-0.5 block text-[11.5px] text-zinc-500">
-              定期扫描失败/纠正/性能指标并补复盘，不等待用户新提问；保存后立即重排定时器
-            </span>
-          </span>
-          <Toggle
-            checked={draft.selfImprovementEnabled}
-            disabled={busy}
-            label="启用后台自进化"
-            onChange={(next) => update("selfImprovementEnabled", next)}
-          />
-        </div>
+        <ToggleRow
+          className="mt-3"
+          title="启用后台自进化"
+          description="定期扫描失败/纠正/性能指标并补复盘，不等待用户新提问；保存后立即重排定时器"
+          checked={draft.selfImprovementEnabled}
+          disabled={busy}
+          label="启用后台自进化"
+          onChange={(next) => update("selfImprovementEnabled", next)}
+        />
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-self-improvement-minutes">
-              自进化扫描间隔（分钟，0.1–1440）
-            </label>
-            <input
-              id="runtime-self-improvement-minutes"
-              type="number"
-              min={0.1}
-              max={1440}
-              step={0.1}
-              value={intervalMinutes}
-              disabled={busy}
-              onChange={(event) => setIntervalMinutes(event.target.value)}
-              className={FIELD_CLASS}
-            />
-          </div>
-          <div>
-            <label className={LABEL_CLASS} htmlFor="runtime-turn-retention">
-              历史保留轮数（20–500，默认 100）
-            </label>
-            <input
-              id="runtime-turn-retention"
-              type="number"
-              min={20}
-              max={500}
-              step={1}
-              value={draft.turnRetention}
-              disabled={busy}
-              onChange={(event) =>
-                update("turnRetention", Math.round(Number(event.target.value) || 0))
-              }
-              className={FIELD_CLASS}
-            />
-            <p className="mt-1 text-[11.5px] leading-4 text-zinc-500">
-              conversation.json 保留最近完整轮数；更早记录仍在日志中，可通过历史弹窗查看。
-            </p>
-          </div>
+          <FormField label="自进化扫描间隔（分钟，0.1–1440）" htmlFor="runtime-self-improvement-minutes">
+            <TextInput id="runtime-self-improvement-minutes" type="number" min={0.1} max={1440} step={0.1} value={intervalMinutes} disabled={busy} onChange={setIntervalMinutes} />
+          </FormField>
+          <FormField label="历史保留轮数（20–500，默认 100）" htmlFor="runtime-turn-retention" hint="conversation.json 保留最近完整轮数；更早记录仍在日志中，可通过历史弹窗查看。" >
+            <TextInput id="runtime-turn-retention" type="number" min={20} max={500} step={1} value={draft.turnRetention} disabled={busy} onChange={(value) => update("turnRetention", Math.round(Number(value) || 0))} />
+          </FormField>
         </div>
         <p className="mt-2 text-[11.5px] leading-5 text-zinc-500">
           旧环境变量 HL_SELF_IMPROVEMENT_INTERVAL_MS（≤0 关闭）、HL_TURN_RETENTION 仅在未保存配置时作为默认值。
         </p>
       </section>
 
-      <button
-        type="button"
-        onClick={() => void save()}
-        disabled={busy}
-        className={BTN_CLASS}
-      >
+      <button type="button" onClick={() => void save()} disabled={busy} className={BTN_CLASS}>
         {busy ? "保存中…" : "保存运行环境配置"}
       </button>
     </div>

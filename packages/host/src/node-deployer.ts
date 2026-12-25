@@ -53,7 +53,6 @@ export interface NodeDeployerDeps {
 }
 
 const NODE_HOME = ".hl/node";
-export const DEFAULT_NODE_PORT = 18789;
 
 export class NodeDeployer {
   private readonly deps: NodeDeployerDeps;
