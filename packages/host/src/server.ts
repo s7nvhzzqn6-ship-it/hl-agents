@@ -2127,6 +2127,91 @@ if (method === "DELETE" && playbookMatch) {
   sendJson(res, 200, { ok: removed });
   return true;
 }
+if (method === "GET" && url.pathname === "/api/documents") {
+  const query = url.searchParams.get("q") ?? url.searchParams.get("query") ?? "";
+  sendJson(res, 200, { documents: await ctx.manager.listDocuments(query) });
+  return true;
+}
+if (method === "POST" && url.pathname === "/api/documents") {
+  const body = await readJson(req);
+  const rows = Array.isArray(body.rows)
+    ? body.rows.filter((row): row is unknown[] => Array.isArray(row)).map((row) => row.map((cell) => String(cell ?? "")))
+    : undefined;
+  const document = await ctx.manager.saveDocument({
+    name: String(body.name ?? ""),
+    ...(typeof body.title === "string" ? { title: body.title } : {}),
+    ...(typeof body.mime === "string" ? { mime: body.mime } : {}),
+    ...(Array.isArray(body.tags)
+      ? { tags: body.tags.filter((tag): tag is string => typeof tag === "string") }
+      : {}),
+    ...(typeof body.format === "string" ? { format: body.format as never } : {}),
+    ...(typeof body.text === "string" ? { text: body.text } : {}),
+    ...(typeof body.contentBase64 === "string" ? { contentBase64: body.contentBase64 } : {}),
+    ...(rows ? { rows } : {}),
+  });
+  sendJson(res, 201, { document });
+  return true;
+}
+const docDownload = /^\/api\/documents\/([^/]+)\/download$/.exec(url.pathname);
+if (method === "GET" && docDownload) {
+  const { document, bytes } = await ctx.manager.documents.readBytes(decodeURIComponent(docDownload[1]!));
+  res.writeHead(200, {
+    "Content-Type": document.mime,
+    "Content-Length": bytes.length,
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(document.name)}`,
+    "Cache-Control": "no-store",
+  });
+  res.end(bytes);
+  return true;
+}
+const docText = /^\/api\/documents\/([^/]+)\/text$/.exec(url.pathname);
+if (method === "GET" && docText) {
+  sendJson(res, 200, await ctx.manager.readDocumentText(decodeURIComponent(docText[1]!)));
+  return true;
+}
+const docVersionDownload = /^\/api\/documents\/([^/]+)\/versions\/([^/]+)\/download$/.exec(url.pathname);
+if (method === "GET" && docVersionDownload) {
+  const { document, version, bytes } = await ctx.manager.documents.versionBytes(
+    decodeURIComponent(docVersionDownload[1]!),
+    decodeURIComponent(docVersionDownload[2]!),
+  );
+  res.writeHead(200, {
+    "Content-Type": document.mime,
+    "Content-Length": bytes.length,
+    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(version.name)}`,
+    "Cache-Control": "no-store",
+  });
+  res.end(bytes);
+  return true;
+}
+const docMatch = /^\/api\/documents\/([^/]+)$/.exec(url.pathname);
+if (docMatch) {
+  const id = decodeURIComponent(docMatch[1]!);
+  if (method === "GET") {
+    const document = await ctx.manager.getDocument(id);
+    if (!document) throw new HttpError(404, "DOCUMENT_NOT_FOUND", "文档不存在");
+    sendJson(res, 200, { document });
+    return true;
+  }
+  if (method === "PATCH" || method === "PUT") {
+    const body = await readJson(req);
+    const document = await ctx.manager.updateDocument(id, {
+      ...(typeof body.text === "string" ? { text: body.text } : {}),
+      ...(typeof body.contentBase64 === "string" ? { contentBase64: body.contentBase64 } : {}),
+      ...(typeof body.title === "string" ? { title: body.title } : {}),
+      ...(typeof body.name === "string" ? { name: body.name } : {}),
+      ...(Array.isArray(body.tags)
+        ? { tags: body.tags.filter((tag): tag is string => typeof tag === "string") }
+        : {}),
+    });
+    sendJson(res, 200, { document });
+    return true;
+  }
+  if (method === "DELETE") {
+    sendJson(res, 200, { ok: await ctx.manager.deleteDocument(id) });
+    return true;
+  }
+}
   return false;
 }
 
