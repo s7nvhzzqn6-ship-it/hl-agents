@@ -781,18 +781,47 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       onAuthRejected: () => handleGatewayHostRejected(),
       heartbeatBody:
         options.gateway?.heartbeatBody ??
-        (() => ({
-          ...(process.env.HL_GATEWAY_HOST_ENDPOINT?.trim()
-            ? { endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT.trim() }
-            : {}),
-          bots: manager.botSummaries().map((bot) => ({
-            id: bot.id,
-            name: bot.name,
-            ...(bot.primary ? { primary: true } : {}),
-            ...(bot.group ? { group: bot.group } : {}),
-            ...(bot.phase ? { phase: bot.phase } : {}),
-          })),
-        })),
+        (async () => {
+          const ownerUserId = gatewayHostMeta?.ownerUserId ?? savedHostIdentity?.ownerUserId;
+          const summaries = manager.botSummaries();
+          const owners = new Map<string, string | undefined>();
+          for (const bot of summaries) {
+            owners.set(bot.id, await manager.getBotOwner(bot.id).catch(() => undefined));
+          }
+          // 与 /api/bots 保持一致：给 Host owner 的主 Bot 打 primary，已有专属主 Bot 时不再上报无主旧 main（避免 Gateway 出现两个 hl）
+          const expected = ownerUserId
+            ? "main-" + ownerUserId.replace(/[^a-z0-9]/gi, "").slice(0, 8).toLowerCase()
+            : undefined;
+          const ownedMain = ownerUserId
+            ? summaries.find((bot) => {
+                if (owners.get(bot.id) !== ownerUserId) return false;
+                return bot.id === expected || bot.id === "main" || bot.id.startsWith("main-") || bot.alias === "main";
+              })
+            : undefined;
+          const legacyMain = summaries.find((bot) => bot.id === "main" && !owners.get(bot.id));
+          const primaryId = ownedMain?.id ?? legacyMain?.id ?? expected ?? "main";
+          const visible = summaries.filter((bot) => {
+            if (!ownerUserId) return true;
+            const owner = owners.get(bot.id);
+            if (owner === ownerUserId) return true;
+            const legacyUnowned = !owner || owner === "__owner__";
+            if (!legacyUnowned) return false;
+            // 已有专属主 Bot 时隐藏无主旧 main
+            return !(ownedMain && bot.id === "main");
+          });
+          return {
+            ...(process.env.HL_GATEWAY_HOST_ENDPOINT?.trim()
+              ? { endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT.trim() }
+              : {}),
+            bots: visible.map((bot) => ({
+              id: bot.id,
+              name: bot.name,
+              ...(bot.id === primaryId ? { primary: true } : {}),
+              ...(bot.group ? { group: bot.group } : {}),
+              ...(bot.phase ? { phase: bot.phase } : {}),
+            })),
+          };
+        }),
     });
     activeGatewayLink.start();
     activeTunnel = new GatewayTunnel({

@@ -22,7 +22,7 @@ export interface GatewayLinkOptions {
   /** Host 凭证被 Gateway 吊销（401）时回调；调用方应停止链接并要求用户重新登录 */
   onAuthRejected?: () => void;
   /** 每次心跳附带的数据（如本机 Bot 摘要，供 Gateway 日常门户展示） */
-  heartbeatBody?: () => Record<string, unknown>;
+  heartbeatBody?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   /** 心跳响应里 Gateway 返回的 Host 自检信息（desktopControlUserId 等） */
   onHostInfo?: (host: Record<string, unknown>) => void;
   logger?: (event: Record<string, unknown>) => void;
@@ -39,7 +39,7 @@ export class GatewayLink {
   private readonly onEvent?: (event: GatewayHostEvent) => void;
   private readonly onStatus?: (status: GatewayLinkStatus) => void;
   private readonly onAuthRejected?: () => void;
-  private readonly heartbeatBody?: () => Record<string, unknown>;
+  private readonly heartbeatBody?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   private readonly onHostInfo?: (host: Record<string, unknown>) => void;
   private readonly logger?: (event: Record<string, unknown>) => void;
   private readonly fetchImpl: typeof fetch;
@@ -121,7 +121,7 @@ export class GatewayLink {
     try {
       let payload: Record<string, unknown> = {};
       try {
-        payload = this.heartbeatBody?.() ?? {};
+        payload = (await this.heartbeatBody?.()) ?? {};
       } catch {
         payload = {};
       }
