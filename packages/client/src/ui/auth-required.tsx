@@ -118,8 +118,7 @@ export function AuthRequired({ onRetry }: { onRetry: () => void }) {
       <div className="w-full max-w-md">
         <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-black/[0.05] text-base font-semibold text-zinc-800">hl</div>
         <div className="sheet mt-7 p-6">
-          <div className="text-[12px] font-medium text-zinc-500">hl web</div>
-          <h1 className="mt-2 text-xl font-semibold tracking-tight text-zinc-900">登录后继续</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">登录后继续</h1>
           <p className="mt-2.5 text-[13px] leading-6 text-zinc-500">请使用 Gateway 账号登录；所有账号统一在 Gateway 管理。hl-web 可以执行本机命令，访问受限。</p>
           <form onSubmit={submit} className="mt-5 space-y-3">
             <label className="block">
