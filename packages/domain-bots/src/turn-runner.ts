@@ -39,12 +39,12 @@ export function isCompactCommand(input: string): boolean {
   return /^\/(compact|压缩)$/.test(input.trim());
 }
 
-/** 整条输入为 OpenUI 演示命令时，直接流式吐出工具 JSON 数组，用于展示数据列表渲染效果。 */
+/** 整条输入为 OpenUI 演示命令时，直接流式吐出显式 OpenUI 代码块，用于展示渲染效果。 */
 export function isOpenUIDemoCommand(input: string): boolean {
   return /^\/(openui|openui-demo|ui-demo|界面演示)$/i.test(input.trim());
 }
 
-const OPENUI_DEMO_BUGS = JSON.stringify([
+const OPENUI_DEMO_BUGS = [
   {
     id: "BUG-1421",
     title: "登录页偶发 500",
@@ -69,11 +69,41 @@ const OPENUI_DEMO_BUGS = JSON.stringify([
     assignee: "王强",
     createdAt: "2026-12-08",
   },
-]);
+];
+
+const OPENUI_DEMO_BUGS_JSON = JSON.stringify(OPENUI_DEMO_BUGS);
+
+function openuiDemoTableLang(): string {
+  const columns = ["ID", "标题", "状态", "优先级", "负责人", "创建时间"];
+  const rows = OPENUI_DEMO_BUGS.map((bug) => [
+    bug.id,
+    bug.title,
+    bug.status,
+    bug.priority,
+    bug.assignee,
+    bug.createdAt,
+  ]);
+  const columnVars = columns.map((_, index) => `col${index}`);
+  return [
+    "root = Card([header, table])",
+    `header = CardHeader("Bug 列表", "共 ${rows.length} 条")`,
+    `table = Table([${columnVars.join(", ")}])`,
+    ...columns.map(
+      (column, index) =>
+        `col${index} = Col(${JSON.stringify(column)}, [${rows
+          .map((row) => JSON.stringify(row[index] ?? ""))
+          .join(", ")}])`,
+    ),
+  ].join("\n");
+}
 
 const OPENUI_DEMO_TEXT = [
-  "已把工具返回的 bug 单渲染成 OpenUI 数据列表。",
+  "已用显式 OpenUI 代码块渲染工具返回的 bug 单（工具结果不再自动转数据列表）。",
   "每一行都来自工具结果里的 JSON 对象，不是 Markdown 表格，也不是截图。",
+  "",
+  "```openui",
+  openuiDemoTableLang(),
+  "```",
 ].join("\n");
 
 /** Turn 执行需要的 BotManager 能力；不含准入和 startTurn 入口。 */
@@ -912,7 +942,7 @@ export const turnRunner = {
     }
   },
 
-  /** OpenUI 演示 Turn：吐出工具返回的 JSON 数组，验证到前端数据列表组件的完整链路。 */
+  /** OpenUI 演示 Turn：先输出工具结果，再用显式 ```openui 代码块渲染数据列表。 */
   async *openuiDemoEvents(
     this: Ctx,
     state: ConversationState,
@@ -923,7 +953,7 @@ export const turnRunner = {
     state.record.messages.push({ role: "user", content: text });
     const call = { id: "openui-demo-" + randomUUID(), name: "bug_list", arguments: "{}" };
     yield { type: "tool_call", call };
-    yield { type: "tool_result", call, result: { ok: true, content: OPENUI_DEMO_BUGS } };
+    yield { type: "tool_result", call, result: { ok: true, content: OPENUI_DEMO_BUGS_JSON } };
     let offset = 0;
     while (offset < OPENUI_DEMO_TEXT.length) {
       const size = 32;

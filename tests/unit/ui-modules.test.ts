@@ -368,19 +368,21 @@ test("ui tool data: 支持 bugs/data 包装对象并忽略普通文本", () => {
   assert.equal(parseToolData("工具执行完成"), undefined);
 });
 
-test("ui tool data: 内部检索工具结果不渲染成数据列表", () => {
+test("ui tool data: 所有工具结果都不再自动渲染成数据列表", () => {
   const content = JSON.stringify([
     { id: "pitfalls/a", title: "踩坑 A", type: "pitfall", status: "active" },
   ]);
-  // 业务数据列表照常渲染
-  assert.ok(parseToolData(content, "workspace_search"));
-  assert.ok(parseToolData(content, "bot_list"));
-  // 知识库/历史检索属于模型内部参考，不在聊天正文刷表格
-  for (const name of ["knowledge_search", "knowledge_read", "knowledge_list", "history_search"]) {
+  for (const name of [
+    "workspace_search",
+    "bot_list",
+    "bash",
+    "bug_list",
+    "knowledge_search",
+    "history_search",
+  ]) {
+    assert.equal(showToolDataList(name), false, name + " 不应展示数据列表");
     assert.equal(parseToolData(content, name), undefined, name + " 不应生成数据列表");
-    assert.equal(showToolDataList(name), false);
   }
-  assert.equal(showToolDataList("knowledge_write"), true);
 });
 
 test("ui proactive model: 校验与后端归一化规则一致", () => {

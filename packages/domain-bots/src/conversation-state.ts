@@ -11,7 +11,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/contracts";
-import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/contracts";
+import { normalizePlan, normalizeToolSteps, summarizeToolArgs } from "@hl/contracts";
 import type { BotRegistry } from "./bots.ts";
 import { HttpError } from "@hl/contracts";
 import { BotSettingsStore, type BotSettings } from "./settings.ts";
@@ -497,7 +497,8 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
         tool.state = event.result.ok ? "done" : "error";
         tool.preview = preview(event.result.content);
         tool.errorCode = event.result.error?.code;
-        tool.data = event.result.ok ? parseToolData(event.result.content, event.call.name) : undefined;
+        // 工具结果不再自动解析/展示成数据列表大表格（历史记录里的 data 也不再渲染）
+        delete tool.data;
         const loadedSkill = event.result.meta?.skill;
         if (typeof loadedSkill === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(loadedSkill)) {
           tool.skill = loadedSkill;

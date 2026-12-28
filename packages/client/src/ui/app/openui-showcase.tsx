@@ -2,9 +2,8 @@ import "@openuidev/react-ui/index.css";
 import { useContext, useState } from "react";
 import { createLibrary, defineComponent, Renderer, type Library } from "@openuidev/react-lang";
 import { openuiChatLibrary } from "@openuidev/react-ui/genui-lib";
-import type { ToolDataView } from "@hl/contracts";
 import { z } from "zod/v4";
-import { OpenUIStreamingContext, officialTableLang } from "./openui-markdown.ts";
+import { OpenUIStreamingContext } from "./openui-markdown.ts";
 
 export { OpenUIStreamingContext };
 
@@ -225,26 +224,6 @@ export const openuiDataLibrary = createLibrary({
   root: "DataTable",
   components: [DataTable],
 });
-
-/** 把工具结果解析出的表格数据序列化成 OpenUI Lang，交给 Renderer 渲染。 */
-export function openuiLangForData(title: string, data: ToolDataView): string {
-  const description = data.truncated
-    ? `共 ${data.total} 条，显示前 ${data.rows.length} 条`
-    : `共 ${data.total} 条`;
-  return officialTableLang(
-    title,
-    description,
-    data.columns,
-    data.rows.map((row) => row.map((cell) => String(cell ?? ""))),
-  );
-}
-
-/** 工具返回的 JSON 数组：在聊天消息里直接渲染成 OpenUI 数据列表。 */
-export function ToolDataBlock({ title, data }: { title: string; data: ToolDataView }) {
-  const code = openuiLangForData(title, data);
-  if (!code) return null;
-  return <OpenUIBlock code={code} label="工具数据列表" />;
-}
 
 /** 聊天正文里的 OpenUI 代码块：实时渲染，保留“查看源码”以便核对模型输出。 */
 export function OpenUIBlock({

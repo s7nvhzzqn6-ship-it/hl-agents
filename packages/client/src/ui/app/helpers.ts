@@ -6,7 +6,7 @@ import type {
   TurnView,
   WorkspaceEnvironment,
 } from "@hl/contracts";
-import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/contracts";
+import { normalizePlan, normalizeToolSteps, summarizeToolArgs } from "@hl/contracts";
 import { advanceRound } from "./execution-groups.ts";
 import type { BotAvatarPhase } from "../bot-avatar.tsx";
 
@@ -362,7 +362,6 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
               state: event.result.ok ? "done" : "error",
               preview: preview(event.result.content),
               errorCode: event.result.error?.code,
-              data: event.result.ok ? parseToolData(event.result.content, event.call.name) : undefined,
               ...(steps ? { steps } : {}),
             }
           : tool,
