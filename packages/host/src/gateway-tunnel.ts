@@ -154,11 +154,41 @@ export class GatewayTunnel {
       return;
     }
     this.ws = ws;
+    // 隧道保活：Caddy/网络空闲或 Gateway 重启可能留下半开连接，无应用流时 ping/pong 探测并主动重连
+    let alive = true;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    const stopPing = (): void => {
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = null;
+    };
     ws.on("open", () => {
       if (this.ws !== ws) return;
       this.attempt = 0;
       this.setStatus("connected");
       this.logger?.({ event: "gateway.tunnel.connected", hostId: this.hostId });
+      alive = true;
+      stopPing();
+      pingTimer = setInterval(() => {
+        if (this.ws !== ws) return;
+        if (!alive) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        alive = false;
+        try {
+          ws.ping();
+        } catch {
+          // ignore
+        }
+      }, 20_000);
+      pingTimer.unref?.();
+    });
+    ws.on("pong", () => {
+      alive = true;
     });
     ws.on("message", (raw) => {
       if (this.ws !== ws) return;
@@ -248,6 +278,7 @@ export class GatewayTunnel {
       }
     });
     ws.on("close", () => {
+      stopPing();
       if (this.ws === ws) this.ws = null;
       this.abortPending();
       if (this.running) {

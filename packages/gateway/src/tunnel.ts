@@ -286,6 +286,29 @@ export class HostTunnelHub {
     this.logger?.({ event: "gateway.tunnel.connected", hostId });
     void this.hosts.setPresence(hostId, true).catch(() => undefined);
 
+    // 隧道保活：定期 ping，连续无 pong 视为半开连接并终止，避免在线状态僵尸
+    let alive = true;
+    const pingTimer = setInterval(() => {
+      if (!alive) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      alive = false;
+      try {
+        ws.ping();
+      } catch {
+        // ignore
+      }
+    }, 20_000);
+    pingTimer.unref?.();
+    ws.on("pong", () => {
+      alive = true;
+    });
+
     ws.on("message", (raw) => {
       let frame: Record<string, unknown>;
       try {
@@ -303,6 +326,7 @@ export class HostTunnelHub {
       this.handleFrame(hostId, ws, frame);
     });
     ws.on("close", () => {
+      clearInterval(pingTimer);
       if (this.sockets.get(hostId) === ws) {
         this.sockets.delete(hostId);
         this.logger?.({ event: "gateway.tunnel.closed", hostId });
