@@ -4158,16 +4158,139 @@ if (segments[1] === "bots" && segments[2]) {
       }
       throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
     }
+    if (segments[4] === "timeline" && segments.length === 5) {
+      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      const limit = Number(url.searchParams.get("limit") ?? "30");
+      sendJson(
+        res,
+        200,
+        await ctx.manager.memoryTimeline(botId, {
+          kind: url.searchParams.get("kind") ?? undefined,
+          categoryId: url.searchParams.get("categoryId") ?? undefined,
+          q: url.searchParams.get("q") ?? undefined,
+          limit: Number.isFinite(limit) ? limit : 30,
+          cursor: url.searchParams.get("cursor") ?? undefined,
+        }),
+      );
+      return true;
+    }
+    if (segments[4] === "categories") {
+      if (segments.length === 5 && method === "GET") {
+        sendJson(res, 200, await ctx.manager.memoryCategories(botId));
+        return true;
+      }
+      if (segments.length === 5 && method === "PUT") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.memorySaveCategories(botId, body.categories));
+        return true;
+      }
+      if (segments[5] && segments.length === 6 && method === "DELETE") {
+        sendJson(
+          res,
+          200,
+          await ctx.manager.memoryDeleteCategory(
+            botId,
+            decodeURIComponent(segments[5]!),
+            url.searchParams.get("moveTo") ?? undefined,
+          ),
+        );
+        return true;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+    if (segments[4] === "batch" && segments.length === 5 && method === "POST") {
+      const body = await readJson(req);
+      sendJson(
+        res,
+        200,
+        await ctx.manager.memoryBatch(botId, {
+          action: body.action,
+          ids: body.ids,
+          categoryId: body.categoryId,
+        }),
+      );
+      return true;
+    }
+    if (segments[4] === "history") {
+      if (segments.length === 5 && method === "GET") {
+        const limit = Number(url.searchParams.get("limit") ?? "30");
+        sendJson(
+          res,
+          200,
+          await ctx.manager.memoryHistory(botId, {
+            limit: Number.isFinite(limit) ? limit : 30,
+            cursor: url.searchParams.get("cursor") ?? undefined,
+            entityId: url.searchParams.get("entityId") ?? undefined,
+          }),
+        );
+        return true;
+      }
+      if (segments[5] && segments[6] === "undo" && segments.length === 7 && method === "POST") {
+        sendJson(
+          res,
+          200,
+          await ctx.manager.undoMemoryHistory(
+            botId,
+            decodeURIComponent(segments[5]!),
+          ),
+        );
+        return true;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
+    if (segments[4] === "tidy") {
+      if (segments.length === 5 && method === "GET") {
+        sendJson(res, 200, await ctx.manager.memoryTidyView(botId));
+        return true;
+      }
+      if (segments[5] === "config" && segments.length === 6 && method === "PATCH") {
+        const body = await readJson(req);
+        sendJson(res, 200, await ctx.manager.updateMemoryTidyConfig(botId, body));
+        return true;
+      }
+      if (segments[5] === "run" && segments.length === 6 && method === "POST") {
+        const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+        const result = await ctx.manager.runMemoryTidy(botId, {
+          mode: "manual",
+          includeLegacy: body.includeLegacy === true,
+        });
+        sendJson(res, 200, { ...result, view: await ctx.manager.memoryTidyView(botId) });
+        return true;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
+    }
     if (segments[4] === "facts") {
       if (segments.length === 5 && method === "GET") {
         sendJson(res, 200, await ctx.manager.memoryFacts(botId));
+        return true;
+      }
+      if (segments.length === 5 && method === "POST") {
+        const body = await readJson(req);
+        sendJson(
+          res,
+          200,
+          await ctx.manager.memoryCreateFact(botId, {
+            body: body.body,
+            categoryId: body.categoryId,
+            volatility: body.volatility,
+          }),
+        );
         return true;
       }
       if (segments[5] && segments.length === 6) {
         const factId = decodeURIComponent(segments[5]);
         if (method === "PATCH") {
           const body = await readJson(req);
-          sendJson(res, 200, await ctx.manager.updateFact(botId, factId, body.body));
+          sendJson(
+            res,
+            200,
+            await ctx.manager.updateFactFields(botId, factId, {
+              body: body.body,
+              categoryId: body.categoryId,
+              locked: body.locked,
+              volatility: body.volatility,
+            }),
+          );
           return true;
         }
         if (method === "DELETE") {
@@ -4176,13 +4299,52 @@ if (segments[1] === "bots" && segments[2]) {
         }
         throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
       }
+      if (segments[5] && segments[6] === "restore" && segments.length === 7 && method === "POST") {
+        sendJson(
+          res,
+          200,
+          await ctx.manager.restoreFact(botId, decodeURIComponent(segments[5]!)),
+        );
+        return true;
+      }
       throw new HttpError(404, "NOT_FOUND", "not found");
     }
-    if (segments[4] === "episodes" && segments.length === 5) {
-      if (method !== "GET") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
-      const limit = Number(url.searchParams.get("limit") ?? "50");
-      sendJson(res, 200, await ctx.manager.memoryEpisodes(botId, Number.isFinite(limit) ? limit : 50));
-      return true;
+    if (segments[4] === "episodes") {
+      if (segments.length === 5 && method === "GET") {
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        sendJson(
+          res,
+          200,
+          await ctx.manager.memoryEpisodes(
+            botId,
+            Number.isFinite(limit) ? limit : 50,
+            url.searchParams.get("includeArchived") === "1",
+          ),
+        );
+        return true;
+      }
+      if (segments[5] && segments.length === 6) {
+        const episodeId = decodeURIComponent(segments[5]);
+        if (method === "PATCH") {
+          const body = await readJson(req);
+          sendJson(res, 200, await ctx.manager.memoryUpdateEpisode(botId, episodeId, body));
+          return true;
+        }
+        if (method === "DELETE") {
+          sendJson(res, 200, await ctx.manager.memoryArchiveEpisode(botId, episodeId));
+          return true;
+        }
+        throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+      }
+      if (segments[5] && segments[6] === "restore" && segments.length === 7 && method === "POST") {
+        sendJson(
+          res,
+          200,
+          await ctx.manager.memoryRestoreEpisode(botId, decodeURIComponent(segments[5]!)),
+        );
+        return true;
+      }
+      throw new HttpError(404, "NOT_FOUND", "not found");
     }
     if (method === "GET" && segments[4] === "commits" && segments[5] && segments.length === 6) {
       sendJson(res, 200, {

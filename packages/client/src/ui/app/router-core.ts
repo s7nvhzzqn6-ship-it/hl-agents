@@ -16,6 +16,8 @@ export interface RouteView {
   panel: PanelKey | null;
   /** 面板内部标签（如 workspace 的 review/files/desktop） */
   panelTab?: string;
+  /** 页内聚焦条目（记忆页用：#?p=memory&a=library&f=fact-xxx） */
+  focus?: string;
 }
 
 /** 把 hash（形如 "#?p=knowledge&d=settings&a=general&pn=workspace&pt=review"）解析为视图。 */
@@ -37,6 +39,7 @@ export function parseHash(hash: string): RouteView {
     dialogTab: params.get("dt") ?? undefined,
     panel,
     panelTab: params.get("pt") ?? undefined,
+    ...(params.get("f") ? { focus: params.get("f")! } : {}),
   };
 }
 
@@ -49,6 +52,7 @@ export function serializeRoute(view: RouteView): string {
   if (view.dialogTab) params.set("dt", view.dialogTab);
   if (view.panel) params.set("pn", view.panel);
   if (view.panelTab) params.set("pt", view.panelTab);
+  if (view.focus) params.set("f", view.focus);
   const q = params.toString();
   return q ? "#?" + q : "#/";
 }

@@ -300,6 +300,8 @@ export function App() {
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [agentSettingsBotId, setAgentSettingsBotId] = useState<string | null>(null);
   const [botSettingsTab, setBotSettingsTab] = useState<BotSettingsTab>("general");
+  const [memoryTab, setMemoryTab] = useState<"timeline" | "library" | "md" | "history">("timeline");
+  const [memoryFocus, setMemoryFocus] = useState<string | null>(null);
   /** 当前整屏页面；null 表示显示对话 */
   const [activePage, setActivePage] = useState<PageKey | null>(null);
   /** 打开过的页面常驻挂载，再次切换只切显隐，保留滚动位置与页内状态 */
@@ -624,8 +626,13 @@ export function App() {
           ? (routeTab as BotSettingsTab)
           : "general";
       setBotSettingsTab(tab);
+    } else if (p === "memory") {
+      if (routeArg === "timeline" || routeArg === "library" || routeArg === "md" || routeArg === "history") {
+        setMemoryTab(routeArg);
+      }
+      setMemoryFocus(route.focus ?? null);
     }
-  }, [routePage, routeArg, routeTab]);
+  }, [routePage, routeArg, routeTab, route.focus]);
 
   const botId = bots.some((entry) => entry.id === activeBotId)
     ? activeBotId
@@ -1670,7 +1677,12 @@ export function App() {
       return;
     }
     if (hit.botId && hit.botId !== botId) switchBot(hit.botId);
-    if (hit.kind === "memory") void openPage("memory");
+    if (hit.kind === "memory") {
+      void openPage("memory", "timeline").then(() => {
+        if (!hit.id) return;
+        navigate({ page: "memory", dialog: null, panel: null, dialogArg: "timeline", focus: hit.id });
+      });
+    }
     else if (hit.kind === "knowledge") void openPage("knowledge");
     else if (hit.kind === "scheduled") void openPage("scheduled");
     else if (hit.kind === "workflow") void openPage("workflows");
@@ -2844,6 +2856,19 @@ export function App() {
             <MemoryPage
               botId={botId}
               botName={bot.name}
+              active={activePage === "memory"}
+              tab={memoryTab}
+              focusId={memoryFocus}
+              onTabChange={(tab) => {
+                setMemoryTab(tab);
+                setMemoryFocus(null);
+                navigate({ page: "memory", dialog: null, panel: null, dialogArg: tab });
+              }}
+              onFocusClose={() => setMemoryFocus(null)}
+              onOpenTurn={(turnId) => {
+                closeActivePage();
+                openHistory(turnId);
+              }}
               onClose={closeActivePage}
               onError={setError}
             />

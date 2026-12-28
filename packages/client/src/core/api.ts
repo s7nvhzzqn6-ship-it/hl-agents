@@ -54,8 +54,14 @@ import type {
   LearningTraceDetailView,
   LearningView,
   HomeInfo,
+  MemoryBatchAction,
+  MemoryCategoryView,
   MemoryEpisodesView,
   MemoryFactsView,
+  MemoryHistoryView,
+  MemoryTimelineView,
+  MemoryTidyConfigView,
+  MemoryTidyView,
   ProactiveConfigView,
   ProactiveSuggestionView,
   ProactiveView,
@@ -1061,8 +1067,126 @@ export const api = {
     request<MemoryFactsView>(botPath(botId) + "/memory/facts/" + encodeURIComponent(factId), {
       method: "DELETE",
     }),
-  botMemoryEpisodes: (botId: string, limit = 50): Promise<MemoryEpisodesView> =>
-    request<MemoryEpisodesView>(botPath(botId) + "/memory/episodes?limit=" + limit),
+  botMemoryEpisodes: (botId: string, limit = 50, includeArchived = false): Promise<MemoryEpisodesView> =>
+    request<MemoryEpisodesView>(
+      botPath(botId) + "/memory/episodes?limit=" + limit + (includeArchived ? "&includeArchived=1" : ""),
+    ),
+  memoryTimeline: (
+    botId: string,
+    params: { kind?: string; categoryId?: string; q?: string; limit?: number; cursor?: string } = {},
+  ): Promise<MemoryTimelineView> => {
+    const query = new URLSearchParams();
+    if (params.kind && params.kind !== "all") query.set("kind", params.kind);
+    if (params.categoryId) query.set("categoryId", params.categoryId);
+    if (params.q) query.set("q", params.q);
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.cursor) query.set("cursor", params.cursor);
+    return request<MemoryTimelineView>(botPath(botId) + "/memory/timeline?" + query.toString());
+  },
+  memoryCategories: (botId: string): Promise<{ categories: MemoryCategoryView[] }> =>
+    request<{ categories: MemoryCategoryView[] }>(botPath(botId) + "/memory/categories"),
+  saveMemoryCategories: (
+    botId: string,
+    categories: MemoryCategoryView[],
+  ): Promise<{ categories: MemoryCategoryView[] }> =>
+    request<{ categories: MemoryCategoryView[] }>(botPath(botId) + "/memory/categories", {
+      method: "PUT",
+      body: JSON.stringify({ categories }),
+    }),
+  deleteMemoryCategory: (
+    botId: string,
+    categoryId: string,
+    moveTo?: string,
+  ): Promise<{ categories: MemoryCategoryView[]; moved: number }> =>
+    request<{ categories: MemoryCategoryView[]; moved: number }>(
+      botPath(botId) + "/memory/categories/" + encodeURIComponent(categoryId) +
+        (moveTo ? "?moveTo=" + encodeURIComponent(moveTo) : ""),
+      { method: "DELETE" },
+    ),
+  createBotFact: (
+    botId: string,
+    input: { body: string; categoryId?: string; volatility?: string },
+  ): Promise<MemoryFactsView & { fact: import("@hl/contracts").FactView }> =>
+    request<MemoryFactsView & { fact: import("@hl/contracts").FactView }>(
+      botPath(botId) + "/memory/facts",
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  updateBotFactFields: (
+    botId: string,
+    factId: string,
+    patch: { body?: string; categoryId?: string; locked?: boolean; volatility?: string },
+  ): Promise<MemoryFactsView & { fact: import("@hl/contracts").FactView }> =>
+    request<MemoryFactsView & { fact: import("@hl/contracts").FactView }>(
+      botPath(botId) + "/memory/facts/" + encodeURIComponent(factId),
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+  restoreBotFact: (botId: string, factId: string): Promise<MemoryFactsView> =>
+    request<MemoryFactsView>(botPath(botId) + "/memory/facts/" + encodeURIComponent(factId) + "/restore", {
+      method: "POST",
+    }),
+  updateBotEpisode: (
+    botId: string,
+    episodeId: string,
+    patch: Record<string, unknown>,
+  ): Promise<import("@hl/contracts").EpisodeView> =>
+    request<import("@hl/contracts").EpisodeView>(
+      botPath(botId) + "/memory/episodes/" + encodeURIComponent(episodeId),
+      { method: "PATCH", body: JSON.stringify(patch) },
+    ),
+  archiveBotEpisode: (botId: string, episodeId: string): Promise<import("@hl/contracts").EpisodeView> =>
+    request<import("@hl/contracts").EpisodeView>(
+      botPath(botId) + "/memory/episodes/" + encodeURIComponent(episodeId),
+      { method: "DELETE" },
+    ),
+  restoreBotEpisode: (botId: string, episodeId: string): Promise<import("@hl/contracts").EpisodeView> =>
+    request<import("@hl/contracts").EpisodeView>(
+      botPath(botId) + "/memory/episodes/" + encodeURIComponent(episodeId) + "/restore",
+      { method: "POST" },
+    ),
+  memoryBatch: (
+    botId: string,
+    input: { action: MemoryBatchAction; ids: string[]; categoryId?: string },
+  ): Promise<{ updated: number; skipped: string[] }> =>
+    request<{ updated: number; skipped: string[] }>(botPath(botId) + "/memory/batch", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  memoryHistory: (
+    botId: string,
+    params: { limit?: number; cursor?: string; entityId?: string } = {},
+  ): Promise<MemoryHistoryView> => {
+    const query = new URLSearchParams();
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.cursor) query.set("cursor", params.cursor);
+    if (params.entityId) query.set("entityId", params.entityId);
+    return request<MemoryHistoryView>(botPath(botId) + "/memory/history?" + query.toString());
+  },
+  undoMemoryHistory: (
+    botId: string,
+    rowId: string,
+  ): Promise<{ undone: number; skipped: string[]; row: import("@hl/contracts").MemoryHistoryRowView }> =>
+    request<{ undone: number; skipped: string[]; row: import("@hl/contracts").MemoryHistoryRowView }>(
+      botPath(botId) + "/memory/history/" + encodeURIComponent(rowId) + "/undo",
+      { method: "POST" },
+    ),
+  memoryTidy: (botId: string): Promise<MemoryTidyView> =>
+    request<MemoryTidyView>(botPath(botId) + "/memory/tidy"),
+  updateMemoryTidyConfig: (
+    botId: string,
+    patch: Partial<MemoryTidyConfigView>,
+  ): Promise<MemoryTidyView> =>
+    request<MemoryTidyView>(botPath(botId) + "/memory/tidy/config", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  runMemoryTidy: (
+    botId: string,
+    includeLegacy = false,
+  ): Promise<{ ran: boolean; reason?: string; error?: string; view: MemoryTidyView }> =>
+    request<{ ran: boolean; reason?: string; error?: string; view: MemoryTidyView }>(
+      botPath(botId) + "/memory/tidy/run",
+      { method: "POST", body: JSON.stringify({ includeLegacy }) },
+    ),
   knowledge: (botId: string): Promise<KnowledgeView> =>
     request<KnowledgeView>(botPath(botId) + "/knowledge"),
   knowledgeDoc: (botId: string, id: string): Promise<KnowledgeDocView> =>

@@ -25,6 +25,9 @@ export interface FactRecord {
   validTo?: string;
   createdAt: string;
   updatedAt: string;
+  categoryId?: string;
+  locked?: boolean;
+  updatedBy?: "user" | "tidy" | "auto" | "system";
 }
 
 export interface FactInput {
@@ -35,6 +38,9 @@ export interface FactInput {
   evidenceIds: string[];
   observedAt?: string;
   validFrom?: string;
+  categoryId?: string;
+  locked?: boolean;
+  updatedBy?: "user" | "tidy" | "auto" | "system";
 }
 
 /**
@@ -286,6 +292,36 @@ export class FactStore {
     return task;
   }
 
+  /** 只改分类/锁定等元数据：追加同一 id 的新行，不产生新版本、不重置 validFrom */
+  async patchMeta(
+    botId: string,
+    id: string,
+    patch: { categoryId?: string | null; locked?: boolean },
+  ): Promise<FactRecord | null> {
+    const previous = this.chains.get(botId) ?? Promise.resolve();
+    const task = previous.then(async () => {
+      const current = await this.list(botId);
+      const fact = current.find((entry) => entry.id === id && entry.status === "active");
+      if (!fact) return null;
+      const next: FactRecord = {
+        ...fact,
+        updatedAt: new Date().toISOString(),
+        ...(patch.categoryId !== undefined
+          ? patch.categoryId
+            ? { categoryId: patch.categoryId }
+            : { categoryId: undefined }
+          : {}),
+        ...(patch.locked !== undefined ? { locked: patch.locked } : {}),
+      };
+      const file = this.filePath(botId);
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await appendFile(file, JSON.stringify(next) + "\n", { mode: 0o600 });
+      return next;
+    });
+    this.chains.set(botId, task.catch(() => undefined));
+    return task;
+  }
+
   private async recordUnlocked(
     botId: string,
     input: FactInput,
@@ -324,6 +360,9 @@ export class FactStore {
       updatedAt: now,
       ...(latest ? { supersedesId: latest.id } : {}),
       ...(input.validFrom ? { validFrom: input.validFrom } : {}),
+      ...(input.categoryId ? { categoryId: input.categoryId } : {}),
+      ...(input.locked !== undefined ? { locked: input.locked } : {}),
+      ...(input.updatedBy ? { updatedBy: input.updatedBy } : {}),
     };
 
     const file = this.filePath(botId);
@@ -370,6 +409,16 @@ function normalizeFactRecord(raw: unknown): FactRecord | null {
   }
   if (typeof value.validFrom === "string" && value.validFrom) record.validFrom = value.validFrom;
   if (typeof value.validTo === "string" && value.validTo) record.validTo = value.validTo;
+  if (typeof value.categoryId === "string" && value.categoryId) record.categoryId = value.categoryId;
+  if (typeof value.locked === "boolean") record.locked = value.locked;
+  if (
+    value.updatedBy === "user" ||
+    value.updatedBy === "tidy" ||
+    value.updatedBy === "auto" ||
+    value.updatedBy === "system"
+  ) {
+    record.updatedBy = value.updatedBy;
+  }
   return record;
 }
 

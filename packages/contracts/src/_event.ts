@@ -151,6 +151,7 @@ export type HostEvent =
       id: string;
       action: "created" | "accepted" | "rejected";
     }
+  | { type: "memory.changed"; botId: string; action: "changed" | "tidy" | "undone" }
   | {
       type: "vault.changed";
       id?: string;

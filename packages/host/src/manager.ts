@@ -76,7 +76,7 @@ import {
 } from "@hl/domain-intelligence";
 import { CHECKPOINT_RATIOS, updateSessionState } from "@hl/domain-bots";
 import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "@hl/domain-bots";
-import { MemoryStore } from "@hl/domain-memory";
+import { MemoryCategoryStore, MemoryHistoryStore, MemoryStore, MemoryTidyStore } from "@hl/domain-memory";
 import { applyRuntimeEnvSettings, defaultRuntimeSettings, isModelProvider, SettingsStore, type BotSettings } from "@hl/domain-bots";
 import type {
   ConversationState,
@@ -346,6 +346,10 @@ export class BotManager {
   private readonly facts: FactStore;
   private readonly episodes: EpisodeStore;
   private readonly consolidation: ConsolidationStore;
+  private readonly categories: MemoryCategoryStore;
+  private readonly memoryHistoryStore: MemoryHistoryStore;
+  private readonly tidyStore: MemoryTidyStore;
+  private memoryTidyTimer: NodeJS.Timeout | null = null;
   /** 回合轨迹与显式反馈；只采集，不参与对话 */
   private readonly learning: LearningStore;
   /** 主动思考产生的建议；与学习轨迹分开存储 */
@@ -606,6 +610,9 @@ export class BotManager {
     this.facts = options.facts;
     this.episodes = options.episodes;
     this.consolidation = options.consolidation;
+    this.categories = new MemoryCategoryStore(this.registry.root);
+    this.memoryHistoryStore = new MemoryHistoryStore(this.registry.root);
+    this.tidyStore = new MemoryTidyStore(this.registry.root);
     this.learning = options.learning ?? new LearningStore(this.registry.root);
     this.proactive = options.proactive ?? new ProactiveStore(this.registry.root);
     this.usage = options.usage ?? new UsageStore(this.store.root);
@@ -870,6 +877,37 @@ export class BotManager {
     });
     this.startDelegationDeadlineSweep();
     this.startSelfImprovementWorker();
+    this.startMemoryTidySweep();
+  }
+
+  /** 记忆自动整理调度：每 5 分钟检查一次，到点且有待整理条目时按 Bot 串行运行 */
+  private startMemoryTidySweep(): void {
+    if (this.memoryTidyTimer) clearInterval(this.memoryTidyTimer);
+    const kickoff = setTimeout(() => {
+      if (!this.closing) void this.sweepMemoryTidy().catch(() => undefined);
+    }, 15_000);
+    kickoff.unref?.();
+    this.memoryTidyTimer = setInterval(() => {
+      if (!this.closing) void this.sweepMemoryTidy().catch(() => undefined);
+    }, 5 * 60_000);
+    this.memoryTidyTimer.unref?.();
+  }
+
+  private async sweepMemoryTidy(): Promise<void> {
+    if (this.closing) return;
+    const api = this as unknown as {
+      memoryTidyView(botId: string): Promise<import("@hl/contracts").MemoryTidyView>;
+      runMemoryTidy(botId: string, options?: { mode?: "auto" | "manual" }): Promise<{ ran: boolean }>;
+    };
+    const bots = await this.registry.list().catch(() => []);
+    for (const bot of bots) {
+      if (bot.status === "retired") continue;
+      const view = await api.memoryTidyView(bot.id).catch(() => null);
+      if (!view || !view.config.enabled || view.pendingCount === 0 || view.running) continue;
+      const due = view.nextRunAt ? Date.parse(view.nextRunAt) <= Date.now() : true;
+      if (!due || this.hasRunningTurn()) continue;
+      await api.runMemoryTidy(bot.id, { mode: "auto" }).catch(() => undefined);
+    }
   }
 
   /** 启动恢复：核对未完成委派的来源，写 Inbox 兜底并标记账本中断。 */

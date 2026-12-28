@@ -10,6 +10,7 @@ const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "proactive.notification",
   "work.changed",
   "proposal.changed",
+  "memory.changed",
   "vault.changed",
   "scheduled.changed",
   "workflow.changed",

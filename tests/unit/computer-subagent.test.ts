@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import type { Tool, ToolContext } from "@hl/agent-core";
+import { INJECTED_CONTEXT_PREFIX, type Tool, type ToolContext } from "@hl/agent-core";
 import {
   buildComputerSubAgentPrompt,
   createComputerTaskTool,
@@ -17,6 +17,17 @@ import {
   summarizeToolArgs,
   type ComputerUseSettingsView,
 } from "@hl/contracts";
+
+/** 运行时会追加一条“系统注入上下文”user 消息；真实任务仍是最后一条非注入的 user 消息 */
+function lastRealUserMessage(messages: ReadonlyArray<{ role: string; content: unknown }> | undefined) {
+  return [...(messages ?? [])]
+    .reverse()
+    .find(
+      (message) =>
+        message.role === "user" &&
+        !(typeof message.content === "string" && message.content.startsWith(INJECTED_CONTEXT_PREFIX)),
+    );
+}
 
 function context(workspace: string, signal = new AbortController().signal): ToolContext {
   return {
@@ -182,8 +193,8 @@ test("computer_task: 独立子代理执行 computer_* 并只返回最终结果�
   assert.equal(toolNames.includes(COMPUTER_TASK_TOOL_NAME), false);
   assert.equal(toolNames.includes("read"), false);
   assert.match(first.messages[0]?.content ?? "", /主助手委派的电脑操作执行子代理/);
-  assert.equal(first.messages.at(-1)?.role, "user");
-  assert.equal(first.messages.at(-1)?.content, "点击屏幕上的测试按钮");
+  assert.equal(lastRealUserMessage(first.messages)?.role, "user");
+  assert.equal(lastRealUserMessage(first.messages)?.content, "点击屏幕上的测试按钮");
   // 第二次请求携带子代理内部工具结果，但只停留在子代理自己的 runtime 里
   const second = provider.requests[1];
   assert.ok(second);
@@ -278,7 +289,7 @@ test("computer_task: context 把主 Bot 的经验要点带进子代理上下文"
     context(os.tmpdir()),
   );
   assert.equal(result.ok, true);
-  const userMessage = String(provider.requests[0]?.messages.at(-1)?.content ?? "");
+  const userMessage = String(lastRealUserMessage(provider.requests[0]?.messages)?.content ?? "");
   assert.match(userMessage, /在画图里画一个粉色椭圆/);
   assert.match(userMessage, /主助手提供的背景经验/);
   assert.match(userMessage, /无填充\+无边框形状不可见/);

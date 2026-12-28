@@ -84,6 +84,24 @@ export interface FactProposalView {
 }
 
 /** 定时任务的重复方式；weekday 采用 0=周日 … 6=周六 */
+/** 记忆分类：用户可见的分组，内置分类可改名、改色、删除并迁移 */
+export interface MemoryCategoryView {
+  id: string;
+  name: string;
+  description?: string;
+  color: string;
+  order: number;
+  builtin?: boolean;
+}
+
+/** 记忆来源回合：由证据消息 id 解析出的真实对话回合 */
+export interface MemorySourceView {
+  turnId: string;
+  userMessageId: string;
+  excerpt?: string;
+  createdAt?: string;
+}
+
 export interface FactView {
   id: string;
   key: string;
@@ -98,6 +116,9 @@ export interface FactView {
   validTo?: string;
   createdAt: string;
   updatedAt: string;
+  categoryId?: string;
+  locked?: boolean;
+  sources?: MemorySourceView[];
 }
 
 /** 长期记忆：带时间戳的情景事件 */
@@ -109,6 +130,19 @@ export interface EpisodeView {
   evidenceIds: string[];
   relatedKeys?: string[];
   createdAt: string;
+  kind?: "event" | "journal";
+  title?: string;
+  summary?: string;
+  categoryId?: string;
+  status?: "active" | "archived";
+  source?: "auto" | "manual" | "tidy" | "journal" | "legacy";
+  locked?: boolean;
+  tidyState?: "pending" | "done";
+  updatedAt?: string;
+  revision?: number;
+  archivedReason?: string;
+  date?: string;
+  sources?: MemorySourceView[];
 }
 
 export interface MemoryFactsView {
@@ -119,6 +153,91 @@ export interface MemoryFactsView {
 export interface MemoryEpisodesView {
   episodes: EpisodeView[];
 }
+
+/** 统一时间线条目：事实、情景、每日记录按发生时间合并 */
+export interface MemoryTimelineItem {
+  id: string;
+  kind: "fact" | "episode" | "journal";
+  day: string;
+  occurredAt: string;
+  title: string;
+  summary: string;
+  categoryId?: string;
+  locked: boolean;
+  sources: MemorySourceView[];
+  fact?: FactView;
+  episode?: EpisodeView;
+}
+
+export interface MemoryTimelineView {
+  items: MemoryTimelineItem[];
+  nextCursor: string | null;
+  total: number;
+}
+
+export type MemoryHistoryActor = "user" | "tidy" | "undo" | "system";
+
+export interface MemoryHistoryChangeView {
+  entity: "fact" | "episode" | "category" | "memory";
+  id: string;
+  action: "create" | "update" | "archive" | "restore" | "delete" | "lock";
+  summary: string;
+  beforeText?: string;
+  afterText?: string;
+}
+
+export interface MemoryHistoryRowView {
+  id: string;
+  at: string;
+  actor: MemoryHistoryActor;
+  summary: string;
+  changes: MemoryHistoryChangeView[];
+  undoable: boolean;
+  undoOf?: string;
+  undone?: boolean;
+  runId?: string;
+  skipped?: string[];
+}
+
+export interface MemoryHistoryView {
+  rows: MemoryHistoryRowView[];
+  nextCursor: string | null;
+}
+
+export interface MemoryTidyConfigView {
+  enabled: boolean;
+  model: string;
+  callBudget: number;
+  tokenBudget: number;
+  hour: number;
+}
+
+export interface MemoryTidySummaryView {
+  learned: number;
+  updated: number;
+  merged: number;
+  archived: number;
+  classified: number;
+  skipped: number;
+}
+
+export interface MemoryTidyView {
+  config: MemoryTidyConfigView;
+  running: boolean;
+  pendingCount: number;
+  lastRunAt?: string;
+  lastError?: string;
+  lastSummary?: MemoryTidySummaryView;
+  nextRunAt?: string;
+  todayCalls: number;
+  todayTokens: number;
+}
+
+export interface MemoryCategoryListView {
+  categories: MemoryCategoryView[];
+}
+
+export type MemoryBatchAction = "classify" | "lock" | "unlock" | "forget" | "archive" | "restore";
 
 /** 专属知识库（独立于 memory）：可复用的经验、做法、坑与判断规则 */
 export type KnowledgeType = "pitfall" | "runbook" | "concept" | "tool" | "project";

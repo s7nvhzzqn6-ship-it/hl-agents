@@ -11,10 +11,21 @@ test("atomicWriteJson: 并发读取时写入不因 Windows rename 占用而失�
   try {
     await atomicWriteJson(file, { n: 0 });
     let stop = false;
+    // Windows 的 rename 替换目标时可能短暂出现 ENOENT/EBUSY；读方按真实使用方式重试，
+    // 但任何成功读到的内容都必须是完整 JSON（不能读到半截文件）。
     const reader = (async () => {
       while (!stop) {
-        const text = await readFile(file, "utf8");
-        assert.doesNotThrow(() => JSON.parse(text));
+        try {
+          const text = await readFile(file, "utf8");
+          assert.doesNotThrow(() => JSON.parse(text));
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== "ENOENT" && code !== "EBUSY" && code !== "EPERM" && code !== "EACCES") {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2));
+        }
       }
     })();
     for (let i = 1; i <= 200; i += 1) {

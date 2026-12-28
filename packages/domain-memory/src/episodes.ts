@@ -12,6 +12,17 @@ export interface EpisodeRecord {
   evidenceIds: string[];
   relatedKeys?: string[];
   createdAt: string;
+  kind?: "event" | "journal";
+  title?: string;
+  summary?: string;
+  categoryId?: string;
+  status?: "active" | "archived";
+  source?: "auto" | "manual" | "tidy" | "journal" | "legacy";
+  locked?: boolean;
+  tidyState?: "pending" | "done";
+  updatedAt?: string;
+  revision?: number;
+  archivedReason?: string;
 }
 
 export interface EpisodeInput {
@@ -20,16 +31,26 @@ export interface EpisodeInput {
   occurredAt: string;
   evidenceIds: string[];
   relatedKeys?: string[];
+  kind?: "event" | "journal";
+  title?: string;
+  summary?: string;
+  categoryId?: string;
+  status?: "active" | "archived";
+  source?: "auto" | "manual" | "tidy" | "journal" | "legacy";
+  locked?: boolean;
+  tidyState?: "pending" | "done";
 }
 
-const MAX_BODY_CHARS = 1_000;
+const MAX_BODY_CHARS = 2_000;
+const MAX_SUMMARY_CHARS = 400;
 const MAX_TOPIC_CHARS = 200;
+const MAX_TITLE_CHARS = 120;
 const MAX_EVIDENCE = 20;
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 
 /**
  * 情景事件存储：~/.hl/bots/<id>/memory/structured/episodes.jsonl。
- * 只追加；同一证据消息只落一条，重复调用幂等。
+ * 只追加；同一 id 的更新追加新行，读取时取最后一行（与 FactStore 相同）。
  */
 export class EpisodeStore {
   private readonly botsRoot: string;
@@ -52,22 +73,96 @@ export class EpisodeStore {
     } catch {
       return [];
     }
-    const records: EpisodeRecord[] = [];
+    const folded = new Map<string, EpisodeRecord>();
     for (const line of raw.split("\n")) {
       if (!line.trim()) continue;
       try {
         const record = normalizeEpisode(JSON.parse(line));
-        if (record) records.push(record);
+        if (record) folded.set(record.id, record);
       } catch {
         // skip corrupt line
       }
     }
-    return records.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+    return [...folded.values()].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   }
 
   async append(botId: string, input: EpisodeInput): Promise<EpisodeRecord | null> {
     const previous = this.chains.get(botId) ?? Promise.resolve();
     const task = previous.then(() => this.appendUnlocked(botId, input));
+    this.chains.set(botId, task.catch(() => undefined));
+    return task;
+  }
+
+  /** 更新同一条情景（追加新版本行）；只允许改展示与分类字段，正文仍会做密钥检查 */
+  async update(
+    botId: string,
+    id: string,
+    patch: Partial<
+      Pick<
+        EpisodeRecord,
+        | "topic"
+        | "body"
+        | "occurredAt"
+        | "title"
+        | "summary"
+        | "categoryId"
+        | "status"
+        | "locked"
+        | "tidyState"
+        | "source"
+        | "archivedReason"
+      >
+    >,
+  ): Promise<EpisodeRecord | null> {
+    const previous = this.chains.get(botId) ?? Promise.resolve();
+    const task = previous.then(async () => {
+      const current = (await this.list(botId)).find((entry) => entry.id === id);
+      if (!current) return null;
+      const next: EpisodeRecord = { ...current };
+      if (patch.topic !== undefined) next.topic = clip(patch.topic, MAX_TOPIC_CHARS);
+      if (patch.body !== undefined) {
+        const body = clip(patch.body, MAX_BODY_CHARS);
+        if (!body) throw new Error("episode body is empty");
+        assertNoSecret(body, "episode body");
+        next.body = body;
+      }
+      if (patch.title !== undefined) next.title = clip(patch.title, MAX_TITLE_CHARS);
+      if (patch.summary !== undefined) next.summary = clip(patch.summary, MAX_SUMMARY_CHARS);
+      if (patch.categoryId !== undefined) next.categoryId = patch.categoryId || undefined;
+      if (patch.occurredAt !== undefined) next.occurredAt = patch.occurredAt;
+      if (patch.status !== undefined) next.status = patch.status;
+      if (patch.locked !== undefined) next.locked = patch.locked;
+      if (patch.tidyState !== undefined) next.tidyState = patch.tidyState;
+      if (patch.source !== undefined) next.source = patch.source;
+      if (patch.archivedReason !== undefined) next.archivedReason = patch.archivedReason;
+      next.revision = (current.revision ?? 1) + 1;
+      next.updatedAt = new Date().toISOString();
+      const file = this.filePath(botId);
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await appendFile(file, JSON.stringify(next) + "\n", { mode: 0o600 });
+      return next;
+    });
+    this.chains.set(botId, task.catch(() => undefined));
+    return task;
+  }
+
+  /** 合并证据并写回摘要（用于合并重复情景） */
+  async mergeEvidence(botId: string, id: string, evidenceIds: readonly string[]): Promise<EpisodeRecord | null> {
+    const previous = this.chains.get(botId) ?? Promise.resolve();
+    const task = previous.then(async () => {
+      const current = (await this.list(botId)).find((entry) => entry.id === id);
+      if (!current) return null;
+      const next: EpisodeRecord = {
+        ...current,
+        evidenceIds: normalizeEvidence([...current.evidenceIds, ...evidenceIds]),
+        revision: (current.revision ?? 1) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      const file = this.filePath(botId);
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await appendFile(file, JSON.stringify(next) + "\n", { mode: 0o600 });
+      return next;
+    });
     this.chains.set(botId, task.catch(() => undefined));
     return task;
   }
@@ -82,17 +177,34 @@ export class EpisodeStore {
     if (evidenceIds.length === 0) return null;
 
     const existing = await this.list(botId);
-    if (existing.some((episode) => episode.evidenceIds.some((id) => evidenceIds.includes(id)))) {
+    if (
+      existing.some(
+        (episode) =>
+          (episode.status ?? "active") === "active" &&
+          episode.evidenceIds.some((id) => evidenceIds.includes(id)),
+      )
+    ) {
       return null;
     }
-
+    const now = new Date().toISOString();
+    const kind = input.kind ?? (topic.startsWith(DAILY_TOPIC_PREFIX) ? "journal" : "event");
     const record: EpisodeRecord = {
       id: "ep-" + randomUUID(),
       topic,
       body,
       occurredAt: input.occurredAt,
       evidenceIds,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      kind,
+      status: input.status ?? "active",
+      source: input.source ?? (kind === "journal" ? "journal" : "auto"),
+      locked: input.locked ?? kind === "journal",
+      tidyState: input.tidyState ?? (kind === "journal" ? "done" : "pending"),
+      updatedAt: now,
+      revision: 1,
+      ...(input.title ? { title: clip(input.title, MAX_TITLE_CHARS) } : {}),
+      ...(input.summary ? { summary: clip(input.summary, MAX_SUMMARY_CHARS) } : {}),
+      ...(input.categoryId ? { categoryId: input.categoryId } : {}),
       ...(input.relatedKeys?.length ? { relatedKeys: input.relatedKeys.slice(0, 20) } : {}),
     };
     const file = this.filePath(botId);
@@ -110,6 +222,15 @@ function normalizeEpisode(raw: unknown): EpisodeRecord | null {
   const occurredAt = typeof value.occurredAt === "string" ? value.occurredAt : "";
   const createdAt = typeof value.createdAt === "string" ? value.createdAt : "";
   if (!id || !body || !occurredAt || !createdAt) return null;
+  const kind = value.kind === "journal" ? "journal" : "event";
+  const source =
+    value.source === "manual" ||
+    value.source === "tidy" ||
+    value.source === "journal" ||
+    value.source === "legacy" ||
+    value.source === "auto"
+      ? value.source
+      : undefined;
   return {
     id,
     topic: typeof value.topic === "string" ? clip(value.topic, MAX_TOPIC_CHARS) : "",
@@ -117,6 +238,17 @@ function normalizeEpisode(raw: unknown): EpisodeRecord | null {
     occurredAt,
     evidenceIds: normalizeEvidence(value.evidenceIds),
     createdAt,
+    kind,
+    ...(typeof value.title === "string" ? { title: clip(value.title, MAX_TITLE_CHARS) } : {}),
+    ...(typeof value.summary === "string" ? { summary: clip(value.summary, MAX_SUMMARY_CHARS) } : {}),
+    ...(typeof value.categoryId === "string" && value.categoryId ? { categoryId: value.categoryId } : {}),
+    status: value.status === "archived" ? "archived" : "active",
+    ...(source ? { source } : {}),
+    ...(typeof value.locked === "boolean" ? { locked: value.locked } : {}),
+    tidyState: value.tidyState === "pending" ? "pending" : "done",
+    ...(typeof value.updatedAt === "string" ? { updatedAt: value.updatedAt } : {}),
+    ...(typeof value.revision === "number" ? { revision: value.revision } : {}),
+    ...(typeof value.archivedReason === "string" ? { archivedReason: value.archivedReason } : {}),
     ...(Array.isArray(value.relatedKeys)
       ? { relatedKeys: value.relatedKeys.filter((key): key is string => typeof key === "string").slice(0, 20) }
       : {}),
@@ -166,8 +298,21 @@ export function journalDateOf(episode: Pick<EpisodeRecord, "topic" | "occurredAt
   return localDateString(new Date(episode.occurredAt));
 }
 
-export function isDailyEpisode(episode: Pick<EpisodeRecord, "topic">): boolean {
-  return episode.topic.startsWith(DAILY_TOPIC_PREFIX);
+export function isDailyEpisode(episode: Pick<EpisodeRecord, "topic" | "kind">): boolean {
+  return episode.kind === "journal" || episode.topic.startsWith(DAILY_TOPIC_PREFIX);
+}
+
+/** 从每日记录正文拆出标题与正文，保持对旧格式 `**标题**\n\n正文` 的兼容 */
+export function splitJournalBody(record: Pick<EpisodeRecord, "body" | "title">): { title: string; text: string } {
+  if (record.title) {
+    const trimmed = record.body.trim();
+    const legacy = /^\*\*([^\n]+?)\*\*\s*\n+([\s\S]+)$/.exec(trimmed);
+    return { title: record.title, text: legacy ? legacy[2]!.trim() : trimmed };
+  }
+  const trimmed = record.body.trim();
+  const match = /^\*\*([^\n]+?)\*\*\s*\n+([\s\S]+)$/.exec(trimmed);
+  if (match) return { title: match[1]!.trim(), text: match[2]!.trim() };
+  return { title: "", text: trimmed };
 }
 
 /**
@@ -192,8 +337,9 @@ export async function recordDailyEpisode(
     .digest("hex")
     .slice(0, 12);
   const evidenceId = DAILY_EVIDENCE_PREFIX + date + ":" + digest;
-  const existing = (await episodes.list(botId)).find((episode) =>
-    episode.evidenceIds.includes(evidenceId),
+  const existing = (await episodes.list(botId)).find(
+    (episode) =>
+      (episode.status ?? "active") === "active" && episode.evidenceIds.includes(evidenceId),
   );
   if (existing) return { episode: existing, created: false, date };
   const episode = await episodes.append(botId, {
@@ -202,6 +348,12 @@ export async function recordDailyEpisode(
     occurredAt: date + "T12:00:00.000Z",
     evidenceIds: [evidenceId],
     relatedKeys: ["daily:" + date],
+    kind: "journal",
+    source: "journal",
+    locked: true,
+    tidyState: "done",
+    categoryId: "events",
+    ...(title ? { title } : {}),
   });
   if (!episode) {
     const fallback = (await episodes.list(botId)).find((entry) =>

@@ -11,6 +11,10 @@ export * from "./context-cache.ts";
 export * from "./context-plan.ts";
 export * from "./workspace-changes.ts";
 export * from "./fact-proposals.ts";
+export * from "./categories.ts";
+export * from "./memory-history.ts";
+export * from "./timeline.ts";
+export * from "./memory-tidy.ts";
 
 export * from "./consolidation-runner.ts";
 export * from "./consolidation.ts";
