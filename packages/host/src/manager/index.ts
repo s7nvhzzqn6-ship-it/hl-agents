@@ -8,6 +8,7 @@ export * from "@hl/domain-intelligence";
 export * from "./runtime.ts";
 export * from "@hl/domain-automation";
 export * from "./tasks-api.ts";
+export * from "./matters-api.ts";
 export * from "./web-jobs-api.ts";
 export * from "./documents-api.ts";
 export * from "@hl/domain-observability";

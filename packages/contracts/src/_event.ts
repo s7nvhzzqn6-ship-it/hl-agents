@@ -227,6 +227,13 @@ export type HostEvent =
       taskId: string;
       action: "created" | "updated" | "done" | "cancelled";
       at: number;
+    }
+  | {
+      type: "matter.changed";
+      id: string;
+      action: "created" | "updated" | "deleted";
+      botId?: string;
+      version?: number;
     };
 
 /** 远程访问信息（配对二维码/链接） */

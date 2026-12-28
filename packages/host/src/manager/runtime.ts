@@ -696,6 +696,13 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
               // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
               PLAN_TOOL_NAME,
+              // 事项/待跟进是个人助理的基础协作设施，与历史 enabledTools 白名单兼容，常驻启用。
+              "matter_create",
+              "matter_list",
+              "matter_get",
+              "matter_update",
+              "matter_comment",
+              "matter_ask",
               // 主 Bot 的 Gateway 社交工具常驻，避免历史白名单把新工具静默挡掉
               ...(ctx.isPrimaryBot(botId) ? [GATEWAY_FRIENDS_TOOL, GATEWAY_SEND_DM_TOOL] : []),
               ...(ctx.mcpConfigAllowedForBot(botId) ? [...MCP_MANAGEMENT_TOOL_NAMES] : []),

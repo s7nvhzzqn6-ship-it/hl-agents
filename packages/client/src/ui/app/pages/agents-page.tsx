@@ -78,19 +78,35 @@ function BotCard({
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="truncate text-[14px] font-semibold text-[var(--text-1)]">{bot.name}</span>
-            {bot.primary || bot.id === "main" ? <Badge tone="accent">主 Bot</Badge> : null}
-            {bot.unread > 0 ? <Badge tone="accent">{bot.unread} 未读</Badge> : null}
+            {bot.primary || bot.id === "main" ? <Badge tone="accent">主助理</Badge> : null}
+            {bot.needsYou ? <Badge tone="warning">{bot.needsYou} 件等你决定</Badge> : null}
+            {bot.following ? <Badge tone="neutral">{bot.following} 件在跟进</Badge> : null}
+            {!bot.needsYou && bot.unread > 0 ? <Badge tone="accent">{bot.unread} 未读</Badge> : null}
           </div>
           <div className="mt-1 line-clamp-2 text-[12px] leading-5 text-[var(--text-3)]">
-            {bot.currentActivity?.title ||
-              bot.purpose ||
+            {bot.purpose ||
               (bot.primary || bot.id === "main"
                 ? "日常聊天、记录与统筹委派"
                 : bot.group?.trim()
                   ? `分组：${bot.group}`
                   : "暂无职责说明")}
           </div>
-          {bot.specialties?.length ? (
+          {bot.capability?.examples?.length ? (
+            <div className="mt-2">
+              <div className="text-[10.5px] font-medium text-[var(--text-3)]">你可以这样找我</div>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {bot.capability.examples.slice(0, 3).map((example) => (
+                  <span
+                    key={example}
+                    title={example}
+                    className="max-w-full truncate rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2 py-0.5 text-[11px] text-[var(--text-2)]"
+                  >
+                    {example}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : bot.specialties?.length ? (
             <div className="mt-1.5 flex flex-wrap gap-1">
               {bot.specialties.slice(0, 4).map((tag) => (
                 <span
@@ -182,12 +198,12 @@ export function AgentsPage({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="agents-hub">
       <PageHeader
         icon={<BotIcon size={16} />}
-        title="助理团队"
-        subtitle="主 Bot 就是你的日常助理；其他助理按专长分工。对话在左侧「对话」，这里管理职责、专长与配置。"
+        title="我的助理"
+        subtitle="主助理是你的总入口；其他助理各有一种擅长的事。需要你决定的事会集中到「今天」。"
         actions={
           <Button variant="primary" onClick={onCreateBot}>
             <PlusIcon size={14} />
-            新建 Bot
+            新建助理
           </Button>
         }
       />
@@ -223,7 +239,7 @@ export function AgentsPage({
         {primary ? (
           <section className="mb-6">
             <h2 className="mb-2 text-[11.5px] font-semibold tracking-[0.02em] text-[var(--text-3)]">
-              主 Bot · 你的日常助理
+              主助理 · 你的日常入口
             </h2>
             <BotCard
               bot={primary}

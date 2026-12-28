@@ -61,10 +61,12 @@ export function Sidebar({
   mode = "classic",
   destination,
   onNavigate,
+  todayCount = 0,
 }: {
   mode?: "workspace" | "classic";
   destination?: NavDestination;
   onNavigate?: (destination: NavDestination) => void;
+  todayCount?: number;
   sidebar: SidebarController;
   bots: BotSummary[];
   botId: string;
@@ -218,7 +220,7 @@ export function Sidebar({
         </div>
 
         {workspaceMode && destination && onNavigate ? (
-          <NavStrip destination={destination} onNavigate={onNavigate} />
+          <NavStrip destination={destination} onNavigate={onNavigate} badges={{ today: todayCount }} />
         ) : null}
 
         <div className={"min-h-0 flex-1 overflow-y-auto " + (rail ? "px-2" : "px-3")}>
@@ -305,12 +307,24 @@ export function Sidebar({
                       <span className="source-chip rounded-full bg-black/[0.08] px-1.5 py-px text-[12px] text-zinc-700">
                         主
                       </span>
-                      <UnreadBadge count={mainBotEntry.unread} />
+                      {mainBotEntry.needsYou ? (
+                        <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700">
+                          {mainBotEntry.needsYou} 件等你决定
+                        </span>
+                      ) : (
+                        <UnreadBadge count={mainBotEntry.unread} />
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
                       <span className="min-w-0 flex-1 truncate">
-                        {statusLabel(mainPhase)}
-                        <span className="hidden sm:inline"> · 和你的主对话</span>
+                        {mainBotEntry.needsYou
+                          ? `有 ${mainBotEntry.needsYou} 件事需要你决定`
+                          : mainBotEntry.currentMatter?.title
+                            ? `${mainBotEntry.currentMatter.status === "waiting" ? "在等结果" : "在跟进"}：${mainBotEntry.currentMatter.title}`
+                            : statusLabel(mainPhase)}
+                        {!mainBotEntry.needsYou && !mainBotEntry.currentMatter ? (
+                          <span className="hidden sm:inline"> · 和你的主对话</span>
+                        ) : null}
                       </span>
                       <span
                         title={presenceLabel(mainPresence)}
@@ -341,7 +355,7 @@ export function Sidebar({
                   </div>
                 </div>
                 <div className="mt-2 flex items-center gap-2 text-[12px] text-zinc-500">
-                    {mainBotEntry.currentActivity ? (
+                    {mainBotEntry.currentActivity?.title && !mainBotEntry.needsYou && !mainBotEntry.currentMatter ? (
                       <span className="min-w-0 flex-1 truncate text-zinc-600">
                         · {mainBotEntry.currentActivity.title}
                       </span>

@@ -75,7 +75,7 @@ import {
   listSoulSnapshots,
 } from "@hl/domain-intelligence";
 import { CHECKPOINT_RATIOS, updateSessionState } from "@hl/domain-bots";
-import { BotRegistry, DEFAULT_BOT_ID, type BotDefinition } from "@hl/domain-bots";
+import { BotRegistry, DEFAULT_BOT_ID, effectiveCapabilityPack, type BotDefinition } from "@hl/domain-bots";
 import { MemoryCategoryStore, MemoryHistoryStore, MemoryStore, MemoryTidyStore } from "@hl/domain-memory";
 import { applyRuntimeEnvSettings, defaultRuntimeSettings, isModelProvider, SettingsStore, type BotSettings } from "@hl/domain-bots";
 import type {
@@ -116,6 +116,8 @@ import { automationTools, type AutomationTools } from "./manager/index.ts";
 import { scheduledApi, type ScheduledApi } from "./manager/index.ts";
 import { workflowApi, type WorkflowApi } from "./manager/index.ts";
 import { tasksApi, type TasksApi } from "./manager/index.ts";
+import { mattersApi, type MattersApi, type MatterPulse } from "./manager/index.ts";
+import { MatterStore } from "./matters.ts";
 import { webJobsApi, createWebJobTools, type WebJobsApi } from "./manager/index.ts";
 import { documentsApi, createDocumentTools, type DocumentsApi } from "./manager/index.ts";
 import { WebJobStore } from "./web-jobs.ts";
@@ -458,10 +460,13 @@ export class BotManager {
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
   private readonly inboxUnread = new Map<string, number>();
+  /** 每 owner 的 MatterStore 缓存与每 Bot 事项计数缓存（botSummaries 同步返回） */
+  private readonly matterStores = new Map<string, MatterStore>();
+  private readonly matterPulse = new Map<string, MatterPulse>();
   /** SOUL/MEMORY 内容缓存（runtime 创建时注入 system prompt） */
   private readonly soulCache = new Map<string, string>();
   private readonly memoryCache = new Map<string, string>();
-  private readonly botProfileCache = new Map<string, { purpose?: string; specialties?: string[] }>();
+  private readonly botProfileCache = new Map<string, { purpose?: string; specialties?: string[]; capability?: import("@hl/contracts").BotCapabilityPack }>();
   private readonly teamRosterCache = new Map<string, string>();
   private readonly knowledgeSummaryCache = new Map<string, string>();
   private readonly workspaceInstructionsCache = new Map<string, { path: string; content: string }>();
@@ -860,6 +865,7 @@ export class BotManager {
       if (bot.status === "retired") continue;
       await this.loadBotRuntime(bot.id);
     }
+    await this.refreshMatterPulse().catch(() => undefined);
     this.botContextReloader.start();
     await this.startScheduler();
     await this.bindExistingBotAutomations();
@@ -3463,6 +3469,12 @@ export class BotManager {
       "- 查改删启用分别用 schedule_list/update/toggle/delete 与 workflow_list/update/toggle/run/delete；只能管理本 Bot 名下创建的对象。",
       "- 用户只说「设置每天提醒我」这类需求时，直接调用工具创建，不要回答「我无法创建」。",
     ];
+    const matterLines = [
+      "## 事项 / 待跟进",
+      "- 跨多轮、要等结果、需要用户决定或答应过用户要跟进的事，用 matter_create 建一条并复用；普通问答和瞬间能完成的小事不要建事项。",
+      "- 已有事项的进展/结果用 matter_comment 追加（评论不会唤醒别人）；状态用 matter_update 更新：等外部→waiting 并填 waitReason，确认完成→done，用户不要了→canceled；不要虚报完成。",
+      "- 需要用户拍板时：先更新事项，再用 matter_ask 提问（尽量给 2–4 个选项并标出推荐项），然后用一句话收尾，不要等待、不要轮询。用户回答后会以新回合唤醒负责助理；待跟进的事可设置 followUpAt。",
+    ];
     const mcpLines = this.mcpConfigAllowedForBot(botId)
       ? [
           "## MCP 配置",
@@ -3482,6 +3494,7 @@ export class BotManager {
         ...workspaceLines,
         ...automationLines,
         ...mcpLines,
+        ...matterLines,
         ...(specialtyLines.length > 0 ? ["## 你的专长定位", ...specialtyLines] : []),
         "## 工作助手职责",
         "- 用户找你聊这一类事情时自己处理，不需要转给其他 Bot；需要别家专长时用 @提及 或 bot_delegate 委派，结果会自动回到本对话。",
@@ -3496,6 +3509,7 @@ export class BotManager {
       ...workspaceLines,
       ...automationLines,
       ...mcpLines,
+      ...matterLines,
       "## 主助手职责",
       "- 你是用户唯一的总入口：陪用户聊天、记录日常、理解需求并把事情办完；一句话能答清的短问/陪聊/记录直接自己处理，不为用工具而派活。",
       "- 用户分享今天/最近发生的事、完成的事项或心情时，在对话收尾用 daily_record 记一条简短每日记录（日期、要点/心情/待跟进）；同一天可多条，但只记有意义的事，不要每句闲聊都记成流水账。",
@@ -3545,6 +3559,7 @@ export class BotManager {
   private collaborationToolsFor(botId: string): Tool[] {
     return [
       ...this.buildDelegateTools(botId),
+      ...this.buildMatterTools(botId),
       ...this.buildNoticeTools(botId),
       ...this.buildNoteTools(botId),
       this.buildMemoryAppendTool(botId),
@@ -4592,8 +4607,8 @@ export class BotManager {
     return turn.id;
   }
 
-  /** 读取 Bot 的 purpose / 专长缓存（同步视图用） */
-  botProfileOf(botId: string): { purpose?: string; specialties?: string[] } | undefined {
+  /** 读取 Bot 的 purpose / 专长 / 能力包缓存（同步视图用） */
+  botProfileOf(botId: string): { purpose?: string; specialties?: string[]; capability?: import("@hl/contracts").BotCapabilityPack } | undefined {
     return this.botProfileCache.get(botId);
   }
 
@@ -4608,6 +4623,7 @@ export class BotManager {
       this.botProfileCache.set(def.id, {
         ...(def.purpose ? { purpose: def.purpose } : {}),
         ...(def.specialties?.length ? { specialties: def.specialties } : {}),
+        ...(def.capability ? { capability: effectiveCapabilityPack(def.capability) } : {}),
       });
     }
     this.teamRosterCache.clear();
@@ -4625,7 +4641,13 @@ export class BotManager {
       const lines = peers.map((peer) => {
         const purpose = peer.purpose ? `：${peer.purpose}` : "";
         const specialties = peer.specialties?.length ? `；专长：${peer.specialties.join("、")}` : "";
-        return `- ${peer.name}（id: ${peer.id}）${purpose}${specialties}`;
+        const examples = peer.capability?.examples?.length
+          ? `；典型求助：${peer.capability.examples.slice(0, 2).join(" / ")}`
+          : "";
+        const notFor = peer.capability?.notFor?.length
+          ? `；不适合：${peer.capability.notFor[0]}`
+          : "";
+        return `- ${peer.name}（id: ${peer.id}）${purpose}${specialties}${examples}${notFor}`;
       });
       this.teamRosterCache.set(
         def.id,
@@ -5516,6 +5538,7 @@ export interface BotManager
     ScheduledApi,
     WorkflowApi,
     TasksApi,
+    MattersApi,
     WebJobsApi,
     DocumentsApi,
     ConnectorApi,
@@ -5559,7 +5582,7 @@ const MANAGER_FACADES = [
   inboxApi, proactiveApi, usageApi, approvals, workflowGlue, turnRunner,
   botAdmin, botLifecycle, turnStart, collaborationTools, diagnosticsTools,
   contextTools, memoryTools, knowledgeTools, vaultTools, adminTools, gatewayTools, mcpTools,
-  automationTools, scheduledApi, workflowApi, tasksApi, webJobsApi, documentsApi, connectorApi, codeAgentApi,
+  automationTools, scheduledApi, workflowApi, tasksApi, mattersApi, webJobsApi, documentsApi, connectorApi, codeAgentApi,
   shellApi, memoryApi, uploadsApi, settingsApi, computerApi, historyApi,
   directoryApi, workspaceApi, pluginApi,
 ] as const;

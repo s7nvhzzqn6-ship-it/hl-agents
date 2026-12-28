@@ -1901,7 +1901,13 @@ export const OtherBotRow = memo(function OtherBotRow({
             presenceDotClass(presence)
           }
         />
-        <UnreadBadge count={item.unread} className="absolute -right-1 -top-1" />
+        {item.needsYou ? (
+          <span className="absolute -right-1 -top-1 min-w-[16px] rounded-full bg-amber-500 px-1 text-center text-[9.5px] font-semibold leading-4 text-white">
+            {item.needsYou > 99 ? "99+" : item.needsYou}
+          </span>
+        ) : (
+          <UnreadBadge count={item.unread} className="absolute -right-1 -top-1" />
+        )}
       </button>
     );
   }
@@ -1951,13 +1957,23 @@ export const OtherBotRow = memo(function OtherBotRow({
                 远端
               </span>
             ) : null}
-            <UnreadBadge count={item.unread} />
+            {item.needsYou ? (
+              <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700">
+                {item.needsYou} 件等你决定
+              </span>
+            ) : (
+              <UnreadBadge count={item.unread} />
+            )}
           </div>
           <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
             <span className="min-w-0 flex-1 truncate">
-              {item.currentActivity?.title
-                ? item.currentActivity.title
-                : statusLabel(phase)}
+              {item.needsYou
+                ? `有 ${item.needsYou} 件事需要你决定`
+                : item.currentMatter?.title
+                  ? `${item.currentMatter.status === "waiting" ? "在等结果" : "在跟进"}：${item.currentMatter.title}`
+                  : item.currentActivity?.title
+                    ? item.currentActivity.title
+                    : statusLabel(phase)}
             </span>
             {item.queuedTasks ? (
               <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 text-[10px] text-amber-700">

@@ -4,7 +4,7 @@ import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
-import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, LayersIcon, LinkIcon, ListChecksIcon, LockIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
+import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, InboxIcon, LayersIcon, LinkIcon, ListChecksIcon, LockIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
 import { useAppearance } from "./app/appearance.ts";
 import { DebugOverlay } from "./app/debug.tsx";
 import { useMobileViewportKeyboard } from "./app/mobile-viewport.ts";
@@ -118,6 +118,9 @@ const SettingsPage = memo(lazy(() =>
 ));
 const AgentSettingsPage = memo(lazy(() =>
   pageChunks.agentSettings().then((module) => ({ default: module.BotSettingsDialog })),
+));
+const TodayPage = memo(lazy(() =>
+  pageChunks.today().then((module) => ({ default: module.TodayPage })),
 ));
 const AgentsPage = memo(lazy(() =>
   pageChunks.agents().then((module) => ({ default: module.AgentsPage })),
@@ -312,6 +315,7 @@ export function App() {
   const [proactiveVersion, setProactiveVersion] = useState(0);
   const [pluginsVersion, setPluginsVersion] = useState(0);
   const [tasksVersion, setTasksVersion] = useState(0);
+  const [matterVersion, setMatterVersion] = useState(0);
   // 产物预览分栏面板
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
@@ -675,6 +679,7 @@ export function App() {
     setProactiveVersion,
     setPluginsVersion,
     setTasksVersion,
+    setMatterVersion,
     onComputerTool: handleComputerTool,
   });
 
@@ -2061,6 +2066,7 @@ export function App() {
 
   const destinationIcon: Record<NavDestination, React.ReactNode> = {
     chats: <MessageSquareIcon size={13} />,
+    today: <InboxIcon size={13} />,
     agents: <BotIcon size={13} />,
     connections: <LinkIcon size={13} />,
     capabilities: <LayersIcon size={13} />,
@@ -2154,6 +2160,7 @@ export function App() {
       ? routeArg
       : botId;
   const overviewTarget = bots.find((entry) => entry.id === overviewTargetId) ?? bot;
+  const todayNeedsYou = bots.reduce((sum, entry) => sum + (entry.needsYou ?? 0), 0);
   const activePageLabel =
     activePage === "settings" ? SETTINGS_SECTION_LABELS[settingsSection] : pageLabel(activePage);
 
@@ -2164,12 +2171,13 @@ export function App() {
       data-density={appearance.density}
     >
       {showStandaloneRail ? (
-        <NavRail destination={destination} onNavigate={navigateDestination} />
+        <NavRail destination={destination} onNavigate={navigateDestination} badges={{ today: todayNeedsYou }} />
       ) : null}
       <Sidebar
         mode={redesignShell ? "workspace" : "classic"}
         destination={destination}
         onNavigate={navigateDestination}
+        todayCount={todayNeedsYou}
         sidebar={sidebar}
         bots={bots}
         botId={botId}
@@ -2748,6 +2756,18 @@ export function App() {
               }}
               onOpenMcp={() => void openPage("mcp")}
               onOpenConnectors={() => void openPage("connectors")}
+            />
+          </div>
+        ) : null}
+        {visitedPages.has("today") ? (
+          <div className={activePage === "today" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <TodayPage
+              refreshToken={matterVersion + proactiveVersion}
+              bots={bots}
+              onOpenPage={(page) => void openPage(page)}
+              onError={(message) => {
+                if (message) setError(message);
+              }}
             />
           </div>
         ) : null}

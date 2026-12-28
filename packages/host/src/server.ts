@@ -51,7 +51,7 @@ import type {
   ServerEvent,
   UpdateStatusView,
 } from "@hl/contracts";
-import { isGlobalAdminUser } from "@hl/contracts";
+import { isGlobalAdminUser, MATTER_STATUSES } from "@hl/contracts";
 import { SettingsStore } from "@hl/domain-bots";
 import { ConversationStore, HostLock, InboxStore } from "@hl/domain-bots";
 import { SessionStateStore } from "@hl/domain-bots";
@@ -2016,6 +2016,7 @@ const ROUTE_DEFINITIONS: readonly RouteDefinition[] = [
   { id: "codeagent_55", domain: "codeagent", handler: routeHandler_codeagent_55 },
   { id: "checkpoint_56", domain: "checkpoint", handler: routeHandler_checkpoint_56 },
   { id: "tasks_57", domain: "tasks", handler: routeHandler_tasks_57 },
+  { id: "assistant_62", domain: "assistant", handler: routeHandler_assistant_62 },
   { id: "push_58", domain: "push", path: "/api/push/status", handler: routeHandler_push_58 },
   { id: "push_59", domain: "push", path: "/api/push/subscribe", handler: routeHandler_push_59 },
   { id: "push_60", domain: "push", path: "/api/push/unsubscribe", handler: routeHandler_push_60 },
@@ -3756,6 +3757,7 @@ if (segments[1] === "bots" && segments[2]) {
         group: body.group,
         purpose: body.purpose,
         specialties: body.specialties,
+        capability: body.capability,
         workspace: body.workspace,
         workspaceEnv: body.workspaceEnv,
         workspaceConnectionId: body.workspaceConnectionId,
@@ -4931,6 +4933,196 @@ async function routeHandler_tasks_57(req: http.IncomingMessage, res: http.Server
   return false;
 }
 
+
+/** 事项与“今天”聚合：/api/today、/api/matters/*（按当前主体可见 Bot 过滤）。 */
+async function routeHandler_assistant_62(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+  ctx: HandlerContext,
+  segments: string[],
+  method: string,
+): Promise<boolean> {
+  const pathname = url.pathname;
+  if (!pathname.startsWith("/api/today") && !pathname.startsWith("/api/matters")) return false;
+  const principal = requirePrincipal(ctx, req);
+  const parseTime = (value: unknown): number | null | undefined => {
+    if (value === null || value === "") return null;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim()) {
+      const numeric = Number(value);
+      if (Number.isFinite(numeric) && numeric > 0) return numeric;
+      const parsed = Date.parse(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return undefined;
+  };
+  const parseAssignee = (value: unknown): { kind: "owner" } | { kind: "bot"; botId: string } | undefined => {
+    if (value === "owner") return { kind: "owner" };
+    if (typeof value === "string" && value.trim()) return { kind: "bot", botId: value.trim() };
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      const raw = value as { kind?: unknown; botId?: unknown };
+      if (raw.kind === "owner") return { kind: "owner" };
+      if (raw.kind === "bot" && typeof raw.botId === "string" && raw.botId.trim()) {
+        return { kind: "bot", botId: raw.botId.trim() };
+      }
+    }
+    return undefined;
+  };
+
+  if (pathname === "/api/today" && method === "GET") {
+    const allowed = await scopedBotIds(ctx, principal);
+    sendJson(res, 200, await ctx.manager.todayView(allowed));
+    return true;
+  }
+
+  if (pathname === "/api/matters" && method === "GET") {
+    const botId = url.searchParams.get("botId") || undefined;
+    const allowed = await scopedBotIds(ctx, principal, botId);
+    const statusRaw = url.searchParams.get("status");
+    const statuses = statusRaw
+      ? statusRaw.split(",").map((s) => s.trim()).filter((s): s is import("@hl/contracts").MatterStatus => (MATTER_STATUSES as readonly string[]).includes(s))
+      : undefined;
+    const limitRaw = Number(url.searchParams.get("limit") ?? 100);
+    sendJson(
+      res,
+      200,
+      await ctx.manager.matterList({
+        ...(allowed ? { allowedBotIds: allowed } : {}),
+        ...(statuses && statuses.length > 0 ? { statuses } : {}),
+        includeClosed: url.searchParams.get("includeClosed") === "1",
+        includeBackground: url.searchParams.get("includeBackground") === "1",
+        ...(url.searchParams.get("cursor") ? { cursor: url.searchParams.get("cursor")! } : {}),
+        limit: Number.isFinite(limitRaw) ? limitRaw : 100,
+      }),
+    );
+    return true;
+  }
+
+  if (pathname === "/api/matters" && method === "POST") {
+    const body = await readJson(req);
+    const allowed = await scopedBotIds(ctx, principal);
+    const ownerBotId =
+      (typeof body.ownerBotId === "string" && body.ownerBotId.trim()) ||
+      (typeof body.botId === "string" && body.botId.trim()) ||
+      "main";
+    const assignee = parseAssignee(body.assignee);
+    const followUpAt = parseTime(body.followUpAt);
+    const matter = await ctx.manager.matterCreate(
+      { kind: "owner" },
+      {
+        title: String(body.title ?? ""),
+        ownerBotId,
+        origin: "user",
+        visibility: body.visible === false || body.visibility === "background" ? "background" : "listed",
+        ...(typeof body.description === "string" ? { description: body.description } : {}),
+        ...(typeof body.doneMeans === "string" ? { doneMeans: body.doneMeans } : {}),
+        ...(assignee ? { assignee } : {}),
+        ...(typeof followUpAt === "number" ? { followUpAt } : {}),
+      },
+      { ...(allowed ? { allowedBotIds: allowed } : {}), fallbackBotId: ownerBotId },
+    );
+    sendJson(res, 201, { matter });
+    return true;
+  }
+
+  const match = /^\/api\/matters\/([^/]+)(?:\/(answer|comment|wake|ask))?$/.exec(pathname);
+  if (!match) return false;
+  const id = decodeURIComponent(match[1]!);
+  const action = match[2];
+  const allowed = await scopedBotIds(ctx, principal);
+
+  if (!action && method === "GET") {
+    sendJson(res, 200, await ctx.manager.matterDetail(id, allowed));
+    return true;
+  }
+  if (!action && method === "PATCH") {
+    const body = await readJson(req);
+    const patch: import("@hl/contracts").MatterPatchInput = {};
+    if (typeof body.title === "string") patch.title = body.title;
+    if (typeof body.description === "string") patch.description = body.description;
+    if (typeof body.doneMeans === "string") patch.doneMeans = body.doneMeans;
+    if (typeof body.status === "string" && (MATTER_STATUSES as readonly string[]).includes(body.status)) {
+      patch.status = body.status as import("@hl/contracts").MatterStatus;
+    }
+    if (typeof body.waitReason === "string") patch.waitReason = body.waitReason;
+    if (typeof body.reason === "string") patch.reason = body.reason;
+    if (body.force === true) patch.force = true;
+    if (typeof body.expectedVersion === "number") patch.expectedVersion = body.expectedVersion;
+    if (body.followUpAt !== undefined) {
+      const ts = parseTime(body.followUpAt);
+      if (ts === undefined) throw new HttpError(422, "INVALID_INPUT", "followUpAt 无法解析");
+      patch.followUpAt = ts;
+    }
+    if (body.snoozedUntil !== undefined || body.snoozeUntil !== undefined) {
+      const raw = body.snoozedUntil !== undefined ? body.snoozedUntil : body.snoozeUntil;
+      const ts = parseTime(raw);
+      if (ts === undefined) throw new HttpError(422, "INVALID_INPUT", "snoozeUntil 无法解析");
+      patch.snoozedUntil = ts;
+    }
+    if (body.assignee !== undefined) {
+      const assignee = parseAssignee(body.assignee);
+      if (!assignee) throw new HttpError(422, "INVALID_INPUT", "assignee 无效");
+      patch.assignee = assignee;
+    }
+    if (body.visibility === "listed" || body.visibility === "background") patch.visibility = body.visibility;
+    const matter = await ctx.manager.matterUpdate({ kind: "owner" }, id, patch, allowed ? { allowedBotIds: allowed } : {});
+    sendJson(res, 200, { matter });
+    return true;
+  }
+  if (action === "answer" && method === "POST") {
+    const body = await readJson(req);
+    const answers: Record<string, { picks?: number[]; text?: string }> = {};
+    if (body.answers && typeof body.answers === "object" && !Array.isArray(body.answers)) {
+      for (const [key, value] of Object.entries(body.answers as Record<string, unknown>)) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        const raw = value as Record<string, unknown>;
+        answers[key] = {
+          ...(Array.isArray(raw.picks) ? { picks: raw.picks.filter((pick): pick is number => Number.isInteger(pick)) } : {}),
+          ...(typeof raw.text === "string" ? { text: raw.text } : {}),
+        };
+      }
+    }
+    const result = await ctx.manager.matterAnswer(
+      id,
+      {
+        answers,
+        ...(typeof body.answerId === "string" && body.answerId.trim() ? { answerId: body.answerId.trim() } : {}),
+      },
+      { kind: "owner" },
+      allowed ? { allowedBotIds: allowed } : {},
+    );
+    sendJson(res, 200, result);
+    return true;
+  }
+  if (action === "comment" && method === "POST") {
+    const body = await readJson(req);
+    const matter = await ctx.manager.matterComment(
+      { kind: "owner" },
+      id,
+      String(body.text ?? ""),
+      allowed ? { allowedBotIds: allowed } : {},
+    );
+    sendJson(res, 200, { matter });
+    return true;
+  }
+  if (action === "wake" && method === "POST") {
+    const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+    const result = await ctx.manager.matterWake(id, {
+      ...(allowed ? { allowedBotIds: allowed } : {}),
+      ...(typeof body.note === "string" ? { note: body.note } : {}),
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+  if (action === "ask" && method === "POST") {
+    const body = await readJson(req);
+    const matter = await ctx.manager.matterAsk({ kind: "owner" }, id, body as never, allowed ? { allowedBotIds: allowed } : {});
+    sendJson(res, 200, { matter });
+    return true;
+  }
+  return false;
+}
 
 /** Web Push 订阅：状态、订阅、退订、测试通知；仅当前登录账号可见。 */
 async function pushApiUser(ctx: HandlerContext, req: http.IncomingMessage): Promise<string> {

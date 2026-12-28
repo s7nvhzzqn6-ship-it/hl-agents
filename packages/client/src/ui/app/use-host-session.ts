@@ -36,6 +36,7 @@ export function useHostSession({
   setProactiveVersion,
   setPluginsVersion,
   setTasksVersion,
+  setMatterVersion,
   onComputerTool,
 }: {
   botId: string;
@@ -52,6 +53,7 @@ export function useHostSession({
   setProactiveVersion: (value: number | ((current: number) => number)) => void;
   setPluginsVersion: (value: number | ((current: number) => number)) => void;
   setTasksVersion: (value: number | ((current: number) => number)) => void;
+  setMatterVersion: (value: number | ((current: number) => number)) => void;
   /** Bot 调用 computer_* 工具时触发（带 botId），供前端决定是否自动弹出远程桌面 */
   onComputerTool?: (botId: string) => void;
 }) {
@@ -342,9 +344,13 @@ export function useHostSession({
             if (event.id === botId && event.action === "turn.ended") {
               void refreshSnapshot();
             }
+          } else if (event.type === "matter.changed") {
+            refreshBotsSoon();
+            setMatterVersion((value) => value + 1);
           } else if (event.type === "inbox.changed") {
             refreshBotsSoon();
             setProactiveVersion((value) => value + 1);
+            setMatterVersion((value) => value + 1);
             if (desktopBridge()?.mode === "remote" && event.action === "appended") {
               void (async () => {
                 try {
@@ -363,6 +369,7 @@ export function useHostSession({
             }
           } else if (event.type === "proactive.changed") {
             setProactiveVersion((value) => value + 1);
+            setMatterVersion((value) => value + 1);
           } else if (event.type === "proactive.notification") {
             void showWebNotification(
               event.title,
@@ -387,7 +394,10 @@ export function useHostSession({
           } else if (event.type === "task.changed") {
             setTasksVersion((value) => value + 1);
             refreshBotsSoon(); // 任务态变化更新侧栏与任务中心
+          } else if (event.type === "proposal.changed") {
+            setMatterVersion((value) => value + 1);
           } else if (event.type === "approval.requested") {
+            setMatterVersion((value) => value + 1);
             if (desktopBridge()?.mode === "remote" && !notifiedRemoteApprovalsRef.current.has(event.id)) {
               notifiedRemoteApprovalsRef.current.add(event.id);
               void showWebNotification(
@@ -416,6 +426,7 @@ export function useHostSession({
             );
           } else if (event.type === "approval.resolved") {
             notifiedRemoteApprovalsRef.current.delete(event.id);
+            setMatterVersion((value) => value + 1);
             setApprovalQueue((current) => current.filter((entry) => entry.id !== event.id));
           } else if (event.type === "connector.notify") {
             const isWindows = /Windows/i.test(navigator.userAgent);

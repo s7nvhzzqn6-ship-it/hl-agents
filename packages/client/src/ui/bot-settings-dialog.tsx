@@ -76,6 +76,13 @@ export function BotSettingsDialog({
   const [purpose, setPurpose] = useState("");
   const [specialties, setSpecialties] = useState<string[]>([]);
   const [specialtyDraft, setSpecialtyDraft] = useState("");
+  const [examples, setExamples] = useState<string[]>([]);
+  const [notFor, setNotFor] = useState<string[]>([]);
+  const [exampleDraft, setExampleDraft] = useState("");
+  const [notForDraft, setNotForDraft] = useState("");
+  const [autonomy, setAutonomy] = useState<"standard" | "cautious">("standard");
+  const [lookAround, setLookAround] = useState(true);
+  const [followUps, setFollowUps] = useState(true);
   const [workspace, setWorkspace] = useState("");
   const [workspaceEnv, setWorkspaceEnv] = useState<BotSettingsView["workspaceEnv"]>("windows");
   const [soul, setSoul] = useState("");
@@ -183,6 +190,13 @@ export function BotSettingsDialog({
         setPurpose(loaded.purpose ?? "");
         setSpecialties(loaded.specialties ?? []);
         setSpecialtyDraft("");
+        setExamples(loaded.capability?.examples ?? []);
+        setNotFor(loaded.capability?.notFor ?? []);
+        setExampleDraft("");
+        setNotForDraft("");
+        setAutonomy(loaded.capability?.autonomy ?? "standard");
+        setLookAround(loaded.capability?.proactive?.lookAround !== false);
+        setFollowUps(loaded.capability?.proactive?.followUps !== false);
         setWorkspace(loaded.workspace);
         setWorkspaceEnv(loaded.workspaceEnv ?? "windows");
         setDirMode(loaded.workspaceEnv ?? "windows");
@@ -424,6 +438,12 @@ export function BotSettingsDialog({
     group?: string;
     purpose?: string;
     specialties?: string[];
+    capability?: {
+      examples: string[];
+      notFor: string[];
+      autonomy: "standard" | "cautious";
+      proactive: { lookAround: boolean; followUps: boolean };
+    };
     workspace?: string;
     workspaceEnv?: BotSettingsView["workspaceEnv"];
     workspaceConnectionId?: string | null;
@@ -482,6 +502,15 @@ export function BotSettingsDialog({
       if (input.group !== undefined) setGroup(updated.group ?? "");
       if (input.purpose !== undefined) setPurpose(updated.purpose ?? "");
       if (input.specialties !== undefined) setSpecialties(updated.specialties ?? []);
+      if (input.capability !== undefined) {
+        setExamples(updated.capability?.examples ?? []);
+        setNotFor(updated.capability?.notFor ?? []);
+        setAutonomy(updated.capability?.autonomy ?? "standard");
+        setLookAround(updated.capability?.proactive?.lookAround !== false);
+        setFollowUps(updated.capability?.proactive?.followUps !== false);
+        setExampleDraft("");
+        setNotForDraft("");
+      }
       if (input.workspace !== undefined) setWorkspace(updated.workspace);
       if (input.workspaceEnv !== undefined) setWorkspaceEnv(updated.workspaceEnv);
       if (input.workspaceConnectionId !== undefined) {
@@ -1231,6 +1260,243 @@ export function BotSettingsDialog({
                 label="允许从委派任务中学习"
                 onChange={(next) => void patch({ learnFromDelegation: next })}
               />
+            </div>
+          </section>
+
+          <section className="rounded-2xl bg-black/[0.04] p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <div className="text-[11.5px] font-medium text-zinc-500">能力与边界</div>
+                <div className="mt-1 text-[12px] leading-5 text-zinc-500">
+                  告诉主助理什么时候该找你、什么时候不该找你；这些内容会进入自动选人目录。
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium text-zinc-700">你可以这样找我</span>
+                <span className="text-[11px] text-zinc-400">{examples.length}/5 个典型求助</span>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {examples.length === 0 ? (
+                  <span className="text-[12px] text-zinc-400">还没有示例，例如“帮我整理体检指标”</span>
+                ) : (
+                  examples.map((example) => (
+                    <span key={example} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11.5px] font-medium text-zinc-700 ring-1 ring-black/[0.06]">
+                      {example}
+                      <button
+                        type="button"
+                        aria-label={`移除示例 ${example}`}
+                        disabled={saving}
+                        onClick={() =>
+                          void patch({
+                            capability: {
+                              examples: examples.filter((entry) => entry !== example),
+                              notFor,
+                              autonomy,
+                              proactive: { lookAround, followUps },
+                            },
+                          })
+                        }
+                        className="flex h-4 w-4 items-center justify-center rounded-full text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40"
+                      >
+                        <XIcon size={9} />
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={exampleDraft}
+                  onChange={(event) => setExampleDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    const text = exampleDraft.trim().slice(0, 80);
+                    if (!text || examples.length >= 5) return;
+                    void patch({
+                      capability: {
+                        examples: [...examples, text],
+                        notFor,
+                        autonomy,
+                        proactive: { lookAround, followUps },
+                      },
+                    });
+                  }}
+                  disabled={saving || examples.length >= 5}
+                  maxLength={80}
+                  placeholder="例如：帮我规划一次旅行、帮我记着这件事"
+                  aria-label="添加典型求助"
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  disabled={saving || !exampleDraft.trim() || examples.length >= 5}
+                  onClick={() => {
+                    const text = exampleDraft.trim().slice(0, 80);
+                    if (!text || examples.length >= 5) return;
+                    void patch({
+                      capability: {
+                        examples: [...examples, text],
+                        notFor,
+                        autonomy,
+                        proactive: { lookAround, followUps },
+                      },
+                    });
+                  }}
+                  className="h-9 shrink-0 rounded-lg border border-black/10 bg-white px-3 text-[12px] font-medium text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium text-zinc-700">不太适合找我</span>
+                <span className="text-[11px] text-zinc-400">{notFor.length}/5 条边界</span>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {notFor.length === 0 ? (
+                  <span className="text-[12px] text-zinc-400">可选：写清楚不接的事，减少误派</span>
+                ) : (
+                  notFor.map((entry) => (
+                    <span key={entry} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11.5px] text-zinc-600 ring-1 ring-black/[0.06]">
+                      {entry}
+                      <button
+                        type="button"
+                        aria-label={`移除边界 ${entry}`}
+                        disabled={saving}
+                        onClick={() =>
+                          void patch({
+                            capability: {
+                              examples,
+                              notFor: notFor.filter((item) => item !== entry),
+                              autonomy,
+                              proactive: { lookAround, followUps },
+                            },
+                          })
+                        }
+                        className="flex h-4 w-4 items-center justify-center rounded-full text-zinc-400 transition hover:bg-rose-500/10 hover:text-rose-600 disabled:opacity-40"
+                      >
+                        <XIcon size={9} />
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={notForDraft}
+                  onChange={(event) => setNotForDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    const text = notForDraft.trim().slice(0, 80);
+                    if (!text || notFor.length >= 5) return;
+                    void patch({
+                      capability: {
+                        examples,
+                        notFor: [...notFor, text],
+                        autonomy,
+                        proactive: { lookAround, followUps },
+                      },
+                    });
+                  }}
+                  disabled={saving || notFor.length >= 5}
+                  maxLength={80}
+                  placeholder="例如：不负责支付或转账"
+                  aria-label="添加能力边界"
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-3 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:border-black/[0.18] focus:outline-none disabled:opacity-50"
+                />
+                <button
+                  type="button"
+                  disabled={saving || !notForDraft.trim() || notFor.length >= 5}
+                  onClick={() => {
+                    const text = notForDraft.trim().slice(0, 80);
+                    if (!text || notFor.length >= 5) return;
+                    void patch({
+                      capability: {
+                        examples,
+                        notFor: [...notFor, text],
+                        autonomy,
+                        proactive: { lookAround, followUps },
+                      },
+                    });
+                  }}
+                  className="h-9 shrink-0 rounded-lg border border-black/10 bg-white px-3 text-[12px] font-medium text-zinc-700 transition hover:bg-black/[0.04] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <div className="text-[12px] font-medium text-zinc-700">自主级别</div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {([
+                  { key: "standard" as const, title: "标准（推荐）", desc: "只读、记笔记、建提醒等低风险事直接做；对外发送、花钱、删除等先问你。" },
+                  { key: "cautious" as const, title: "更谨慎", desc: "所有会产生副作用的动作都先问你，只自动做查询与总结。" },
+                ]).map((option) => (
+                  <button
+                    key={option.key}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      if (autonomy === option.key) return;
+                      setAutonomy(option.key);
+                      void patch({ capability: { examples, notFor, autonomy: option.key, proactive: { lookAround, followUps } } });
+                    }}
+                    className={
+                      "rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-50 " +
+                      (autonomy === option.key
+                        ? "border-zinc-900 bg-white ring-1 ring-zinc-900"
+                        : "border-black/[0.08] bg-white/60 hover:bg-white")
+                    }
+                  >
+                    <div className="text-[12px] font-medium text-zinc-800">{option.title}</div>
+                    <div className="mt-1 text-[11.5px] leading-4 text-zinc-500">{option.desc}</div>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[11.5px] leading-4 text-zinc-400">
+                高风险动作始终需要你确认，不能通过这里放宽。
+              </p>
+            </div>
+
+            <div className="mt-4 space-y-2">
+              <div className="flex items-start justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-zinc-700">只读巡视</div>
+                  <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">定时查看你的事，只生成建议，结果进入“今天”的简报，不直接弹通知。</div>
+                </div>
+                <Toggle
+                  checked={lookAround}
+                  disabled={saving}
+                  label="只读巡视"
+                  onChange={(next) => {
+                    setLookAround(next);
+                    void patch({ capability: { examples, notFor, autonomy, proactive: { lookAround: next, followUps } } });
+                  }}
+                />
+              </div>
+              <div className="flex items-start justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-zinc-700">到期跟进</div>
+                  <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">到了约定跟进时间时，把这件事放进“今天”和简报。</div>
+                </div>
+                <Toggle
+                  checked={followUps}
+                  disabled={saving}
+                  label="到期跟进"
+                  onChange={(next) => {
+                    setFollowUps(next);
+                    void patch({ capability: { examples, notFor, autonomy, proactive: { lookAround, followUps: next } } });
+                  }}
+                />
+              </div>
             </div>
           </section>
 

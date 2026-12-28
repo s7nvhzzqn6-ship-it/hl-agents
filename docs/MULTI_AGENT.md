@@ -38,3 +38,29 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 事实、历史检索和私有笔记按 Bot 隔离；`@` 与 `bot_delegate` 的结果会进入当前对话，但不会把另一个 Bot 的私有记忆合并进来。跨租户 Bot 之间不能委派（`@` 与 `bot_delegate` 都只匹配同一 ownerUserId 的活跃 Bot）。
 
 定时任务指定某个 Bot 时，直接以该 Bot 的普通对话 Turn 执行（可勾选静默运行），结果写入定时任务运行记录，见 [SCHEDULING.md](SCHEDULING.md)。
+
+## 能力包与“我的助理”
+
+每个 Bot 可在 `bot.json` 的 `capability` 中保存“能力包”，用于「我的助理」卡片与主助理自动选人：
+
+- `examples`：最多 5 条典型求助，例如“帮我整理体检指标”；会进入主助理的团队名册，帮助自动委派。
+- `notFor`：最多 5 条能力边界，减少误派。
+- `autonomy`：`standard`（默认，低风险直接做、高风险先问）或 `cautious`（所有副作用动作先问）。
+- `proactive`：`lookAround`（只读巡视，结果只进入建议/简报）与 `followUps`（到期跟进进入“今天”和简报）。
+
+字段可在 Bot 设置 → 基本 →「能力与边界」编辑；旧 Bot 缺省时回退为 `standard` 与两项主动性均开启。当前 `autonomy` 作为配置与路由依据保存，L0–L3 动作门禁尚未接入执行层。
+
+## 事项 / 待跟进与“今天”
+
+`Matter` 是跨 Turn、跨委派、跨自动化的一条持续跟进线索（不是执行态）：
+
+- 状态：`planned / working / waiting / needs_you / done / canceled`；`waiting` 必须有等待原因，进入 `needs_you` 只能通过提问（`matter_ask`），关闭仍有未答问题的事项需要 `force`。
+- 编号按 owner 递增；`visibility: background` 的事项默认不出现在列表里，只有 `needs_you` 时浮出。
+- 提问支持最多 5 个问题、每个最多 8 个选项及推荐项；回答支持部分作答与幂等 `answerId`，全部答完后进入 `working` 并启动一个绑定该事项的新 Turn 唤醒负责 Bot（暂停/归档时不唤醒，转为 `planned` 留在跟进中）。
+- Bot 工具：`matter_create / matter_list / matter_get / matter_update / matter_comment / matter_ask`，随协作工具常驻启用（不被历史 `enabledTools` 白名单挡掉）。
+- REST：`GET /api/today`、`GET/POST /api/matters`、`GET/PATCH /api/matters/:id`、`POST /api/matters/:id/answer|comment|wake|ask`。
+- 数据：`<dataDir>/web/matters/<ownerScope>/items.json`（原子写）+ `events.jsonl`（追加时间线）+ `meta.json`（编号）；写操作带乐观版本，事件来自其他 Bot 的内容标 `untrusted`。
+- “今天”页聚合事项提问、待审批（工具/工作流）、fact/vault 提案、主动建议、收件箱未读问题/失败与确定性简报；`GET /api/today` 按当前主体可见 Bot 过滤。待办页签分为「等你决定 / 在跟进 / 建议 / 通知」。
+- 侧栏与「我的助理」卡片展示 `needsYou / following / currentMatter`（由宿主事项计数缓存派生，与 `unread` 通知数分开）。
+
+当前尚未接入：自动委派时把委派结果合并为主助理汇总、L0–L3 动作确认、持久化的工具审批、个人档案分层、多会话 Home/话题隔离。

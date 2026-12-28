@@ -14,3 +14,4 @@ export * from "./gateway-social.ts";
 export * from "./gateway-tunnel.ts";
 export * from "./gateway-host-identity.ts";
 export * from "./dm-assistant.ts";
+export * from "./matters.ts";

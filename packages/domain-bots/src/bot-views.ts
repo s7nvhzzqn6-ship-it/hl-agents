@@ -3,8 +3,9 @@ import path from "node:path";
 import type { Tool } from "@hl/agent-core";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { runtimeWorkspace } from "@hl/harness";
-import { COMPUTER_TASK_TOOL_NAME, providerSupportsImages } from "@hl/contracts";
+import { COMPUTER_TASK_TOOL_NAME, DEFAULT_BOT_CAPABILITY, providerSupportsImages } from "@hl/contracts";
 import type {
+  BotCapabilityPack,
   BotDetail,
   BotLastTurn,
   BotPhase,
@@ -20,7 +21,7 @@ import type {
   WebMeta,
   WorkspaceEnvironment,
 } from "@hl/contracts";
-import { DEFAULT_BOT_ID } from "./bots.ts";
+import { DEFAULT_BOT_ID, effectiveCapabilityPack as effectiveCapabilityOf } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
 import {
   availableWorkspaceEnv,
@@ -37,8 +38,13 @@ type ToolSummary = { name: string; risk: string; description: string };
 interface Ctx {
   config: AppConfig;
   states: Map<string, ConversationState>;
-  registry: { list(): Promise<Array<{ id: string; purpose?: string; specialties?: string[] }>> };
-  botProfileOf?(botId: string): { purpose?: string; specialties?: string[] } | undefined;
+  registry: { list(): Promise<Array<{ id: string; purpose?: string; specialties?: string[]; capability?: Partial<BotCapabilityPack> }>> };
+  botProfileOf?(botId: string): { purpose?: string; specialties?: string[]; capability?: BotCapabilityPack } | undefined;
+  matterPulseOf?(botId: string): {
+    needsYou: number;
+    following: number;
+    currentMatter?: { id: string; title: string; status: import("@hl/contracts").MatterStatus };
+  };
   inboxUnread: Map<string, number>;
   defaults: {
     maxSteps: number;
@@ -89,6 +95,7 @@ interface Ctx {
     tools: Array<{ name: string; risk: string; description?: string }>;
   }>;
   buildDelegateTools(botId: string): Tool[];
+  buildMatterTools(botId: string): Tool[];
   buildNoteTools(botId: string): Tool[];
   buildHistoryTools(botId: string): Tool[];
   buildKnowledgeTools(botId: string): Tool[];
@@ -171,6 +178,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
   ];
   const collaboration = [
     ...ctx.buildDelegateTools(botId),
+    ...(ctx.buildMatterTools ? ctx.buildMatterTools(botId) : []),
     ...ctx.buildNoteTools(botId),
     ...ctx.buildHistoryTools(botId),
     ...ctx.buildKnowledgeTools(botId),
@@ -232,6 +240,11 @@ export interface BotCapabilityRow {
   workspaceEnv: string;
   skills: string[];
   unread?: number;
+  needsYou?: number;
+  following?: number;
+  examples?: string[];
+  notFor?: string[];
+  autonomy?: "standard" | "cautious";
   currentActivity?: string;
   /** 最近活跃时间（ISO 时间）；便于判断信息是否为旧快照 */
   lastActiveAt?: string;
@@ -260,7 +273,18 @@ export const botViews = {
         ...(this.botProfileOf?.(state.record.botId)?.specialties?.length
           ? { specialties: this.botProfileOf(state.record.botId)!.specialties }
           : {}),
+        capability: effectiveCapabilityOf(this.botProfileOf?.(state.record.botId)?.capability),
         unread,
+        ...(this.matterPulseOf
+          ? (() => {
+              const pulse = this.matterPulseOf!(state.record.botId);
+              return {
+                needsYou: pulse.needsYou,
+                following: pulse.following,
+                ...(pulse.currentMatter ? { currentMatter: pulse.currentMatter } : {}),
+              };
+            })()
+          : {}),
         currentActivity: active
           ? {
               kind: "turn",
@@ -310,6 +334,12 @@ export const botViews = {
         workspaceEnv: env,
         skills: this.enabledSkillsFor(state.profile, env, state.record.botId),
         unread: this.inboxUnread.get(state.record.botId) ?? 0,
+        ...(this.matterPulseOf
+          ? { needsYou: this.matterPulseOf(state.record.botId).needsYou, following: this.matterPulseOf(state.record.botId).following }
+          : {}),
+        ...(def?.capability?.examples?.length ? { examples: def.capability.examples } : {}),
+        ...(def?.capability?.notFor?.length ? { notFor: def.capability.notFor } : {}),
+        ...(def?.capability?.autonomy ? { autonomy: def.capability.autonomy } : {}),
         lastActiveAt: state.record.updatedAt,
         ...(active
           ? {
@@ -343,12 +373,23 @@ export const botViews = {
       ...(this.botProfileOf?.(botId)?.specialties?.length
         ? { specialties: this.botProfileOf(botId)!.specialties }
         : {}),
+      capability: effectiveCapabilityOf(this.botProfileOf?.(botId)?.capability),
       group: state.group,
       status: state.status,
       runtime: active ? "running" : "sleeping",
       phase: botPulse(active ?? undefined),
       ...(lastTurn ? { lastTurn } : {}),
       unread: this.inboxUnread.get(botId) ?? 0,
+      ...(this.matterPulseOf
+        ? (() => {
+            const pulse = this.matterPulseOf!(botId);
+            return {
+              needsYou: pulse.needsYou,
+              following: pulse.following,
+              ...(pulse.currentMatter ? { currentMatter: pulse.currentMatter } : {}),
+            };
+          })()
+        : {}),
       currentActivity: active
         ? {
             kind: "turn",
@@ -475,6 +516,7 @@ export const botViews = {
       ...(this.botProfileOf?.(botId)?.specialties?.length
         ? { specialties: this.botProfileOf(botId)!.specialties }
         : {}),
+      capability: this.botProfileOf?.(botId)?.capability ?? { ...DEFAULT_BOT_CAPABILITY, proactive: { ...DEFAULT_BOT_CAPABILITY.proactive } },
       group: state.group,
       groups,
       workspace: state.profile.workspace,
