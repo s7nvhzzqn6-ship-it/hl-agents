@@ -176,7 +176,7 @@ export function ShellTitlebar({
         <button
           type="button"
           onClick={onOpenSidebar}
-          className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-2)] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] md:hidden"
+          className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-2)] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] max-sm:h-10 max-sm:w-10 md:hidden"
           aria-label="打开侧栏"
         >
           <MenuIcon size={17} />

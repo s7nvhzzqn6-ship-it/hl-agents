@@ -976,7 +976,7 @@ export function BotPanelDialog({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm"
+      className="keyboard-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onToggle();
       }}
@@ -1360,7 +1360,7 @@ export function TurnDetailsDialog({
   // 弹窗必须挂在 body 上：消息卡片带 fade-in 的 transform，会成为 fixed 的定位祖先
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm"
+      className="keyboard-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-sm"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

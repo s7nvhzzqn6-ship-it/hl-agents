@@ -1019,6 +1019,28 @@ export function App() {
     observer.observe(content);
     return () => observer.disconnect();
   }, [pinned, botId, snapshot?.epoch]);
+  // 软键盘弹起/收起、旋转屏幕会改变滚动区高度：贴底时重新贴到底部，避免最新消息被键盘/输入框挡住
+  useEffect(() => {
+    if (!pinned) return;
+    const node = scrollRef.current;
+    if (!node) return;
+    let frame = 0;
+    const align = (): void => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        followBottom(node, 0);
+      });
+    };
+    const vv = window.visualViewport;
+    window.addEventListener("resize", align);
+    vv?.addEventListener("resize", align);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", align);
+      vv?.removeEventListener("resize", align);
+    };
+  }, [pinned]);
   useEffect(
     () => () => {
       cancelFollowBottom(scrollRef.current);
@@ -2276,7 +2298,7 @@ export function App() {
           <button
             type="button"
             onClick={() => sidebar.openDrawer()}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 hover:bg-black/[0.05] hover:text-zinc-900 md:hidden"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 hover:bg-black/[0.05] hover:text-zinc-900 max-sm:h-10 max-sm:w-10 md:hidden"
             aria-label="打开侧栏"
           >
             <MenuIcon size={17} />
@@ -2664,7 +2686,7 @@ export function App() {
         </div>
 
         {emptyChat || loadingConversation ? null : (
-          <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 sm:px-6">
+          <div className="composer-dock shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 sm:px-6">
             <div className="mx-auto w-full max-w-[1040px] xl:max-w-[1200px] 2xl:max-w-[1400px]">{composerBlock}</div>
           </div>
         )}

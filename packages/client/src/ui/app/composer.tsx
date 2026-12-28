@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { delegationBriefOf, type ContextUsageView, type BotSummary, type TurnView, type WebMeta } from "@hl/contracts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import { ArrowUpIcon, MicIcon, PlusIcon, ScreenshotIcon, StopIcon } from "../icons.tsx";
@@ -77,6 +78,19 @@ export function Composer({
   const capture = useScreenCapture((file) => {
     void addFiles([file]);
   });
+  // 输入框随内容自动长高（最多 192px，与 max-h-48 一致），再多改为内部滚动；
+  // 否则手机上输入多行只能在小框里滚动，看不到自己刚写的内容。
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const fit = (): void => {
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [input, inputRef]);
 
   const mentionCandidates = mention
     ? bots
@@ -394,6 +408,7 @@ export function Composer({
                     }
                   }}
                   rows={1}
+                  enterKeyHint="send"
                   placeholder={
                     active
                       ? "插话给 " + bot.name + "，当前任务不会中断…"
