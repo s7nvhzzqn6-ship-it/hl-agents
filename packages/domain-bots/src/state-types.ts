@@ -203,6 +203,12 @@ export interface ConversationState {
   /** 后台预压缩：已生成但尚未应用的摘要（按 head 签名校验） */
   pendingSummary?: { summary: string; headHash: string; at: number };
   precomputing?: boolean;
+  /** 本回合开始时刚做过上下文压缩；本回合结束不再额外跑隐藏的会话状态 Writer */
+  compactedThisTurn?: boolean;
+  /** 当前正在执行的 Turn id（含静默回合），供上下文投影增量同步使用 */
+  contextActiveTurnId?: string;
+  /** runtime 消息中已经追加进事件日志的前缀长度（含 system） */
+  contextSyncedMessageCount?: number;
   learningPhases: Map<string, LearningPhase>;
   pendingSteer: MessageView[];
   steerTurns: Map<string, string>;

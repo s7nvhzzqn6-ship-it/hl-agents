@@ -24,8 +24,16 @@ import {
   contextNeedQuery,
   contextPlanSections,
   mergeContextPlans,
-  shouldHonorCompact,
 } from "@hl/domain-memory";
+import {
+  buildTaskContract,
+  describeMissingCapabilities,
+  matchCapabilityTools,
+  missingSpecificRequirements,
+  planTurnExecution,
+  taskContractNote,
+  type ExecutionPlan,
+} from "./execution-policy.ts";
 
 const MAX_INPUT = TURN_INPUT_MAX_CHARS;
 const MAX_CLIENT_TURN_ID = 120;
@@ -138,6 +146,10 @@ interface Ctx {
     query?: string,
     extraSections?: string[],
   ): void;
+  /** 回合开始前投影事件日志（含硬安全阀）并返回临时上下文地图 */
+  prepareContextTurn?(state: ConversationState, executionPlan?: ExecutionPlan): Promise<string[]>;
+  /** 用当前消息重建上下文事件日志（重置会话/重放 Turn/检查点恢复） */
+  resetContextForMessages?(state: ConversationState, messages: readonly Message[]): Promise<void>;
   runTurn(
     state: ConversationState,
     turn: TurnView,
@@ -145,6 +157,7 @@ interface Ctx {
     baseMessages: Message[],
     controller: AbortController,
     images?: ImageInput[],
+    executionPlan?: ExecutionPlan,
   ): Promise<void>;
   saveNow(state: ConversationState): Promise<void>;
   broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
@@ -154,12 +167,6 @@ interface Ctx {
   displayName(definition: BotDefinition): string;
   hasOwnRunningTurn(state: ConversationState): boolean;
   preemptConsolidation(state: ConversationState): void;
-  maybeCheckpoint(state: ConversationState): Promise<void>;
-  maybeCompact(
-    state: ConversationState,
-    force?: boolean,
-    mustKeep?: readonly string[],
-  ): Promise<{ before: number; after: number; summaryChars: number } | null>;
   admitTurn(): Promise<void>;
   releaseForegroundSlot(): void;
   releaseTurnSlot(turnId: string): void;
@@ -237,6 +244,29 @@ export const turnStart = {
   ): Promise<StartTurnResult> {
     const from = await this.ensureState(fromBotId);
     const target = await this.ensureState(targetId);
+    const sourceDefinition = await this.registry.get(fromBotId).catch(() => null);
+    const fromName = sourceDefinition ? this.displayName(sourceDefinition) : fromBotId;
+    const targetDefinition = await this.registry.get(targetId).catch(() => null);
+    const targetName = targetDefinition ? this.displayName(targetDefinition) : targetId;
+    const cleanTask =
+      stripLeadingBotMention(input, [targetName, targetId, targetDefinition?.alias]) || input.trim();
+    const contract = buildTaskContract({ objective: cleanTask });
+    const missingBeforeStart = missingSpecificRequirements(
+      target.runtime.toolCatalog(),
+      contract.requiredCapabilities,
+    );
+    if (missingBeforeStart.length > 0) {
+      throw new HttpError(
+        409,
+        "MISSING_CAPABILITY",
+        `目标 Bot「${targetName}」缺少完成此任务的能力：${describeMissingCapabilities({
+          verified: false,
+          matchedRequirements: [],
+          missingRequirements: missingBeforeStart,
+          matchedTools: [],
+        })}`,
+      );
+    }
 
     const existing = from.record.clientTurns[clientTurnId];
     if (existing) {
@@ -269,8 +299,6 @@ export const turnStart = {
       );
     if (!targetBusy) {
       this.preemptConsolidation(target);
-      await this.maybeCheckpoint(target);
-      await this.maybeCompact(target);
     }
 
     const now = Date.now();
@@ -325,15 +353,12 @@ export const turnStart = {
     this.broadcastHost({ type: "bot.changed", id: fromBotId, action: "turn.started" });
 
     try {
-      const sourceDefinition = await this.registry.get(fromBotId).catch(() => null);
-      const fromName = sourceDefinition ? this.displayName(sourceDefinition) : fromBotId;
-      const targetDefinition = await this.registry.get(targetId).catch(() => null);
-      const targetName = targetDefinition ? this.displayName(targetDefinition) : targetId;
-      const cleanTask =
-        stripLeadingBotMention(input, [targetName, targetId, targetDefinition?.alias]) ||
-        input.trim();
       const brief = buildDelegationBrief({ fromName, task: cleanTask });
-      const started = await this.startTurn(targetId, brief.content, clientTurnId, {
+      const briefContent =
+        contract.requiredCapabilities.length > 0
+          ? brief.content + "\n\n" + taskContractNote(contract)
+          : brief.content;
+      const started = await this.startTurn(targetId, briefContent, clientTurnId, {
         forwardedBy: fromBotId,
         forwardedTask: brief.task,
         // 目标忙碌时走队列；空闲时 forceNew 也只是立即创建本轮，不改变行为。
@@ -347,6 +372,7 @@ export const turnStart = {
         targetId,
         targetName,
         task: input,
+        contract,
         startedAt: now,
       });
       return { turnId, deliveredTo: targetId };
@@ -454,6 +480,7 @@ export const turnStart = {
     state.pendingSteer = [];
     state.sessionState = null;
     state.runtime.restoreMessages(state.record.messages);
+    await this.resetContextForMessages?.(state, state.record.messages).catch(() => undefined);
     await this.saveNow(state);
     this.broadcast(state, (seq) => ({ type: "turn.replaced", turnId, seq }));
 
@@ -601,6 +628,31 @@ export const turnStart = {
       return { turnId: target.id, steered: true };
     }
 
+    // 宿主侧确定性执行路由：稳定问题直接回答；当前外部状态/动作走任务通道并设行动预算。
+    const executionPlan = planTurnExecution({
+      input: text,
+      attachments: attachments.length,
+      forwardedBy: options.forwardedBy,
+      internal: options.internal,
+      background: options.background,
+      silent: options.silent,
+      kind: options.kind,
+      channel: options.channel,
+    });
+    if (executionPlan.mode === "single_step_external") {
+      const catalog = state.runtime.toolCatalog();
+      const matched = matchCapabilityTools(catalog, executionPlan.requirements);
+      if (matched.length > 0) {
+        executionPlan.allowedTools = matched;
+      } else if (catalog.some((tool) => tool.name === "bot_delegate")) {
+        // 主 Bot 自己没有该能力时只允许委派，避免多步探索后再转交。
+        executionPlan.allowedTools = ["bot_delegate"];
+        executionPlan.missingCapabilities = executionPlan.requirements.map((req) => req.label);
+      } else {
+        executionPlan.missingCapabilities = executionPlan.requirements.map((req) => req.label);
+      }
+    }
+
     // 静默/后台 Turn 同样占用 Bot 的运行时；不能再被当作“空闲”而并发启动。
     const runningTurn = state.record.turns.find(
       (turn) => turn.status === "running" && !turn.forwardedTo && !turn.queued,
@@ -627,6 +679,7 @@ export const turnStart = {
         status: "running",
         queued: true,
         startedAt: now,
+        executionMode: executionPlan.mode,
         ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
         ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
         ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
@@ -790,39 +843,16 @@ export const turnStart = {
           }
         }
       }
-      // 消费上一轮模型顺带写下的上下文决策：keep 进摘要器、compact 作为压缩信号，
-      // focus/need 稍后并入本轮动态上下文。消费后清空，避免跨轮重复注入。
-      // 主环 context_manage 优先；外环主动审核写入独立槽位，合并时补空字段。
+      // 消费上一轮模型顺带写下的语义线索（focus/need）；旧的压缩信号不再有改上下文的权力：
+      // 上下文窗口由事件日志投影 + 任务模型 context_fold / 宿主硬安全阀统一管理。
       const plan = mergeContextPlans(state.contextPlan, state.outerContextPlan);
-      const planSections = plan ? contextPlanSections(plan) : [];
-      const needQuery = plan ? contextNeedQuery(plan) : "";
-      const mainPlan = state.contextPlan;
-      const outerPlan = state.outerContextPlan;
+      const planSections = executionPlan.mode === "direct" || !plan ? [] : contextPlanSections(plan);
+      const needQuery = executionPlan.mode === "direct" || !plan ? "" : contextNeedQuery(plan);
       state.contextPlan = undefined;
       state.outerContextPlan = undefined;
       // turns 会被裁剪封顶，轮次判断改用单调递增的 contextTurnSeq。
       const turnSeq = (state.record.contextTurnSeq ?? state.record.turns.length) + 1;
-      await this.maybeCheckpoint(state);
-      // 模型建议的压缩要过护栏（冷却轮数 + 上下文占比），防止过度压缩；
-      // 失败不能拖垮本轮（手动 /compact 才需要把错误抛给用户）。
-      const honorCompact =
-        plan !== undefined &&
-        shouldHonorCompact(plan, {
-          turn: turnSeq,
-          lastCompactTurn: state.record.lastCompactTurn,
-          ratio: this.contextUsageOf(state).ratio,
-        });
-      if (honorCompact && plan) {
-        try {
-          await this.maybeCompact(state, true, plan.keep);
-        } catch {
-          // 压缩失败：把决策写回槽位，下一轮重试，避免 keep/compact 永久丢失。
-          if (mainPlan) state.contextPlan = mainPlan;
-          if (outerPlan) state.outerContextPlan = outerPlan;
-        }
-      } else {
-        await this.maybeCompact(state);
-      }
+      if (executionPlan.mode !== "direct") state.compactedThisTurn = false;
 
       const now = Date.now();
       let turnId: string;
@@ -839,6 +869,7 @@ export const turnStart = {
           botId,
           clientTurnId,
           status: "running",
+          executionMode: executionPlan.mode,
           forwardedBy: options.forwardedBy,
           ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
           ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
@@ -875,10 +906,21 @@ export const turnStart = {
       // 静默 Turn 不占 activeTurnId：否则用户消息会被当成对它的插话，
       // 而这个 Turn 不在对话窗口显示，消息会“消失”。
       if (!options.silent) state.activeTurnId = turnId;
+      state.contextActiveTurnId = turnId;
       if (foreground) {
         this.turnAdmission.foregroundTurns.add(turnId);
         slotHeld = false;
       }
+      const contextSections =
+        (await this.prepareContextTurn?.(state, executionPlan).catch((error) => {
+          this.logger?.({
+            event: "web.context.prepare_failed",
+            botId,
+            turnId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [] as string[];
+        })) ?? [];
       const baseMessages = state.runtime.snapshotMessages();
       const controller = new AbortController();
       state.activeController = controller;
@@ -930,41 +972,48 @@ export const turnStart = {
         }));
       }
 
-      // 模型点名的 need 强制触发历史检索，作为独立线索传入，避免被长 text 截断。
-      const recallQuery = recallQueryOf(baseMessages, text);
-      const prefetched = await this.prefetchHistoryFor(
-        state,
-        text,
-        needQuery.length > 0,
-        needQuery,
-      );
-      const lessons = await this.prefetchLessonsFor(state, recallQuery).catch(() => ({
-        text: "",
-        hits: [] as LearningRecallHit[],
-        rules: [] as string[],
-        preferences: [] as string[],
-      }));
-      if (lessons.hits.length > 0) state.recallByTurn.set(turnId, lessons.hits);
-      if (lessons.rules.length > 0) state.rulesByTurn.set(turnId, lessons.rules);
-      if (lessons.preferences.length > 0) state.preferencesByTurn.set(turnId, lessons.preferences);
-      // 换模型/内容拦截/异常中止后用户只说“继续”时，从上一轮记录恢复脱敏任务目标与最近步骤，
-      // 避免模型靠猜或重新从第一步开始。
-      const resumeNote = resumeContextFor(state.record.turns, text);
-      if (resumeNote) {
-        this.logger?.({
-          event: "web.turn.resume_context",
-          botId,
-          turnId,
-          chars: resumeNote.length,
-        });
+      if (executionPlan.mode !== "direct") {
+        // 模型点名的 need 强制触发历史检索，作为独立线索传入，避免被长 text 截断。
+        const recallQuery = recallQueryOf(baseMessages, text);
+        const prefetched = await this.prefetchHistoryFor(
+          state,
+          text,
+          needQuery.length > 0,
+          needQuery,
+        );
+        const lessons = await this.prefetchLessonsFor(state, recallQuery).catch(() => ({
+          text: "",
+          hits: [] as LearningRecallHit[],
+          rules: [] as string[],
+          preferences: [] as string[],
+        }));
+        if (lessons.hits.length > 0) state.recallByTurn.set(turnId, lessons.hits);
+        if (lessons.rules.length > 0) state.rulesByTurn.set(turnId, lessons.rules);
+        if (lessons.preferences.length > 0) state.preferencesByTurn.set(turnId, lessons.preferences);
+        // 换模型/内容拦截/异常中止后用户只说“继续”时，从上一轮记录恢复脱敏任务目标与最近步骤，
+        // 避免模型靠猜或重新从第一步开始。
+        const resumeNote = resumeContextFor(state.record.turns, text);
+        if (resumeNote) {
+          this.logger?.({
+            event: "web.turn.resume_context",
+            botId,
+            turnId,
+            chars: resumeNote.length,
+          });
+        }
+        const missingNote = executionPlan.missingCapabilities?.length
+          ? `【能力提示】当前 Bot 没有直接完成以下任务所需的工具：${executionPlan.missingCapabilities.join("、")}。如有其他 Bot 可做，请用 bot_delegate 转交；否则直接说明缺少的能力，不要假装已完成。`
+          : "";
+        const extra = [
+          ...prefetched,
+          ...(lessons.text ? [lessons.text] : []),
+          ...planSections,
+          ...(resumeNote ? [resumeNote] : []),
+          ...contextSections,
+          ...(missingNote ? [missingNote] : []),
+        ];
+        this.refreshRuntimeContext(state, recallQuery || text, extra);
       }
-      const extra = [
-        ...prefetched,
-        ...(lessons.text ? [lessons.text] : []),
-        ...planSections,
-        ...(resumeNote ? [resumeNote] : []),
-      ];
-      this.refreshRuntimeContext(state, recallQuery || text, extra);
       state.activeRun = this.runTurn(
         state,
         turn,
@@ -972,6 +1021,7 @@ export const turnStart = {
         baseMessages,
         controller,
         attachmentContent.images,
+        executionPlan,
       );
       this.broadcastHost({
         type: "bot.changed",

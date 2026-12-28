@@ -1,8 +1,11 @@
 export type {
   RunEvent,
+  RunMode,
+  RunOptions,
   RuntimeOptions,
+  ToolCatalogEntry,
 } from "./runtime/index.ts";
-export { AgentRuntime, INJECTED_CONTEXT_PREFIX } from "./runtime/index.ts";
+export { AgentRuntime, DIRECT_ANSWER_INSTRUCTION, INJECTED_CONTEXT_PREFIX } from "./runtime/index.ts";
 export { ToolRegistry } from "./tools/index.ts";
 export {
   TOOL_OUTPUT_DIR,

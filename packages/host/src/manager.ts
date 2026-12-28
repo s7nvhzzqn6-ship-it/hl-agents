@@ -24,6 +24,19 @@ import {
   messagesChars,
   planCompaction,
   summarizeHistory,
+  buildTaskContract,
+  describeMissingCapabilities,
+  missingSpecificRequirements,
+  taskContractNote,
+  verifyTaskEvidence,
+  ContextStore,
+  ContextEditError,
+  projectContext,
+  renderContextMap,
+  compareContextPolicyPresets,
+  type ContextPolicyInput,
+  type ContextProjection,
+  type TaskEvidenceResult,
 } from "@hl/domain-bots";
 import { SessionStateStore, formatSessionState } from "@hl/domain-bots";
 import { FactStore, rankFactsForQuery, stripFactProjection } from "@hl/domain-memory";
@@ -453,6 +466,13 @@ export class BotManager {
   private readonly delegationBackfill: DelegationBackfillBook = createDelegationBackfill();
   /** 持久化委派账本（阶段 3）：先登记后启动、重启恢复、deadline 扫描 */
   private readonly delegationLedger: DelegationLedger;
+  /** Penro 风格上下文账本：追加式事件日志 + 内容寻址对象存储 */
+  private readonly contextStore: ContextStore;
+  /** 回合内临时上下文地图的冷却/采纳状态（每个 Bot 当前回合） */
+  private readonly contextAdvisoryState = new Map<
+    string,
+    { turnId?: string; lastAdvisoryStep?: number; seenFolds: number }
+  >();
   /**
    * 节点 Bot 子进程执行器配置工厂（阶段 2b），由 server 装配。
    * 返回 null 表示该 Bot 部署在本机；返回配置时 runtime 把工具/FS 路由到节点。
@@ -528,6 +548,8 @@ export class BotManager {
   /** 本地复用缓存：稳定 system prompt + 短 TTL 的检索结果 */
   private readonly promptCache = new StablePromptCache();
   private readonly retrievalCache = new RetrievalCache();
+  /** Writer 失败后的冷却：避免每轮都发起隐藏模型调用消耗步骤与延迟 */
+  private readonly checkpointRetryAfter = new Map<string, number>();
 
   constructor(options: ManagerOptions) {
     this.config = options.config;
@@ -589,6 +611,7 @@ export class BotManager {
     this.usage = options.usage ?? new UsageStore(this.store.root);
     this.diagnostics = options.diagnostics ?? new DiagnosticsStore(this.store.root);
     this.delegationLedger = new DelegationLedger(this.store.root);
+    this.contextStore = new ContextStore(this.store.root);
     this.diagnosis = options.diagnosis ?? new DiagnosisStore(this.registry.root);
     this.learningRules = new LearningRuleStore(this.registry.root);
     this.learningPreferences = new LearningPreferenceStore(this.registry.root);
@@ -858,11 +881,40 @@ export class BotManager {
         await this.delegationLedger.mark(record.id, "interrupted").catch(() => null);
         continue;
       }
-      // 目标 Turn 若已完成且有终态，尝试回填；否则在来源 Inbox 留下可读提示。
+      // 目标 Turn 若已完成且有终态，先按任务契约验收，再尝试回填；否则在来源 Inbox 留下可读提示。
       const targetState = this.states.get(record.targetBotId);
       const targetTurn = targetState?.record.turns.find((t) => t.id === record.targetTurnId);
       if (targetTurn && targetTurn.status === "done") {
-        await this.delegationLedger.mark(record.id, "done").catch(() => null);
+        if (record.contract?.requiredCapabilities.length) {
+          const evidence = verifyTaskEvidence(record.contract, targetTurn.tools);
+          if (evidence.verified) {
+            await this.delegationLedger.updateState(record.id, { evidence }).catch(() => null);
+            await this.delegationLedger.mark(record.id, "done").catch(() => null);
+          } else {
+            await this.delegationLedger
+              .updateState(record.id, { evidence, failureReason: "execution_unverified" })
+              .catch(() => null);
+            await this.inbox
+              .append({
+                id: "delegate-recover-unverified-" + record.id,
+                botId: record.fromBotId,
+                type: "notice",
+                title: "委派验收未通过：" + record.targetName,
+                detail:
+                  "任务「" +
+                  record.task +
+                  "」已回复但缺少实际工具执行证据（" +
+                  evidence.missingRequirements.map((req) => req.label).join("、") +
+                  "），请重新发起。",
+                createdAt: Date.now(),
+                read: false,
+              } as import("@hl/domain-bots").InboxEntry)
+              .catch(() => undefined);
+            await this.delegationLedger.mark(record.id, "failed").catch(() => null);
+          }
+        } else {
+          await this.delegationLedger.mark(record.id, "done").catch(() => null);
+        }
         continue;
       }
       await this.inbox.append({
@@ -1066,6 +1118,21 @@ export class BotManager {
       record.clientTurns = {};
       record.updatedAt = new Date().toISOString();
       await this.store.save(record);
+      // 事件日志/对象存储也必须回到检查点状态，否则下一次投影会把已截断的消息重新读回来。
+      await this.contextStore.removeBot(botId).catch(() => undefined);
+      const state = this.states.get(botId);
+      if (state && !state.activeTurnId) {
+        state.record.turns = record.turns;
+        state.record.messages = record.messages;
+        state.record.clientTurns = {};
+        state.record.updatedAt = record.updatedAt;
+        state.runtime.restoreMessages(record.messages);
+        state.contextSyncedMessageCount = undefined;
+        state.contextActiveTurnId = undefined;
+        for (const key of [...this.contextAdvisoryState.keys()]) {
+          if (key.startsWith(botId + ":")) this.contextAdvisoryState.delete(key);
+        }
+      }
     }
     return result;
   }
@@ -1915,6 +1982,704 @@ export class BotManager {
     return createRuntimeCtx(this as unknown as RuntimeCtx, options);
   }
 
+  /**
+   * 回合结束把新增原始消息追加进事件日志（Penro 风格单真相），然后把投影同步回
+   * runtime/record.messages。旧窗口覆盖式压缩不再丢失原文。
+   */
+  /** 把 runtime 消息从上次已同步位置增量追加到事件日志（system 不写入事件日志） */
+  private async syncRuntimeMessagesToEvents(
+    state: ConversationState,
+    turnId: string,
+    messages: readonly import("@hl/ai").Message[],
+    fallbackStart?: number,
+  ): Promise<void> {
+    const synced = state.contextSyncedMessageCount;
+    let start: number;
+    if (synced !== undefined && synced >= 0 && synced <= messages.length) {
+      start = synced;
+    } else if (fallbackStart !== undefined && fallbackStart >= 0 && fallbackStart <= messages.length) {
+      start = fallbackStart;
+    } else {
+      start = messages[0]?.role === "system" ? 1 : 0;
+    }
+    const refs = new Map<string, string>();
+    const activeTurn =
+      state.record.turns.find((entry) => entry.id === turnId) ??
+      state.record.turns.at(-1);
+    for (const tool of activeTurn?.tools ?? []) {
+      if (tool.callId && tool.contentRef) refs.set(tool.callId, tool.contentRef);
+    }
+    const botId = state.record.botId;
+    for (let index = start; index < messages.length; index += 1) {
+      const message = messages[index]!;
+      const role = message.role;
+      if (role !== "user" && role !== "assistant" && role !== "tool") continue;
+      const contentRef =
+        role === "tool" && message.toolCallId ? refs.get(message.toolCallId) : undefined;
+      await this.contextStore.append(botId, {
+        type: "message",
+        role,
+        content: typeof message.content === "string" ? message.content : String(message.content ?? ""),
+        turnId,
+        ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
+        ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
+        ...(contentRef ? { contentRef } : {}),
+      });
+    }
+    state.contextSyncedMessageCount = messages.length;
+  }
+
+  private async recordTurnContext(
+    state: ConversationState,
+    turn: TurnView,
+    before: readonly import("@hl/ai").Message[],
+    after: readonly import("@hl/ai").Message[],
+  ): Promise<void> {
+    // 正常回合在每步 refreshContext 时已实时追加过消息；这里只补最后一条 assistant 等未同步增量。
+    // 失败/中断/无 refresh 的兼容路径用 before/after 的公共前缀作为 fallback 起点。
+    let fallbackStart: number | undefined;
+    if (
+      state.contextSyncedMessageCount === undefined ||
+      state.contextSyncedMessageCount > after.length
+    ) {
+      let prefix = 0;
+      while (
+        prefix < before.length &&
+        prefix < after.length &&
+        JSON.stringify(before[prefix]) === JSON.stringify(after[prefix])
+      ) {
+        prefix += 1;
+      }
+      fallbackStart = prefix;
+    }
+    // 内容审核脱敏与干净中断的窗口是“删减/改写”后的结果：事件日志必须一起重建，
+    // 否则下一次投影会把被拦截原文或已回滚的中断工具轨迹重新读回来。
+    if (turn.errorCode === "CONTENT_BLOCKED" || turn.status === "interrupted") {
+      await this.resetContextForMessages(state, after).catch(() => undefined);
+      await this.syncContextProjection(
+        state,
+        after[0]?.role === "system" ? after[0] : undefined,
+      ).catch(() => undefined);
+      this.contextAdvisoryState.delete(state.record.botId + ":" + turn.id);
+      return;
+    }
+    await this.syncRuntimeMessagesToEvents(state, turn.id, after, fallbackStart);
+    await this.syncContextProjection(state, after[0]?.role === "system" ? after[0] : undefined);
+    state.contextSyncedMessageCount = state.record.messages.length;
+    this.contextAdvisoryState.delete(state.record.botId + ":" + turn.id);
+  }
+
+  /** 用当前消息重建上下文事件日志；空消息即清空该 Bot 的账本。 */
+  private async resetContextForMessages(
+    state: ConversationState,
+    messages: readonly import("@hl/ai").Message[],
+  ): Promise<void> {
+    const botId = state.record.botId;
+    const body = messages.filter(
+      (message) =>
+        message.role === "user" || message.role === "assistant" || message.role === "tool",
+    );
+    if (body.length === 0) {
+      await this.contextStore.removeBot(botId);
+    } else {
+      await this.contextStore.replaceMessages(
+        botId,
+        body.map((message) => ({
+          role: message.role,
+          content:
+            typeof message.content === "string" ? message.content : String(message.content ?? ""),
+          ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
+          ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
+        })),
+      );
+    }
+    for (const key of [...this.contextAdvisoryState.keys()]) {
+      if (key.startsWith(botId + ":")) this.contextAdvisoryState.delete(key);
+    }
+    state.contextSyncedMessageCount = body.length === 0 ? undefined : messages.length;
+    state.contextActiveTurnId = undefined;
+  }
+
+  /**
+   * runtime 每步请求前调用：同步当前轮新消息到事件日志，重放投影（含同回合 context_fold），
+   * 让模型下一次请求立即使用折叠后的窗口。
+   */
+  private async refreshRuntimeContextProjection(
+    botId: string,
+    messages: readonly import("@hl/ai").Message[],
+    meta: { step: number } = { step: 1 },
+  ): Promise<{ messages: readonly import("@hl/ai").Message[]; hint?: string } | null> {
+    const state = this.states.get(botId);
+    if (!state) return null;
+    const turnId =
+      state.contextActiveTurnId ?? state.record.turns.at(-1)?.id ?? "context-live";
+    await this.syncRuntimeMessagesToEvents(state, turnId, messages);
+    const events = await this.contextStore.readEvents(botId);
+    const initial = projectContext(events, this.contextProjectOptions);
+    const { events: foldedEvents, projection } = await this.applyContextHardValve(
+      state,
+      events,
+      initial,
+    );
+    const systemCount = messages[0]?.role === "system" ? 1 : 0;
+    state.contextSyncedMessageCount = systemCount + projection.messages.length;
+
+    // 回合内临时上下文地图：至少完成一个工具批次（step>=2）后，若仍有多个可折叠旧工作段、
+    // 收益门槛通过且不在编辑后冷却期，才临时附一次地图；不写入历史。
+    const editableNodes = projection.map.nodes.filter((node) => node.editable);
+    const editableTokens = editableNodes.reduce((sum, node) => sum + node.tokens, 0);
+    const foldCount = foldedEvents.filter((event) => event.type === "fold").length;
+    const key = `${botId}:${turnId}`;
+    const advisory = this.contextAdvisoryState.get(key) ?? { seenFolds: 0 };
+    if (advisory.turnId !== turnId) {
+      advisory.turnId = turnId;
+      advisory.seenFolds = foldCount;
+      advisory.lastAdvisoryStep = undefined;
+    }
+    let hint: string | undefined;
+    if (foldCount > advisory.seenFolds) {
+      // 刚发生折叠：下一次调用暂停常规提示，避免连续抖动
+      advisory.seenFolds = foldCount;
+      advisory.lastAdvisoryStep = meta.step;
+    } else if (
+      meta.step >= 2 &&
+      editableNodes.length >= 2 &&
+      (advisory.lastAdvisoryStep === undefined ||
+        meta.step - advisory.lastAdvisoryStep >= 2) &&
+      this.shouldAdvertiseContextMap(state, projection, editableTokens, editableNodes.length)
+    ) {
+      advisory.lastAdvisoryStep = meta.step;
+      hint =
+        `${renderContextMap(projection)}\n【上下文整理·回合内】以上是临时上下文地图。` +
+        "若这些旧工作已完成且不再需要逐字保留，可调用 context_fold 折叠 editable=yes 的连续范围；" +
+        "保留当前仍有效的事实/规则/路径/失败原因；不要折叠受保护范围。";
+    }
+    this.contextAdvisoryState.set(key, advisory);
+    return hint ? { messages: projection.messages, hint } : { messages: projection.messages };
+  }
+
+  private readonly contextProjectOptions = {
+    protectLatestUser: true,
+    protectTailNodes: 2,
+  } as const;
+
+  /** 旧会话第一次进入新账本模式：把当前窗口消息一次性导入事件日志（不伪造来源目录） */
+  private async ensureContextSeeded(state: ConversationState): Promise<void> {
+    const botId = state.record.botId;
+    const existing = await this.contextStore.readEvents(botId);
+    if (existing.length > 0) return;
+    const messages = state.record.messages.filter((message) => message.role !== "system");
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index]!;
+      if (
+        message.role !== "user" &&
+        message.role !== "assistant" &&
+        message.role !== "tool"
+      ) {
+        continue;
+      }
+      await this.contextStore.append(botId, {
+        type: "message",
+        role: message.role,
+        content: typeof message.content === "string" ? message.content : String(message.content ?? ""),
+        messageId: `legacy:${index}:${message.role}`,
+        ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
+        ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
+      });
+    }
+  }
+
+  private contextBudgetTokens(state: ConversationState): number {
+    const entry = this.modelEntry(state.profile.model);
+    const configuredBudget = Math.max(2_000, Math.floor(state.profile.contextChars / 4));
+    const windowTokens =
+      entry.contextWindow && entry.contextWindow > 0
+        ? Math.min(entry.contextWindow, configuredBudget)
+        : configuredBudget;
+    return Math.max(2_000, Math.floor(windowTokens * 0.92));
+  }
+
+  private contextNodeDirectory(nodes: ContextProjection["nodes"]): string {
+    const lines = nodes.map((node) => {
+      const kind = node.kind === "summary" ? `summary sources=${node.sources.slice(0, 8).join(",")}` : String(node.role ?? "message");
+      return `- ${node.id} (${kind}, ~${node.tokens}t): ${node.title}`;
+    });
+    return (
+      "[窗口硬上限安全阀] 较早上下文已移出当前请求；原文仍完整保留在事件日志/对象存储中，可按来源 ID 读回：\n" +
+      lines.join("\n")
+    );
+  }
+
+  /** 硬安全阀：不调用模型，把最老的已完成可折叠范围移出投影并留下来源目录 */
+  private async applyContextHardValve(
+    state: ConversationState,
+    events: Awaited<ReturnType<ContextStore["readEvents"]>>,
+    projection: ContextProjection,
+  ): Promise<{ events: Awaited<ReturnType<ContextStore["readEvents"]>>; projection: ContextProjection; folded: boolean }> {
+    const budget = this.contextBudgetTokens(state);
+    if (projection.map.totalTokens <= budget) return { events, projection, folded: false };
+    const nodes = projection.nodes;
+    const editablePrefix: ContextProjection["nodes"] = [];
+    for (const node of nodes) {
+      if (node.protected) break;
+      editablePrefix.push(node);
+    }
+    if (editablePrefix.length === 0) return { events, projection, folded: false };
+    // 从最老的范围里尽量折叠更多内容；任何校验失败就缩短尾部范围，绝不拆工具配对/保护消息
+    let endIndex = editablePrefix.length - 1;
+    while (endIndex >= 0) {
+      const startId = editablePrefix[0]!.id;
+      const endId = editablePrefix[endIndex]!.id;
+      const summaryText = this.contextNodeDirectory(editablePrefix.slice(0, endIndex + 1));
+      const simulated = {
+        type: "fold" as const,
+        id: "fold-safety-preview",
+        seq: (events.at(-1)?.seq ?? 0) + 1,
+        at: Date.now(),
+        edits: [{ startId, endId, text: summaryText }],
+        reason: "hard_safety_valve",
+        policy: "hard-safety-valve",
+      };
+      try {
+        projectContext([...events, simulated], this.contextProjectOptions);
+      } catch (error) {
+        if (error instanceof ContextEditError && endIndex > 0) {
+          endIndex -= 1;
+          continue;
+        }
+        return { events, projection, folded: false };
+      }
+      const foldEvent = await this.contextStore.append(state.record.botId, {
+        type: "fold",
+        edits: [{ startId, endId, text: summaryText }],
+        reason: "hard_safety_valve",
+        policy: "hard-safety-valve",
+      });
+      state.compactedThisTurn = true;
+      const nextEvents = [...events, foldEvent];
+      const nextProjection = projectContext(nextEvents, this.contextProjectOptions);
+      this.logger?.({
+        event: "web.context.hard_safety_valve",
+        botId: state.record.botId,
+        beforeTokens: projection.map.totalTokens,
+        afterTokens: nextProjection.map.totalTokens,
+        foldedNodes: endIndex + 1,
+        foldId: foldEvent.id,
+      });
+      return { events: nextEvents, projection: nextProjection, folded: true };
+    }
+    return { events, projection, folded: false };
+  }
+
+  /** 把事件日志投影同步回 runtime 与 record.messages（唯一读模型来源） */
+  private async syncContextProjection(
+    state: ConversationState,
+    systemMessage?: import("@hl/ai").Message,
+  ): Promise<ContextProjection> {
+    const events = await this.contextStore.readEvents(state.record.botId);
+    const { projection } = await this.applyContextHardValve(
+      state,
+      events,
+      projectContext(events, this.contextProjectOptions),
+    );
+    state.runtime.restoreMessages(projection.messages);
+    const snapshot = state.runtime.snapshotMessages();
+    const system = systemMessage ?? (snapshot[0]?.role === "system" ? snapshot[0] : undefined);
+    state.record.messages = system ? [system, ...projection.messages] : [...projection.messages];
+    state.contextSyncedMessageCount = state.record.messages.length;
+    return projection;
+  }
+
+  private shouldAdvertiseContextMap(
+    state: ConversationState,
+    projection: ContextProjection,
+    editableTokens: number,
+    editableCount: number,
+  ): boolean {
+    if (editableCount < 2) return false;
+    const entry = this.modelEntry(state.profile.model);
+    const modelLabel = `${entry.model} ${entry.name}`.toLowerCase();
+    const weak = /(?:flash|lite|mini|haiku|small|nano)/i.test(modelLabel);
+    const pricing = entry.pricing;
+    if (pricing) {
+      const rates = {
+        inputPerMillion: pricing.inputPerMillion,
+        outputPerMillion: pricing.outputPerMillion,
+        cacheReadPerMillion: pricing.cacheReadPerMillion ?? pricing.inputPerMillion,
+        cacheWritePerMillion: pricing.inputPerMillion,
+      };
+      const configuredBudget = Math.max(2_000, Math.floor(state.profile.contextChars / 4));
+      const windowTokens =
+        entry.contextWindow && entry.contextWindow > 0
+          ? Math.min(entry.contextWindow, configuredBudget)
+          : configuredBudget;
+      const modelTier = weak ? ("weak" as const) : ("strong" as const);
+      const policyInput: Omit<ContextPolicyInput, "preset"> = {
+        usableWindowTokens: windowTokens,
+        currentTokens: projection.map.totalTokens,
+        expectedRemainingCalls: 4,
+        estimatedSavingsTokens: Math.max(1, Math.floor(editableTokens * 0.75)),
+        estimatedSummaryTokens: Math.max(80, Math.min(1_200, Math.floor(editableTokens * 0.15))),
+        cachedPrefixTokens: Math.min(projection.map.totalTokens, 8_000),
+        rates,
+        hasMultipleSpans: editableCount >= 2,
+        currentStep: 5,
+        recallProbability: 0.1,
+        maintenanceStepCostUsd: 0.005,
+        modelTier,
+      };
+      const shadow = compareContextPolicyPresets(policyInput);
+      const decision = shadow["hl-v1"];
+      if (shadow["paper-v1"].action !== decision.action) {
+        // 影子策略采样：仅记录差异，不改变当前行为，供真实回放调参
+        this.logger?.({
+          event: "web.context.policy_shadow",
+          botId: state.record.botId,
+          model: entry.name,
+          paper: shadow["paper-v1"].action,
+          hl: decision.action,
+          tokens: projection.map.totalTokens,
+        });
+      }
+      return decision.action === "advertise";
+    }
+    // 无价格配置的本地/测试模型：只在高体量旧上下文上用保守阈值，未知时不乱折叠
+    return editableCount >= 2 && projection.map.totalTokens >= 2_000;
+  }
+
+  /**
+   * 回合开始前：从事件日志重建投影（必要时先执行硬安全阀），同步 runtime，
+   * 并返回可临时注入的上下文地图（只对任务模型、且确有多个可折叠工作段时）。
+   */
+  private async prepareContextTurn(
+    state: ConversationState,
+    executionPlan?: import("@hl/domain-bots").ExecutionPlan,
+  ): Promise<string[]> {
+    const botId = state.record.botId;
+    await this.ensureContextSeeded(state);
+    const activeTurnId =
+      state.contextActiveTurnId ?? state.record.turns.at(-1)?.id ?? "context-idle";
+    // 先把本进程内落在 runtime 末尾但尚未入账的消息补进事件日志（后台事件/委派回执/语音转写等）。
+    if (state.contextSyncedMessageCount !== undefined) {
+      const runtimeMessages = state.runtime.snapshotMessages();
+      if (state.contextSyncedMessageCount <= runtimeMessages.length) {
+        await this.syncRuntimeMessagesToEvents(state, activeTurnId, runtimeMessages).catch(
+          () => undefined,
+        );
+      }
+    }
+    let events = await this.contextStore.readEvents(botId);
+    let initial = projectContext(events, this.contextProjectOptions);
+    // 重启后 record.messages 可能带有未同步进事件日志的尾部（崩溃恢复备注/空闲期通知）：
+    // 若现有投影是其前缀，只补录尾部，避免 prepare 投影把它们覆盖丢失。
+    const recordBody = state.record.messages.filter((message) => message.role !== "system");
+    if (recordBody.length > initial.messages.length) {
+      const prefixMatches = initial.messages.every((message, index) => {
+        const other = recordBody[index];
+        if (!other) return false;
+        return (
+          message.role === other.role &&
+          message.content === other.content &&
+          (message.toolCallId ?? "") === (other.toolCallId ?? "") &&
+          JSON.stringify(message.toolCalls ?? []) === JSON.stringify(other.toolCalls ?? [])
+        );
+      });
+      if (prefixMatches) {
+        for (const message of recordBody.slice(initial.messages.length)) {
+          if (message.role !== "user" && message.role !== "assistant" && message.role !== "tool") {
+            continue;
+          }
+          await this.contextStore.append(botId, {
+            type: "message",
+            role: message.role,
+            content:
+              typeof message.content === "string"
+                ? message.content
+                : String(message.content ?? ""),
+            turnId: activeTurnId,
+            ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
+            ...(message.toolCallId ? { toolCallId: message.toolCallId } : {}),
+          });
+        }
+        events = await this.contextStore.readEvents(botId);
+        initial = projectContext(events, this.contextProjectOptions);
+      }
+    }
+    const { projection } = await this.applyContextHardValve(state, events, initial);
+    state.runtime.restoreMessages(projection.messages);
+    state.record.messages = state.runtime.snapshotMessages();
+    // 同步计数必须对应当前 runtime 的真实消息数组（可能包含 tool-image 占位），而不是过滤图片后的快照长度
+    state.contextSyncedMessageCount = state.runtime.getMessages().length;
+    if (executionPlan?.mode === "direct") return [];
+    const editableNodes = projection.map.nodes.filter((node) => node.editable);
+    const editableTokens = editableNodes.reduce((sum, node) => sum + node.tokens, 0);
+    if (!this.shouldAdvertiseContextMap(state, projection, editableTokens, editableNodes.length)) {
+      return [];
+    }
+    const map = renderContextMap(projection);
+    return [
+      `${map}\n【上下文整理】以上是本轮临时上下文地图（非用户原话）。若旧工作已完成且不再需要逐字保留，可调用 context_fold 折叠 editable=yes 的连续范围：摘要保留当前仍有效的事实、规则、数字、路径、失败原因和未决项；不要折叠受保护范围或拆开工具调用。原始内容可按来源 ID 用 read({"path":"ctx:<id>"}) 精确读回。`,
+    ];
+  }
+
+  /** 解析只读上下文引用：obj:<hash> 完整对象、ctx:<eventId> 原始事件 */
+  private async resolveContextRef(botId: string, ref: string): Promise<string | null> {
+    if (ref.startsWith("obj:")) return await this.contextStore.getObject(botId, ref);
+    if (!ref.startsWith("ctx:")) return null;
+    const eventId = ref.slice(4);
+    const events = await this.contextStore.readEvents(botId);
+    let event = events.find((entry) => entry.id === eventId);
+    let editIndex: number | undefined;
+    if (!event) {
+      const hash = eventId.lastIndexOf("#");
+      if (hash > 0) {
+        const base = events.find((entry) => entry.id === eventId.slice(0, hash));
+        const parsed = Number(eventId.slice(hash + 1));
+        if (
+          base?.type === "fold" &&
+          Number.isInteger(parsed) &&
+          parsed >= 0 &&
+          parsed < base.edits.length
+        ) {
+          event = base;
+          editIndex = parsed;
+        }
+      }
+    }
+    if (!event) return null;
+    if (event.type === "message") {
+      const header = `[${event.role}${event.turnId ? ` turn=${event.turnId}` : ""} event=${event.id}]`;
+      const body = event.content;
+      const refNote = event.contentRef ? `\n\n[完整对象引用] ${event.contentRef}` : "";
+      const calls = event.toolCalls?.length ? `\n[toolCalls] ${JSON.stringify(event.toolCalls)}` : "";
+      return `${header}\n${body}${calls}${refNote}`;
+    }
+    const edits = editIndex === undefined ? event.edits : [event.edits[editIndex]!];
+    const ranges = edits
+      .map((edit) => `${edit.startId}..${edit.endId}: ${edit.text}`)
+      .join("\n---\n");
+    return `[fold event=${event.id}${editIndex === undefined ? "" : `#${editIndex}`}${event.reason ? ` reason=${event.reason}` : ""}]\n${ranges}`;
+  }
+
+  /** 任务模型上下文折叠工具：只追加 fold 事件修改投影，原始事件永不删除 */
+  private buildContextFoldTool(botId: string): Tool {
+    return {
+      name: "context_fold",
+      description:
+        "Fold completed old context ranges into compact current-state summaries. Use exact start_id/end_id from the transient <context_map>. " +
+        "Keep facts, rules, numbers, paths, failures and open items needed later; do not fold protected ranges, current work, or split assistant tool calls from results. " +
+        "Original messages stay recoverable by ctx:<id> or obj:<hash> via read. Changes apply from the next model request.",
+      risk: "write",
+      idempotent: false,
+      inputSchema: {
+        type: "object",
+        properties: {
+          edits: {
+            type: "array",
+            minItems: 1,
+            items: {
+              type: "object",
+              properties: {
+                start_id: { type: "string" },
+                end_id: { type: "string" },
+                text: { type: "string", description: "compact current effective state for this range" },
+              },
+              required: ["start_id", "end_id", "text"],
+              additionalProperties: false,
+            },
+          },
+          reason: { type: "string" },
+        },
+        required: ["edits"],
+        additionalProperties: false,
+      },
+      run: async (raw) => {
+        try {
+          const input = (raw && typeof raw === "object" ? raw : {}) as {
+            edits?: Array<{ start_id?: unknown; end_id?: unknown; text?: unknown }>;
+            reason?: unknown;
+          };
+          if (!Array.isArray(input.edits) || input.edits.length === 0) {
+            throw new ContextEditError("INVALID_SELECTION", "edits must be a non-empty array");
+          }
+          const edits = input.edits.map((edit) => {
+            if (
+              !edit ||
+              typeof edit.start_id !== "string" ||
+              typeof edit.end_id !== "string" ||
+              typeof edit.text !== "string"
+            ) {
+              throw new ContextEditError("INVALID_SELECTION", "each edit needs start_id, end_id and text");
+            }
+            return { startId: edit.start_id.trim(), endId: edit.end_id.trim(), text: edit.text };
+          });
+          const state = this.states.get(botId);
+          if (!state) {
+            return {
+              ok: false,
+              content: "context store unavailable for this bot",
+              error: { code: "CONTEXT_UNAVAILABLE", message: "bot state unavailable", retryable: false },
+            };
+          }
+          await this.ensureContextSeeded(state);
+          const events = await this.contextStore.readEvents(botId);
+          const before = projectContext(events, this.contextProjectOptions);
+          const previewEvent = {
+            type: "fold" as const,
+            id: "fold-preview",
+            seq: (events.at(-1)?.seq ?? 0) + 1,
+            at: Date.now(),
+            edits,
+            ...(typeof input.reason === "string" && input.reason.trim()
+              ? { reason: input.reason.trim().slice(0, 300) }
+              : {}),
+          };
+          // fail-closed：范围/保护/工具配对/空摘要校验全部通过前不写入事件日志
+          projectContext([...events, previewEvent], this.contextProjectOptions);
+          const fold = await this.contextStore.append(botId, {
+            type: "fold",
+            edits,
+            ...(typeof input.reason === "string" && input.reason.trim()
+              ? { reason: input.reason.trim().slice(0, 300) }
+              : {}),
+            policy: "model-driven",
+            model: state.profile.model,
+          });
+          state.compactedThisTurn = true;
+          const after = projectContext([...events, fold], this.contextProjectOptions);
+          const summaries = after.nodes.filter(
+            (node) => node.id === fold.id || node.id.startsWith(fold.id + "#"),
+          );
+          const summary = summaries[0];
+          const sources = [...new Set(summaries.flatMap((node) => node.sources))].slice(0, 40);
+          const saved = Math.max(0, before.map.totalTokens - after.map.totalTokens);
+          const summaryTokens = summaries.reduce((sum, node) => sum + node.tokens, 0);
+          const payload = {
+            status: "folded",
+            receipt:
+              `已折叠 ${edits.length} 个范围，保留摘要约 ${summaryTokens} tokens，` +
+              `窗口约释放 ${saved} tokens；原文仍按来源 ID 保留，可用 read 读取 ctx:<id>。`,
+            foldId: fold.id,
+            sources,
+            tokensSaved: saved,
+            note: "从下一轮模型请求开始生效；本轮请继续使用已有结果收尾。",
+          };
+          return { ok: true, content: JSON.stringify(payload) };
+        } catch (error) {
+          const code = error instanceof ContextEditError ? error.code : "CONTEXT_EDIT_FAILED";
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            ok: false,
+            content: `CONTEXT_EDIT_INVALID: ${message}`,
+            error: { code, message, retryable: false },
+          };
+        }
+      },
+    };
+  }
+
+  /**
+   * 显式上下文压缩（/compact 或 API）：走同一套事件日志 fold 投影，不调用独立摘要模型，
+   * 原始消息仍可按来源 ID 精确读回。没有可折叠的已完成范围时返回 null。
+   */
+  private async compactContextProjected(
+    state: ConversationState,
+    options: { sync?: boolean } = {},
+  ): Promise<{ before: number; after: number; summaryChars: number } | null> {
+    await this.ensureContextSeeded(state);
+    const events = await this.contextStore.readEvents(state.record.botId);
+    const initial = projectContext(events, this.contextProjectOptions);
+    const editablePrefix: ContextProjection["nodes"] = [];
+    for (const node of initial.nodes) {
+      if (node.protected) break;
+      editablePrefix.push(node);
+    }
+    if (editablePrefix.length === 0) return null;
+    let endIndex = editablePrefix.length - 1;
+    while (endIndex >= 0) {
+      const startId = editablePrefix[0]!.id;
+      const endId = editablePrefix[endIndex]!.id;
+      const summaryText =
+        "[上下文已手动压缩] 较早原文仍保留在事件日志/对象存储，可按来源 ID 读回：\n" +
+        this.contextNodeDirectory(editablePrefix.slice(0, endIndex + 1));
+      try {
+        projectContext(
+          [
+            ...events,
+            {
+              type: "fold",
+              id: "fold-manual-preview",
+              seq: (events.at(-1)?.seq ?? 0) + 1,
+              at: Date.now(),
+              edits: [{ startId, endId, text: summaryText }],
+            },
+          ],
+          this.contextProjectOptions,
+        );
+      } catch (error) {
+        if (error instanceof ContextEditError && endIndex > 0) {
+          endIndex -= 1;
+          continue;
+        }
+        return null;
+      }
+      const fold = await this.contextStore.append(state.record.botId, {
+        type: "fold",
+        edits: [{ startId, endId, text: summaryText }],
+        reason: "manual_compact",
+        policy: "manual-fold",
+      });
+      state.compactedThisTurn = true;
+      const projection = projectContext([...events, fold], this.contextProjectOptions);
+      if (options.sync !== false) {
+        await this.syncContextProjection(state);
+        await this.saveNow(state);
+      }
+      this.logger?.({
+        event: "web.context.manual_fold",
+        botId: state.record.botId,
+        beforeTokens: initial.map.totalTokens,
+        afterTokens: projection.map.totalTokens,
+        foldId: fold.id,
+      });
+      return {
+        before: messagesChars(initial.messages),
+        after: messagesChars(projection.messages),
+        summaryChars: summaryText.length,
+      };
+    }
+    return null;
+  }
+
+  /** 工具入口归档：截断/预览之前把完整输出写入会话工具输出档案，后续可按引用读回 */
+  private async archiveToolOutputFor(
+    botId: string,
+    event: {
+      callId: string;
+      name: string;
+      arguments: string;
+      content: string;
+      ok: boolean;
+      errorCode?: string;
+    },
+  ): Promise<string | undefined> {
+    try {
+      // 完整输出先进入不可变、按内容去重的对象存储；会话工具档案保留既有按 callId 读取路径。
+      const stored = await this.contextStore.putObject(botId, event.content);
+      await this.store.writeToolOutput(botId, event.callId, event.content);
+      return stored.ref;
+    } catch (error) {
+      this.logger?.({
+        event: "web.tool.archive_failed",
+        botId,
+        callId: event.callId,
+        name: event.name,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
 
   /** 当前全局启用且已信任的连接器包（同步缓存；init/变更时刷新） */
   private connectorPackageDefinitions(): ConnectorToolPackage[] {
@@ -2682,7 +3447,12 @@ export class BotManager {
 
   /** 删除 Bot 对话数据目录；仅彻底删除流程调用 */
   private async deleteConversationBot(botId: string): Promise<boolean> {
-    return await this.store.removeBot(botId);
+    const removed = await this.store.removeBot(botId);
+    await this.contextStore.removeBot(botId).catch(() => undefined);
+    for (const key of [...this.contextAdvisoryState.keys()]) {
+      if (key.startsWith(botId + ":")) this.contextAdvisoryState.delete(key);
+    }
+    return removed;
   }
 
   /** 删除 Bot 的收件箱条目并重算未读；仅彻底删除流程调用 */
@@ -2923,6 +3693,28 @@ export class BotManager {
     return await this.notificationPreferences.isMuted(text);
   }
 
+  private armDelegationTimeout(
+    fromBotId: string,
+    targetId: string,
+    targetTurnId: string,
+  ): NodeJS.Timeout {
+    const timer = setTimeout(() => {
+      const pending = this.delegationBackfill.pending.get(targetTurnId);
+      if (!pending) return;
+      this.logger?.({
+        event: "web.delegate.timeout",
+        fromBotId,
+        targetId: pending.targetId,
+        turnId: targetTurnId,
+      });
+      // 只取消本次委派对应的 Turn：目标可能正忙，本任务还在队列里，
+      // 不带 turnId 的 cancel 会误杀目标当前正在执行的无关任务。
+      void this.cancel(pending.targetId, targetTurnId).catch(() => undefined);
+    }, DELEGATION_TIMEOUT_MS);
+    timer.unref?.();
+    return timer;
+  }
+
   /** Bot→Bot 异步委派：启动目标 Turn 后立即返回，目标结束后回填来源对话 */
   private async delegateToBot(
     fromBotId: string,
@@ -2941,6 +3733,23 @@ export class BotManager {
     const taskText = task.trim();
     const contextText = extraContext?.trim() || undefined;
     const targetState = await this.ensureState(target.id);
+    const contract = buildTaskContract({
+      objective: taskText + (contextText ? "\n" + contextText : ""),
+    });
+    const missingBeforeStart = missingSpecificRequirements(
+      targetState.runtime.toolCatalog(),
+      contract.requiredCapabilities,
+    );
+    if (missingBeforeStart.length > 0) {
+      throw new Error(
+        `目标 Bot「${target.name}」缺少完成此任务的能力：${describeMissingCapabilities({
+          verified: false,
+          matchedRequirements: [],
+          missingRequirements: missingBeforeStart,
+          matchedTools: [],
+        })}`,
+      );
+    }
     // 目标正忙时委托任务排进目标队列，等当前任务结束后自动执行并回填，不再直接报错。
     const targetBusy =
       targetState.queuedTurns.length > 0 ||
@@ -2999,6 +3808,9 @@ export class BotManager {
       createdAt: now,
       deadlineAt: now + DELEGATION_TIMEOUT_MS,
       edge,
+      contract,
+      state: "received",
+      attempts: 0,
     });
 
     let started: StartTurnResult;
@@ -3007,13 +3819,18 @@ export class BotManager {
       const sourceDefinition = await this.registry.get(fromBotId).catch(() => null);
       const fromName = sourceDefinition ? this.displayName(sourceDefinition) : fromBotId;
       brief = buildDelegationBrief({ fromName, task: taskText, context: contextText });
-      started = await this.startTurn(target.id, brief.content, clientTurnId, {
+      const content =
+        contract.requiredCapabilities.length > 0
+          ? brief.content + "\n\n" + taskContractNote(contract)
+          : brief.content;
+      started = await this.startTurn(target.id, content, clientTurnId, {
         forwardedBy: fromBotId,
         forwardedTask: brief.task,
         ...(brief.context ? { forwardedContext: brief.context } : {}),
         forceNew: targetBusy,
       });
       await this.delegationLedger.updateTarget(delegationId, started.turnId);
+      await this.delegationLedger.updateState(delegationId, { state: "running" }).catch(() => null);
     } catch (error) {
       this.activeDelegations.delete(edge);
       await this.delegationLedger.mark(delegationId, "failed").catch(() => null);
@@ -3021,21 +3838,7 @@ export class BotManager {
     }
 
     const targetTurnId = started.turnId;
-    const timer = setTimeout(() => {
-      const pending = this.delegationBackfill.pending.get(targetTurnId);
-      if (!pending || pending.kind !== "tool") return;
-      this.logger?.({
-        event: "web.delegate.timeout",
-        fromBotId,
-        targetId: pending.targetId,
-        turnId: targetTurnId,
-      });
-      // 只取消本次委派对应的 Turn：目标可能正忙，本任务还在队列里，
-      // 不带 turnId 的 cancel 会误杀目标当前正在执行的无关任务。
-      void this.cancel(pending.targetId, targetTurnId).catch(() => undefined);
-    }, DELEGATION_TIMEOUT_MS);
-    timer.unref?.();
-
+    const timer = this.armDelegationTimeout(fromBotId, target.id, targetTurnId);
     this.delegationBackfill.pending.set(started.turnId, {
       kind: "tool",
       fromBotId,
@@ -3043,6 +3846,8 @@ export class BotManager {
       targetName: target.name,
       task: taskText,
       ...(contextText ? { context: contextText } : {}),
+      contract,
+      attempts: 0,
       startedAt: Date.now(),
       edge,
       timer,
@@ -3117,8 +3922,11 @@ export class BotManager {
       for (let toolIndex = turn.tools.length - 1; toolIndex >= 0 && out.length < limit; toolIndex -= 1) {
         const tool = turn.tools[toolIndex];
         if (!tool) continue;
-        const ref = tool.contentRef || tool.callId;
-        const output = await this.store.readToolOutput(botId, ref).catch(() => null);
+        const output =
+          (await this.store.readToolOutput(botId, tool.callId).catch(() => null)) ??
+          (tool.contentRef
+            ? await this.resolveContextRef(botId, tool.contentRef).catch(() => null)
+            : null);
         if (output === null) continue;
         out.push({
           turnId: turn.id,
@@ -3156,15 +3964,101 @@ export class BotManager {
       hasOwnRunningTurn: (state) => this.hasOwnRunningTurn(state as ConversationState),
       linkedWorkspacePaths,
       turnFilesNote,
+      startDelegationRetry: async (pending, previousTurn, evidence) => {
+        try {
+          const sourceDefinition = await this.registry.get(pending.fromBotId).catch(() => null);
+          const sourceName = sourceDefinition
+            ? this.displayName(sourceDefinition)
+            : pending.fromBotId;
+          const missingText = describeMissingCapabilities(evidence);
+          const retryInput =
+            `[来自「${sourceName}」的委派验收退回]\n任务：\n${pending.task}\n\n` +
+            `宿主执行验收未通过：缺少实际工具执行证据（${missingText}）。\n` +
+            "请实际调用所需工具完成上述任务后再回复；仅文字回复、只回复“好的/看过了/没有新消息”不算完成。" +
+            "查询结果为零条时，也必须来自一次成功的工具查询。";
+          const started = await this.startTurn(
+            pending.targetId,
+            retryInput,
+            `retry-${randomUUID()}`,
+            {
+              forwardedBy: pending.fromBotId,
+              forwardedTask: pending.task,
+              ...(pending.context ? { forwardedContext: pending.context } : {}),
+              forceNew: true,
+            },
+          );
+          const attempts = (pending.attempts ?? 0) + 1;
+          const timer = this.armDelegationTimeout(
+            pending.fromBotId,
+            pending.targetId,
+            started.turnId,
+          );
+          // 先登记新 Turn 的待回填记录，再检查是否已经极快完成，避免快速 provider 的回填竞态。
+          this.delegationBackfill.pending.set(started.turnId, {
+            ...pending,
+            attempts,
+            evidence,
+            startedAt: Date.now(),
+            timer,
+          });
+          const targetState = this.states.get(pending.targetId);
+          await this.delegationLedger
+            .updateState(previousTurn.id, {
+              targetTurnId: started.turnId,
+              attempts,
+              evidence,
+              state: "running",
+              deadlineAt: Date.now() + DELEGATION_TIMEOUT_MS,
+            })
+            .catch(() => null);
+          const alreadyFinished = targetState?.record.turns.find(
+            (turn) => turn.id === started.turnId && turn.status !== "running",
+          );
+          if (alreadyFinished) {
+            await this.completeDelegationBackfill(alreadyFinished).catch(() => null);
+          }
+          return { turnId: started.turnId, timer, registered: true };
+        } catch (error) {
+          this.logger?.({
+            event: "web.delegate.retry_start_failed",
+            fromBotId: pending.fromBotId,
+            targetId: pending.targetId,
+            turnId: previousTurn.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return null;
+        }
+      },
     };
     await this.delegationBackfill.complete(ctx, targetTurn);
-    // 账本终态：与回填共用 targetTurn 结果，供重启恢复与审计。
-    const ledgerStatus: import("@hl/domain-bots").DelegationStatus =
-      targetTurn.status === "done" ? "done"
-        : targetTurn.status === "failed" ? "failed"
-        : targetTurn.status === "interrupted" ? "interrupted"
-        : "cancelled";
-    await this.delegationLedger.mark(targetTurn.id, ledgerStatus).catch(() => null);
+    // 账本终态：与回填共用 targetTurn 结果；验收退回时记录已绑定到新 Turn，不再覆盖。
+    const record = await this.delegationLedger.get(targetTurn.id).catch(() => null);
+    if (record && record.targetTurnId === targetTurn.id) {
+      let evidence: TaskEvidenceResult | undefined;
+      let executionUnverified = false;
+      if (record.contract?.requiredCapabilities.length && targetTurn.status === "done") {
+        evidence = verifyTaskEvidence(record.contract, targetTurn.tools);
+        executionUnverified = !evidence.verified;
+        if (evidence) {
+          await this.delegationLedger
+            .updateState(targetTurn.id, {
+              evidence,
+              ...(executionUnverified ? { failureReason: "execution_unverified" } : {}),
+            })
+            .catch(() => null);
+        }
+      }
+      const ledgerStatus: import("@hl/domain-bots").DelegationStatus = executionUnverified
+        ? "failed"
+        : targetTurn.status === "done"
+          ? "done"
+          : targetTurn.status === "failed"
+            ? "failed"
+            : targetTurn.status === "interrupted"
+              ? "interrupted"
+              : "cancelled";
+      await this.delegationLedger.mark(targetTurn.id, ledgerStatus).catch(() => null);
+    }
   }
 
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
@@ -4107,6 +5001,8 @@ export class BotManager {
    * 只写当前事务，不与主对话抢同一次调用；失败不推进游标，下轮重试。
    */
   private async maybeCheckpoint(state: ConversationState): Promise<void> {
+    const retryAfter = this.checkpointRetryAfter.get(state.record.botId) ?? 0;
+    if (Date.now() < retryAfter) return;
     const ceiling = Math.max(
       1,
       compactCeilingChars(
@@ -4114,16 +5010,16 @@ export class BotManager {
         this.modelEntry(state.profile.model).contextWindow,
       ),
     );
-    // 统一按完整用量（system+tools+messages）对压缩触发线计算比例
-    const usage = this.contextUsageOf(state);
-    const ratio = usage.used / ceiling;
+    // 检查点只按「对话消息」占用触发，不把固定的 system/tools 体积算进去：
+    // 否则任何简单对话刚开场就会触发隐藏的 Writer 模型调用，白增一步。
+    const body = state.record.messages.filter((message) => message.role !== "system");
+    const ratio = messagesChars(body) / ceiling;
     const cursor = state.record.checkpoint ?? { covered: 0, fired: [] };
     const crossed = CHECKPOINT_RATIOS.filter(
       (threshold) => ratio >= threshold && !cursor.fired.includes(threshold),
     );
     if (crossed.length === 0) return;
 
-    const body = state.record.messages.filter((message) => message.role !== "system");
     const covered = Math.min(cursor.covered, body.length);
     const fresh = body.slice(covered);
     if (fresh.length === 0) return;
@@ -4151,6 +5047,7 @@ export class BotManager {
       this.refreshRuntimeContext(state);
       await this.sessionState.write(state.record.botId, next);
       state.record.checkpoint = { covered: body.length, fired };
+      this.checkpointRetryAfter.delete(state.record.botId);
       this.scheduleSave(state);
       this.logger?.({
         event: "web.session_state.checkpoint",
@@ -4160,6 +5057,7 @@ export class BotManager {
         fired,
       });
     } catch (error) {
+      this.checkpointRetryAfter.set(state.record.botId, Date.now() + 5 * 60_000);
       this.logger?.({
         event: "web.session_state.error",
         botId: state.record.botId,
@@ -4168,145 +5066,6 @@ export class BotManager {
     }
   }
 
-  /** 回合结束后在后台预热摘要（上下文接近压缩线时），下一轮若 head 未变可直接使用 */
-  private maybePrecomputeSummary(state: ConversationState): void {
-    if (state.precomputing || state.pendingSummary) return;
-    if (state.record.messages.length < 4) return;
-    const entry = this.modelEntry(state.profile.model);
-    const ceiling = compactCeilingChars(state.profile.contextChars, entry.contextWindow);
-    // 极小预算（测试/特殊配置）不预热，避免无意义的后台模型调用
-    if (ceiling < 50_000) return;
-    const usage = this.contextUsageOf(state);
-    const precomputeAt = Math.min(ceiling * 0.45, 240_000);
-    if (usage.used < precomputeAt) return;
-    state.precomputing = true;
-    this.track(
-      (async () => {
-        try {
-          const before = messagesChars(state.record.messages);
-          const plan = planCompaction(
-            state.record.messages,
-            compactKeepChars(state.profile.contextChars, before, false),
-          );
-          if (!plan) return;
-          const headHash = createHash("sha256")
-            .update(JSON.stringify(plan.head))
-            .digest("hex")
-            .slice(0, 16);
-          const summaryBefore = state.record.summary ?? "";
-          const lastCompactBefore = state.record.lastCompactTurn;
-          const fast = this.fastFor(state.profile.model, state.record.botId);
-          const summary = await summarizeHistory(
-            fast.provider,
-            fast.model,
-            summaryBefore,
-            plan.head,
-            AbortSignal.timeout(60_000),
-            [],
-            (usage, at) =>
-              this.recordUsage({
-                botId: state.record.botId,
-                model: fast.name,
-                at,
-                source: "turn",
-                usage,
-              }),
-          );
-          if (
-            state.record.summary === summaryBefore &&
-            state.record.lastCompactTurn === lastCompactBefore &&
-            !state.pendingSummary
-          ) {
-            state.pendingSummary = { summary, headHash, at: Date.now() };
-            this.logger?.({
-              event: "web.conversation.precomputed",
-              botId: state.record.botId,
-              before,
-              summaryChars: summary.length,
-            });
-          }
-        } catch (error) {
-          this.logger?.({
-            event: "web.conversation.precompute_error",
-            botId: state.record.botId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        } finally {
-          state.precomputing = false;
-        }
-      })(),
-    );
-  }
-
-  /**
-   * 溢出时由 runtime 调用：直接基于当前 runtime 内存消息做一次持久化压缩，
-   * 成功后写入 record.summary，runtime 用返回的 tail 替换自己的消息。
-   */
-  private async compactInTurnMessages(
-    botId: string,
-    messages: readonly Message[],
-  ): Promise<{ summary: string; tail: Message[] } | null> {
-    const state = this.states.get(botId);
-    if (!state) return null;
-    const before = messagesChars(messages);
-    const plan = planCompaction(
-      messages,
-      compactKeepChars(state.profile.contextChars, before, true),
-    );
-    if (!plan) return null;
-    const entry = this.modelEntry(state.profile.model);
-    try {
-      const summary = await summarizeHistory(
-        this.providerFor(entry, state.record.botId),
-        entry.model,
-        state.record.summary ?? "",
-        plan.head,
-        AbortSignal.timeout(60_000),
-        [],
-        (usage, at) =>
-          this.recordUsage({
-            botId: state.record.botId,
-            model: entry.name,
-            at,
-            source: "turn",
-            usage,
-          }),
-      );
-      const after = messagesChars(plan.tail);
-      state.record.summary = summary;
-      state.record.lastCompactTurn = state.record.contextTurnSeq ?? state.record.turns.length;
-      state.record.lastCompaction = {
-        at: Date.now(),
-        before,
-        after,
-        summaryChars: summary.length,
-        reason: "context_overflow",
-      };
-      delete state.record.lastCompactionError;
-      state.record.checkpoint = { covered: 0, fired: [] };
-      state.pendingSummary = undefined;
-      this.retrievalCache.invalidate();
-      state.runtime.setContextSummary(summary);
-      this.logger?.({
-        event: "web.conversation.compacted",
-        botId: state.record.botId,
-        source: "context_overflow",
-        before,
-        after,
-        summaryChars: summary.length,
-        reason: "context_overflow",
-      });
-      return { summary, tail: plan.tail };
-    } catch (error) {
-      this.logger?.({
-        event: "web.conversation.compact_error",
-        botId: state.record.botId,
-        reason: "context_overflow",
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    }
-  }
 
   /** 超出预算时把最早的整轮压成摘要，保留最近固定上限的原文；force 供 /compact 手动触发 */
   private async maybeCompact(
@@ -4314,131 +5073,12 @@ export class BotManager {
     force = false,
     mustKeep: readonly string[] = [],
   ): Promise<{ before: number; after: number; summaryChars: number } | null> {
-    const before = messagesChars(state.record.messages);
-    const entry = this.modelEntry(state.profile.model);
-    const ceiling = compactCeilingChars(state.profile.contextChars, entry.contextWindow);
-    const usage = this.contextUsageOf(state);
-    const currentSeq = state.record.contextTurnSeq ?? state.record.turns.length;
-    const turnsSinceLastCompact =
-      state.record.lastCompactTurn === undefined
-        ? Math.max(1, currentSeq)
-        : Math.max(0, currentSeq - state.record.lastCompactTurn);
-    const bodyMessages = state.record.messages.filter((message) => message.role !== "system");
-    const toolMessageCount = bodyMessages.filter((message) => message.role === "tool").length;
-    const lastTurn = state.record.turns.at(-1);
-    const lastTurnToolCalls = lastTurn?.tools?.length ?? 0;
-    const reason = force
-      ? "manual"
-      : compactionTriggerReason({
-          usedChars: usage.used,
-          ceilingChars: ceiling,
-          contextChars: state.profile.contextChars,
-          messagesChars: before,
-          turnsSinceLastCompact,
-          messageCount: bodyMessages.length,
-          toolMessageCount,
-          lastTurnToolCalls,
-        });
-    if (!reason) return null;
-    this.logger?.({
-      event: "web.conversation.compact_trigger",
-      botId: state.record.botId,
-      reason,
-      used: usage.used,
-      ceiling,
-      turnsSinceLastCompact,
-      messageCount: bodyMessages.length,
-      toolMessageCount,
-      lastTurnToolCalls,
-    });
-    const plan = planCompaction(
-      state.record.messages,
-      compactKeepChars(state.profile.contextChars, before, force),
-    );
-    if (!plan) return null;
-    const system =
-      state.record.messages[0]?.role === "system" ? state.record.messages[0] : undefined;
-    try {
-      const headHash = createHash("sha256").update(JSON.stringify(plan.head)).digest("hex").slice(0, 16);
-      let summary: string | undefined;
-      if (state.pendingSummary) {
-        if (state.pendingSummary.headHash === headHash) {
-          summary = state.pendingSummary.summary;
-          this.logger?.({
-            event: "web.conversation.compacted_precomputed",
-            botId: state.record.botId,
-            before,
-            summaryChars: summary.length,
-          });
-        }
-        state.pendingSummary = undefined;
-      }
-      if (!summary) {
-        summary = await summarizeHistory(
-          this.providerFor(entry, state.record.botId),
-          entry.model,
-          state.record.summary ?? "",
-          plan.head,
-          AbortSignal.timeout(60_000),
-          mustKeep,
-          (usage, at) =>
-            this.recordUsage({
-              botId: state.record.botId,
-              model: entry.name,
-              at,
-              source: "turn",
-              usage,
-            }),
-        );
-      }
-      state.record.summary = summary;
-      state.record.messages = system ? [system, ...plan.tail] : [...plan.tail];
-      // 记录压缩时的单调轮次，供模型建议压缩的冷却护栏使用（turns.length 会裁剪封顶）。
-      state.record.lastCompactTurn = currentSeq;
-      state.record.lastCompaction = {
-        at: Date.now(),
-        before,
-        after: messagesChars(state.record.messages),
-        summaryChars: summary.length,
-        reason,
-      };
-      delete state.record.lastCompactionError;
-      state.pendingSummary = undefined;
-      this.retrievalCache.invalidate();
-      // 窗口换了，检查点游标从新窗口重新计数；会话状态本身保留
-      state.record.checkpoint = { covered: 0, fired: [] };
-      state.runtime.restoreMessages(state.record.messages);
-      this.refreshRuntimeContext(state);
-      await this.saveNow(state);
-      const after = messagesChars(state.record.messages);
-      this.logger?.({
-        event: "web.conversation.compacted",
-        botId: state.record.botId,
-        before,
-        after,
-        summaryChars: summary.length,
-        usedBefore: usage.used,
-        ceiling,
-        reason,
-      });
-      return { before, after, summaryChars: summary.length };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger?.({
-        event: "web.conversation.compact_error",
-        botId: state.record.botId,
-        reason,
-        error: message,
-      });
-      if (!force) {
-        state.record.lastCompactionError = { at: Date.now(), message: message.slice(0, 300) };
-        this.scheduleSave(state);
-      }
-      // 手动触发要能把失败原因回给用户；自动压缩保持静默成功/失败只记录可见提示
-      if (force) throw error;
-      return null;
-    }
+    // 显式压缩已经切到事件日志 fold 投影；命令回合结束时会统一投影同步，
+    // 这里只追加 fold 事件，避免把投影变更误当成新增消息重复写回事件日志。
+    if (force) return await this.compactContextProjected(state, { sync: false });
+    return null;
   }
+
 
   /** 手动压缩上下文（输入框 /compact）；不按自动阈值判断，消息太少时直接提示 */
   async compactConversation(botId: string): Promise<{
@@ -4452,7 +5092,7 @@ export class BotManager {
     if (!state) return { ok: false, message: "会话尚未加载" };
     if (state.activeTurnId) return { ok: false, message: "正在执行回合，等它结束后再压缩" };
     try {
-      const result = await this.maybeCompact(state, true);
+      const result = await this.compactContextProjected(state);
       if (!result) return { ok: false, message: "当前上下文太短，无需压缩" };
       return { ok: true, ...result };
     } catch (error) {

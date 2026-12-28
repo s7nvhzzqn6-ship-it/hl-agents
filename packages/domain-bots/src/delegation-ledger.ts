@@ -7,6 +7,11 @@
 import { atomicWriteJson } from "@hl/harness";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
+import type {
+  TaskContract,
+  TaskEvidenceResult,
+  TaskLifecycleState,
+} from "./execution-policy.ts";
 
 export type DelegationStatus = "pending" | "done" | "failed" | "interrupted" | "cancelled";
 
@@ -23,6 +28,15 @@ export interface DelegationRecord {
   createdAt: number;
   deadlineAt: number;
   edge?: string;
+  /** 任务契约（必需能力/验收标准/重试上限）；旧记录可能没有 */
+  contract?: TaskContract;
+  /** 任务生命周期状态 */
+  state?: TaskLifecycleState;
+  /** 已进行的验收退回次数 */
+  attempts?: number;
+  /** 最近一次宿主验收证据 */
+  evidence?: TaskEvidenceResult;
+  failureReason?: string;
 }
 
 const FILE = "delegations.json";
@@ -78,6 +92,32 @@ export class DelegationLedger {
     const record = this.records.find((r) => r.id === idOrTurnId || r.targetTurnId === idOrTurnId);
     if (!record) return null;
     record.status = status;
+    record.state =
+      status === "done"
+        ? "verified"
+        : status === "failed"
+          ? "failed"
+          : status === "cancelled" || status === "interrupted"
+            ? "blocked"
+            : record.state;
+    await this.persist();
+    return record;
+  }
+
+  /** 记录态更新（执行中/等待/受阻等）与验收证据 */
+  async updateState(
+    idOrTurnId: string,
+    patch: Partial<
+      Pick<
+        DelegationRecord,
+        "state" | "attempts" | "evidence" | "failureReason" | "targetTurnId" | "deadlineAt"
+      >
+    >,
+  ): Promise<DelegationRecord | null> {
+    await this.load();
+    const record = this.records.find((r) => r.id === idOrTurnId || r.targetTurnId === idOrTurnId);
+    if (!record) return null;
+    Object.assign(record, patch);
     await this.persist();
     return record;
   }

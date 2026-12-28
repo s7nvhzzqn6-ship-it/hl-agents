@@ -45,6 +45,27 @@ export type RunEvent =
       httpStatus?: number;
     };
 
+export type RunMode = "direct" | "task";
+
+/** 单次 run 的宿主侧执行参数；不改变 runtime 长期配置 */
+export interface RunOptions {
+  mode?: RunMode;
+  /** 本轮模型回合硬上限；缺省沿用 RuntimeOptions.maxSteps */
+  maxSteps?: number;
+  /** 软步数提醒线；达到后只在当前请求临时提示收尾，不写入历史 */
+  softSteps?: number;
+  /** 本轮工具调用硬上限；缺省沿用 RuntimeOptions.maxToolCalls */
+  maxToolCalls?: number;
+  /** 仅允许这些工具进入本轮 schema/执行；空数组表示不提供工具 */
+  allowedTools?: readonly string[];
+}
+
+export interface ToolCatalogEntry {
+  name: string;
+  description: string;
+  risk: string;
+}
+
 export interface RuntimeOptions {
   provider: Provider;
   model: string;
@@ -106,15 +127,44 @@ export interface RuntimeOptions {
   streamDoneLine?: (line: string) => boolean;
   /** 启用 planner 循环：行命令执行后带着观察结果继续请求模型，默认关闭 */
   streamPlannerLoop?: boolean;
-  /** 每轮开始前回调（同步）：用于按用户输入自动预加载延迟工具组 */
-  beforeRun?: (input: string) => void;
+  /** 每轮开始前回调：用于按用户输入自动预加载延迟工具组/技能正文 */
+  beforeRun?: (input: string, turnId?: string) => void | Promise<void>;
   /**
-   * 上下文溢出时的持久化压缩回调：接收当前 runtime 消息，返回摘要与要保留的 tail；
-   * 返回 null 表示无法压缩，runtime 会继续走丢图/收缩/最小请求兜底。
+   * 工具入口归档：在截断/预览之前拿到完整输出，写入宿主不可变存储或会话工具输出档案。
+   * 返回引用字符串时写入 meta.fullOutputRef；返回 undefined 表示未归档。
    */
-  compactInTurn?: (
-    messages: readonly import("@hl/ai").Message[],
-  ) => Promise<{ summary: string; tail: import("@hl/ai").Message[] } | null>;
+  archiveToolOutput?: (event: {
+    callId: string;
+    name: string;
+    arguments: string;
+    content: string;
+    ok: boolean;
+    errorCode?: string;
+  }) => Promise<string | undefined> | string | undefined;
+  /**
+   * 每步请求前的宿主上下文刷新：宿主可同步当前消息到事件日志、应用投影折叠，
+   * 返回本步要使用的完整消息（不含 system，runtime 会保留自己的 system）与可选临时提示。
+   * 返回 null/undefined 表示不修改当前消息。
+   */
+  refreshContext?: (
+    messages: readonly Message[],
+    meta: { step: number },
+  ) => Promise<
+    | readonly Message[]
+    | { messages?: readonly Message[] | null; hint?: string }
+    | null
+    | undefined
+  >;
+  /** 宿主提供的工具入口卸载策略（在归档之后、进入消息之前决定是否替换为预览） */
+  planToolOutput?: (event: {
+    toolName: string;
+    content: string;
+    ok: boolean;
+  }) => {
+    offload: boolean;
+    preview: string;
+    reason: string;
+  };
 }
 
 interface StreamActionTask {
@@ -399,13 +449,6 @@ function isExplorationToolCall(call: ToolCall): boolean {
 }
 
 const MAX_CONTEXT_BYTES = TOOL_OUTPUT_MAX_BYTES;
-const DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS = 10_000;
-const DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS = 8_000;
-const MAX_STALE_TOOL_RESULT_TOTAL_CHARS = 80_000;
-const MAX_STALE_TOOL_ARG_TOTAL_CHARS = 50_000;
-const COMPACT_STALE_MARKER = "\n…[较早工具回显已折叠]…\n";
-const COMPACT_ARG_MARKER = "\n…[参数已折叠]…\n";
-/** 每轮最多立即执行的流式动作，防止模型一次吐出过长批次造成失控 */
 /** 单次调用本身就代表批量执行的工具：调用后不再提示模型继续合批 */
 const BATCH_NATIVE_TOOLS = new Set([
   "parallel",
@@ -429,6 +472,15 @@ const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
 /** 追加在请求末尾的本轮动态上下文消息前缀；不写入持久历史，保持前缀缓存稳定 */
 export const INJECTED_CONTEXT_PREFIX = "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n";
 
+/** 直接回答模式专用指令：不提供工具、不注入历史/记忆/摘要；无法确定时退回任务通道。 */
+export const DIRECT_ANSWER_INSTRUCTION = [
+  "## 直接回答模式（宿主强制）",
+  "- 本次只有一次回答机会：不提供任何工具，也不注入历史对话、记忆、摘要、文件或运行时状态。",
+  "- 只回答仅依赖通用知识或本轮输入即可确定的内容：定义、概念、解释、翻译、改写、计算、推理、创作、闲聊。",
+  "- 任何答案若依赖当前或可变化的外部状态（时间、版本、价格、新闻、天气、文件、工作区、配置、运行状态、邮箱/日程/消息、个人历史或偏好），不要猜测，也不要引用旧记忆或模型自带知识当当前事实。",
+  "- 遇到上述情况，或你不确定答案是否仍然有效，只输出一行：NEEDS_CURRENT_INFO: <简要说明需要读取的信息>。宿主会自动切换到任务模式。",
+].join("\n");
+
 export class AgentRuntime {
   private readonly provider: Provider;
   private model: string;
@@ -445,14 +497,7 @@ export class AgentRuntime {
   private readonly workspace: string;
   private readonly maxSteps: number;
   private readonly maxToolCalls: number;
-  private maxContextChars: number;
   private readonly maxRequestImages: number;
-  private readonly trimEnabled: boolean;
-  private readonly keepRecentToolResults: number;
-  private readonly staleToolResultChars: number;
-  private readonly staleToolResultTotalChars: number;
-  private readonly staleToolArgChars: number;
-  private readonly staleToolArgTotalChars: number;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
   private reasoningEffort: ReasoningEffort | undefined;
@@ -476,7 +521,18 @@ export class AgentRuntime {
   private readonly streamDoneLine: RuntimeOptions["streamDoneLine"];
   private readonly streamPlannerLoop: boolean;
   private readonly beforeRun: RuntimeOptions["beforeRun"];
-  private readonly compactInTurn: RuntimeOptions["compactInTurn"];
+  private readonly archiveToolOutput: RuntimeOptions["archiveToolOutput"];
+  private readonly refreshContext: RuntimeOptions["refreshContext"];
+  private readonly planToolOutput: RuntimeOptions["planToolOutput"];
+  /** 宿主的本轮临时上下文提示（上下文地图等）；只进入当前请求，不写历史 */
+  private contextRefreshHint = "";
+  /** 当前 run 的工具白名单与预算；单写者 runtime 运行期间有效 */
+  private activeAllowedTools: Set<string> | undefined;
+  private runBudget = { maxSteps: 16, maxToolCalls: 32 };
+  /** 只读/只探索工具的本回合重复调用缓存：相同参数且结果相同达到阈值后熔断 */
+  private duplicateCallState = new Map<string, { content: string; ok: boolean; identical: number }>();
+  /** 本批工具结果是否全部为重复熔断结果（用于连续无进展中止） */
+  private duplicateResultCallIds = new Set<string>();
   private generation = 0;
   private messages: Message[];
   /** parallel 等元工具发起的子调用序号（用于生成稳定 callId 与日志） */
@@ -498,11 +554,10 @@ export class AgentRuntime {
   private dynamicContext = "";
   /** 按需加载工具组带来的提示词；只注入请求，不改历史消息 */
   private toolContext = "";
+  /** 仅本轮预加载的技能正文等提示词；每轮 run 开始清空，不跨轮占用上下文 */
+  private transientToolContext = "";
   /** 多步单发 bash 时的临时效率提示；只注入当前请求，不写入历史 */
   private efficiencyHint = "";
-  /** 溢出恢复：本轮临时丢弃全部历史图片 / 按比例收缩历史 */
-  private dropAllImages = false;
-  private shrinkFraction: number | undefined;
   /** 当前轮 user 消息在 messages 中的位置；动态上下文只作用于这条消息 */
   private turnUserIndex = -1;
 
@@ -520,38 +575,7 @@ export class AgentRuntime {
     this.workspace = options.workspace;
     this.maxSteps = options.maxSteps ?? 16;
     this.maxToolCalls = options.maxToolCalls ?? 32;
-    this.maxContextChars = options.maxContextChars ?? 200_000;
     this.maxRequestImages = Math.max(0, Math.floor(options.maxRequestImages ?? 2));
-    this.trimEnabled = options.trimHistory ?? true;
-    this.keepRecentToolResults = Math.max(0, Math.floor(options.keepRecentToolResults ?? 16));
-    this.staleToolResultChars = Math.max(200, Math.floor(options.staleToolResultChars ?? 1_200));
-    this.staleToolResultTotalChars = Math.max(
-      1_000,
-      Math.floor(
-        options.staleToolResultTotalChars ??
-          Math.min(
-            MAX_STALE_TOOL_RESULT_TOTAL_CHARS,
-            Math.max(
-              DEFAULT_STALE_TOOL_RESULT_TOTAL_CHARS,
-              Math.floor(this.maxContextChars * 0.08),
-            ),
-          ),
-      ),
-    );
-    this.staleToolArgChars = Math.max(0, Math.floor(options.staleToolArgChars ?? 1_200));
-    this.staleToolArgTotalChars = Math.max(
-      1_000,
-      Math.floor(
-        options.staleToolArgTotalChars ??
-          Math.min(
-            MAX_STALE_TOOL_ARG_TOTAL_CHARS,
-            Math.max(
-              DEFAULT_STALE_TOOL_ARG_TOTAL_CHARS,
-              Math.floor(this.maxContextChars * 0.05),
-            ),
-          ),
-      ),
-    );
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
     this.reasoningEffort = options.reasoningEffort;
@@ -565,7 +589,9 @@ export class AgentRuntime {
     this.streamDoneLine = options.streamDoneLine;
     this.streamPlannerLoop = options.streamPlannerLoop === true;
     this.beforeRun = options.beforeRun;
-    this.compactInTurn = options.compactInTurn;
+    this.archiveToolOutput = options.archiveToolOutput;
+    this.refreshContext = options.refreshContext;
+    this.planToolOutput = options.planToolOutput;
     this.messages = [{ role: "system", content: this.systemPrompt }];
   }
 
@@ -601,9 +627,9 @@ export class AgentRuntime {
     this.contextFacts = "";
     this.dynamicContext = "";
     this.toolContext = "";
+    this.transientToolContext = "";
     this.efficiencyHint = "";
-    this.dropAllImages = false;
-    this.shrinkFraction = undefined;
+    this.contextRefreshHint = "";
     this.turnUserIndex = -1;
     this.turnReasoningEffort = undefined;
     this.lastAdaptiveEffort = undefined;
@@ -659,10 +685,9 @@ export class AgentRuntime {
     return this.turnReasoningEffort ?? "low";
   }
 
-  /** 每 Bot 可调上下文预算；下一次模型步的 trimHistory 立即生效 */
+  /** 每 Bot 可调上下文预算；实际窗口裁剪由宿主上下文投影负责，保留接口兼容旧调用 */
   setContextChars(chars: number): void {
     if (!Number.isFinite(chars)) return;
-    this.maxContextChars = Math.max(1_000, Math.floor(chars));
   }
 
   /** 摘要 / 会话状态 / 长期事实 / 动态上下文 / 工具提示词都会拼进请求，计入上下文用量 */
@@ -672,7 +697,8 @@ export class AgentRuntime {
       this.contextState.length +
       this.contextFacts.length +
       this.dynamicContext.length +
-      this.toolContext.length
+      this.toolContext.length +
+      this.transientToolContext.length
     );
   }
 
@@ -687,11 +713,34 @@ export class AgentRuntime {
     this.toolContext = this.toolContext ? this.toolContext + "\n\n" + next : next;
   }
 
+  /** 仅本轮有效的提示词（如自动预加载技能正文），run 开始清空、不跨轮残留 */
+  appendTransientPromptContext(text: string): void {
+    const next = text.trim();
+    if (!next) return;
+    this.transientToolContext = this.transientToolContext
+      ? this.transientToolContext + "\n\n" + next
+      : next;
+  }
+
   /** 当前发给模型的工具 schema 字符总量（随延迟加载变化） */
   toolSchemaChars(): number {
     return this.tools
       .schemas()
       .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);
+  }
+
+  /** 宿主侧能力匹配用：列出已注册且对模型可见的工具目录（含延迟组内工具） */
+  toolCatalog(): ToolCatalogEntry[] {
+    return this.tools
+      .list()
+      .filter((tool) => tool.hidden !== true)
+      .map((tool) => ({ name: tool.name, description: tool.description, risk: tool.risk }));
+  }
+
+  private activeToolSchemas(): ReturnType<ToolRegistry["schemas"]> {
+    const schemas = this.tools.schemas();
+    if (!this.activeAllowedTools) return schemas;
+    return schemas.filter((schema) => this.activeAllowedTools!.has(schema.name));
   }
 
   /** 运行中插话：宿主负责排队与持久化，runtime 在每个模型步前拉取并入上下文 */
@@ -750,6 +799,8 @@ export class AgentRuntime {
 
   /** 后台事件注入：让下一轮模型能看到异步委派结果，不触发模型调用 */
   appendContextMessage(message: Message): void {
+    // 后台事件/委托回填进入上下文后，旧只读结果的重复熔断缓存可能已过时。
+    this.duplicateCallState.clear();
     // 一批工具调用尚未回填完时，先挂起：直接插 user 消息会切断
     // assistant.tool_calls 与 tool 结果的相邻关系，下一轮请求必被上游 400。
     if (this.hasOpenToolCallGroup()) {
@@ -802,21 +853,36 @@ export class AgentRuntime {
     input: string,
     signal: AbortSignal,
     images?: ImageInput[],
+    options: RunOptions = {},
   ): AsyncIterable<RunEvent> {
     const turnId = `cli-${randomUUID()}`;
     const runId = `cli-${randomUUID()}`;
     const runGeneration = ++this.generation;
     this.turnUserIndex = this.messages.length;
-    this.dropAllImages = false;
-    this.shrinkFraction = undefined;
     this.efficiencyHint = "";
-    this.beforeRun?.(input);
+    this.transientToolContext = "";
+    this.contextRefreshHint = "";
+    this.duplicateCallState.clear();
+    this.duplicateResultCallIds.clear();
+    const directRequested = options.mode === "direct";
+    let runMaxSteps = Math.max(1, Math.floor(options.maxSteps ?? this.maxSteps));
+    let runMaxToolCalls = Math.max(0, Math.floor(options.maxToolCalls ?? this.maxToolCalls));
+    let allowedTools = options.allowedTools ? new Set(options.allowedTools) : undefined;
+    if (directRequested) {
+      // 直接回答通道绝不提供工具、历史或注入上下文；若模型声明需要当前信息，再升级到任务循环。
+      runMaxSteps = 1;
+      runMaxToolCalls = 0;
+      allowedTools = new Set();
+    }
+    this.activeAllowedTools = allowedTools;
+    this.runBudget = { maxSteps: runMaxSteps, maxToolCalls: runMaxToolCalls };
+    if (!directRequested) await this.beforeRun?.(input, turnId);
     this.messages.push({
       role: "user",
       content: input,
       ...(images && images.length > 0 ? { images } : {}),
     });
-    const fastCall = this.localCommand?.(input.trim());
+    const fastCall = directRequested ? null : this.localCommand?.(input.trim());
     if (fastCall) {
       const call: ToolCall = {
         id: `local-${turnId}`,
@@ -833,8 +899,6 @@ export class AgentRuntime {
       return;
     }
     try {
-    // 旧工具回显只在回合开始时折叠一次；回合内重复改写历史会持续打掉前缀缓存。
-    this.pruneStaleToolResults();
     let toolCalls = 0;
     let turnUsage: Usage = { inputTokens: 0, outputTokens: 0 };
     const usageCalls: UsageCall[] = [];
@@ -846,13 +910,11 @@ export class AgentRuntime {
     let authFallbackUsed = false;
     // 通用 400 保底：整轮只重建一次历史请求，避免畸形历史反复触发 400 又反复重试。
     let historyRebuilt = false;
-    let overflowMinimalUsed = false;
-    let overflowShrinkIndex = -1;
-    let overflowCompacted = false;
     let lastStepCalls: ToolCall[] = [];
     let singleCallStreak = 0;
     let consecutiveExploreCalls = 0;
     let blockedExploreSteps = 0;
+    let duplicateBatchStreak = 0;
     if (this.adaptiveReasoning) {
       this.turnReasoningEffort = this.chooseAdaptiveEffort(input);
     } else {
@@ -880,7 +942,130 @@ export class AgentRuntime {
     });
     this.activeUsageRecorder = recordCall;
 
-    for (let step = 1; step <= this.maxSteps; step += 1) {
+    if (directRequested) {
+      let directText = "";
+      let finish: StopReason = "end";
+      let requestedTools = false;
+      let directFailed = false;
+      yield { type: "step", index: 1 };
+      for (let attempt = 0; ; attempt += 1) {
+        directText = "";
+        requestedTools = false;
+        let failed: unknown = null;
+        try {
+          if (signal.aborted) {
+            yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
+            return;
+          }
+          const request = {
+            model: activeModel,
+            messages: [
+              { role: "system" as const, content: this.systemPrompt + "\n\n" + DIRECT_ANSWER_INSTRUCTION },
+              {
+                role: "user" as const,
+                content: input,
+                ...(images && images.length > 0 ? { images } : {}),
+              },
+            ],
+            tools: [],
+            temperature: this.temperature,
+            maxTokens: this.maxTokens,
+            ...(this.activeReasoningEffort() ? { reasoningEffort: this.activeReasoningEffort() } : {}),
+            signal,
+          };
+          for await (const event of activeProvider.complete(request)) {
+            if (event.type === "usage") {
+              recordUsage(event.usage);
+              continue;
+            }
+            if (event.type === "done") {
+              finish = event.stopReason;
+              continue;
+            }
+            if (event.type === "text") directText += event.delta;
+            if (event.type === "tool_call") requestedTools = true;
+          }
+        } catch (error) {
+          failed = error;
+        }
+        if (!failed) break;
+        const error = failed;
+        if (signal.aborted) {
+          yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
+          return;
+        }
+        if (error instanceof ProviderError) {
+          if (error.status === 401 && !authFallbackUsed && this.authFallbackProvider) {
+            authFallbackUsed = true;
+            activeProvider = this.authFallbackProvider;
+            this.logger?.({ event: "provider.auth_fallback", mode: "direct" });
+            continue;
+          }
+          if (!fallbackUsed && this.fallbackProvider) {
+            fallbackUsed = true;
+            activeProvider = this.fallbackProvider;
+            activeModel = this.fallbackModel?.trim() || this.model;
+            activeModelName = this.fallbackModelName ?? activeModel;
+            this.logger?.({ event: "provider.fallback", model: activeModel, mode: "direct" });
+            continue;
+          }
+          if (error.retryable && attempt < 2) {
+            this.logger?.({ event: "provider.retry", attempt: attempt + 1, error: String(error), mode: "direct" });
+            await delay(300 * 2 ** attempt);
+            continue;
+          }
+        }
+        directFailed = true;
+        const retryable = error instanceof ProviderError ? error.retryable : false;
+        const code = error instanceof ProviderError && error.code ? error.code : "PROVIDER_ERROR";
+        yield {
+          type: "error",
+          message: error instanceof Error ? error.message : String(error),
+          code,
+          retryable,
+          ...(error instanceof ProviderError && error.blockedKeyword
+            ? { blockedKeyword: error.blockedKeyword }
+            : {}),
+          ...(error instanceof ProviderError && error.blockedDetail
+            ? { blockedDetail: error.blockedDetail }
+            : {}),
+          ...(error instanceof ProviderError && Number.isFinite(error.status)
+            ? { httpStatus: error.status }
+            : {}),
+          ...usagePayload(),
+        };
+        break;
+      }
+      if (directFailed) return;
+      const needsCurrentInfo =
+        /(?:^|\n)\s*(?:NEEDS_CURRENT_INFO|需要当前信息)\s*[:：]/i.test(directText) ||
+        requestedTools;
+      if (!needsCurrentInfo) {
+        const answer = directText.trim() ? directText : "（没有生成回答）";
+        this.messages.push({ role: "assistant", content: answer });
+        this.logger?.({ event: "runtime.direct_answer", answered: true });
+        yield { type: "text", delta: answer };
+        yield { type: "done", stopReason: finish, ...usagePayload() };
+        return;
+      }
+      this.logger?.({
+        event: "runtime.direct_answer",
+        answered: false,
+        fallback: "task",
+        reason: requestedTools ? "provider_requested_tools" : "needs_current_info",
+      });
+      // 退回任务通道：恢复普通预算与工具；直接通道已经计过账的用量保留在同一轮 usageCalls。
+      await this.beforeRun?.(input, turnId);
+      runMaxSteps = Math.max(1, Math.min(this.maxSteps, options.maxSteps ?? this.maxSteps));
+      runMaxToolCalls = Math.max(0, Math.min(this.maxToolCalls, options.maxToolCalls ?? this.maxToolCalls));
+      allowedTools = options.allowedTools !== undefined ? new Set(options.allowedTools) : undefined;
+      this.activeAllowedTools = allowedTools;
+      this.runBudget = { maxSteps: runMaxSteps, maxToolCalls: runMaxToolCalls };
+    }
+
+    // 历史窗口投影/折叠由宿主上下文账本负责；runtime 不再改写或裁剪自己保存的消息副本。
+
+    for (let step = 1; step <= runMaxSteps; step += 1) {
       if (signal.aborted) {
         yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
         return;
@@ -888,7 +1073,59 @@ export class AgentRuntime {
       this.flushDeferredContextMessages();
       this.drainQueuedUserMessages();
       yield { type: "step", index: step };
-      if (this.trimEnabled) this.trimHistory();
+      this.contextRefreshHint = "";
+      if (this.refreshContext) {
+        try {
+          const snapshotLength = this.messages.length;
+          const refreshed = await this.refreshContext([...this.messages], { step });
+          const refreshedResult = (
+            Array.isArray(refreshed) ? { messages: refreshed } : refreshed
+          ) as { messages?: readonly Message[] | null; hint?: string } | null | undefined;
+          const messages = refreshedResult?.messages ?? null;
+          if (!Array.isArray(refreshed) && typeof refreshedResult?.hint === "string") {
+            this.contextRefreshHint = refreshedResult.hint.trim();
+          }
+          if (messages && messages.length > 0) {
+            const system = this.messages[0]?.role === "system" ? this.messages[0] : undefined;
+            const previous = this.messages;
+            const previousRest = previous.filter((message) => message.role !== "system");
+            const rest = preserveProjectedImages(
+              messages.filter((message) => message.role !== "system"),
+              previousRest,
+            );
+            // 刷新期间异步到达的后台消息不能被投影覆盖丢失，补到投影末尾。
+            const appended = previous.length > snapshotLength ? previous.slice(snapshotLength) : [];
+            // 空投影不能静默丢弃当前请求；保留原消息等待下一次修正。
+            if (rest.length > 0) {
+              // 发生过折叠/硬安全阀：旧的只读结果可能已经被移出窗口，熔断缓存随之失效。
+              if (rest.length < previousRest.length) this.duplicateCallState.clear();
+              this.messages = system ? [system, ...rest, ...appended] : [...rest, ...appended];
+              let userIndex = -1;
+              for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+                const message = this.messages[index];
+                if (message?.role === "user" && message.content === input) {
+                  userIndex = index;
+                  break;
+                }
+              }
+              if (userIndex < 0) {
+                for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+                  if (this.messages[index]?.role === "user") {
+                    userIndex = index;
+                    break;
+                  }
+                }
+              }
+              if (userIndex >= 0) this.turnUserIndex = userIndex;
+            }
+          }
+        } catch (error) {
+          this.logger?.({
+            event: "runtime.context_refresh_failed",
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       // 弱模型经常把可批处理的步骤拆成多轮单发，模型往返才是任务慢的主因。
       // 上一轮只调用了 1 个非批量工具时，立刻在本次请求里提示同回复多发 tool_calls / parallel；
       // 连续多轮单发时升级提示，临时注入、不写入历史。
@@ -913,7 +1150,14 @@ export class AgentRuntime {
           ? `【停滞警告】本轮已连续 ${consecutiveExploreCalls} 次只读查看/检索资料，尚未执行任何实际操作或修改。` +
             "资料已经够用：立即停止继续翻文档/列目录/重复读文件，直接用已有信息执行用户任务（运行脚本、下发命令、发报文、写文件），或直接给出结论并说明缺什么。"
           : "";
-      this.efficiencyHint = [initialPlanHint, batchHint, exploreHint].filter(Boolean).join("\n");
+      const budgetHint =
+        options.softSteps && step >= options.softSteps
+          ? `【步骤预算】已进入第 ${step} 个模型回合（软预算 ${options.softSteps}，硬上限 ${runMaxSteps}）。` +
+            "如果能回答或交付，请立即收尾；确有未完成进展时只做最短必要操作，不要重复探索或重复调用已成功的工具。"
+          : "";
+      this.efficiencyHint = [initialPlanHint, batchHint, exploreHint, budgetHint]
+        .filter(Boolean)
+        .join("\n");
       // 自适应思考强度整轮固定为同一档，保证请求前缀与缓存分区稳定。
       const stepReasoningEffort = this.activeReasoningEffort();
       if (this.adaptiveReasoning) {
@@ -957,14 +1201,24 @@ export class AgentRuntime {
             yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
             return false;
           }
-          if (streamedCount >= MAX_STREAM_ACTIONS || toolCalls + streamedCount >= self.maxToolCalls) {
+          if (streamedCount >= MAX_STREAM_ACTIONS || toolCalls >= runMaxToolCalls) {
             yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET", ...usagePayload() };
+            return false;
+          }
+          if (self.activeAllowedTools && !self.activeAllowedTools.has(parsed.name)) {
+            yield {
+              type: "error",
+              message: `TOOL_NOT_ALLOWED: 本轮不允许调用 ${parsed.name}`,
+              code: "TOOL_NOT_ALLOWED",
+              ...usagePayload(),
+            };
             return false;
           }
           if (self.userInterrupt && (await self.userInterrupt())) {
             yield { type: "error", message: "用户已接管电脑操作", code: "INTERRUPTED", ...usagePayload() };
             return false;
           }
+          toolCalls += 1;
           const call: ToolCall = {
             id: `stream-${step}-${++streamedCount}`,
             name: parsed.name,
@@ -1004,8 +1258,8 @@ export class AgentRuntime {
         try {
           const request = {
             model: activeModel,
-            messages: this.requestMessages(historyRebuilt || overflowMinimalUsed, this.shrinkFraction),
-            tools: this.tools.schemas(),
+            messages: this.requestMessages(historyRebuilt),
+            tools: this.activeToolSchemas(),
             temperature: this.temperature,
             maxTokens: this.maxTokens,
             ...(stepReasoningEffort ? { reasoningEffort: stepReasoningEffort } : {}),
@@ -1056,80 +1310,12 @@ export class AgentRuntime {
           }
           break;
         } catch (error) {
-          // 上下文溢出：先丢图片 → 按比例收缩历史（保留 recent turns 整轮）→ 最小请求 → 报错。
-          // 只在尚未输出任何内容时重试，避免把半截回答重复发给用户。
-          if (
-            error instanceof ProviderError &&
-            error.code === "CONTEXT_OVERFLOW" &&
-            !sawOutput &&
-            !signal.aborted
-          ) {
-            if (!overflowCompacted && this.compactInTurn) {
-              overflowCompacted = true;
-              try {
-                const compacted = await this.compactInTurn(this.messages);
-                if (compacted && compacted.tail.length > 0) {
-                  const system = this.messages[0]?.role === "system" ? this.messages[0] : undefined;
-                  const currentUser =
-                    this.turnUserIndex >= 0 ? this.messages[this.turnUserIndex] : undefined;
-                  const next = system ? [system, ...compacted.tail] : [...compacted.tail];
-                  let userIndex = currentUser ? next.indexOf(currentUser) : -1;
-                  if (userIndex < 0) {
-                    for (let index = next.length - 1; index >= 0; index -= 1) {
-                      if (next[index]?.role === "user") {
-                        userIndex = index;
-                        break;
-                      }
-                    }
-                  }
-                  this.messages = next;
-                  this.turnUserIndex = userIndex;
-                  this.setContextSummary(compacted.summary);
-                  attempt = 0;
-                  this.logger?.({
-                    event: "provider.context_overflow.recover",
-                    action: "compact",
-                    summaryChars: compacted.summary.length,
-                    retainedMessages: compacted.tail.length,
-                  });
-                  continue;
-                }
-              } catch (compactError) {
-                this.logger?.({
-                  event: "provider.context_overflow.recover",
-                  action: "compact_failed",
-                  error: compactError instanceof Error ? compactError.message : String(compactError),
-                });
-              }
-            }
-            if (!this.dropAllImages && this.messages.some((message) => message.images?.length)) {
-              this.dropAllImages = true;
-              attempt = 0;
-              this.logger?.({ event: "provider.context_overflow.recover", action: "drop_images" });
-              continue;
-            }
-            const shrinkSteps = [0.85, 0.7, 0.5, 0.35];
-            if (overflowShrinkIndex < shrinkSteps.length - 1) {
-              overflowShrinkIndex += 1;
-              this.shrinkFraction = shrinkSteps[overflowShrinkIndex]!;
-              attempt = 0;
-              this.logger?.({
-                event: "provider.context_overflow.recover",
-                action: "shrink",
-                fraction: this.shrinkFraction,
-              });
-              continue;
-            }
-            if (!overflowMinimalUsed) {
-              overflowMinimalUsed = true;
-              overflowShrinkIndex = shrinkSteps.length - 1;
-              attempt = 0;
-              this.logger?.({ event: "provider.context_overflow.recover", action: "minimal" });
-              continue;
-            }
+          // 上下文溢出已由宿主的上下文投影/硬安全阀在请求前管理；runtime 不再私自裁历史或丢弃图片。
+          // 仍遇到 provider 溢出时直接上报，由宿主在下一步按投影重建。
+          if (error instanceof ProviderError && error.code === "CONTEXT_OVERFLOW") {
             yield {
               type: "error",
-              message: "上下文超出模型窗口，已压缩/截断仍失败。",
+              message: "上下文超出模型窗口；宿主投影/硬安全阀未能在请求前解决，请重试或缩小任务范围。",
               code: "CONTEXT_OVERFLOW",
               retryable: false,
               ...usagePayload(),
@@ -1227,7 +1413,7 @@ export class AgentRuntime {
           this.streamPlannerLoop &&
           !streamDone &&
           streamedResults.length > 0 &&
-          step < this.maxSteps
+          step < runMaxSteps
         ) {
           continue;
         }
@@ -1302,7 +1488,7 @@ export class AgentRuntime {
       if (
         calls.length > 1 &&
         this.canRunParallelBatch(calls) &&
-        toolCalls + calls.length <= this.maxToolCalls
+        toolCalls + calls.length <= runMaxToolCalls
       ) {
         if (signal.aborted) {
           this.fillPending(calls, "ABORTED", "aborted");
@@ -1381,7 +1567,7 @@ export class AgentRuntime {
             yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
             return;
           }
-          if (toolCalls >= this.maxToolCalls) {
+          if (toolCalls >= runMaxToolCalls) {
             this.fillPending(calls.slice(index), "TOOL_BUDGET", "tool call budget exceeded");
             yield* this.budgetSummary(activeProvider, activeModel, "TOOL_BUDGET", signal, recordUsage);
             yield { type: "error", message: "tool call budget exceeded", code: "TOOL_BUDGET", ...usagePayload() };
@@ -1415,6 +1601,27 @@ export class AgentRuntime {
           content: "流式动作结果：\n" + streamedResults.join("\n"),
         });
       }
+      // 重复调用熔断：本批所有调用都是“相同参数、已成功且结果没变”的重复调用时累计；
+      // 连续两批纯重复说明模型没有推进，直接收尾，避免把回合空耗到步数上限。
+      const allDuplicateCalls =
+        calls.length > 0 && calls.every((call) => this.duplicateResultCallIds.has(call.id));
+      this.duplicateResultCallIds.clear();
+      if (allDuplicateCalls) {
+        duplicateBatchStreak += 1;
+        if (duplicateBatchStreak >= 3) {
+          yield* this.budgetSummary(activeProvider, activeModel, "NO_PROGRESS", signal, recordUsage);
+          yield {
+            type: "error",
+            message: `连续重复相同工具调用且结果没有变化，已中止本轮以免空转；请直接使用已有结果或说明还缺什么信息。`,
+            code: "NO_PROGRESS",
+            retryable: false,
+            ...usagePayload(),
+          };
+          return;
+        }
+      } else {
+        duplicateBatchStreak = 0;
+      }
       // 工具执行期间到达的后台事件现在插入才不会破坏 tool_calls/tool 配对
       this.flushDeferredContextMessages();
     }
@@ -1428,6 +1635,9 @@ export class AgentRuntime {
     yield { type: "error", message: "max steps exceeded", code: "MAX_STEPS", ...usagePayload() };
     } finally {
       this.activeUsageRecorder = undefined;
+      this.activeAllowedTools = undefined;
+      this.duplicateCallState.clear();
+      this.duplicateResultCallIds.clear();
     }
   }
 
@@ -1524,7 +1734,9 @@ export class AgentRuntime {
       this.systemExtraText(),
       this.dynamicContext,
       this.toolContext,
+      this.transientToolContext,
       this.efficiencyHint,
+      this.contextRefreshHint,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -1534,48 +1746,7 @@ export class AgentRuntime {
    * 溢出恢复：按比例保留最近的整轮历史（始终保留 system 和当前轮），
    * 只在 user 边界切分，保证 tool_calls 与 tool 结果不被拆开。
    */
-  private selectShrunkMessages(fraction: number): {
-    messages: Message[];
-    userIndex: number;
-  } {
-    const system = this.messages[0];
-    const head = system?.role === "system" ? 1 : 0;
-    const currentIndex = this.turnUserIndex;
-    if (currentIndex < head || currentIndex >= this.messages.length) {
-      return { messages: this.messages, userIndex: currentIndex };
-    }
-    const starts: number[] = [];
-    for (let index = head; index < currentIndex; index += 1) {
-      if (this.messages[index]?.role === "user") starts.push(index);
-    }
-    if (starts.length === 0) {
-      const messages = system ? [system, ...this.messages.slice(currentIndex)] : this.messages.slice(currentIndex);
-      return { messages, userIndex: system ? 1 : 0 };
-    }
-    const olderChars = this.messages
-      .slice(head, currentIndex)
-      .reduce((sum, message) => sum + messageSize(message), 0);
-    const budget = Math.max(400, Math.floor(olderChars * Math.max(0, Math.min(1, fraction))));
-    let keepStart = currentIndex;
-    let used = 0;
-    for (let index = starts.length - 1; index >= 0; index -= 1) {
-      const start = starts[index]!;
-      const end = keepStart;
-      let turnChars = 0;
-      for (let cursor = start; cursor < end; cursor += 1) {
-        turnChars += messageSize(this.messages[cursor]!);
-      }
-      if (keepStart !== currentIndex && used + turnChars > budget) break;
-      keepStart = start;
-      used += turnChars;
-      if (used >= budget) break;
-    }
-    const suffix = this.messages.slice(keepStart);
-    const messages = system ? [system, ...suffix] : suffix;
-    return { messages, userIndex: this.turnUserIndex - keepStart + (system ? 1 : 0) };
-  }
-
-  private requestMessages(rebuild = false, shrinkFraction?: number): Message[] {
+  private requestMessages(rebuild = false): Message[] {
     const system = this.messages[0]?.role === "system" ? this.messages[0] : undefined;
     const userText = this.injectedUserText();
     // 动态上下文只追加在请求末尾，不改写任何已持久化的历史消息：
@@ -1585,7 +1756,7 @@ export class AgentRuntime {
         ? [...messages, { role: "user" as const, content: INJECTED_CONTEXT_PREFIX + userText }]
         : messages;
     if (rebuild) {
-      // 400/溢出保底：只保留 system + 当前轮 user，丢弃历史里可能畸形/超长的消息。
+      // 400 保底：只保留 system + 当前轮 user，丢弃历史里可能畸形的消息。
       const index = this.turnUserIndex;
       const current = index >= 0 ? this.messages[index] : undefined;
       let messages: Message[] = system ? [system] : [];
@@ -1595,19 +1766,11 @@ export class AgentRuntime {
         normalizeToolMessageOrder(this.pruneHistoryImages(messages)),
       );
     }
-    const fraction = shrinkFraction ?? this.shrinkFraction;
-    let base: Message[];
-    if (fraction !== undefined && fraction < 1) {
-      base = this.selectShrunkMessages(fraction).messages;
-    } else {
-      base = this.messages;
-    }
-    const messages = [...base];
-    // 历史可能来自旧版本落盘数据：发出前兜底修复 tool_calls/tool 错位，
-    // 保证上游看到的每一条 tool_call 都紧跟对应结果。
-    const imageLimit = this.dropAllImages ? 0 : this.maxRequestImages;
+    // 历史窗口由宿主投影/折叠；这里只做图片数量裁剪，不改写文字历史。
     return appendInjected(
-      normalizeToolMessageOrder(this.pruneHistoryImages(messages, imageLimit)),
+      normalizeToolMessageOrder(
+        this.pruneHistoryImages([...this.messages], this.maxRequestImages),
+      ),
     );
   }
 
@@ -1633,162 +1796,6 @@ export class AgentRuntime {
       };
     }
     return pruned ? result : messages;
-  }
-
-  /**
-   * 折叠较早的工具回显：只保留最近 keepRecentToolResults 条原文，更早的大段输出
-   * 保留首尾并加省略说明。除了单条上限外还有总量预算，消息再多也不会线性膨胀。
-   *
-   * 预算分配优先保住「上一轮 + 当前轮」的细节：用户常在原任务上改一点再跑，
-   * 上一轮的命令与回显是最重要的可复用上下文；把它们早早就压成几十个字符，
-   * 模型下一轮只能重新读文档、重新探索命令，表现为同样的事每次都要很多步。
-   * 更早的历史仍按小预算折叠；不改 tool_calls 配对/消息顺序，不额外调用模型。
-   */
-  private pruneStaleToolResults(): void {
-    const keep = this.keepRecentToolResults;
-    if (keep <= 0) return;
-    const indices: number[] = [];
-    for (let index = 0; index < this.messages.length; index += 1) {
-      if (this.messages[index]?.role === "tool") indices.push(index);
-    }
-    if (indices.length <= keep) return;
-    const cutoff = indices[indices.length - keep] ?? this.messages.length;
-    const recentToolCallIds = new Set<string>();
-    for (const index of indices) {
-      if (index < cutoff) continue;
-      const id = this.messages[index]?.toolCallId;
-      if (id) recentToolCallIds.add(id);
-    }
-    // 最近两轮（上一条用户消息起）之外算旧历史；没有历史用户消息时只保当前轮。
-    const currentStart = this.turnUserIndex >= 0 ? this.turnUserIndex : 0;
-    let previousTurnStart = -1;
-    for (let index = currentStart - 1; index > 0; index -= 1) {
-      if (this.messages[index]?.role === "user") {
-        previousTurnStart = index;
-        break;
-      }
-    }
-    const protectedStart = previousTurnStart >= 0 ? previousTurnStart : currentStart;
-    const staleToolIndices = indices.filter((index) => index < cutoff);
-    const nearIndices = staleToolIndices.filter((index) => index > protectedStart);
-    const farIndices = staleToolIndices.filter((index) => index <= protectedStart);
-
-    const foldResults = (group: readonly number[], budget: number): number => {
-      if (group.length === 0 || budget <= 0) return 0;
-      const cap = fitStaleCap(
-        group.map((index) => this.messages[index]?.content.length ?? 0),
-        this.staleToolResultChars,
-        budget,
-        COMPACT_STALE_MARKER.length,
-      );
-      const headLen = Math.max(1, Math.floor(cap * 0.58));
-      const tailLen = Math.max(0, cap - headLen);
-      let used = 0;
-      for (const index of group) {
-        const message = this.messages[index];
-        if (!message) continue;
-        const content = message.content;
-        if (content.length <= cap + COMPACT_STALE_MARKER.length - 1) {
-          used += content.length;
-          continue;
-        }
-        const folded =
-          `${content.slice(0, headLen)}${COMPACT_STALE_MARKER}` +
-          (tailLen > 0 ? content.slice(-tailLen) : "");
-        used += folded.length;
-        this.messages[index] = { ...message, content: folded };
-      }
-      return used;
-    };
-
-    const usedNear = foldResults(nearIndices, this.staleToolResultTotalChars);
-    foldResults(farIndices, Math.max(1_000, this.staleToolResultTotalChars - usedNear));
-
-    // 旧 assistant toolCalls.arguments 同样常驻历史，按相同保留窗口和预算折叠。
-    const argCap = this.staleToolArgChars;
-    if (argCap <= 0) return;
-    const oldCalls: Array<{ messageIndex: number; call: ToolCall }> = [];
-    for (let index = 0; index < cutoff; index += 1) {
-      const message = this.messages[index];
-      if (!message?.toolCalls?.length) continue;
-      for (const call of message.toolCalls) {
-        if (!recentToolCallIds.has(call.id)) oldCalls.push({ messageIndex: index, call });
-      }
-    }
-    if (oldCalls.length === 0) return;
-    const nearCalls = oldCalls.filter((item) => item.messageIndex > protectedStart);
-    const farCalls = oldCalls.filter((item) => item.messageIndex <= protectedStart);
-
-    const foldArgs = (
-      items: ReadonlyArray<{ messageIndex: number; call: ToolCall }>,
-      budget: number,
-    ): number => {
-      if (items.length === 0 || budget <= 0) return 0;
-      const cap = fitStaleCap(
-        items.map((item) => item.call.arguments.length),
-        argCap,
-        budget,
-        COMPACT_ARG_MARKER.length,
-      );
-      const headLen = Math.max(1, Math.floor(cap * 0.65));
-      const tailLen = Math.max(0, cap - headLen);
-      const replacements = new Map<string, string>();
-      const touched = new Set<number>();
-      let used = 0;
-      for (const item of items) {
-        const args = item.call.arguments;
-        if (args.length <= cap + COMPACT_ARG_MARKER.length - 1) {
-          used += args.length;
-          continue;
-        }
-        const folded =
-          args.slice(0, headLen) +
-          COMPACT_ARG_MARKER +
-          (tailLen > 0 ? args.slice(-tailLen) : "");
-        replacements.set(item.call.id, folded);
-        touched.add(item.messageIndex);
-        used += folded.length;
-      }
-      if (replacements.size === 0) return used;
-      for (const messageIndex of touched) {
-        const message = this.messages[messageIndex];
-        if (!message?.toolCalls) continue;
-        this.messages[messageIndex] = {
-          ...message,
-          toolCalls: message.toolCalls.map((call) => {
-            const next = replacements.get(call.id);
-            return next === undefined ? call : { ...call, arguments: next };
-          }),
-        };
-      }
-      return used;
-    };
-
-    const usedNearArgs = foldArgs(nearCalls, this.staleToolArgTotalChars);
-    foldArgs(farCalls, Math.max(1_000, this.staleToolArgTotalChars - usedNearArgs));
-  }
-
-  private trimHistory(): void {
-    if (this.messages.length <= 1) return;
-    let total = this.messages.reduce((sum, message) => sum + messageSize(message), 0);
-    while (total > this.maxContextChars) {
-      const firstUser = this.messages.findIndex(
-        (message, index) => index > 0 && message.role === "user",
-      );
-      if (firstUser < 0) return;
-
-      let nextUser = -1;
-      for (let index = firstUser + 1; index < this.messages.length; index += 1) {
-        if (this.messages[index].role === "user") {
-          nextUser = index;
-          break;
-        }
-      }
-      if (nextUser < 0) return;
-
-      const removed = this.messages.splice(firstUser, nextUser - firstUser);
-      total -= removed.reduce((sum, message) => sum + messageSize(message), 0);
-    }
   }
 
   /**
@@ -1862,6 +1869,15 @@ export class AgentRuntime {
         error: { code: "HIDDEN_TOOL", message: "tool is hidden from the model", retryable: false },
       };
     }
+    if (fromModel && this.activeAllowedTools && !this.activeAllowedTools.has(call.name)) {
+      return {
+        ok: false,
+        content:
+          `TOOL_NOT_ALLOWED: 工具 ${call.name} 不在本轮允许的工具范围内。` +
+          "请只使用当前任务需要的工具，或直接基于已有结果回答/说明缺什么。",
+        error: { code: "TOOL_NOT_ALLOWED", message: "tool is not allowed for this run", retryable: false },
+      };
+    }
 
     let input: unknown;
     try {
@@ -1874,13 +1890,34 @@ export class AgentRuntime {
       };
     }
 
+    const readOnlyTool = tool.risk === "read" || (call.name === "bash" && isExplorationToolCall(call));
+    const duplicateKey = canonicalToolCallKey(call);
+    const duplicateEntry = readOnlyTool ? this.duplicateCallState.get(duplicateKey) : undefined;
+    // 相同参数 + 此前已两次得到相同结果：本次不再执行，直接熔断为 DUPLICATE_CALL。
+    if (fromModel && duplicateEntry && duplicateEntry.identical >= 1) {
+      this.duplicateResultCallIds.add(call.id);
+      this.logger?.({ event: "tool.duplicate_fused", name: call.name, callId: call.id });
+      return {
+        ok: false,
+        content:
+          `DUPLICATE_CALL: 本回合已用相同参数调用 ${call.name}，结果没有变化，本次已跳过重复执行。` +
+          "请直接使用已有结果、换一种方法，或立即收尾说明还缺什么；不要再次发送相同调用。",
+        error: {
+          code: "DUPLICATE_CALL",
+          message: "identical tool call already produced the same result",
+          retryable: false,
+        },
+        meta: { duplicate: true, tool: call.name },
+      };
+    }
+
     const context: ToolContext = {
       turnId: ids.turnId,
       runId: ids.runId,
       workspace: this.workspace,
       signal: ids.signal,
       log: (event) => this.logger?.(event),
-      budget: { maxSteps: this.maxSteps, maxToolCalls: this.maxToolCalls },
+      budget: { maxSteps: this.runBudget.maxSteps, maxToolCalls: this.runBudget.maxToolCalls },
       callId: call.id,
     };
 
@@ -1899,18 +1936,90 @@ export class AgentRuntime {
     this.logger?.({ event: "tool.call", name: call.name, callId: call.id });
     try {
       const result = await tool.run(input, context);
-      const clipped = await truncateToolOutput(result.content, {
-        workspace: this.workspace,
-        callId: call.id,
-        maxBytes: MAX_CONTEXT_BYTES,
-        maxLines: TOOL_OUTPUT_MAX_LINES,
-      });
+      // 入口处先归档完整输出（在截断/预览之前），预览里只保留引用；归档失败不阻断工具结果。
+      let archiveMeta: Record<string, unknown> = {};
+      if (this.archiveToolOutput) {
+        try {
+          const ref = await this.archiveToolOutput({
+            callId: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            content: result.content,
+            ok: result.ok,
+            ...(result.error?.code ? { errorCode: result.error.code } : {}),
+          });
+          if (ref) archiveMeta = { fullOutputRef: ref, archived: true };
+        } catch (archiveError) {
+          this.logger?.({
+            event: "tool.archive_failed",
+            name: call.name,
+            callId: call.id,
+            error: archiveError instanceof Error ? archiveError.message : String(archiveError),
+          });
+        }
+      }
+      if (fromModel && readOnlyTool) {
+        const previous = this.duplicateCallState.get(duplicateKey);
+        if (previous && previous.ok === result.ok && previous.content === result.content) {
+          this.duplicateCallState.set(duplicateKey, { ...previous, identical: previous.identical + 1 });
+        } else {
+          this.duplicateCallState.set(duplicateKey, { ok: result.ok, content: result.content, identical: 0 });
+        }
+      } else if (fromModel) {
+        // 有写入/执行类工具运行后，旧读取结果可能已经过期，清空只读重复缓存。
+        this.duplicateCallState.clear();
+      }
+      let finalContent = result.content;
+      let finalTruncated = result.truncated === true;
+      let outputPath: string | undefined;
+      const ref = typeof archiveMeta.fullOutputRef === "string" ? archiveMeta.fullOutputRef : "";
+      let offloaded = false;
+      if (this.planToolOutput) {
+        let plan: { offload: boolean; preview: string } | null = null;
+        try {
+          plan = this.planToolOutput({
+            toolName: call.name,
+            content: result.content,
+            ok: result.ok,
+          });
+        } catch (planError) {
+          this.logger?.({
+            event: "tool.offload_plan_failed",
+            name: call.name,
+            callId: call.id,
+            error: planError instanceof Error ? planError.message : String(planError),
+          });
+        }
+        // 只有完整输出已成功归档并拿到引用时才允许卸载；否则宁可截断仍保留内容也不丢全文。
+        if (plan?.offload && ref && plan.preview.length <= result.content.length) {
+          finalContent = plan.preview + `\n\n[完整输出引用] ${ref}（用 read({"path":"${ref}"}) 分页读取）`;
+          finalTruncated = true;
+          offloaded = true;
+        }
+      }
+      if (!offloaded) {
+        const clipped = await truncateToolOutput(result.content, {
+          workspace: this.workspace,
+          callId: call.id,
+          maxBytes: MAX_CONTEXT_BYTES,
+          maxLines: TOOL_OUTPUT_MAX_LINES,
+        });
+        finalContent = clipped.text;
+        finalTruncated = finalTruncated || clipped.truncated;
+        outputPath = clipped.outputPath;
+      }
       const finalResult: ToolResult = {
         ...result,
-        content: clipped.text,
-        truncated: result.truncated === true || clipped.truncated,
-        ...(clipped.outputPath
-          ? { meta: { ...(result.meta ?? {}), outputPath: clipped.outputPath } }
+        content: finalContent,
+        truncated: finalTruncated,
+        ...(result.meta || Object.keys(archiveMeta).length > 0 || outputPath
+          ? {
+              meta: {
+                ...(result.meta ?? {}),
+                ...archiveMeta,
+                ...(outputPath ? { outputPath } : {}),
+              },
+            }
           : {}),
       };
       this.logger?.({
@@ -1993,32 +2102,54 @@ function formatToolMessage(result: ToolResult): string {
 }
 
 /**
- * 在“单条上限 + 总字符预算”下拟合旧回显/参数的单条保留上限：
- * 未超过上限的短内容按原样计入，超长内容按 cap + marker 估算，逐步收窄直到总量不超预算。
+ * 事件日志只保存文本；refreshContext 用投影替换消息时，把仍保留在窗口里的
+ * 图片（用户附件、image_view / 截图工具结果）按 role/toolCallId/content 原样贴回，
+ * 避免进行一次上下文同步后模型看不到图片。
  */
-function fitStaleCap(
-  lengths: readonly number[],
-  maxCap: number,
-  budget: number,
-  markerLen: number,
-): number {
-  let cap = maxCap;
-  for (let round = 0; round < 8; round += 1) {
-    let total = 0;
-    for (const length of lengths) {
-      total += length <= cap + markerLen ? length : cap + markerLen;
-    }
-    if (total <= budget) break;
-    cap = Math.max(32, Math.floor((cap * budget) / total));
-    if (cap <= 32) break;
+function preserveProjectedImages(
+  projected: readonly Message[],
+  previous: readonly Message[],
+): Message[] {
+  const pool = new Map<string, ImageInput[][]>();
+  const keyOf = (message: Message): string =>
+    `${message.role}\u0000${message.toolCallId ?? ""}\u0000${message.content}`;
+  for (const message of previous) {
+    if (!message.images?.length) continue;
+    const key = keyOf(message);
+    const list = pool.get(key);
+    if (list) list.push(message.images);
+    else pool.set(key, [message.images]);
   }
-  return Math.max(32, Math.min(maxCap, cap));
+  if (pool.size === 0) return [...projected];
+  // 从尾部配对：相同内容的重复消息（如连续“继续”）优先使用最新那张图，避免旧图贴到新消息上
+  const result = [...projected];
+  for (let index = result.length - 1; index >= 0; index -= 1) {
+    const message = result[index]!;
+    if (message.images?.length) continue;
+    const images = pool.get(keyOf(message))?.pop();
+    if (images) result[index] = { ...message, images };
+  }
+  return result;
 }
 
-function messageSize(message: Message): number {
-  const calls = message.toolCalls?.reduce(
-    (sum, call) => sum + call.name.length + call.arguments.length,
-    0,
-  ) ?? 0;
-  return message.content.length + calls;
+function canonicalJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => canonicalJsonValue(item));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => [key, canonicalJsonValue(item)]),
+    );
+  }
+  return value;
+}
+
+/** 相同工具 + 相同参数（忽略 JSON 键顺序/空白差异）的稳定 key */
+function canonicalToolCallKey(call: ToolCall): string {
+  try {
+    const parsed = call.arguments.trim() ? JSON.parse(call.arguments) : {};
+    return call.name + ":" + JSON.stringify(canonicalJsonValue(parsed));
+  } catch {
+    return call.name + ":" + call.arguments.trim();
+  }
 }

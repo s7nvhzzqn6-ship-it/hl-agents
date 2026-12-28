@@ -17,7 +17,11 @@ class ManyToolCallsProvider implements Provider {
     if (this.calls <= 10) {
       yield {
         type: "tool_call",
-        call: { id: `call-${this.calls}`, name: "big_output", arguments: "{}" },
+        call: {
+          id: `call-${this.calls}`,
+          name: "big_output",
+          arguments: JSON.stringify({ i: this.calls }),
+        },
       };
       yield { type: "done", stopReason: "tool_use" };
       return;
@@ -27,7 +31,7 @@ class ManyToolCallsProvider implements Provider {
   }
 }
 
-test("runtime: 超过窗口的旧工具回显折叠为摘要，最近窗口保持原文", async () => {
+test("runtime: 工具原文由宿主投影/归档管理，runtime 不再不可恢复地折叠旧回显", async () => {
   const provider = new ManyToolCallsProvider();
   const tools = new ToolRegistry();
   const bigContent = "HEAD-" + "x".repeat(4000) + "-TAIL";
@@ -73,21 +77,17 @@ test("runtime: 超过窗口的旧工具回显折叠为摘要，最近窗口保�
     .filter((message) => message.role === "tool");
   assert.equal(toolMessages.length, 10);
   assert.equal(toolMessages[0]?.toolCallId, "call-1");
-  assert.match(toolMessages[0]?.content ?? "", /较早工具回显已折叠/);
-  assert.match(toolMessages[1]?.content ?? "", /较早工具回显已折叠/);
-  for (let index = 2; index < 10; index += 1) {
-    assert.equal(toolMessages[index]?.content, bigContent, `最近工具结果 ${index} 必须保持原文`);
-  }
+  assert.equal(toolMessages.every((message) => message.content === bigContent), true);
 
-  // 新回合模型请求里旧回显已经被折叠，而最近 8 条仍是原文
+  // 新回合模型请求仍然保留原始工具结果，折叠由宿主的上下文投影负责
   const finalRequestTools = (provider.requests.at(-1)?.messages ?? []).filter(
     (message) => message.role === "tool",
   );
-  assert.match(finalRequestTools[0]?.content ?? "", /较早工具回显已折叠/);
+  assert.equal(finalRequestTools[0]?.content, bigContent);
   assert.equal(finalRequestTools.at(-1)?.content, bigContent);
 });
 
-test("runtime: 大量历史工具回显与参数受总预算约束，不会按条数线性膨胀", async () => {
+test("runtime: 大量历史工具回显保持原文，不再由 runtime 按条数改写历史", async () => {
   const totalCalls = 30;
   class LongHistoryProvider implements Provider {
     readonly id = "long-history";
@@ -101,7 +101,7 @@ test("runtime: 大量历史工具回显与参数受总预算约束，不会按�
           call: {
             id: `call-${this.calls}`,
             name: "big_output",
-            arguments: JSON.stringify({ pad: "y".repeat(2000) }),
+            arguments: JSON.stringify({ pad: "y".repeat(2000), i: this.calls }),
           },
         };
         yield { type: "done", stopReason: "tool_use" };
@@ -147,20 +147,14 @@ test("runtime: 大量历史工具回显与参数受总预算约束，不会按�
   const messages = runtime.getMessages();
   const toolMessages = messages.filter((message) => message.role === "tool");
   assert.equal(toolMessages.length, totalCalls);
-  const staleTools = toolMessages.slice(0, totalCalls - 8);
-  const staleToolChars = staleTools.reduce((sum, message) => sum + message.content.length, 0);
-  assert.ok(staleToolChars < 11_000, `旧工具回显总字符应受预算约束，实际 ${staleToolChars}`);
-  for (const message of staleTools) assert.match(message.content, /较早工具回显已折叠/);
-  for (const message of toolMessages.slice(-8)) assert.equal(message.content, bigContent);
-
-  const staleArgs = messages
-    .flatMap((message) => message.toolCalls ?? [])
-    .slice(0, totalCalls - 8)
-    .reduce((sum, call) => sum + call.arguments.length, 0);
-  assert.ok(staleArgs < 9_000, `旧参数总字符应受预算约束，实际 ${staleArgs}`);
+  assert.equal(
+    toolMessages.every((message) => message.content === bigContent),
+    true,
+    "runtime 不再把旧工具回显不可恢复地压成摘要",
+  );
 });
 
-test("runtime: 上一轮与当前轮工具细节优先保留，更早历史才大幅折叠", async () => {
+test("runtime: 多轮工具回显全部保留原文，供宿主归档/投影按需折叠", async () => {
   type TurnScript = { prefix: string; calls: number };
   const scripts = new Map<string, TurnScript>([
     ["turn-old", { prefix: "OLD", calls: 30 }],
@@ -173,7 +167,11 @@ test("runtime: 上一轮与当前轮工具细节优先保留，更早历史才�
       const messages = request.messages;
       let lastUser = -1;
       for (let index = messages.length - 1; index >= 0; index -= 1) {
-        if (messages[index]?.role === "user") {
+        const message = messages[index];
+        if (
+          message?.role === "user" &&
+          !message.content.startsWith("以下是系统注入的上下文")
+        ) {
           lastUser = index;
           break;
         }
@@ -240,21 +238,11 @@ test("runtime: 上一轮与当前轮工具细节优先保留，更早历史才�
   const messages = runtime.getMessages();
   const toolMessages = messages.filter((message) => message.role === "tool");
   const byId = new Map(toolMessages.map((message) => [message.toolCallId, message.content]));
-  // 最近窗口原文
-  for (let index = 5; index <= 12; index += 1) {
+  for (let index = 1; index <= 12; index += 1) {
     assert.match(byId.get(`NOW-${index}`) ?? "", /^NOW-\d+-v{1600}-NOWEND$/);
   }
-  // 上一轮工具回显仍在保留窗口内，细节完整保留
-  const prevContent = byId.get("PREV-1") ?? "";
-  assert.ok(prevContent.length > 400, `上一轮工具回显应保留细节，实际 ${prevContent.length}`);
-  assert.match(prevContent, /PREV-1-v+-PREVEND$/);
-  // 更早历史在回合边界按总预算折叠，明显短于保留窗口内的原文
-  const oldContent = byId.get("OLD-1") ?? "";
-  assert.ok(
-    oldContent.length < prevContent.length / 2,
-    `更早历史应被明显折叠，实际 ${oldContent.length} vs ${prevContent.length}`,
-  );
-  assert.match(oldContent, /较早工具回显已折叠/);
+  assert.match(byId.get("PREV-1") ?? "", /^PREV-1-v{1600}-PREVEND$/);
+  assert.match(byId.get("OLD-1") ?? "", /^OLD-1-v{1600}-OLDEND$/);
 });
 
 test("runtime: 超长工具输出保留头尾并落盘完整文本，旧实现直接丢内容", async () => {

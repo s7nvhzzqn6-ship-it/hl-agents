@@ -248,8 +248,23 @@ export class CompactProvider implements Provider {
   }
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
-    if (request.messages[0]?.content.includes("long-term summary")) {
+    const system = request.messages[0]?.content ?? "";
+    if (system.includes("long-term summary")) {
       yield { type: "text", delta: "compacted summary" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("fact proposals")) {
+      yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (system.includes("structured session state")) {
+      yield {
+        type: "text",
+        delta:
+          '{"currentTopic":"测试","openCommitments":[],"constraints":[],"decisions":[],"pendingQuestions":[],"corrections":[],"nextAction":""}',
+      };
       yield { type: "done", stopReason: "end" };
       return;
     }

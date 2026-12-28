@@ -16,6 +16,7 @@ import { messagesChars } from "./compact.ts";
 import { pruneIncompleteToolCalls, sanitizeBlockedText } from "./resume.ts";
 import type { RetrievalCache } from "@hl/domain-memory";
 import type { ConversationState } from "@hl/domain-bots";
+import type { ExecutionPlan } from "./execution-policy.ts";
 import type { LearningStore, TurnTrace } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
 import {
@@ -137,8 +138,15 @@ interface Ctx {
     breakdown: { system: number; tools: number; messages: number };
   };
   afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
-  /** 回合结束后后台预热压缩摘要（可选，宿主实现） */
-  maybePrecomputeSummary?(state: ConversationState): void;
+  /** 回合完成后的会话状态检查点（可选，宿主实现） */
+  maybeCheckpoint?(state: ConversationState): Promise<void>;
+  /** 把本轮新增原始消息追加进 Penro 风格事件日志（可选，宿主实现） */
+  recordTurnContext?(
+    state: ConversationState,
+    turn: TurnView,
+    before: readonly Message[],
+    after: readonly Message[],
+  ): Promise<void>;
   enqueueReflect(state: ConversationState, trace: TurnTrace): Promise<void>;
   broadcastHost(event: HostEvent): void;
 }
@@ -583,6 +591,9 @@ async function finalizeInterruptedTurn(
   ];
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);
+  await ctx
+    .recordTurnContext?.(state, turn, baseMessages, keptMessages)
+    .catch(() => undefined);
   state.record.status = state.queuedTurns.length > 0 ? "running" : "idle";
   state.record.updatedAt = new Date().toISOString();
   state.record.clientTurns[turn.clientTurnId] = {
@@ -745,6 +756,9 @@ async function failTurn(
   }
   state.record.messages = keptMessages;
   state.runtime.restoreMessages(keptMessages);
+  await ctx
+    .recordTurnContext?.(state, turn, baseMessages, keptMessages)
+    .catch(() => undefined);
   state.record.status = state.queuedTurns.length > 0 ? "running" : aborted ? "interrupted" : "failed";
   state.record.updatedAt = new Date().toISOString();
   state.record.clientTurns[turn.clientTurnId] = {
@@ -871,12 +885,14 @@ export const turnRunner = {
     state.record.messages.push(userMessage);
     try {
       const result = await this.maybeCompact(state, true);
+      if (result) state.compactedThisTurn = true;
       const saved = result && result.before > 0
         ? Math.round((1 - result.after / result.before) * 100)
         : 0;
       const content = result
         ? `上下文已压缩：${(result.before / 1000).toFixed(0)}k → ${(result.after / 1000).toFixed(0)}k 字符，释放 ${saved}%。`
         : "当前上下文太短，无需压缩。";
+      state.runtime.appendContextMessage({ role: "assistant", content });
       yield { type: "text", delta: content };
       yield { type: "done", stopReason: "end" };
     } catch (error) {
@@ -926,6 +942,7 @@ export const turnRunner = {
     baseMessages: Message[],
     controller: AbortController,
     images: ImageInput[] = [],
+    executionPlan?: ExecutionPlan,
   ): Promise<void> {
     // 基线与本轮并行采集：git status 不应拖慢模型首包，也不该让并发的定时任务误判 BOT_BUSY。
     // 真实模型的首轮往返远慢于本地 git 查询，通常能在任何写文件工具之前拿到基线。
@@ -934,18 +951,44 @@ export const turnRunner = {
     const cleanInterrupted = (): boolean =>
       controller.signal.aborted && state.cleanInterruptTurnId === turn.id;
     try {
+      const runOptions =
+        executionPlan?.mode === "direct"
+          ? { mode: "direct" as const }
+          : {
+              mode: "task" as const,
+              ...(executionPlan
+                ? {
+                    maxSteps: Math.max(
+                      1,
+                      Math.min(state.profile.maxSteps, executionPlan.budgets.hardSteps),
+                    ),
+                    maxToolCalls: Math.max(
+                      0,
+                      Math.min(state.profile.maxToolCalls, executionPlan.budgets.hardToolCalls),
+                    ),
+                    softSteps: executionPlan.budgets.softSteps,
+                  }
+                : {}),
+              ...(executionPlan?.allowedTools
+                ? { allowedTools: executionPlan.allowedTools }
+                : {}),
+            };
       const events = isCompactCommand(input)
         ? this.compactCommandEvents(state, input)
         : isOpenUIDemoCommand(input)
           ? this.openuiDemoEvents(state, input)
-          : state.runtime.run(input, controller.signal, images);
+          : state.runtime.run(input, controller.signal, images, runOptions);
       for await (const event of events) {
         if (event.type === "tool_call") {
           await this.store
             .writeToolArgs(turn.botId, event.call.id, event.call.arguments)
             .catch(() => undefined);
         }
-        if (event.type === "tool_result" && event.result.content) {
+        if (
+          event.type === "tool_result" &&
+          event.result.content &&
+          event.result.meta?.archived !== true
+        ) {
           await this.store
             .writeToolOutput(turn.botId, event.call.id, event.result.content)
             .catch(() => undefined);
@@ -984,6 +1027,18 @@ export const turnRunner = {
           const finishedPlan = finalizePlan(turn.plan);
           if (finishedPlan) turn.plan = finishedPlan;
           state.record.messages = state.runtime.snapshotMessages();
+          // 追加式事件日志先记录本轮原始消息，旧窗口压缩/投影只影响读模型，不再丢失原文。
+          await this.recordTurnContext?.(
+            state,
+            turn,
+            baseMessages,
+            state.record.messages,
+          ).catch(() => undefined);
+          // 维护操作放在模型回合完成之后；委派轮/直接回答/本回合刚压缩过不触发额外隐藏模型调用。
+          if (!turn.forwardedBy && executionPlan?.mode !== "direct" && !state.compactedThisTurn) {
+            await this.maybeCheckpoint?.(state).catch(() => undefined);
+          }
+          state.compactedThisTurn = false;
           this.retrievalCache.invalidate();
           // 在线只落待整合队列；提升事实与情景写入交给空闲 Worker。
           // 委派/后台 Turn（forwardedBy）不进入目标 Bot 的长期记忆/学习/知识整理。
@@ -1005,11 +1060,7 @@ export const turnRunner = {
           );
           if (changes) turn.changes = changes;
           await this.saveNow(state);
-          try {
-            this.maybePrecomputeSummary?.(state);
-          } catch {
-            // 预热失败不影响回合完成
-          }
+          // 不再做后台摘要预热：常规折叠由任务模型按收益判断，避免额外隐藏模型调用。
           if (!turn.forwardedBy) this.scheduleConsolidation(state);
           await appendTurnEnd(this, state, turn);
           await writeTurnMetric(this, state, turn, {
@@ -1101,6 +1152,7 @@ export const turnRunner = {
       );
     } finally {
       if (state.cleanInterruptTurnId === turn.id) state.cleanInterruptTurnId = null;
+      if (state.contextActiveTurnId === turn.id) state.contextActiveTurnId = undefined;
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
       this.releaseTurnSlot(turn.id);
       state.activeController = null;

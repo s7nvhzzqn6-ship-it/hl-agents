@@ -51,6 +51,14 @@ export interface HarnessOptions {
   compactInTurn?: (
     messages: readonly import("@hl/ai").Message[],
   ) => Promise<{ summary: string; tail: import("@hl/ai").Message[] } | null>;
+  /** 工具入口归档：截断前保存完整输出；返回引用写入 meta.fullOutputRef */
+  archiveToolOutput?: import("@hl/agent-core").RuntimeOptions["archiveToolOutput"];
+  /** 解析只读上下文引用（obj:<hash> / ctx:<eventId>），供 read 工具按引用读回归档 */
+  resolveReadRef?: (ref: string) => Promise<string | null>;
+  /** 每步请求前刷新上下文投影（同步新消息到事件日志并应用 fold，同回合立即生效） */
+  refreshContext?: import("@hl/agent-core").RuntimeOptions["refreshContext"];
+  /** 工具入口卸载策略（归档后、消息进入模型前判断是否替换为预览） */
+  planToolOutput?: import("@hl/agent-core").RuntimeOptions["planToolOutput"];
   config: AppConfig;
   provider: Provider;
   /** 主模型条目的账单名（单价/用量按该名字查）；缺省用 config.model */
@@ -425,7 +433,13 @@ export function createHarness(options: HarnessOptions): Harness {
       },
     };
   };
-  register(createReadTool({ extraRoots, fs }));
+  register(
+    createReadTool({
+      extraRoots,
+      fs,
+      ...(options.resolveReadRef ? { resolveRef: options.resolveReadRef } : {}),
+    }),
+  );
   register(createPlanTool());
   register(createImageViewTool({ extraRoots, fs }));
   register(createWriteTool({ extraRoots, fs }));
@@ -603,8 +617,9 @@ export function createHarness(options: HarnessOptions): Harness {
     maxSteps: options.config.maxSteps,
     maxToolCalls: options.config.maxToolCalls,
     maxContextChars: options.config.maxContextChars,
-    // 宿主层负责带摘要的压缩（maybeCompact）
+    // 宿主层负责上下文投影/折叠；关闭 runtime 自身的不可恢复裁剪与旧回显折叠
     trimHistory: false,
+    keepRecentToolResults: 0,
     approveTool: options.approveTool,
     streamActionLine: options.computerUse?.streamActions
       ? parseComputerActionLine
@@ -617,21 +632,49 @@ export function createHarness(options: HarnessOptions): Harness {
     concurrentStreamActions: options.computerUse?.streamActions === true,
     streamDoneLine: options.computerUse?.streamActions ? (line) => line.trim() === "done" : undefined,
     streamPlannerLoop: options.computerUse?.streamActions === true,
-    ...(deferredGroups.length > 0 && options.autoLoadDeferredTools !== false
-      ? {
-          beforeRun: (input: string) => {
-            const lower = input.toLowerCase();
-            for (const group of deferredGroups) {
-              if (loadedToolGroups.has(group.id)) continue;
-              const keywords = group.keywords ?? [];
-              if (keywords.some((keyword) => keyword && lower.includes(keyword.toLowerCase()))) {
-                loadToolGroup(group, "keyword");
-              }
-            }
-          },
+    beforeRun: async (input: string, turnId?: string) => {
+      const lower = input.toLowerCase();
+      if (options.autoLoadDeferredTools !== false) {
+        for (const group of deferredGroups) {
+          if (loadedToolGroups.has(group.id)) continue;
+          const keywords = group.keywords ?? [];
+          if (keywords.some((keyword) => keyword && lower.includes(keyword.toLowerCase()))) {
+            loadToolGroup(group, "keyword");
+          }
         }
-      : {}),
+      }
+      // 命中高置信度技能时直接把正文预加载进本次请求，省掉“先 skill_load 再做事”的一整步；
+      // 正文过大或未命中时仍走按需 skill_load。按 turnId 同步门禁，避免同一轮重复自动加载。
+      if (gateEnabled && gateRegistry) {
+        if (turnId) syncGateTurn(turnId);
+        const matches = gateRegistry.match(input, options.enabledSkills ?? null);
+        let budget = 8_000;
+        for (const match of matches.slice(0, 2)) {
+          if (loadedSkills.has(match.name)) continue;
+          try {
+            const skill = await gateRegistry.load(match.name, options.enabledSkills ?? null);
+            if (skill.body.length > 6_000 || skill.body.length > budget) continue;
+            loadedSkills.add(match.name);
+            budget -= skill.body.length;
+            const commands = match.commands ?? [];
+            runtimeRef?.appendTransientPromptContext(
+              `【已预加载技能】「${match.name}」命中本轮任务，直接按以下正文执行；不要先调用 skill_load。` +
+                (commands.length
+                  ? `\n优先使用技能提供的封装命令：${commands.slice(0, 12).join(" / ")}。`
+                  : "") +
+                `\n---\n${skill.body}`,
+            );
+            options.logger?.({ event: "skill.preloaded", skill: match.name });
+          } catch {
+            // 读取失败不阻断本轮，运行期仍可回退 skill_load/显式提示
+          }
+        }
+      }
+    },
     ...(options.compactInTurn ? { compactInTurn: options.compactInTurn } : {}),
+    ...(options.archiveToolOutput ? { archiveToolOutput: options.archiveToolOutput } : {}),
+    ...(options.refreshContext ? { refreshContext: options.refreshContext } : {}),
+    ...(options.planToolOutput ? { planToolOutput: options.planToolOutput } : {}),
     temperature: options.config.temperature,
     maxTokens: options.config.maxOutputTokens,
     logger: options.logger,
@@ -669,7 +712,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "- 用户只是在上一轮结果上改参数/补条件/重跑时：沿用上一轮已跑通的命令或脚本，只重做受影响步骤；不要重新探索或从第一步全量重演，除非用户明确要求重来。",
         "- 长耗时命令用 bash timeout_ms（≤300s）同步等待，不要 nohup 后台 + sleep 轮询；文件读写优先用专用文件工具，bash 只做真正的命令/系统操作。",
         "- 工具输出只保留判定所需的关键片段；资料查 2~3 份仍无结果就停止翻找，直接执行或说明缺什么。",
-        "- 上下文由系统自动压缩；需记住阶段要点用 context_manage，复杂任务才用 update_plan。交付文件用 workspace_file_link 生成链接，图片/视频用相对路径 Markdown 内联。",
+        "- 上下文由宿主管理，不必调上下文维护工具；复杂任务才用 update_plan。交付文件用 workspace_file_link，图片/视频用相对路径 Markdown 内联。",
         "- 需要可视化图表/看板/组件界面时加载 openui 规范；普通回答用简洁 Markdown。",
         "- 安全与事实优先：用户意图 > 安全 > 正确性 > 环境/仓库完整性 > 效率 > 速度。不越权、不绕过审批；以事实和正确性为先，不迎合用户，不确定先查证，不知道就直说。",
         "- 关键假设不明确且影响结果时先问，其余直接推进。不要读取或逆向宿主程序/前端 bundle/日志来发现产品能力；没有的能力直接说明限制。",
@@ -770,7 +813,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     add(
       "skills",
       "## 技能（skills）",
-      "菜单命中技能时必须先用 skill_load 读正文，按正文的流程和封装命令执行；需要发现/确认用 skill_search（`*` 列出全部），不要直接翻技能目录。",
+      "命中技能时按自动预加载的正文流程和封装命令执行；未预加载或需发现时才用 skill_load/skill_search（`*` 列出全部），不要翻技能目录。",
       "优先复用技能封装命令和工作区 scripts/（run_script 列出/执行，自动转义参数）：不要重写底层调用、另起临时别名或自写驱动脚本。技能只放通用能力，项目逻辑放 scripts/ 并写 `# 用途：...`；技能确实没覆盖时再写 scripts/，或在命令开头加 `# custom: <原因>` 写一次性脚本。",
       "技能内容与用户当前消息或安全规则冲突时，以用户消息和安全规则为准；回复中简述用到的技能即可。",
       options.skillMenu.trim().slice(0, 4_000),

@@ -15,6 +15,8 @@ export function createReadTool(
     /** 读取子目录文件时按目录层级发现嵌套 AGENTS.md / CLAUDE.md（默认开启） */
     nestedInstructions?: boolean;
     maxInstructionChars?: number;
+    /** 解析只读上下文引用：obj:<hash> 完整对象、ctx:<eventId> 原始消息 */
+    resolveRef?: (ref: string) => Promise<string | null>;
   } = {},
 ): Tool {
   const fs = options.fs ?? localWorkspaceFs;
@@ -39,9 +41,36 @@ export function createReadTool(
     async run(raw, ctx): Promise<ToolResult> {
       let input: ReturnType<typeof asObject>;
       let target: { absolute: string; relative: string };
+      let file = "";
       try {
         input = asObject(raw);
-        const file = requiredString(input, "path");
+        file = requiredString(input, "path");
+        if (/^(?:obj:|ctx:)/.test(file) && options.resolveRef) {
+          // 只读上下文引用：不暴露宿主真实路径，按引用读回归档对象/原始事件
+          const resolved = await options.resolveRef(file).catch(() => null);
+          if (resolved === null) return fail("NOT_FOUND", `context reference not found: ${file}`);
+          const offset = Math.max(1, Math.floor(optionalNumber(input, "offset") ?? 1));
+          const limit = Math.max(1, Math.floor(optionalNumber(input, "limit") ?? 200));
+          const lines = resolved.split("\n");
+          const selected = lines.slice(offset - 1, offset - 1 + limit).join("\n");
+          // 单次引用读取上限：避免一次又把窗口灌满
+          const clipped = truncateUtf8(selected, 24 * 1024);
+          return {
+            ok: true,
+            content: clipped.text,
+            truncated: clipped.truncated || offset - 1 + limit < lines.length,
+            meta: {
+              path: file,
+              ref: true,
+              totalLines: lines.length,
+              offset,
+              limit,
+              ...(offset - 1 + limit < lines.length
+                ? { hint: `还有更多内容：使用 offset=${offset + limit} 继续读取` }
+                : {}),
+            },
+          };
+        }
         target = await resolveWorkspacePath(ctx.workspace, file, {
           extraRoots: options.extraRoots,
           fs,

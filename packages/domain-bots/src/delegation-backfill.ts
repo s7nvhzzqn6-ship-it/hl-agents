@@ -5,6 +5,12 @@ import type { Message } from "@hl/ai";
 import type { AgentRuntime } from "@hl/agent-core";
 import type { ConversationMeta, HostEvent, ServerEvent, TurnFileView, TurnView } from "@hl/contracts";
 import type { ConversationRecord, InboxEntry } from "./store.ts";
+import {
+  describeMissingCapabilities,
+  verifyTaskEvidence,
+  type TaskContract,
+  type TaskEvidenceResult,
+} from "./execution-policy.ts";
 
 /** @ 提及与 bot_delegate 共用的回填记录：目标 Turn 结束后统一写回来源对话 */
 export type DelegationBackfill = {
@@ -15,6 +21,12 @@ export type DelegationBackfill = {
   task: string;
   /** bot_delegate 的显式补充说明，用于重复委派判定 */
   context?: string;
+  /** 任务契约：必需能力、验收标准与重试上限（@ 提及与 bot_delegate 共用） */
+  contract?: TaskContract;
+  /** 已进行的验收退回次数（0 表示首次执行） */
+  attempts?: number;
+  /** 最近一次验收证据 */
+  evidence?: TaskEvidenceResult;
   startedAt: number;
   /** @ 提及在发起时就建好的影子 Turn；bot_delegate 在回填时新建结果 Turn */
   fromTurnId?: string;
@@ -51,6 +63,12 @@ export interface BackfillCtx {
   hasOwnRunningTurn(state: BackfillState): boolean;
   linkedWorkspacePaths(text: string): string[];
   turnFilesNote(files: TurnFileView[] | undefined): string;
+  /** 验收未通过时退回目标 Bot 一次；成功启动返回新 Turn id */
+  startDelegationRetry?: (
+    pending: DelegationBackfill,
+    targetTurn: TurnView,
+    evidence: TaskEvidenceResult,
+  ) => Promise<{ turnId: string; timer?: NodeJS.Timeout; registered?: boolean } | null>;
 }
 
 export interface DelegationBackfillBook {
@@ -103,13 +121,67 @@ export function createDelegationBackfill(): DelegationBackfillBook {
     const pending = pendingBackfills.get(targetTurn.id);
     if (!pending) return;
     pendingBackfills.delete(targetTurn.id);
-    if (pending.timer) clearTimeout(pending.timer);
-    if (pending.edge) ctx.activeDelegations.delete(pending.edge);
 
     const rawDone = targetTurn.status === "done";
     const reply = (targetTurn.assistant?.content ?? "").trim();
     const now = Date.now();
-    const files = rawDone
+
+    // 宿主验收：委派/提及任务的完成必须由目标 Turn 中真实成功执行的工具证明。
+    // 文字回复、口头“查过了”、未授权/报错/超时都不算完成；首次未验证时退回一次。
+    let evidence: TaskEvidenceResult | undefined;
+    if (rawDone && pending.contract && pending.contract.requiredCapabilities.length > 0) {
+      evidence = verifyTaskEvidence(pending.contract, targetTurn.tools);
+      if (!evidence.verified) {
+        const attempts = pending.attempts ?? 0;
+        if (attempts + 1 < pending.contract.maxAttempts && ctx.startDelegationRetry) {
+          if (pending.timer) clearTimeout(pending.timer);
+          const retry = await ctx.startDelegationRetry(pending, targetTurn, evidence).catch((error) => {
+            ctx.logger?.({
+              event: "web.delegate.retry_failed",
+              fromBotId: pending.fromBotId,
+              targetId: pending.targetId,
+              turnId: targetTurn.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return null;
+          });
+          if (retry?.turnId) {
+            if (!retry.registered) {
+              pendingBackfills.set(retry.turnId, {
+                ...pending,
+                attempts: attempts + 1,
+                evidence,
+                startedAt: Date.now(),
+                ...(retry.timer ? { timer: retry.timer } : { timer: undefined }),
+              });
+            }
+            ctx.logger?.({
+              event: "web.delegate.retry",
+              fromBotId: pending.fromBotId,
+              targetId: pending.targetId,
+              previousTurnId: targetTurn.id,
+              retryTurnId: retry.turnId,
+              attempt: attempts + 1,
+              missing: evidence.missingRequirements.map((req) => req.id),
+            });
+            return;
+          }
+        }
+        ctx.logger?.({
+          event: "web.delegate.unverified",
+          fromBotId: pending.fromBotId,
+          targetId: pending.targetId,
+          turnId: targetTurn.id,
+          missing: evidence.missingRequirements.map((req) => req.id),
+        });
+      }
+    }
+    if (pending.timer) clearTimeout(pending.timer);
+    if (pending.edge) ctx.activeDelegations.delete(pending.edge);
+
+    const executionUnverified =
+      rawDone && Boolean(pending.contract?.requiredCapabilities.length) && evidence?.verified !== true;
+    const files = rawDone && !executionUnverified
       ? await ctx.collectDelegationFiles(pending.targetId, targetTurn)
       : [];
     if (files.length > 0) {
@@ -119,22 +191,32 @@ export function createDelegationBackfill(): DelegationBackfillBook {
     }
     // 空结果兜底：目标 Turn 报完成但既没有文字结论、也没有文件改动，
     // 不能算委派成功（执行手静默空转的表现），明确判为失败并上报。
-    const emptyResult = rawDone && !reply && files.length === 0;
-    const done = rawDone && !emptyResult;
-    const errorCode = emptyResult ? "EMPTY_RESULT" : targetTurn.errorCode;
+    const emptyResult = rawDone && !executionUnverified && !reply && files.length === 0;
+    const done = rawDone && !executionUnverified && !emptyResult;
+    const errorCode = executionUnverified
+      ? "EXECUTION_UNVERIFIED"
+      : emptyResult
+        ? "EMPTY_RESULT"
+        : targetTurn.errorCode;
     // 直接展示目标 Bot 的完整回复；只有对方没给下载链接时才补文件清单。
     const base =
-      reply ||
-      (emptyResult
-        ? "执行手返回空结果：既没有文字总结，也没有文件改动。"
-        : rawDone
-          ? "（已完成，但没有文字结论）"
-          : "");
+      executionUnverified && evidence
+        ? `${pending.targetName} 没有实际调用完成任务所需的能力（缺少：${describeMissingCapabilities(evidence)}）。仅文字回复不算完成，任务未执行。`
+        : reply ||
+          (emptyResult
+            ? "执行手返回空结果：既没有文字总结，也没有文件改动。"
+            : rawDone
+              ? "（已完成，但没有文字结论）"
+              : "");
     const needsLinks = done && !ctx.linkedWorkspacePaths(base).length && files.length > 0;
     const summary = needsLinks ? base + ctx.turnFilesNote(files) : base;
     const detail = delegationDetailLine(pending, targetTurn);
+    const evidenceNote =
+      done && evidence?.verified && pending.contract?.requiredCapabilities.length
+        ? `\n\n[执行证据] 已实际调用：${evidence.matchedTools.join("、") || "业务工具"}（宿主记录，已验证）`
+        : "";
     const content = done
-      ? summary + detail
+      ? summary + detail + evidenceNote
       : "【" +
         pending.targetName +
         " 委派失败" +

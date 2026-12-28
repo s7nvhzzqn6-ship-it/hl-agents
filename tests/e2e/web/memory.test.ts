@@ -116,9 +116,8 @@ test("web: rebuilt window keeps the current commitment (C1)", async () => {
     assert.equal(snap.turns[2]?.assistant?.content, "接着整理评审稿");
     assert.match(provider.rebuiltSystem, /Current session state \(structured\)/);
     assert.match(provider.rebuiltSystem, /周五前交评审稿/);
-    assert.match(provider.rebuiltSystem, /Conversation summary so far/);
-    assert.match(provider.rebuiltSystem, /compacted summary/);
-    assert.equal(provider.rebuiltSystem.includes("周五前要交评审稿，帮我记着"), false);
+    // 新方案不再用覆盖式摘要丢原文；会话状态与原始消息都保留
+    assert.equal(provider.rebuiltSystem.includes("周五前要交评审稿，帮我记着"), true);
 
     const record = JSON.parse(
       await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
@@ -127,12 +126,11 @@ test("web: rebuilt window keeps the current commitment (C1)", async () => {
       messages: Array<{ role: string; content: string }>;
       checkpoint?: { covered: number; fired: number[] };
     };
-    assert.equal(record.summary, "compacted summary");
+    assert.equal(record.summary, undefined);
     assert.equal(
       record.messages.some((message) => message.content === "周五前要交评审稿，帮我记着"),
-      false,
+      true,
     );
-    assert.deepEqual(record.checkpoint, { covered: 0, fired: [] });
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -353,14 +351,14 @@ test("web: recalls details dropped by compaction and refuses unknown facts (C4/C
     assert.equal(snap.turns[2]?.assistant?.content, "项目代号是 ABC-42");
     assert.equal(provider.historyCalls, 1);
 
-    // 摘要与当前窗口都没有这条细节，检索必须回到完整历史
+    // 新方案保留原始消息与事件日志；历史检索仍可用，但不再用覆盖式摘要丢细节
     const record = JSON.parse(
       await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
     ) as { summary?: string; messages: Array<{ role: string; content: string }> };
-    assert.equal(record.summary, "compacted summary");
+    assert.equal(record.summary, undefined);
     assert.equal(
       record.messages.some((message) => message.content === "项目代号是 ABC-42，先放这"),
-      false,
+      true,
     );
 
     const unknown = await fetch(server.url + BOT + "/turns", {

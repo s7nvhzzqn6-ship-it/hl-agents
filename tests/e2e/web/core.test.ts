@@ -1026,7 +1026,7 @@ test("web: model and workspace settings update and survive restart", async () =>
   }
 });
 
-test("web: long conversation is compacted into a summary", async () => {
+test("web: long conversation keeps originals in the append-only event log", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-"));
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
@@ -1061,12 +1061,24 @@ test("web: long conversation is compacted into a summary", async () => {
       summary?: string;
       messages: Array<{ role: string; content: string }>;
     };
-    assert.equal(record.summary, "compacted summary");
-    assert.ok(record.messages.length <= 7, "old turns should be removed");
+    // 新方案不再自动用覆盖式摘要丢弃旧消息：压缩只修改投影，事件日志保留全部原始消息。
+    assert.equal(record.summary, undefined);
     assert.equal(record.messages[0]?.role, "system");
     assert.equal(
       record.messages.some((message) => message.content === "turn 1"),
-      false,
+      true,
+    );
+    const eventsLog = await readFile(
+      path.join(dataDir, "context", "main", "events.jsonl"),
+      "utf8",
+    );
+    const events = eventsLog
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; role?: string; content?: string });
+    assert.ok(
+      events.some((event) => event.type === "message" && event.role === "user" && event.content === "turn 1"),
+      "原始用户消息应保留在事件日志中",
     );
   } finally {
     await server?.close().catch(() => undefined);
@@ -1125,8 +1137,18 @@ test("web: /compact 接口按需压缩上下文", async () => {
     assert.ok((result.after ?? 0) < (result.before ?? 0), "压缩后字符数应减少");
     assert.ok((result.summaryChars ?? 0) > 0);
 
-    const record = JSON.parse(await readFile(recordPath, "utf8")) as { summary?: string };
-    assert.equal(record.summary, "compacted summary");
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as {
+      summary?: string;
+      messages: Array<{ role: string; content: string }>;
+    };
+    // 新方案：手动压缩同样只追加 fold 投影，不调用独立摘要模型覆盖原文
+    assert.equal(record.summary, undefined);
+    assert.ok(
+      record.messages.some(
+        (message) =>
+          message.role === "assistant" && message.content.includes("上下文已手动压缩"),
+      ),
+    );
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -1187,8 +1209,18 @@ test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async () =
     assert.equal(last?.user.content, "/compact", "命令应作为用户消息进入对话");
     assert.match(last?.assistant.content ?? "", /上下文已压缩/, "Bot 应在对话里回复压缩结果");
 
-    const record = JSON.parse(await readFile(recordPath, "utf8")) as { summary?: string };
-    assert.equal(record.summary, "compacted summary");
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as {
+      summary?: string;
+      messages: Array<{ role: string; content: string }>;
+    };
+    // 新方案：手动压缩同样只追加 fold 投影，不调用独立摘要模型覆盖原文
+    assert.equal(record.summary, undefined);
+    assert.ok(
+      record.messages.some(
+        (message) =>
+          message.role === "assistant" && message.content.includes("上下文已手动压缩"),
+      ),
+    );
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -1965,6 +1997,7 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     class AsyncDelegationProvider implements Provider {
       readonly id = "async-delegation";
       private mainCalls = 0;
+      private helperCalls = 0;
       private release: (() => void) | null = null;
       private readonly helperGate = new Promise<void>((resolve) => {
         this.release = resolve;
@@ -1989,6 +2022,19 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
         }
         if (system.includes("# Helper")) {
           await this.helperGate;
+          this.helperCalls += 1;
+          if (this.helperCalls === 1) {
+            yield {
+              type: "tool_call",
+              call: {
+                id: "call_helper_read",
+                name: "read",
+                arguments: JSON.stringify({ path: "demo.txt" }),
+              },
+            };
+            yield { type: "done", stopReason: "tool_use" };
+            return;
+          }
           yield {
             type: "text",
             delta:

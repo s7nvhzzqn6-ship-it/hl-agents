@@ -72,7 +72,7 @@ test("runtime: 摘要和动态上下文追加在请求末尾，不改写历史 u
   assert.doesNotMatch(JSON.stringify(runtime.snapshotMessages()), /SUMMARY-MARKER|DYNAMIC-MARKER/);
 });
 
-test("runtime: CONTEXT_OVERFLOW 先丢图、再按比例收缩历史，最终成功", async () => {
+test("runtime: CONTEXT_OVERFLOW 不再由 runtime 私自收缩历史，直接交给宿主投影/安全阀处理", async () => {
   const oldMessages: Message[] = [
     {
       role: "user",
@@ -84,71 +84,27 @@ test("runtime: CONTEXT_OVERFLOW 先丢图、再按比例收缩历史，最终成
     { role: "assistant", content: "y".repeat(2_000) },
   ];
   const provider = new OverflowProvider(2);
-  const events: Array<Record<string, unknown>> = [];
-  const runtime = runtimeWith(oldMessages, provider, (event) => events.push(event));
-  for await (const _event of runtime.run("最新问题", new AbortController().signal)) {
-    // consume
+  const runtime = runtimeWith(oldMessages, provider);
+  const errorEvents: Array<{ code?: string; message: string }> = [];
+  for await (const event of runtime.run("最新问题", new AbortController().signal)) {
+    if (event.type === "error") errorEvents.push({ code: event.code, message: event.message });
   }
-  const recovery = events.filter((event) => event.event === "provider.context_overflow.recover");
-  assert.deepEqual(
-    recovery.map((event) => event.action),
-    ["drop_images", "shrink"],
-  );
-  assert.equal(provider.requests.length, 3);
-  // 第三次请求已经收缩历史并成功
-  const finalMessages = provider.requests[2]!.messages;
-  assert.ok(finalMessages.length < provider.requests[1]!.messages.length + 1);
+  assert.equal(errorEvents.at(-1)?.code, "CONTEXT_OVERFLOW");
+  assert.equal(provider.requests.length, 1, "runtime 不能私自收缩历史后重试");
+  // 原始历史完整保留，由宿主下一步按事件日志投影/硬安全阀处理
+  const snapshot = runtime.snapshotMessages();
+  assert.equal(snapshot.some((message) => message.content === "x".repeat(2_000)), true);
+  assert.equal(snapshot.some((message) => message.content === "y".repeat(2_000)), true);
 });
 
-test("runtime: 溢出时先执行宿主持久化压缩，再用压缩后的消息重试", async () => {
-  const provider = new OverflowProvider(1);
-  const events: Array<Record<string, unknown>> = [];
-  const runtime = new AgentRuntime({
-    provider,
-    model: "m",
-    tools: new ToolRegistry(),
-    systemPrompt: "sys",
-    workspace: os.tmpdir(),
-    maxSteps: 3,
-    maxToolCalls: 5,
-    logger: (event) => events.push(event),
-    compactInTurn: async (messages) => {
-      const currentUser = [...messages].reverse().find((message) => message.role === "user");
-      return {
-        summary: "COMPACTED-SUMMARY",
-        tail: currentUser ? [{ role: "user", content: currentUser.content }] : [],
-      };
-    },
-  });
-  runtime.restoreMessages([
-    { role: "user", content: "旧消息" },
-    { role: "assistant", content: "旧回答" },
-  ]);
-  for await (const _event of runtime.run("新问题", new AbortController().signal)) {
-    // consume
-  }
-  const recovery = events.filter((event) => event.event === "provider.context_overflow.recover");
-  assert.equal(recovery[0]?.action, "compact");
-  assert.equal(provider.requests.length, 2);
-  assert.equal(provider.requests[1]!.messages[0]?.content, "sys");
-  assert.match(provider.requests[1]!.messages.at(-1)?.content ?? "", /COMPACTED-SUMMARY/);
-  assert.deepEqual(
-    provider.requests[1]!.messages.filter((message) => message.role !== "system").map((message) => message.role),
-    ["user", "user"],
-  );
-  assert.equal(provider.requests[1]!.messages.at(-2)?.content, "新问题");
-});
-
-test("runtime: 持续 CONTEXT_OVERFLOW 有上限并返回 CONTEXT_OVERFLOW 错误", async () => {
+test("runtime: 持续 CONTEXT_OVERFLOW 不循环重试，返回明确错误", async () => {
   const provider = new OverflowProvider(100);
-  const events: Array<Record<string, unknown>> = [];
-  const runtime = runtimeWith([], provider, (event) => events.push(event));
+  const runtime = runtimeWith([], provider);
   const errorEvents: Array<{ code?: string; message: string }> = [];
   for await (const event of runtime.run("hello", new AbortController().signal)) {
     if (event.type === "error") errorEvents.push({ code: event.code, message: event.message });
   }
   assert.equal(errorEvents.at(-1)?.code, "CONTEXT_OVERFLOW");
   assert.match(errorEvents.at(-1)?.message ?? "", /上下文超出模型窗口/);
-  // 初始 1 次 + 丢图 1 次 + 4 级 shrink + 最小请求 1 次
-  assert.ok(provider.requests.length <= 8, `重试次数应有上限，实际 ${provider.requests.length}`);
+  assert.equal(provider.requests.length, 1);
 });

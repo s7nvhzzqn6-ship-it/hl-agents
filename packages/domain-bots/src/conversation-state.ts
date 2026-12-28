@@ -98,6 +98,11 @@ export interface ConversationCtx {
   metaOf(state: ConversationState): ConversationMeta;
   contextUsageOf(state: ConversationState): ContextUsageView;
   broadcastHost(event: HostEvent): void;
+  /** 用当前消息重建上下文事件日志（重置会话/检查点恢复等） */
+  resetContextForMessages?(
+    state: ConversationState,
+    messages: readonly import("@hl/ai").Message[],
+  ): Promise<void>;
 }
 
 const stateLoads = new WeakMap<ConversationCtx, Map<string, Promise<ConversationState>>>();
@@ -433,6 +438,9 @@ export async function resetConversation(ctx: ConversationCtx, botId: string, arc
     state.preferencesByTurn.clear();
     state.record.summary = undefined;
     state.runtime.reset();
+    state.contextSyncedMessageCount = undefined;
+    state.contextActiveTurnId = undefined;
+    await ctx.resetContextForMessages?.(state, []).catch(() => undefined);
     await saveNow(ctx, state);
     ctx.broadcastHost({ type: "bot.changed", id: botId, action: "conversation.reset" });
     return snapshot(ctx, botId);
@@ -493,6 +501,11 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
         const loadedSkill = event.result.meta?.skill;
         if (typeof loadedSkill === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(loadedSkill)) {
           tool.skill = loadedSkill;
+        }
+        // 完整输出的不可变对象引用（入口归档时写入）；历史只保留预览，需要时按引用读回。
+        const fullOutputRef = event.result.meta?.fullOutputRef;
+        if (typeof fullOutputRef === "string" && fullOutputRef.trim()) {
+          tool.contentRef = fullOutputRef.trim();
         }
         // update_plan 写入的计划快照：整体覆盖，界面据此展示分步进度
         const plan = normalizePlan(event.result.meta?.plan);

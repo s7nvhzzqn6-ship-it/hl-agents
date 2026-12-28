@@ -46,7 +46,7 @@ import type {
 import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/contracts";
 import { collectCapabilities, aggregateCapabilities } from "@hl/capabilities";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
-import { codeAgentEnvForBot } from "@hl/domain-bots";
+import { codeAgentEnvForBot, planToolOffload } from "@hl/domain-bots";
 import type { ModelEntry } from "@hl/domain-bots";
 import { GATEWAY_FRIENDS_TOOL, GATEWAY_SEND_DM_TOOL } from "./tools/gateway-tools.ts";
 import { MCP_MANAGEMENT_TOOL_NAMES } from "./tools/mcp-tools.ts";
@@ -192,11 +192,6 @@ export interface RuntimeCtx {
     workspace: string,
     env: WorkspaceEnvironment,
   ): { path: string; content: string } | undefined;
-  /** 溢出时对当前 runtime 消息做持久化压缩（写入 record.summary 并返回 tail） */
-  compactInTurnMessages?(
-    botId: string,
-    messages: readonly import("@hl/ai").Message[],
-  ): Promise<{ summary: string; tail: import("@hl/ai").Message[] } | null>;
   replaceRuntime(state: ConversationState, options?: RuntimeOptions): void;
   fallbackFor(
     primaryName?: string,
@@ -227,6 +222,32 @@ export interface RuntimeCtx {
   isPrimaryBot(botId: string): boolean;
   mcpConfigAllowedForBot(botId: string): boolean;
   buildContextTool(botId: string): Tool;
+  /** 任务模型上下文折叠工具（只修改投影，原文保留在事件日志/对象存储） */
+  buildContextFoldTool?(botId: string): Tool;
+  /** 解析只读上下文引用（obj:<hash> / ctx:<eventId>） */
+  resolveContextRef?(botId: string, ref: string): Promise<string | null>;
+  /** 每步请求前刷新上下文投影（事件日志同步 + fold 立即生效） */
+  refreshRuntimeContextProjection?(
+    botId: string,
+    messages: readonly import("@hl/ai").Message[],
+    meta?: { step: number },
+  ): Promise<
+    | readonly import("@hl/ai").Message[]
+    | { messages?: readonly import("@hl/ai").Message[] | null; hint?: string }
+    | null
+  >;
+  /** 工具入口归档到会话工具输出档案；返回 object ref（截断之前调用） */
+  archiveToolOutputFor?(
+    botId: string,
+    event: {
+      callId: string;
+      name: string;
+      arguments: string;
+      content: string;
+      ok: boolean;
+      errorCode?: string;
+    },
+  ): Promise<string | undefined>;
   connectorPackageDefinitions(): ConnectorPackageDefinition[];
   resolveVaultForBot(
     botId: string,
@@ -671,7 +692,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
             ...new Set([
               ...enabledTools,
               "workspace_file_link",
-              "context_manage",
+              "context_fold",
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
               // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
               PLAN_TOOL_NAME,
@@ -917,12 +938,33 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       workspaceInstructions,
       modelProfile,
       deferredToolGroups,
-      ...(ctx.compactInTurnMessages
+      ...(ctx.archiveToolOutputFor
         ? {
-            compactInTurn: (messages: readonly import("@hl/ai").Message[]) =>
-              ctx.compactInTurnMessages!(botId, messages),
+            archiveToolOutput: (event: {
+              callId: string;
+              name: string;
+              arguments: string;
+              content: string;
+              ok: boolean;
+              errorCode?: string;
+            }) => ctx.archiveToolOutputFor!(botId, event),
           }
         : {}),
+      ...(ctx.resolveContextRef
+        ? { resolveReadRef: (ref: string) => ctx.resolveContextRef!(botId, ref) }
+        : {}),
+      ...(ctx.refreshRuntimeContextProjection
+        ? {
+            refreshContext: (
+              messages: readonly import("@hl/ai").Message[],
+              meta: { step: number },
+            ) => ctx.refreshRuntimeContextProjection!(botId, messages, meta),
+          }
+        : {}),
+      planToolOutput: (event: { toolName: string; content: string; ok: boolean }) => {
+        const plan = planToolOffload(event);
+        return { offload: plan.offload, preview: plan.preview, reason: plan.reason };
+      },
       vaultResolver: async (binding, context) =>
         await ctx.resolveVaultForBot(botId, binding, context),
       ...(computerTaskTool
@@ -939,7 +981,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         : {}),
       extraTools: [
         ctx.workspaceFileLinkTool(botId),
-        ctx.buildContextTool(botId),
+        ...(ctx.buildContextFoldTool ? [ctx.buildContextFoldTool(botId)] : []),
         ...collaborationTools,
         ...(contributions.find((c) => c.id === "mcp")?.tools.extra ?? []),
         ...codeTools,

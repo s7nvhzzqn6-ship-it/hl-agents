@@ -158,6 +158,8 @@ export interface TurnView {
   rounds?: number;
   /** 本轮模型步数（历史字段，语义等同于 rounds）；用于学习和效率统计，旧记录可能没有 */
   steps?: number;
+  /** 宿主为本轮选择的执行通道；用于统计/诊断，旧记录可能没有 */
+  executionMode?: "direct" | "single_step_external" | "standard" | "complex";
   /** 运行中追加的插话；UI 在首个用户消息之后按时间顺序展示 */
   userMessages?: MessageView[];
   /** 已接收但排在前面 Turn 之后执行；界面显示独立卡片与「排队中」状态 */
