@@ -134,6 +134,9 @@ export function createDocumentTools(store: DocumentStore): Tool[] {
         "Create a file in the personal document workspace. Supports md/txt/csv/json text, and generates DOCX from text or XLSX from rows. Use for writing documents, reports, tables or notes for the user.",
       risk: "write",
       idempotent: false,
+      // 个人文档库写入串行排队，避免元数据并发覆盖
+      parallelSafe: true,
+      parallelKey: () => "documents",
       inputSchema: {
         type: "object",
         properties: {
@@ -177,6 +180,9 @@ export function createDocumentTools(store: DocumentStore): Tool[] {
       description: "Update a document in the personal workspace (creates a previous-version snapshot before overwriting content).",
       risk: "write",
       idempotent: true,
+      // 个人文档库写入串行排队，避免元数据并发覆盖
+      parallelSafe: true,
+      parallelKey: () => "documents",
       inputSchema: {
         type: "object",
         properties: {
