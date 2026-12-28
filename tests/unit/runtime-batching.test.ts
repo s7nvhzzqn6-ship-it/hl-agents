@@ -58,6 +58,10 @@ test("runtime: 同一回复里的多个独立 tool_calls 在同一个 AI 请求�
   }
   assert.deepEqual(ran.sort(), ["a", "b", "c"]);
   assert.equal(provider.requests.length, 2, "三个调用应在同一轮请求里提交并汇总，再只发一次后续请求");
+  const initialHint = provider.requests[0]!.messages.at(-1);
+  assert.equal(initialHint?.role, "user");
+  assert.match(initialHint?.content ?? "", /先思考再并行取信息/);
+  assert.match(initialHint?.content ?? "", /多个 tool_calls/);
   assert.equal(events.filter((event) => event.type === "step").length, 2);
   assert.equal(events.filter((event) => event.type === "tool_call").length, 3);
   assert.equal(events.filter((event) => event.type === "tool_result").length, 3);

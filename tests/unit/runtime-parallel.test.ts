@@ -41,7 +41,13 @@ class MultiCallProvider implements Provider {
 function trackingTool(
   name: string,
   state: { active: number; maxActive: number; runs: string[] },
-  options: { delayMs: number; risk?: Tool["risk"]; idempotent?: boolean; parallelSafe?: boolean },
+  options: {
+    delayMs: number;
+    risk?: Tool["risk"];
+    idempotent?: boolean;
+    parallelSafe?: boolean;
+    parallelSafeForInput?: Tool["parallelSafeForInput"];
+  },
 ): Tool {
   return {
     name,
@@ -50,6 +56,7 @@ function trackingTool(
     risk: options.risk ?? "read",
     idempotent: options.idempotent ?? true,
     ...(options.parallelSafe !== undefined ? { parallelSafe: options.parallelSafe } : {}),
+    ...(options.parallelSafeForInput ? { parallelSafeForInput: options.parallelSafeForInput } : {}),
     async run() {
       state.active += 1;
       state.maxActive = Math.max(state.maxActive, state.active);
@@ -133,6 +140,67 @@ test("runtime: 写操作/需审批工具不并发，退回串行执行", async (
 test("bash 工具显式声明可并行，供同批并发探测使用", () => {
   const tool = createBashTool({ allowed: true });
   assert.equal(tool.parallelSafe, true);
+});
+
+test("runtime: parallelSafeForInput 按调用参数决定并发（GET 并行、POST 串行）", async () => {
+  const isGet = (input: unknown) =>
+    Boolean(input && typeof input === "object" && (input as { method?: string }).method === "GET");
+
+  const getState = { active: 0, maxActive: 0, runs: [] as string[] };
+  const getTools = new ToolRegistry();
+  getTools.register(
+    trackingTool("http_request", getState, {
+      delayMs: 50,
+      risk: "write",
+      idempotent: false,
+      parallelSafeForInput: isGet,
+    }),
+  );
+  const getProvider = new MultiCallProvider([
+    { id: "g1", name: "http_request", arguments: JSON.stringify({ method: "GET", url: "https://a.test" }), waitMs: 0 },
+    { id: "g2", name: "http_request", arguments: JSON.stringify({ method: "GET", url: "https://b.test" }), waitMs: 0 },
+  ]);
+  const getRuntime = new AgentRuntime({
+    provider: getProvider,
+    model: "primary",
+    tools: getTools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+  });
+  for await (const _event of getRuntime.run("并行读", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(getState.maxActive, 2, "多个 GET 应按输入判定为可并行");
+
+  const postState = { active: 0, maxActive: 0, runs: [] as string[] };
+  const postTools = new ToolRegistry();
+  postTools.register(
+    trackingTool("http_request", postState, {
+      delayMs: 30,
+      risk: "write",
+      idempotent: false,
+      parallelSafeForInput: isGet,
+    }),
+  );
+  const postProvider = new MultiCallProvider([
+    { id: "p1", name: "http_request", arguments: JSON.stringify({ method: "POST", url: "https://a.test" }), waitMs: 0 },
+    { id: "p2", name: "http_request", arguments: JSON.stringify({ method: "DELETE", url: "https://b.test" }), waitMs: 0 },
+  ]);
+  const postRuntime = new AgentRuntime({
+    provider: postProvider,
+    model: "primary",
+    tools: postTools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+  });
+  for await (const _event of postRuntime.run("顺序写", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(postState.maxActive, 1, "POST/DELETE 等写方法仍应串行");
 });
 
 

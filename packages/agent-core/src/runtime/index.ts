@@ -414,6 +414,15 @@ const BATCH_NATIVE_TOOLS = new Set([
   "run_script",
   "bot_delegate",
 ]);
+/**
+ * 每次任务请求首轮的临时提示：要求先想清目标与信息缺口，再把所有独立信息查询并行取齐。
+ * 只存在于本次请求末尾的注入上下文，不写入历史，保持前缀缓存与持久消息干净。
+ */
+const INITIAL_DEEP_PLAN_HINT =
+  "【先思考再并行取信息】先在内部想清楚用户最终要什么、有哪些约束、还缺哪些信息，再开始调用工具。" +
+  "把第一批所有互不依赖的信息获取（读多个文件/目录/配置/状态、搜索多个位置或来源、抓多个页面、跑多条只读诊断）放在同一条回复里并行发出：" +
+  "多个 tool_calls（通常 2–8 个）或一次 parallel，不要一次只取一个信息再等下一轮。" +
+  "只有后一步必须依赖前一步结果时才拆轮；同一依赖链能安全合并进一条 bash/脚本时不要拆成多次往返。";
 const MAX_STREAM_ACTIONS = 8;
 /** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
 const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
@@ -888,13 +897,15 @@ export class AgentRuntime {
       if (lastStepCalls.length > 0) {
         singleCallStreak = singleNonBatchCall ? singleCallStreak + 1 : 0;
       }
+      const initialPlanHint =
+        step === 1 && this.tools.schemas().length > 0 ? INITIAL_DEEP_PLAN_HINT : "";
       const batchHint =
         singleNonBatchCall && step < this.maxSteps
           ? singleCallStreak >= 2
             ? `【执行效率提示·批量】已连续 ${singleCallStreak} 轮每次只调用 1 个工具（${lastCall!.name}），模型请求轮数会明显增加。` +
-              "如果仍有互不依赖的读取、写入、查询或命令，请在本次回复里一次发出多个 tool_calls（建议 2–8 个）或调用 parallel；" +
+              "先想清楚还缺哪些信息，再把剩余互不依赖的读取/写入/查询/命令在本次回复里一次发出多个 tool_calls（建议 2–8 个）或调用 parallel；" +
               "同一串命令、等待与轮询合并进一次 bash。只有必须等待上一步结果时才拆到下一轮；能一次完成就不要继续单发。"
-            : `【执行效率提示·批量】上一步只调用了 1 个工具（${lastCall!.name}）；如果还有互不依赖的操作，请在本次回复里一次发出多个 tool_calls（建议 2–8 个）或调用 parallel，` +
+            : `【执行效率提示·批量】上一步只调用了 1 个工具（${lastCall!.name}）；先想清楚还缺哪些独立信息，再在本次回复里一次发出多个 tool_calls（建议 2–8 个）或调用 parallel，` +
               "把多步合并到同一请求，减少 AI 请求轮数。只有必须等待上一步结果时才拆到下一轮。"
           : "";
       const exploreHint =
@@ -902,7 +913,7 @@ export class AgentRuntime {
           ? `【停滞警告】本轮已连续 ${consecutiveExploreCalls} 次只读查看/检索资料，尚未执行任何实际操作或修改。` +
             "资料已经够用：立即停止继续翻文档/列目录/重复读文件，直接用已有信息执行用户任务（运行脚本、下发命令、发报文、写文件），或直接给出结论并说明缺什么。"
           : "";
-      this.efficiencyHint = [batchHint, exploreHint].filter(Boolean).join("\n");
+      this.efficiencyHint = [initialPlanHint, batchHint, exploreHint].filter(Boolean).join("\n");
       // 自适应思考强度整轮固定为同一档，保证请求前缀与缓存分区稳定。
       const stepReasoningEffort = this.activeReasoningEffort();
       if (this.adaptiveReasoning) {
@@ -1791,7 +1802,18 @@ export class AgentRuntime {
       const tool = this.tools.get(call.name);
       if (!tool) return false;
       if (this.approveTool && tool.risk === "destructive") return false;
-      const safe = tool.parallelSafe ?? (tool.risk === "read" && tool.idempotent);
+      let safe: boolean;
+      if (tool.parallelSafeForInput) {
+        let input: unknown;
+        try {
+          input = call.arguments ? JSON.parse(call.arguments) : {};
+        } catch {
+          return false;
+        }
+        safe = tool.parallelSafeForInput(input);
+      } else {
+        safe = tool.parallelSafe ?? (tool.risk === "read" && tool.idempotent);
+      }
       if (!safe) return false;
     }
     return true;
