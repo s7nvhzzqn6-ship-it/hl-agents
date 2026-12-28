@@ -75,6 +75,9 @@ test("prompt: 核心 prompt 精简、支持模型 profile 与工作区 AGENTS.md
   assert.ok(prompt.length < 6_000, "核心 prompt 不应再包含 1.7 万字的 OpenUI 规范");
   assert.doesNotMatch(prompt, /Component Signatures|Syntax Rules/);
   assert.match(prompt, /模型执行偏好/);
+  assert.match(prompt, /先思考再动手/);
+  assert.match(prompt, /并行取齐信息/);
+  assert.match(prompt, /并行取齐/);
   assert.match(prompt, /项目规则：先读 README/);
   assert.match(prompt, /可加载工具组/);
   assert.match(prompt, /openui：图表\/看板规范/);
@@ -185,7 +188,11 @@ test("runtime: 连续单发 bash 多步后在请求里临时注入效率提示�
   for await (const _event of runtime.run("go", new AbortController().signal)) {
     // consume
   }
-  // 第 2 次请求（step=2）就开始注入批量提示；第 1 次请求没有上一步可提示
+  // 首次任务请求就注入“先思考再并行取信息”的临时提示；第 2 次请求叠加单发提醒
+  const initial = provider.requests[0]!.messages.at(-1);
+  assert.equal(initial?.role, "user");
+  assert.match(initial?.content ?? "", /先思考再并行取信息/);
+  assert.match(initial?.content ?? "", /多个 tool_calls/);
   assert.doesNotMatch(JSON.stringify(provider.requests[0]!.messages), /执行效率提示/);
   const firstHint = provider.requests[1]!.messages.at(-1);
   assert.equal(firstHint?.role, "user");
@@ -197,6 +204,7 @@ test("runtime: 连续单发 bash 多步后在请求里临时注入效率提示�
   // 真实 user 消息保持原样；提示只存在于请求副本，不污染持久消息
   assert.equal(provider.requests[3]!.messages[1]?.content, "go");
   assert.doesNotMatch(JSON.stringify(runtime.snapshotMessages()), /执行效率提示/);
+  assert.doesNotMatch(JSON.stringify(runtime.snapshotMessages()), /先思考再并行取信息/);
 });
 
 test("deferred tools: 未加载直接调用会提示先 tool_load", async () => {

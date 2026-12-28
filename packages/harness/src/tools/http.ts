@@ -44,6 +44,13 @@ export function createHttpTool(options: {
       "query parameters without exposing the secret. Private and loopback addresses are blocked by default.",
     risk: "write",
     idempotent: false,
+    // GET/HEAD 只读取数可与同批其他只读调用并发；POST/PUT/PATCH/DELETE 等写方法仍保持串行
+    parallelSafeForInput: (input) => {
+      if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+      const method = (input as { method?: unknown }).method;
+      if (method === undefined) return true;
+      return typeof method === "string" && ["GET", "HEAD"].includes(method.toUpperCase());
+    },
     inputSchema: {
       type: "object",
       properties: {

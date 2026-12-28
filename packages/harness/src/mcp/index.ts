@@ -21,6 +21,8 @@ export interface McpToolInfo {
   description?: string;
   inputSchema?: Record<string, unknown>;
   destructive?: boolean;
+  /** MCP annotations.readOnlyHint：只读查询工具可与同批只读调用并发 */
+  readOnly?: boolean;
 }
 
 export interface McpVaultRef {
@@ -175,6 +177,7 @@ function parseToolInfos(
         ? (tool.annotations as Record<string, unknown>)
         : undefined;
     const destructive = annotations?.destructiveHint === true;
+    const readOnly = annotations?.readOnlyHint === true && !destructive;
     if (destructive && config.allowDestructive === false) continue;
     infos.push({
       name,
@@ -184,6 +187,7 @@ function parseToolInfos(
           ? (tool.inputSchema as Record<string, unknown>)
           : undefined,
       destructive,
+      ...(readOnly ? { readOnly: true } : {}),
     });
   }
   return infos;
@@ -900,8 +904,9 @@ function createMcpTool(
   return {
     name: toolName,
     description: info.description ?? `MCP tool ${toolName} from server ${serverName}.`,
-    risk: info.destructive ? "destructive" : "write",
-    idempotent: false,
+    risk: info.destructive ? "destructive" : info.readOnly ? "read" : "write",
+    idempotent: info.readOnly === true,
+    ...(info.readOnly ? { parallelSafe: true } : {}),
     inputSchema: extendSchema(info.inputSchema),
     run: async (raw, ctx: ToolContext): Promise<ToolResult> => {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -1199,7 +1204,7 @@ export class McpManager {
       for (const info of infos) {
         summaries.push({
           name: `mcp.${serverName}.${info.name}`,
-          risk: info.destructive ? "destructive" : "write",
+          risk: info.destructive ? "destructive" : info.readOnly ? "read" : "write",
           description: info.description ?? `MCP tool from server ${serverName}.`,
         });
       }
