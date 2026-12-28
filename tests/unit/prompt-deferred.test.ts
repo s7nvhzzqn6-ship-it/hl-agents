@@ -185,12 +185,15 @@ test("runtime: 连续单发 bash 多步后在请求里临时注入效率提示�
   for await (const _event of runtime.run("go", new AbortController().signal)) {
     // consume
   }
-  // 第 4 次请求（step=4）才在请求尾部注入提示；前 3 次没有
+  // 第 2 次请求（step=2）就开始注入批量提示；第 1 次请求没有上一步可提示
   assert.doesNotMatch(JSON.stringify(provider.requests[0]!.messages), /执行效率提示/);
-  const injected = provider.requests[3]!.messages.at(-1);
-  assert.equal(injected?.role, "user");
-  assert.match(injected?.content ?? "", /以下是系统注入的上下文/);
-  assert.match(injected?.content ?? "", /执行效率提示/);
+  const firstHint = provider.requests[1]!.messages.at(-1);
+  assert.equal(firstHint?.role, "user");
+  assert.match(firstHint?.content ?? "", /以下是系统注入的上下文/);
+  assert.match(firstHint?.content ?? "", /执行效率提示/);
+  assert.match(firstHint?.content ?? "", /一次发出多个 tool_calls/);
+  const escalated = provider.requests[3]!.messages.at(-1);
+  assert.match(escalated?.content ?? "", /已连续 3 轮每次只调用 1 个工具/);
   // 真实 user 消息保持原样；提示只存在于请求副本，不污染持久消息
   assert.equal(provider.requests[3]!.messages[1]?.content, "go");
   assert.doesNotMatch(JSON.stringify(runtime.snapshotMessages()), /执行效率提示/);
