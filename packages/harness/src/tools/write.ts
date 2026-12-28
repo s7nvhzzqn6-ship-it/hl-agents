@@ -5,6 +5,19 @@ import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 const MAX_WRITE_BYTES = 1024 * 1024;
 
+/** 路径类工具的同资源键：同路径的顺序敏感调用按原顺序串行，不同路径并发 */
+export function workspacePathParallelKey(input: unknown): string | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const raw = (input as { path?: unknown }).path;
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const normalized = raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\/+/, "")
+    .replace(/\/+/g, "/");
+  return "path:" + (normalized || ".");
+}
+
 export function createWriteTool(
   options: { extraRoots?: string[]; fs?: WorkspaceFs } = {},
 ): Tool {
@@ -16,6 +29,8 @@ export function createWriteTool(
       "只用于创建或修改真正要保留的交付文件（源码、配置、测试用例、文档、报告等）；不要用它创建一次性探测/检查脚本，多命令探测直接在 bash 调用内联执行（临时文件放 /tmp 并在同一次 bash 调用里清理）。",
     risk: "write",
     idempotent: true,
+    parallelSafe: true,
+    parallelKey: workspacePathParallelKey,
     inputSchema: {
       type: "object",
       properties: {

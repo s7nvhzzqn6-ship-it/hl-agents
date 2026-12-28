@@ -36,6 +36,11 @@ export interface Tool {
   parallelSafe?: boolean;
   /** 按本次调用参数进一步判断能否并发（例如 http_request 的 GET/HEAD 可并行、写方法仍串行） */
   parallelSafeForInput?: (input: unknown) => boolean;
+  /**
+   * 同批并发时的资源键：相同键的调用按原顺序串行，其余调用照常并发。
+   * 用于同一文件的 read/write/edit 等，避免互不依赖文件并行时同路径互相覆盖。
+   */
+  parallelKey?: (input: unknown) => string | undefined;
   /** 仅供内部执行（如行式动作），不暴露给模型的 tool schema */
   hidden?: boolean;
   run(input: unknown, ctx: ToolContext): Promise<ToolResult>;

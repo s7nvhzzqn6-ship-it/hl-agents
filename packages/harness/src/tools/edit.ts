@@ -1,6 +1,7 @@
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalBoolean, requiredString, truncateUtf8 } from "./input.ts";
 import { atomicWrite, PathFailure, resolveWorkspacePath } from "./paths.ts";
+import { workspacePathParallelKey } from "./write.ts";
 import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 const MAX_EDIT_BYTES = 1024 * 1024;
@@ -14,6 +15,8 @@ export function createEditTool(
     description: "Replace an exact string in a file inside the workspace. The old string must be unique unless replace_all is true.",
     risk: "write",
     idempotent: false,
+    parallelSafe: true,
+    parallelKey: workspacePathParallelKey,
     inputSchema: {
       type: "object",
       properties: {

@@ -25,6 +25,18 @@ export interface McpToolInfo {
   readOnly?: boolean;
 }
 
+const MCP_PROBE_READ_RE = /(?:^|[_\-.])(?:list|get|search|read|fetch|query|find|lookup|describe|show|status|check|count|inspect|view|download|export|browse|pull|load|resolve|whoami)(?:$|[_\-.])/i;
+const MCP_MUTATE_NAME_RE = /(?:^|[_\-.])(?:create|update|delete|remove|write|send|post|put|patch|set|add|insert|save|move|rename|execute|exec|run|submit|cancel|close|open|start|stop|restart|approve|reject|pay|order|upload|publish|reply|forward|mark|clear|reset|modify|edit|change|archive|trash|destroy|drop|merge|push|commit|install|uninstall|connect|disconnect|login|logout|subscribe|unsubscribe)(?:$|[_\-.])/i;
+
+/** 没声明 readOnlyHint 的 MCP server 不少：名称像只读查询的工具按只读并发处理（写动词优先拒绝）。 */
+export function inferMcpReadOnly(info: Pick<McpToolInfo, "name" | "readOnly" | "destructive">): boolean {
+  if (info.readOnly === true) return true;
+  if (info.destructive === true) return false;
+  const name = info.name.trim();
+  if (!name || MCP_MUTATE_NAME_RE.test(name)) return false;
+  return MCP_PROBE_READ_RE.test(name);
+}
+
 export interface McpVaultRef {
   ref: string;
   arg: string;
@@ -901,12 +913,13 @@ function createMcpTool(
   logger?: (event: Record<string, unknown>) => void,
 ): Tool {
   const toolName = connection.toolName(info.name);
+  const parallelReadOnly = inferMcpReadOnly(info);
   return {
     name: toolName,
     description: info.description ?? `MCP tool ${toolName} from server ${serverName}.`,
     risk: info.destructive ? "destructive" : info.readOnly ? "read" : "write",
-    idempotent: info.readOnly === true,
-    ...(info.readOnly ? { parallelSafe: true } : {}),
+    idempotent: parallelReadOnly,
+    ...(parallelReadOnly ? { parallelSafe: true } : {}),
     inputSchema: extendSchema(info.inputSchema),
     run: async (raw, ctx: ToolContext): Promise<ToolResult> => {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) {

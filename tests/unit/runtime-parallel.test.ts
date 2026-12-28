@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { AgentRuntime, ToolRegistry, type Tool } from "@hl/agent-core";
-import { createBashTool, createHarness } from "@hl/harness";
+import { createBashTool, createEditTool, createHarness, createReadTool, createWriteTool } from "@hl/harness";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -47,6 +47,7 @@ function trackingTool(
     idempotent?: boolean;
     parallelSafe?: boolean;
     parallelSafeForInput?: Tool["parallelSafeForInput"];
+    parallelKey?: Tool["parallelKey"];
   },
 ): Tool {
   return {
@@ -57,6 +58,7 @@ function trackingTool(
     idempotent: options.idempotent ?? true,
     ...(options.parallelSafe !== undefined ? { parallelSafe: options.parallelSafe } : {}),
     ...(options.parallelSafeForInput ? { parallelSafeForInput: options.parallelSafeForInput } : {}),
+    ...(options.parallelKey ? { parallelKey: options.parallelKey } : {}),
     async run() {
       state.active += 1;
       state.maxActive = Math.max(state.maxActive, state.active);
@@ -201,6 +203,66 @@ test("runtime: parallelSafeForInput 按调用参数决定并发（GET 并行、P
     // consume
   }
   assert.equal(postState.maxActive, 1, "POST/DELETE 等写方法仍应串行");
+});
+
+test("runtime: 常用文件工具支持并行，但同路径调用按顺序串行", async () => {
+  const write = createWriteTool();
+  const edit = createEditTool();
+  const read = createReadTool();
+  assert.equal(write.parallelSafe, true);
+  assert.equal(edit.parallelSafe, true);
+  assert.equal(read.parallelKey?.({ path: "src\\a.ts" }), "path:src/a.ts");
+  assert.equal(write.parallelKey?.({ path: "./src//a.ts" }), "path:src/a.ts");
+  assert.equal(edit.parallelKey?.({ path: "src\\a.ts" }), "path:src/a.ts");
+
+  const active = new Map<string, number>();
+  const state = { maxActive: 0, overlapSame: false, order: [] as string[] };
+  const tools = new ToolRegistry();
+  // 用专用实现记录不同路径的并发度与同路径是否重叠
+  tools.replaceAll([
+    {
+      name: "write",
+      description: "write",
+      inputSchema: { type: "object" },
+      risk: "write",
+      idempotent: true,
+      parallelSafe: true,
+      parallelKey: (input) => "path:" + String((input as { path?: string }).path ?? ""),
+      async run(raw) {
+        const path = String((raw as { path?: string }).path ?? "");
+        const current = (active.get(path) ?? 0) + 1;
+        active.set(path, current);
+        const total = [...active.values()].reduce((sum, value) => sum + value, 0);
+        state.maxActive = Math.max(state.maxActive, total);
+        if (current > 1) state.overlapSame = true;
+        state.order.push("start:" + path);
+        await delay(40);
+        state.order.push("end:" + path);
+        active.set(path, (active.get(path) ?? 1) - 1);
+        return { ok: true, content: path };
+      },
+    },
+  ]);
+  const provider = new MultiCallProvider([
+    { id: "a1", name: "write", arguments: JSON.stringify({ path: "a" }), waitMs: 0 },
+    { id: "b1", name: "write", arguments: JSON.stringify({ path: "b" }), waitMs: 0 },
+    { id: "a2", name: "write", arguments: JSON.stringify({ path: "a" }), waitMs: 0 },
+  ]);
+  const runtime = new AgentRuntime({
+    provider,
+    model: "primary",
+    tools,
+    systemPrompt: "test",
+    workspace: os.tmpdir(),
+    maxSteps: 3,
+    maxToolCalls: 10,
+  });
+  for await (const _event of runtime.run("并行写", new AbortController().signal)) {
+    // consume
+  }
+  assert.equal(state.maxActive, 2, "不同路径应并行");
+  assert.equal(state.overlapSame, false, "同路径调用不能重叠执行");
+  assert.equal(state.order.indexOf("end:a") < state.order.indexOf("start:a", state.order.indexOf("start:a") + 1), true);
 });
 
 
