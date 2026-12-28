@@ -16,7 +16,7 @@ import { messagesChars } from "./compact.ts";
 import { pruneIncompleteToolCalls, sanitizeBlockedText } from "./resume.ts";
 import type { RetrievalCache } from "@hl/domain-memory";
 import type { ConversationState } from "@hl/domain-bots";
-import type { ExecutionPlan } from "./execution-policy.ts";
+import { resolveTurnLimits, type ExecutionPlan } from "./execution-policy.ts";
 import type { LearningStore, TurnTrace } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
 import {
@@ -951,24 +951,16 @@ export const turnRunner = {
     const cleanInterrupted = (): boolean =>
       controller.signal.aborted && state.cleanInterruptTurnId === turn.id;
     try {
+      const turnLimits = resolveTurnLimits(state.profile);
       const runOptions =
         executionPlan?.mode === "direct"
           ? { mode: "direct" as const }
           : {
               mode: "task" as const,
-              ...(executionPlan
-                ? {
-                    maxSteps: Math.max(
-                      1,
-                      Math.min(state.profile.maxSteps, executionPlan.budgets.hardSteps),
-                    ),
-                    maxToolCalls: Math.max(
-                      0,
-                      Math.min(state.profile.maxToolCalls, executionPlan.budgets.hardToolCalls),
-                    ),
-                    softSteps: executionPlan.budgets.softSteps,
-                  }
-                : {}),
+              // 步数/工具调用硬上限只跟 Bot 配置，不用执行路由的固定预算覆盖配置
+              maxSteps: turnLimits.maxSteps,
+              maxToolCalls: turnLimits.maxToolCalls,
+              ...(executionPlan ? { softSteps: turnLimits.softSteps } : {}),
               ...(executionPlan?.allowedTools
                 ? { allowedTools: executionPlan.allowedTools }
                 : {}),

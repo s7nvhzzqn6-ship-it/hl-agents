@@ -6,6 +6,7 @@ import {
   matchCapabilityTools,
   missingSpecificRequirements,
   planTurnExecution,
+  resolveTurnLimits,
   taskContractNote,
   verifyTaskEvidence,
 } from "@hl/domain-bots";
@@ -95,6 +96,23 @@ test("execution policy: 目标 Bot 缺少所需能力时在委派前拦截", () 
   );
   assert.deepEqual(matched, ["mail_list"]);
   assert.equal(missingSpecificRequirements([{ name: "mail_list", description: "List inbox emails" }], reqs).length, 0);
+});
+
+test("execution policy: 步数/工具调用硬上限只跟 Bot 配置，不被路由预算截断", () => {
+  const limits = resolveTurnLimits({ maxSteps: 999, maxToolCalls: 999 });
+  assert.equal(limits.maxSteps, 999);
+  assert.equal(limits.maxToolCalls, 999);
+  assert.equal(limits.softSteps, 800);
+
+  const small = resolveTurnLimits({ maxSteps: 50, maxToolCalls: 0 });
+  assert.deepEqual(small, { maxSteps: 50, maxToolCalls: 0, softSteps: 40 });
+
+  // 配置为 1 时也不会出现 0/负值
+  assert.deepEqual(resolveTurnLimits({ maxSteps: 0, maxToolCalls: -1 }), {
+    maxSteps: 1,
+    maxToolCalls: 0,
+    softSteps: 1,
+  });
 });
 
 test("execution policy: 复杂任务使用更高行动预算", () => {
