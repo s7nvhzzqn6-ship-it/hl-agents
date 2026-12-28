@@ -7,6 +7,7 @@ import type {
   WorkspaceEnvironment,
 } from "@hl/contracts";
 import { normalizePlan, normalizeToolSteps, parseToolData, summarizeToolArgs } from "@hl/contracts";
+import { advanceRound } from "./execution-groups.ts";
 import type { BotAvatarPhase } from "../bot-avatar.tsx";
 
 /** degraded = SSE 长连不通但 HTTP 会话可用（例如移动网络/第三方浏览器缓冲 SSE） */
@@ -316,7 +317,7 @@ export function displayPhaseOf(bot: BotSummary): BotAvatarPhase {
 
 export function applyRun(turn: TurnView, event: RunPayload): TurnView {
   if (event.type === "step") {
-    return { ...turn, steps: (turn.steps ?? 0) + 1 };
+    return { ...turn, ...advanceRound(turn, event.index) };
   }
   if (event.type === "text" && turn.assistant) {
     return {
@@ -332,14 +333,17 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
   }
   if (event.type === "tool_call") {
     if (turn.tools.some((tool) => tool.callId === event.call.id)) return turn;
+    const round = turn.rounds ?? 1;
     return {
       ...turn,
+      ...(turn.rounds ? {} : { rounds: round }),
       tools: [
         ...turn.tools,
         {
           callId: event.call.id,
           name: event.call.name,
           state: "running",
+          round,
           summary: summarize(event.call.name, event.call.arguments),
         },
       ],

@@ -1470,7 +1470,7 @@ export function BotSettingsDialog({
             </div>
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
-                <span className="text-[12px] text-zinc-600">每轮步数</span>
+                <span className="text-[12px] text-zinc-600">最多 AI 轮数</span>
                 <div className="mt-1 flex items-baseline gap-2">
                   <input
                     type="number"
@@ -1489,7 +1489,7 @@ export function BotSettingsDialog({
                 </div>
               </label>
               <label className="block rounded-xl bg-black/[0.03] px-3 py-2.5">
-                <span className="text-[12px] text-zinc-600">工具调用上限</span>
+                <span className="text-[12px] text-zinc-600">最多操作步数</span>
                 <div className="mt-1 flex items-baseline gap-2">
                   <input
                     type="number"

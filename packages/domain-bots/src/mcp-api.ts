@@ -70,16 +70,26 @@ function mapMcpError(error: unknown): never {
   throw error;
 }
 
+async function reloadMcpUnchecked(
+  ctx: Ctx,
+  action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed",
+  name?: string,
+): Promise<void> {
+  const effective = await ctx.mcpServers.effective(ctx.mcpFileServers);
+  await ctx.mcp.reload(effective);
+  // 运行中的 Bot 由 replaceRuntime 自动延迟到 Turn 结束再换 runtime；
+  // 这里不因当前 Turn 正在执行而阻塞 MCP 配置保存/连接。
+  await ctx.rebuildRuntimesFor(ctx.botsAffectedByMcp(name));
+  ctx.broadcastHost({ type: "mcp.changed", id: name, action });
+}
+
 export async function reloadMcp(
   ctx: Ctx,
   action: "created" | "updated" | "removed" | "toggled" | "restarted" | "refreshed",
   name?: string,
 ): Promise<void> {
   assertMcpIdle(ctx);
-  const effective = await ctx.mcpServers.effective(ctx.mcpFileServers);
-  await ctx.mcp.reload(effective);
-  await ctx.rebuildRuntimesFor(ctx.botsAffectedByMcp(name));
-  ctx.broadcastHost({ type: "mcp.changed", id: name, action });
+  await reloadMcpUnchecked(ctx, action, name);
 }
 
 export const mcpApi = {
@@ -215,6 +225,84 @@ export const mcpApi = {
   async mcpReloadAll(this: Ctx): Promise<McpServerView[]> {
     await reloadMcp(this, "refreshed");
     return this.mcpView();
+  },
+
+  /**
+   * Agent 工具专用：保存/更新 MCP 配置并可立即启停。
+   * 不受“当前有 Turn 在运行”阻塞；MCP 连接立即 reload，活跃 runtime 的重建由
+   * replaceRuntime 延迟到当前 Turn 结束，返回结果明确告知下一轮对话生效。
+   */
+  async mcpAgentSave(
+    this: Ctx,
+    input: Record<string, unknown>,
+    options: { enabled?: boolean; confirm?: boolean } = {},
+  ): Promise<{ servers: McpServerView[]; name: string; enabled: boolean; applied: boolean }> {
+    const requestedName = typeof input.name === "string" ? input.name.trim() : "";
+    const before = await this.mcpServers.merge(this.mcpFileServers);
+    const existing = before.find((entry) => entry.config.name === requestedName);
+    try {
+      const saved = await this.mcpServers.upsert(input, options.confirm === true);
+      const enabled = options.enabled ?? true;
+      await this.mcpServers.setEnabled(saved.name, enabled);
+      await reloadMcpUnchecked(this, existing ? "updated" : "created", saved.name);
+      return {
+        servers: await this.mcpView(),
+        name: saved.name,
+        enabled,
+        applied: true,
+      };
+    } catch (error) {
+      return mapMcpError(error);
+    }
+  },
+
+  /** Agent 工具专用：启停/重启/删除/重载 MCP server，允许当前 Turn 内调用。 */
+  async mcpAgentAction(
+    this: Ctx,
+    name: string,
+    action: "enable" | "disable" | "restart" | "remove" | "reload",
+  ): Promise<{
+    servers: McpServerView[];
+    action: string;
+    name?: string;
+    applied: boolean;
+  }> {
+    try {
+      if (action === "reload") {
+        await reloadMcpUnchecked(this, "refreshed");
+        return { servers: await this.mcpView(), action, applied: true };
+      }
+      const merged = await this.mcpServers.merge(this.mcpFileServers);
+      const target = merged.find((entry) => entry.config.name === name);
+      if (!target) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not found: " + name);
+      if (action === "enable" || action === "disable") {
+        await this.mcpServers.setEnabled(name, action === "enable");
+        await reloadMcpUnchecked(this, "toggled", name);
+      } else if (action === "remove") {
+        if (target.source !== "web") {
+          throw new HttpError(
+            403,
+            "MCP_CONFIG_READONLY",
+            target.source === "dir"
+              ? "mcp.d servers are read-only; remove the file or add a web override"
+              : "config.yaml servers cannot be removed; add a web override or disable it",
+          );
+        }
+        await this.mcpServers.remove(name);
+        await reloadMcpUnchecked(this, "removed", name);
+      } else if (action === "restart") {
+        if (!target.enabled) {
+          throw new HttpError(409, "MCP_DISABLED", "enable the server before restarting it");
+        }
+        const restarted = await this.mcp.restart(name);
+        if (!restarted) throw new HttpError(404, "MCP_NOT_FOUND", "mcp server not running: " + name);
+        await this.rebuildRuntimesFor(this.botsAffectedByMcp(name));
+        this.broadcastHost({ type: "mcp.changed", id: name, action: "restarted" });
+      }
+      return { servers: await this.mcpView(), action, name, applied: true };
+    } catch (error) {
+      return mapMcpError(error);
+    }
   },
 
   /** 一键添加仓库自带的示例 server 并启用；无需重启 host */

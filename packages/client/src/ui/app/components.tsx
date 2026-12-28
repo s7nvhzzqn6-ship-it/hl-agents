@@ -54,6 +54,12 @@ import {
   splitDelegationDetail,
   type DelegationDetailView,
 } from "./delegation-detail.ts";
+import {
+  executionRoundLabel,
+  executionSummaryText,
+  groupExecutionTools,
+  type ExecutionRoundGroup,
+} from "./execution-groups.ts";
 import { OpenUIBlock, ToolDataBlock } from "./openui-lazy.tsx";
 import { useShowTurnUsage } from "./appearance.ts";
 const TurnDetailsDialog = lazy(() => import("./dialogs.tsx").then((module) => ({ default: module.TurnDetailsDialog })));
@@ -597,15 +603,13 @@ function useRunningSeconds(running: boolean): number | null {
   return running ? Math.max(0, Math.floor((now - startedRef.current) / 1000)) : null;
 }
 
-/** 单步工具调用：紧凑卡片 + 时间线节点；命令/输出默认单行，点击展开查看全文 */
+/** 单步工具调用：轮次内单行摘要，点击展开参数与输出 */
 function ExecutionStep({
   tool,
   index,
-  isLast,
 }: {
   tool: ToolView;
   index: number;
-  isLast: boolean;
 }) {
   const running = tool.state === "running";
   const runningSeconds = useRunningSeconds(running);
@@ -618,191 +622,161 @@ function ExecutionStep({
   const failed = tool.state === "error";
   const summary = tool.summary?.trim() ?? "";
   const preview = tool.preview?.trim() ?? "";
-  const previewLines = preview ? preview.split("\n") : [];
-  const resultLine = previewLines[0] ?? "";
-  const isCommand =
-    tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_");
   const label = toolLabel(tool.name);
   const knownTool = label !== tool.name;
-  const hasDetail =
-    summary.split("\n").length > 1 ||
-    summary.length > 90 ||
-    previewLines.length > 1 ||
-    preview.length > 90;
+  const hasDetail = Boolean(summary || preview);
   const [open, setOpen] = useState(false);
   const expanded = hasDetail && open;
   return (
-    <div className="exec-step-wrap flex gap-2.5">
-      <div className="relative flex w-[18px] shrink-0 flex-col items-center">
-        <span
-          className={
-            "exec-node " +
-            (running ? "is-running" : failed ? "is-error" : "is-done")
-          }
-          aria-hidden="true"
-        >
-          {running ? null : failed ? <XIcon size={10} /> : <CheckIcon size={10} />}
-        </span>
-        {!isLast ? <span className="exec-rail" aria-hidden="true" /> : null}
-      </div>
-      <div
+    <div
+      className={
+        "exec-step-row " +
+        (running ? "is-running" : failed ? "is-error" : "is-done") +
+        (expanded ? " is-open" : "")
+      }
+    >
+      <span
         className={
-          "exec-step relative min-w-0 flex-1 rounded-xl border px-3 py-2 transition-[border-color,background-color,box-shadow] duration-200 " +
-          (running
-            ? "exec-step-running border-amber-500/25 shadow-[0_2px_12px_-8px_rgba(180,83,9,0.35)]"
-            : failed
-              ? "border-rose-500/20 bg-rose-50/45"
-              : "border-black/[0.06] bg-white/75 hover:border-black/[0.11] hover:bg-white")
+          "exec-step-dot " + (running ? "is-running" : failed ? "is-error" : "is-done")
         }
+        aria-hidden="true"
       >
-        <div className="flex items-center gap-2">
-          <span className="w-5 shrink-0 font-mono text-[10.5px] tabular-nums text-zinc-300">
-            {String(index + 1).padStart(2, "0")}
+        {running ? <i className="exec-live-dot" /> : failed ? <XIcon size={10} /> : <CheckIcon size={10} />}
+      </span>
+      <span className="exec-step-index">{String(index + 1).padStart(2, "0")}</span>
+      <span
+        className={
+          "exec-step-name " +
+          (knownTool ? "text-[12px]" : "font-mono text-[11px] text-zinc-700")
+        }
+        title={tool.name}
+      >
+        {label}
+      </span>
+      <span className="exec-step-brief" title={summary || undefined}>
+        {summary || (running ? "正在准备参数…" : "")}
+      </span>
+      <span className="exec-step-meta">
+        {running ? (
+          <span className="inline-flex items-center gap-1 text-amber-700">
+            <i className="exec-live-dot" aria-hidden="true" />
+            {runningLabel ? <span className="font-normal tabular-nums">{runningLabel}</span> : null}
           </span>
-          <span
-            className={
-              "min-w-0 truncate font-medium text-zinc-800 " +
-              (knownTool ? "text-[12.5px]" : "font-mono text-[11.5px] text-zinc-700")
-            }
-            title={tool.name}
-          >
-            {label}
+        ) : failed ? (
+          <span className="font-medium text-rose-600">
+            {tool.errorCode ? errorLabel(tool.errorCode) : "失败"}
           </span>
-          <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            {running ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-700">
-                <i className="exec-live-dot" aria-hidden="true" />
-                运行中
-                {runningLabel ? (
-                  <span className="font-normal tabular-nums text-amber-700/75">{runningLabel}</span>
-                ) : null}
-              </span>
-            ) : failed ? (
-              <span className="text-[11px] font-medium text-rose-600">
-                {tool.errorCode ? errorLabel(tool.errorCode) : "失败"}
-              </span>
-            ) : null}
-            {hasDetail ? (
-              <button
-                type="button"
-                onClick={() => setOpen((value) => !value)}
-                aria-expanded={expanded}
-                aria-label={expanded ? "收起步骤详情" : "展开步骤详情"}
-                className="flex h-5 w-5 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-black/[0.06] hover:text-zinc-700"
-              >
-                <ChevronDownIcon
-                  size={12}
-                  className={"transition-transform duration-200 " + (expanded ? "rotate-180" : "")}
-                />
-              </button>
-            ) : null}
-          </span>
-        </div>
-        {summary ? (
-          isCommand ? (
-            <div
-              className={
-                "exec-command thin-scroll rounded-lg border border-black/[0.035] bg-black/[0.028] font-mono text-[11.5px] leading-5 text-zinc-700 " +
-                (expanded ? "is-open mt-2 px-3 py-2" : "mt-1.5 px-2.5 py-1.5")
-              }
-              title={hasDetail ? undefined : summary}
-            >
-              {expanded ? (
-                <div className="exec-detail-label">命令</div>
-              ) : null}
-              <span className="exec-command-text whitespace-pre-wrap break-words">
-                {tool.name === "bash" ? (
-                  <span className="select-none text-zinc-400">$ </span>
-                ) : null}
-                {summary}
-              </span>
-            </div>
-          ) : (
-            <div
-              className={
-                "exec-summary " +
-                (expanded
-                  ? "is-open thin-scroll mt-2 rounded-lg border border-black/[0.05] bg-black/[0.02] px-3 py-2"
-                  : "mt-1")
-              }
-              title={hasDetail ? undefined : summary}
-            >
-              {expanded ? <div className="exec-detail-label">参数</div> : null}
-              <p
-                className={
-                  "text-[11.5px] leading-5 text-zinc-600 " +
-                  (expanded ? "whitespace-pre-wrap break-words" : "exec-clamp-2")
-                }
-              >
-                {summary}
-              </p>
-            </div>
-          )
-        ) : running ? (
-          <p className="pulse-soft mt-1 text-[11.5px] text-zinc-400">正在准备参数…</p>
+        ) : tool.steps && tool.steps.length > 0 ? (
+          <span className="text-zinc-500">子代理 {tool.steps.length} 步</span>
         ) : null}
-        {resultLine ? (
-          <div
-            className={
-              "exec-result-row mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-5 " +
-              (expanded ? "is-open" : "")
-            }
-          >
-            <span
-              className={
-                "exec-result-arrow mt-px shrink-0 " +
-                (failed ? "text-rose-400" : "text-zinc-300")
-              }
-              aria-hidden="true"
-            >
-              ↳
-            </span>
-            <div
-              className={
-                "exec-result-wrap thin-scroll min-w-0 flex-1 " +
-                (expanded ? "is-open " : "") +
-                (expanded && failed ? "is-error" : "")
-              }
-            >
-              {expanded ? (
-                <div
-                  className={
-                    "exec-detail-label " + (failed ? "exec-detail-label-error" : "")
-                  }
-                >
-                  {failed ? "错误输出" : "输出"}
-                </div>
-              ) : null}
-              <div
-                className={
-                  "exec-result-text " +
-                  (expanded
-                    ? "is-open font-mono text-[11.5px] leading-5 " +
-                      (failed ? "text-rose-700" : "text-zinc-700")
-                    : failed
-                      ? "text-rose-600/90"
-                      : "text-zinc-500")
-                }
-                title={hasDetail ? undefined : preview}
-              >
-                {expanded ? preview : resultLine}
+      </span>
+      {hasDetail ? (
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={expanded}
+          aria-label={expanded ? "收起步骤详情" : "展开步骤详情"}
+          className="exec-step-toggle"
+        >
+          <ChevronDownIcon
+            size={12}
+            className={"transition-transform duration-200 " + (expanded ? "rotate-180" : "")}
+          />
+        </button>
+      ) : (
+        <span className="exec-step-toggle" aria-hidden="true" />
+      )}
+      {expanded ? (
+        <div className="exec-step-detail">
+          {summary ? (
+            <div className="exec-detail-block">
+              <div className="exec-detail-label">
+                {tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_")
+                  ? "命令 / 参数"
+                  : "参数"}
               </div>
+              <pre className="exec-detail-pre thin-scroll">{summary}</pre>
             </div>
-          </div>
+          ) : null}
+          {preview ? (
+            <div className={"exec-detail-block " + (failed ? "is-error" : "")}>
+              <div className={"exec-detail-label " + (failed ? "exec-detail-label-error" : "")}>
+                {failed ? "错误输出" : "输出"}
+              </div>
+              <pre className="exec-detail-pre thin-scroll">{preview}</pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ExecutionRoundSection({
+  group,
+  expanded,
+  onToggle,
+  indexOf,
+  running,
+  currentRound,
+}: {
+  group: ExecutionRoundGroup;
+  expanded: boolean;
+  onToggle: () => void;
+  indexOf: Map<string, number>;
+  running: boolean;
+  currentRound: number | null;
+}) {
+  const isCurrent = running && group.round !== null && group.round === currentRound;
+  const status = group.errorCount > 0 ? "is-error" : isCurrent ? "is-running" : "is-done";
+  return (
+    <div className={"exec-round " + (group.legacy ? "is-legacy " : "") + (expanded ? "is-open" : "")}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        className="exec-round-head"
+      >
+        <span className={"exec-round-dot " + status} aria-hidden="true" />
+        <span className="exec-round-title">{executionRoundLabel(group.round)}</span>
+        <span className="exec-round-count">{group.tools.length} 步操作</span>
+        {group.errorCount > 0 ? (
+          <span className="exec-round-errors">{group.errorCount} 异常</span>
         ) : null}
-        {tool.steps && tool.steps.length > 0 ? (
-          <div className="mt-1.5 inline-flex items-center rounded-full bg-black/[0.035] px-2 py-0.5 text-[11px] text-zinc-500">
-            子代理执行 {tool.steps.length} 步 · 步骤详情见「执行详情」
-          </div>
+        {isCurrent ? (
+          <span className="exec-round-live">
+            <i className="exec-live-dot" aria-hidden="true" />
+            进行中
+          </span>
         ) : null}
-      </div>
+        <span className="exec-round-brief">
+          {group.tools
+            .slice(0, 3)
+            .map((tool) => toolLabel(tool.name))
+            .join(" · ") + (group.tools.length > 3 ? ` +${group.tools.length - 3}` : "")}
+        </span>
+        <ChevronDownIcon
+          size={12}
+          className={"exec-round-chevron " + (expanded ? "is-open" : "")}
+        />
+      </button>
+      {expanded ? (
+        <div className="exec-round-steps">
+          {group.tools.map((tool) => (
+            <ExecutionStep
+              key={tool.callId}
+              tool={tool}
+              index={indexOf.get(tool.callId) ?? 0}
+            />
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
 
 /**
- * 执行轨迹：运行中逐条追加命令与结果，完成后保留可折叠记录而不是整块消失。
- * 列表内部平滑跟随最新一步，用户上滚后暂停跟随并出现「跟随最新」按钮。
+ * 执行轨迹：按 AI 请求轮次分组，轮内步骤单行展示；运行中跟随当前轮，完成后折叠历史轮。
  */
 function ExecutionTrace({
   turn,
@@ -814,26 +788,37 @@ function ExecutionTrace({
   onStop?: () => void;
 }) {
   const running = turn.status === "running";
-  // 运行中默认展开；本轮结束后保持展开，历史轮次从快照加载时收起。
   const [open, setOpen] = useState(running);
   const [following, setFollowing] = useState(true);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  // 平滑滚动进行期间忽略 onScroll，否则动画中途会被误判成“用户上滚”而中断跟随。
   const autoFollowRef = useRef(false);
   const elapsed = useExecElapsed(turn.startedAt, running, turn.endedAt);
-  const errorCount = turn.tools.filter((tool) => tool.state === "error").length;
-  // 只把最终未完成的轮次标成红色失败；已完成轮次里的中间报错多是门禁拦截/重试，
-  // 展示为“已恢复”，避免一轮成功任务因为一次中间重试看起来像失败。
+  const groups = useMemo(() => groupExecutionTools(turn), [turn]);
+  const toolIndex = useMemo(
+    () => new Map(turn.tools.map((tool, index) => [tool.callId, index])),
+    [turn.tools],
+  );
+  const [expandedRounds, setExpandedRounds] = useState<Set<string>>(new Set());
+  const currentGroup = groups.groups[groups.groups.length - 1];
+  const currentRound = currentGroup?.round ?? null;
+  const currentKey = currentGroup ? (currentRound === null ? "legacy" : String(currentRound)) : "";
+  const lastAutoKeyRef = useRef<string | null>(null);
+  const wasRunningRef = useRef(running);
+  const errorCount = groups.errorCount;
   const turnFailed =
     !running &&
     (turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted");
   const recoveredErrorCount = !running && !turnFailed ? errorCount : 0;
-  const traceSignature = turn.tools
+  const traceSignature = `${groups.rounds ?? ""}:${turn.tools
     .map(
       (tool) =>
-        `${tool.callId}:${tool.state}:${tool.summary?.length ?? 0}:${tool.preview?.length ?? 0}`,
+        `${tool.callId}:${tool.round ?? ""}:${tool.state}:${tool.summary?.length ?? 0}:${tool.preview?.length ?? 0}`,
     )
-    .join("|");
+    .join("|")}`;
+  const roundKeys = groups.groups.map((group) =>
+    group.round === null ? "legacy" : String(group.round),
+  );
+  const allExpanded = roundKeys.length > 0 && roundKeys.every((key) => expandedRounds.has(key));
 
   useEffect(() => {
     if (running) {
@@ -841,6 +826,20 @@ function ExecutionTrace({
       setFollowing(true);
     }
   }, [running]);
+
+  useEffect(() => {
+    if (running) {
+      if (!currentKey || lastAutoKeyRef.current === currentKey) return;
+      lastAutoKeyRef.current = currentKey;
+      wasRunningRef.current = true;
+      setExpandedRounds(new Set([currentKey]));
+      return;
+    }
+    if (wasRunningRef.current) {
+      wasRunningRef.current = false;
+      setExpandedRounds(new Set());
+    }
+  }, [running, currentKey]);
 
   useEffect(() => {
     if (!open || !following) return;
@@ -856,7 +855,7 @@ function ExecutionTrace({
       autoFollowRef.current = false;
       cancelFollowBottom(node);
     };
-  }, [open, following, traceSignature]);
+  }, [open, following, traceSignature, expandedRounds]);
 
   return (
     <section
@@ -880,24 +879,29 @@ function ExecutionTrace({
             {running ? null : turnFailed ? <XIcon size={10} /> : <CheckIcon size={10} />}
           </span>
           <span className="shrink-0 font-semibold text-zinc-800">执行过程</span>
-          <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-zinc-400">
-            <span className="rounded-full bg-black/[0.04] px-1.5 py-px tabular-nums text-zinc-500">
-              {turn.tools.length} 步
+          <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11.5px] text-zinc-400">
+            {groups.rounds !== undefined ? (
+              <span className="shrink-0 rounded-full bg-black/[0.04] px-1.5 py-px tabular-nums text-zinc-500">
+                {groups.rounds} 轮
+              </span>
+            ) : null}
+            <span className="shrink-0 rounded-full bg-black/[0.04] px-1.5 py-px tabular-nums text-zinc-500">
+              {groups.steps} 步操作
             </span>
-            <span className="rounded-full bg-black/[0.04] px-1.5 py-px tabular-nums text-zinc-500">
+            <span className="shrink-0 rounded-full bg-black/[0.04] px-1.5 py-px tabular-nums text-zinc-500">
               用时 {elapsed}
             </span>
             {errorCount > 0 ? (
               turnFailed ? (
-                <span className="rounded-full bg-rose-500/10 px-1.5 py-px tabular-nums text-rose-600">
+                <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-px tabular-nums text-rose-600">
                   {errorCount} 失败
                 </span>
               ) : running ? (
-                <span className="rounded-full bg-amber-500/10 px-1.5 py-px tabular-nums text-amber-700">
+                <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-px tabular-nums text-amber-700">
                   {errorCount} 次异常
                 </span>
               ) : recoveredErrorCount > 0 ? (
-                <span className="rounded-full bg-amber-500/10 px-1.5 py-px tabular-nums text-amber-700">
+                <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-px tabular-nums text-amber-700">
                   {recoveredErrorCount} 次异常已恢复
                 </span>
               ) : null
@@ -946,20 +950,58 @@ function ExecutionTrace({
               const next = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
               setFollowing((value) => (value === next ? value : next));
             }}
-            className="thin-scroll exec-trace space-y-2 overflow-y-auto border-t border-black/[0.055] px-3 py-2.5"
+            className="thin-scroll exec-trace space-y-1.5 overflow-y-auto border-t border-black/[0.055] px-3 py-2.5"
           >
-            {turn.tools.map((tool, index) => (
-              <ExecutionStep
-                key={tool.callId}
-                tool={tool}
-                index={index}
-                isLast={index === turn.tools.length - 1}
-              />
-            ))}
+            {roundKeys.length > 1 ? (
+              <div className="exec-rounds-toolbar">
+                <span>{groups.groups.length} 个轮次分组</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFollowing(false);
+                    setExpandedRounds(allExpanded ? new Set() : new Set(roundKeys));
+                  }}
+                >
+                  {allExpanded ? "全部折叠" : "展开全部"}
+                </button>
+              </div>
+            ) : null}
+            {groups.groups.map((group, index) => {
+              const key = group.round === null ? "legacy" : String(group.round);
+              return (
+                <ExecutionRoundSection
+                  key={key + ":" + index}
+                  group={group}
+                  expanded={expandedRounds.has(key)}
+                  onToggle={() => {
+                    setFollowing(false);
+                    setExpandedRounds((current) => {
+                      const next = new Set(current);
+                      if (next.has(key)) next.delete(key);
+                      else next.add(key);
+                      return next;
+                    });
+                  }}
+                  indexOf={toolIndex}
+                  running={running}
+                  currentRound={currentRound}
+                />
+              );
+            })}
+            {!running &&
+            groups.rounds !== undefined &&
+            groups.lastToolRound > 0 &&
+            groups.rounds > groups.lastToolRound ? (
+              <div className="exec-round exec-round-final">
+                <CheckIcon size={11} />
+                <span className="exec-round-title">第 {groups.rounds} 轮</span>
+                <span className="exec-round-count">最终回复</span>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>
-      {open && !following ? (
+      {running && open && !following ? (
         <button
           type="button"
           onClick={() => {
@@ -1677,22 +1719,21 @@ function turnUsageText(turn: TurnView): string | null {
   return parts.join(" · ");
 }
 
-function turnStepsText(turn: TurnView): string | null {
-  if (typeof turn.steps !== "number" || !Number.isFinite(turn.steps)) return null;
-  return `执行步数 ${Math.max(0, Math.round(turn.steps))}`;
+function turnExecutionText(turn: TurnView): string | null {
+  return executionSummaryText(turn) ?? null;
 }
 
 /**
  * 回复底部脚注：本轮耗时放最前，用户一眼能看到这次任务花了多久；
- * 用量与费用可在外观设置里关闭，执行步数始终保留在最后。
+ * 用量与费用可在外观设置里关闭，执行轮次/步数摘要始终保留在最后。
  */
 function turnMetaText(turn: TurnView, showTurnUsage: boolean): string | null {
   const duration = turnDurationText(turn);
   const usage = showTurnUsage ? turnUsageText(turn) : null;
-  const steps = turnStepsText(turn);
+  const execution = turnExecutionText(turn);
   const details: string[] = [];
   if (usage) details.push(usage);
-  if (steps) details.push(steps);
+  if (execution) details.push(execution);
   if (duration && details.length > 0) {
     return `本轮耗时 ${duration} · ${details.join(" · ")}`;
   }

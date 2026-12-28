@@ -56,8 +56,8 @@ max_context_chars: 200000        # 默认 200000
   - `outputPerMillion`：输出价（必填）。
   - `peak`（可选）：高峰时段单价档，结构同上。填了之后按调用时间自动选档——北京时间工作日 9:00-12:00、14:00-18:00 为高峰，其余为空闲；法定节假日无法在本地判断，按工作日估算。以 DeepSeek Flash 为例（人民币）：空闲档 `{ inputPerMillion: 1, cacheReadPerMillion: 0.02, outputPerMillion: 4 }`，高峰档 `{ inputPerMillion: 2, cacheReadPerMillion: 0.04, outputPerMillion: 8 }`。
 - `fallbackModel`：备用模型名（须在模型池内）；主模型失败且尚未输出内容时自动降级，空字符串表示不启用。
-- `defaultMaxSteps`：默认单轮步数，上限 999。
-- `defaultMaxToolCalls`：默认单轮工具调用上限，上限 999。
+- `defaultMaxSteps`：默认单轮最多 AI 轮数（每次请求模型算一轮），上限 999。
+- `defaultMaxToolCalls`：默认单轮最多操作步数（顶层工具调用次数），上限 999。
 - `defaultWorkspace` / `defaultWorkspaceEnv` / `defaultWorkspaceConnectionId`：新 Bot 默认工作目录、运行环境（`windows` / `wsl` / `remote`）与远端连接。
 - `hostName`：host 显示名；`uiFontSize`：界面字号（`sm` / `md` / `lg`）；`uiTheme`：界面主题（`light` / `dark` / `system`）。
 - `remoteConnections`：远端 SSH 连接列表（凭证只存保管库引用，见 README「远端工作区（SSH）」）。
@@ -76,7 +76,7 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `workspace` | 该 Bot 的工具工作目录 |
 | `workspaceEnv` / `workspaceConnectionId` | 运行环境（`windows` / `wsl` / `remote`，缺省按 `windows`）与远端连接 id |
 | `model` | 从全局模型池选择 |
-| `maxSteps` / `maxToolCalls` | 单轮上限 |
+| `maxSteps` / `maxToolCalls` | 单轮最多 AI 轮数 / 最多操作步数 |
 | `contextChars` | 上下文预算（字符），32000–2000000；到达 70% 触发自动摘要 |
 | `reasoningEffort` | `auto / off / low / medium / high` |
 | `enabledTools` | 内置与协作工具白名单；省略为全部启用，空数组为全部关闭。`workspace_file_link`、`context_manage`、`update_plan`、MCP 工具、浏览器工具与执行手工具始终可用，不受该白名单影响 |

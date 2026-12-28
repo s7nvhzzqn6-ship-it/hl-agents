@@ -1,0 +1,112 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { ToolView, TurnView } from "@hl/contracts";
+import {
+  advanceRound,
+  executionRoundCount,
+  executionSummaryText,
+  groupExecutionTools,
+} from "../../packages/client/src/ui/app/execution-groups.ts";
+
+function tool(callId: string, name: string, round?: number, state: ToolView["state"] = "done"): ToolView {
+  return {
+    callId,
+    name,
+    state,
+    ...(round !== undefined ? { round } : {}),
+    summary: name + " args",
+  };
+}
+
+function turn(partial: Pick<TurnView, "tools"> & Partial<TurnView>): Pick<TurnView, "tools" | "rounds" | "steps"> {
+  return { tools: partial.tools, rounds: partial.rounds, steps: partial.steps };
+}
+
+test("execution groups: 按 AI 轮次分组并统计轮数与步操作", () => {
+  const input = turn({
+    rounds: 3,
+    steps: 3,
+    tools: [
+      tool("a", "read", 1),
+      tool("b", "bash", 1),
+      tool("c", "edit", 2, "error"),
+      tool("d", "bash", 3),
+    ],
+  });
+  assert.equal(executionRoundCount(input), 3);
+  assert.equal(executionSummaryText(input), "3 轮 · 4 步操作");
+  const grouped = groupExecutionTools(input);
+  assert.equal(grouped.rounds, 3);
+  assert.equal(grouped.steps, 4);
+  assert.equal(grouped.errorCount, 1);
+  assert.equal(grouped.legacy, false);
+  assert.equal(grouped.lastToolRound, 3);
+  assert.deepEqual(
+    grouped.groups.map((group) => ({ round: group.round, count: group.tools.length, errors: group.errorCount })),
+    [
+      { round: 1, count: 2, errors: 0 },
+      { round: 2, count: 1, errors: 1 },
+      { round: 3, count: 1, errors: 0 },
+    ],
+  );
+});
+
+test("execution groups: 同轮多个并行工具合并为一个轮次", () => {
+  const grouped = groupExecutionTools(
+    turn({
+      rounds: 2,
+      tools: [tool("a", "read", 1), tool("b", "bash", 1), tool("c", "http_request", 1)],
+    }),
+  );
+  assert.equal(grouped.groups.length, 1);
+  assert.equal(grouped.groups[0]?.round, 1);
+  assert.equal(grouped.groups[0]?.tools.length, 3);
+  assert.equal(grouped.rounds, 2);
+  assert.equal(executionSummaryText(turn({ rounds: 2, tools: [tool("a", "read", 1)] })), "2 轮 · 1 步操作");
+});
+
+test("execution groups: 旧记录缺少 tool.round 时降级为单个历史步骤组", () => {
+  const legacy = turn({ steps: 12, tools: [tool("a", "bash"), tool("b", "read")] });
+  assert.equal(executionRoundCount(legacy), 12);
+  assert.equal(executionSummaryText(legacy), "12 轮 · 2 步操作");
+  const grouped = groupExecutionTools(legacy);
+  assert.equal(grouped.legacy, true);
+  assert.equal(grouped.groups.length, 1);
+  assert.equal(grouped.groups[0]?.round, null);
+  assert.equal(grouped.groups[0]?.legacy, true);
+  assert.equal(grouped.lastToolRound, 0);
+});
+
+test("execution groups: 无工具的回答不显示步数摘要", () => {
+  assert.equal(executionSummaryText(turn({ rounds: 1, tools: [] })), undefined);
+  assert.equal(executionSummaryText(turn({ rounds: 2, tools: [] })), "2 轮");
+  assert.equal(executionSummaryText(turn({ tools: [] })), undefined);
+  assert.equal(groupExecutionTools(turn({ rounds: 1, tools: [] })).groups.length, 0);
+});
+
+test("execution groups: 每次 step 事件按 index 推进轮次并兼容无 index", () => {
+  const first = advanceRound({}, 1);
+  assert.deepEqual(first, { steps: 1, rounds: 1 });
+  const second = advanceRound(first, 2);
+  assert.deepEqual(second, { steps: 2, rounds: 2 });
+  assert.deepEqual(advanceRound(second, undefined), { steps: 3, rounds: 3 });
+  // index 回退或跳变不应减少已有轮数
+  assert.deepEqual(advanceRound(second, 2), { steps: 3, rounds: 2 });
+});
+
+test("execution groups: 工具缺少 round 时归到第 1 轮", () => {
+  const grouped = groupExecutionTools(
+    turn({
+      rounds: 2,
+      tools: [tool("a", "bash"), tool("b", "read", 2)],
+    }),
+  );
+  assert.equal(grouped.legacy, false);
+  assert.deepEqual(
+    grouped.groups.map((group) => ({ round: group.round, ids: group.tools.map((item) => item.callId) })),
+    [
+      { round: 1, ids: ["a"] },
+      { round: 2, ids: ["b"] },
+    ],
+  );
+});

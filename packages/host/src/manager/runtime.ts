@@ -49,6 +49,7 @@ import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot } from "@hl/domain-bots";
 import type { ModelEntry } from "@hl/domain-bots";
 import { GATEWAY_FRIENDS_TOOL, GATEWAY_SEND_DM_TOOL } from "./tools/gateway-tools.ts";
+import { MCP_MANAGEMENT_TOOL_NAMES } from "./tools/mcp-tools.ts";
 import type { StablePromptCache } from "@hl/domain-memory";
 import { generateSystemPrompt, type LibrarySpec } from "@openuidev/lang-core";
 import openuiChatSpec from "../openui-chat.spec.json" with { type: "json" };
@@ -224,6 +225,7 @@ export interface RuntimeCtx {
   workspaceFileLinkTool(botId: string): Tool;
   collaborationToolsFor(botId: string): Tool[];
   isPrimaryBot(botId: string): boolean;
+  mcpConfigAllowedForBot(botId: string): boolean;
   buildContextTool(botId: string): Tool;
   connectorPackageDefinitions(): ConnectorPackageDefinition[];
   resolveVaultForBot(
@@ -675,6 +677,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               PLAN_TOOL_NAME,
               // 主 Bot 的 Gateway 社交工具常驻，避免历史白名单把新工具静默挡掉
               ...(ctx.isPrimaryBot(botId) ? [GATEWAY_FRIENDS_TOOL, GATEWAY_SEND_DM_TOOL] : []),
+              ...(ctx.mcpConfigAllowedForBot(botId) ? [...MCP_MANAGEMENT_TOOL_NAMES] : []),
               ...(computerTaskAllowed ? [COMPUTER_TASK_TOOL_NAME] : []),
               ...(computerTaskAllowed ? computerTools.map((tool) => tool.name) : []),
               ...mcpTools.map((tool) => tool.name),

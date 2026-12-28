@@ -467,15 +467,20 @@ export async function subscribe(ctx: ConversationCtx,
 export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn: TurnView, event: RunEvent): void {
     if (event.type === "step") {
       turn.steps = (turn.steps ?? 0) + 1;
+      const index = typeof event.index === "number" && Number.isFinite(event.index) ? Math.max(1, Math.round(event.index)) : turn.steps;
+      turn.rounds = Math.max(turn.rounds ?? 0, index);
     } else if (event.type === "text" && turn.assistant) {
       turn.assistant.content += event.delta;
     } else if (event.type === "thinking" && turn.assistant) {
       turn.assistant.thinking = (turn.assistant.thinking ?? "") + event.delta;
     } else if (event.type === "tool_call") {
+      const round = turn.rounds ?? 1;
+      if (!turn.rounds) turn.rounds = round;
       turn.tools.push({
         callId: event.call.id,
         name: event.call.name,
         state: "running",
+        round,
         summary: summarizeToolArgs(event.call.name, event.call.arguments),
       });
     } else if (event.type === "tool_result") {

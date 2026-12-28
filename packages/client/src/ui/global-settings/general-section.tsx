@@ -99,7 +99,7 @@ export function GeneralSection({
       </div>
       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
-          <span className="text-[12px] text-zinc-500">每轮步数</span>
+          <span className="text-[12px] text-zinc-500">最多 AI 轮数</span>
           <input
             type="number"
             min={1}
@@ -110,7 +110,7 @@ export function GeneralSection({
           />
         </label>
         <label className="block rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.07]">
-          <span className="text-[12px] text-zinc-500">工具调用上限</span>
+          <span className="text-[12px] text-zinc-500">最多操作步数</span>
           <input
             type="number"
             min={0}
