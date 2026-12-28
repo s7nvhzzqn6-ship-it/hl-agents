@@ -60,6 +60,7 @@ host 数据默认在 `~/.hl/web`：
 - `connectors/`：连接器受管包、本地扫描目录与 manifest
 - `usage/`：按天模型用量账本；`metrics/`：按轮 token/缓存指标与错误计数（`turns-*.jsonl`、`errors-*.jsonl`）
 - `guard-rewrite.json`：内容审核拦截后的同义改写规则（可用 `HL_GUARD_REWRITE_CONFIG` 覆盖路径）
+- `rooms/<roomId>/`：群聊时间线 `timeline.jsonl`、成员会话 `sessions/<sessionId>/session.json` 与房间附件 `uploads/`
 - `host.lock`：单 host 锁
 
 电脑操作的运行期状态不落在数据目录，而在系统临时目录 `%TEMP%\hl-computer`（可用 `HL_COMPUTER_STATE_DIR` 覆盖）：`stop.flag` 急停标记、`guard.pid` / `guard.json` 接管提示条进程、脚本副本 `scripts/*.ps1`。工作区为 SSH 远端的 Bot 使用远端 Linux 后端：helper 与状态放在远端 `/tmp/hl-computer`，截图拉回宿主后缓存在 `remote/<connectionId>/screenshots`。
@@ -83,6 +84,7 @@ Bot 身份与长期数据默认在 `~/.hl/bots/<id>`：
 - Provider 统一走 OpenAI 兼容 chat/completions；内置实现覆盖 DeepSeek、OpenAI、千问、Kimi、MiMo、Claude、Gemini 与 Ollama，差异只在默认端点、key 环境变量与思考参数。
 - 多用户共享同一 host，靠会话认证与按 ownerUserId 的可见性策略严格隔离（路由、搜索、收件箱、SSE、委派、节点均按租户过滤）；不引入 SQLite / Redis / 外部消息队列，任务 / 委派 / 节点状态用 JSON 原子写 + 进程内调度。
 - 远端 Bot 部署采用「控制面 + 节点 agent + 每 Bot 独立子进程」：AgentRuntime 与模型调用留在控制面，节点子进程只做受控工具执行与工作区 FS RPC；单节点按租户归属、可托管同租户多个 Bot。协议与安全模型见 [REMOTE_NODES.md](REMOTE_NODES.md)。
+- 群聊房间（`packages/host/src/rooms/` + `packages/domain-bots/src/room-*.ts`）：独立房间时间线与成员会话，共享 Bot 级执行权，自动接龙、停止边界、房间作用域审批；不变更私聊 `conversation.json`，详见 [GROUP_CHAT.md](GROUP_CHAT.md)。
 - 任务中心从会话状态派生统一 TaskView，经 `task.changed` 增量推送；委派有持久化账本（先登记后启动、重启恢复、deadline 扫描、祖先链环检测），委派结果标记为不可信外部内容且不进入目标 Bot 长期记忆。
 - 工具路径限制在 workspace；外部内容（网页、MCP 返回、文件）默认不可信。
 - 模型条目可配 `fallbackApiKeyRef`（保管库备用 Key），主 Key 返回 401 时自动切换重试；内容网关拦截时按 `guard-rewrite.json` 规则同义改写后重试一次。

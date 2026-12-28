@@ -1,5 +1,5 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, FriendContactView, SearchHit, TurnView, VoiceSettingsView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
+import type { BotSummary, ConversationSnapshot, FriendContactView, RoomSummary, RoomView, SearchHit, TurnView, VoiceSettingsView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
 import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
@@ -70,6 +70,9 @@ import type { GatewayPanelView } from "./gateway-panel.tsx";
 import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate } from "./app/router.tsx";
+import { CreateRoomDialog } from "./rooms/room-dialogs.tsx";
+import { RoomPage } from "./rooms/room-page.tsx";
+import { subscribeRoomHostEvents } from "./rooms/room-events.ts";
 const CheckpointPage = lazy(() =>
   import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointPage })),
 );
@@ -304,6 +307,35 @@ export function App() {
   const [memoryFocus, setMemoryFocus] = useState<string | null>(null);
   /** 当前整屏页面；null 表示显示对话 */
   const [activePage, setActivePage] = useState<PageKey | null>(null);
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [activeRoomId, setActiveRoomIdState] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("hl.activeRoomId") || null;
+    } catch {
+      return null;
+    }
+  });
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const setActiveRoomId = useCallback((roomId: string | null) => {
+    setActiveRoomIdState(roomId);
+    try {
+      if (roomId) localStorage.setItem("hl.activeRoomId", roomId);
+      else localStorage.removeItem("hl.activeRoomId");
+    } catch {
+      // ignore
+    }
+  }, []);
+  const refreshRooms = useCallback(async (): Promise<void> => {
+    try {
+      const result = await api.rooms();
+      setRooms(result.rooms);
+    } catch {
+      // 房间列表失败不阻塞主界面；打开群聊时 RoomPage 会单独报错
+    }
+  }, []);
+  const upsertRoomSummary = useCallback((room: RoomSummary) => {
+    setRooms((current) => [room, ...current.filter((item) => item.id !== room.id)]);
+  }, []);
   /** 打开过的页面常驻挂载，再次切换只切显隐，保留滚动位置与页内状态 */
   const [visitedPages, setVisitedPages] = useState<ReadonlySet<PageKey>>(() => new Set<PageKey>());
   const [vaultVersion, setVaultVersion] = useState(0);
@@ -344,8 +376,9 @@ export function App() {
   const onSwitchBot = useCallback((id: string) => {
     // 从好友/私聊面板切回 Bot 聊天时先收起面板，避免盖住聊天界面
     setGatewayPanel(null);
+    setActiveRoomId(null);
     switchBotRef.current(id);
-  }, []);
+  }, [setActiveRoomId]);
   const onOpenBotSettings = useCallback((id: string) => openBotSettingsRef.current(id), []);
   const onOpenSettings = useCallback(() => openSettingsRef.current(), []);
   const onPrefetchBot = useCallback((id: string) => prefetchConversation(id), []);
@@ -685,6 +718,40 @@ export function App() {
     }, 6000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    if (authRequired) return;
+    void refreshRooms();
+  }, [authRequired, refreshRooms]);
+
+  useEffect(() => {
+    return subscribeRoomHostEvents((event) => {
+      if (event.type === "room.changed") {
+        if (event.roomId === "__resync__") {
+          void refreshRooms();
+          return;
+        }
+        if (event.action === "deleted") {
+          setRooms((current) => current.filter((item) => item.id !== event.roomId));
+          setActiveRoomIdState((current) => {
+            if (current !== event.roomId) return current;
+            try {
+              localStorage.removeItem("hl.activeRoomId");
+            } catch {
+              // ignore
+            }
+            return null;
+          });
+          return;
+        }
+        if (event.room) upsertRoomSummary(event.room);
+        return;
+      }
+      if (event.type === "room.timeline" && event.roomId === "__resync__") {
+        void refreshRooms();
+      }
+    });
+  }, [refreshRooms, upsertRoomSummary]);
 
   const composer = useComposer({
     botId,
@@ -1790,6 +1857,7 @@ export function App() {
 
   function switchBot(nextBotId: string): void {
     closePages();
+    setActiveRoomId(null);
     if (nextBotId === botId) {
       sidebar.closeDrawer();
       return;
@@ -2173,6 +2241,17 @@ export function App() {
         sidebar={sidebar}
         bots={bots}
         botId={botId}
+        rooms={rooms}
+        activeRoomId={activePage === null && !checkpointOpen ? activeRoomId : null}
+        onOpenRoom={(roomId) => {
+          setGatewayPanel(null);
+          closePages();
+          setActiveRoomId(roomId);
+        }}
+        onCreateRoom={() => {
+          setGatewayPanel(null);
+          setCreatingRoom(true);
+        }}
         connection={connection}
         onSwitchBot={onSwitchBot}
         onOpenBotSettings={onOpenBotSettings}
@@ -2974,7 +3053,32 @@ export function App() {
           />
           </Suspense>
         ) : null}
+        {activeRoomId && activePage === null && !checkpointOpen ? (
+          <RoomPage
+            key={activeRoomId}
+            roomId={activeRoomId}
+            onClose={() => {
+              setActiveRoomId(null);
+              onSwitchBot(botId);
+            }}
+            onDeleted={(roomId) => {
+              setRooms((current) => current.filter((item) => item.id !== roomId));
+              setActiveRoomId(null);
+            }}
+            onOpenSidebar={() => sidebar.openDrawer()}
+          />
+        ) : null}
       </main>
+      {creatingRoom ? (
+        <CreateRoomDialog
+          onClose={() => setCreatingRoom(false)}
+          onCreated={(room: RoomView) => {
+            setCreatingRoom(false);
+            void refreshRooms();
+            setActiveRoomId(room.id);
+          }}
+        />
+      ) : null}
 
       {botPanelOpen ? (
         <Suspense fallback={null}>

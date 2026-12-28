@@ -25,6 +25,7 @@ interface Ctx {
   hostSubscribers: { size: number };
   pendingApprovals: Map<string, PendingToolApproval>;
   workflowApprovals: Map<string, PendingWorkflowApproval>;
+  toolApprovalHandlerFor?: (botId: string) => ((tool: string, risk: string, input: unknown) => Promise<boolean>) | undefined;
   broadcastHost(event: HostEvent): void;
 }
 
@@ -37,6 +38,9 @@ export const approvals = {
     risk: string,
     input: unknown,
   ): Promise<boolean> {
+    // 群聊成员回合有独立的审批作用域与事件，优先交给活跃的房间回合处理。
+    const delegated = this.toolApprovalHandlerFor?.(botId);
+    if (delegated) return await delegated(tool, risk, input);
     // 无 SSE 订阅不再立即拒绝：客户端可通过 /api/approvals 补偿；超时仍会安全拒绝。
     const id = "approval-" + randomUUID();
     const preview = JSON.stringify(input).slice(0, 4_000);

@@ -255,6 +255,10 @@ export interface RuntimeCtx {
     context: { purpose: "bash" | "http" | "browser" | "browserUrl" | "mcp"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }>;
   requestToolApproval(botId: string, name: string, risk: string, input: unknown): Promise<boolean>;
+  /** 群聊等活跃回合可临时接管本 Bot 的工具审批路由 */
+  toolApprovalHandlerFor?(botId: string): ((tool: string, risk: string, input: unknown) => Promise<boolean>) | undefined;
+  /** 群聊回合只注入只读知识类协作工具，不含委派/自动化/管理/私有状态写入 */
+  roomCollaborationToolsFor?(botId: string): Tool[];
   broadcastHost(event: HostEvent): void;
 }
 
@@ -515,6 +519,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       workspaceEnv = "windows",
       workspaceConnectionId,
       skillRegistry,
+      roomMode = false,
     } = options;
     const entry = ctx.modelEntry(model);
     // 主 runtime 在 harness 创建后才拿到实例；子代理/快模型的用量回调经它并入当前轮。
@@ -684,7 +689,10 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     // enabledTools 只约束内置/协作工具；MCP/执行手/browser 的显式关闭通过各自清单验证，
     // 但不再无条件绕过白名单追加（否则用户在设置里关掉 browser/code 系工具无效）；
     // MCP 沿用独立开关语义（历史 Bot 的 enabledTools 白名单不含 mcp.* 时不挡住 MCP）。
-    const collaborationTools = ctx.collaborationToolsFor(botId);
+    // 群聊回合：使用独立会话与受限工具集，只保留只读知识类协作工具。
+    const collaborationTools = roomMode
+      ? (ctx.roomCollaborationToolsFor?.(botId) ?? [])
+      : ctx.collaborationToolsFor(botId);
     const toolWhitelist =
       enabledTools === undefined
         ? undefined
@@ -992,14 +1000,34 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         ...(contributions.find((c) => c.id === "plugin")?.tools.extra ?? []),
       ],
       enabledTools: toolWhitelist,
+      ...(roomMode
+        ? {
+            disabledTools: [
+              "skill_author",
+              "bot_delegate",
+              "bot_notify_main",
+              "history_search",
+              "knowledge_write",
+              "knowledge_maintenance",
+              "memory_append",
+              "note_write",
+              "vault_propose",
+              "mcp_save",
+              "mcp_control",
+              "mcp_test",
+              "bot_create",
+              "bot_configure",
+            ],
+          }
+        : {}),
       skillMenu,
       skillRegistry: registry,
       enabledSkills: effectiveSkills,
-      skillAuthoring: !codeOnly,
+      skillAuthoring: !codeOnly && !roomMode,
       skillTools: aggregated.skill,
       connectorTools: aggregated.connector,
       connectorHint: [connectorHint, pluginPromptFromCaps].filter(Boolean).join("\n"),
-      historySearch: true,
+      historySearch: !roomMode,
     };
     const promptKey = promptFingerprint(
       JSON.stringify({
@@ -1045,7 +1073,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     harness.runtime.setModel(entry.model);
     harness.runtime.setReasoningEffort(reasoningEffort);
     harness.runtime.setAdaptiveReasoning(adaptiveReasoning === true);
-    harness.runtime.setUserMessageSource(() => ctx.drainSteer(botId));
+    if (!roomMode) harness.runtime.setUserMessageSource(() => ctx.drainSteer(botId));
     const toolChars = harness.registry
       .schemas()
       .reduce((sum, schema) => sum + JSON.stringify(schema).length + 16, 0);

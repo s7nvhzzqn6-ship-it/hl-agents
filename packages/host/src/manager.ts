@@ -5,6 +5,7 @@ import path from "node:path";
 import { createProvider, ProviderError } from "@hl/ai";
 import { cacheMissOf, cacheReadOf } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort, Usage } from "@hl/ai";
+import { mergeUsage, normalizeUsage } from "@hl/ai";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
 import { createHarness, loadConfig, McpManager, redactSecrets, resetLocalOcrCache, resolveWorkspacePath, runtimeWorkspace, wslDistro, type BrowserControl, type BrowserRuntime, type ComputerInputControl, type SkillAuthor, type WorkspaceFs, CheckpointStore } from "@hl/harness";
 import { workspaceFsFor } from "@hl/harness";
@@ -454,6 +455,18 @@ export class BotManager {
   private readonly turnAdmission: TurnAdmission = createTurnAdmission();
   /** 每 Bot 启动互斥：去重检查到 Turn 落盘之间不能插入另一个请求 */
   private readonly turnStartChains = new Map<string, Promise<void>>();
+  /** Bot 级执行队列（私聊与群聊共用）：同一 Bot 任意时刻只跑一个回合 */
+  private readonly executionGates = new Map<
+    string,
+    { activeHolder: string | null; waiters: Array<{ holder: string; resolve: (release: () => void) => void }> }
+  >();
+  /** 群聊只读历史工具的数据源（由 host 在 RoomManager 创建后注入） */
+  private roomReader?: (botId: string, args: { roomId?: string; limit?: number }) => Promise<string>;
+  /** 群聊等活跃回合临时接管的工具审批处理器 */
+  private readonly roomApprovalHandlers = new Map<
+    string,
+    (tool: string, risk: string, input: unknown) => Promise<boolean>
+  >();
   private metaHarness: ReturnType<typeof createHarness>;
   private readonly hostSubscribers = new Set<(event: HostEvent) => void>();
   /** 每 Bot 未读 Inbox 计数缓存（botSummaries 同步返回） */
@@ -3549,6 +3562,7 @@ export class BotManager {
       ...this.buildNoteTools(botId),
       this.buildMemoryAppendTool(botId),
       ...this.buildHistoryTools(botId),
+      ...this.roomReadToolFor(botId),
       ...this.buildKnowledgeTools(botId),
       ...this.buildVaultTools(botId),
       ...this.buildAutomationTools(botId),
@@ -4135,6 +4149,165 @@ export class BotManager {
   /** 每个 Bot 只有一条持续线程；没有 session id，也没有多会话 */
   private async ensureState(botId: string): Promise<ConversationState> {
     return ensureStateCtx(this as unknown as ConversationCtx, botId);
+  }
+
+  // ── 群聊房间协作：Bot 级执行权、受限 runtime、审批路由 ─────────────────────
+
+  /** 获取 Bot 级执行权（FIFO）。同一个 Bot 的私聊与群聊回合都经过这里串行。 */
+  async acquireExecutionSlot(botId: string, holder: string): Promise<() => void> {
+    let gate = this.executionGates.get(botId);
+    if (!gate) {
+      gate = { activeHolder: null, waiters: [] };
+      this.executionGates.set(botId, gate);
+    }
+    let released = false;
+    const makeRelease = (): (() => void) => () => {
+      if (released) return;
+      released = true;
+      const current = this.executionGates.get(botId);
+      if (!current) return;
+      const next = current.waiters.shift();
+      if (next) {
+        current.activeHolder = next.holder;
+        next.resolve(makeRelease());
+      } else {
+        current.activeHolder = null;
+        this.executionGates.delete(botId);
+      }
+    };
+    if (gate.activeHolder === null) {
+      gate.activeHolder = holder;
+      return makeRelease();
+    }
+    return await new Promise<() => void>((resolve) => {
+      gate!.waiters.push({ holder, resolve });
+    });
+  }
+
+  /** 私聊回合结束后（含其排队任务全部跑完）才释放 Bot 执行权。 */
+  holdExecutionSlotUntilPrivateIdle(botId: string, release: () => void): void {
+    const isIdle = (): boolean => {
+      const state = this.states.get(botId);
+      if (!state) return true;
+      if (state.activeTurnId !== null) return false;
+      if (state.queuedTurns.length > 0) return false;
+      return !state.record.turns.some((turn) => turn.status === "running" && !turn.forwardedTo);
+    };
+    const tick = (): void => {
+      if (this.closing || isIdle()) {
+        release();
+        return;
+      }
+      const timer = setTimeout(tick, 80);
+      timer.unref?.();
+    };
+    tick();
+  }
+
+  /** 群聊回合是否正在占用该 Bot（用于房间排队原因展示）。 */
+  botExecutionHolder(botId: string): string | null {
+    return this.executionGates.get(botId)?.activeHolder ?? null;
+  }
+
+  setRoomApprovalHandler(
+    botId: string,
+    handler: (tool: string, risk: string, input: unknown) => Promise<boolean>,
+  ): () => void {
+    this.roomApprovalHandlers.set(botId, handler);
+    return () => {
+      if (this.roomApprovalHandlers.get(botId) === handler) this.roomApprovalHandlers.delete(botId);
+    };
+  }
+
+  toolApprovalHandlerFor(botId: string): ((tool: string, risk: string, input: unknown) => Promise<boolean>) | undefined {
+    return this.roomApprovalHandlers.get(botId);
+  }
+
+  setRoomReader(reader: (botId: string, args: { roomId?: string; limit?: number }) => Promise<string>): void {
+    this.roomReader = reader;
+    // 启动时私聊 runtime 可能已经构建完成：注入读取器后强制替换，让 room_read 工具立即出现在私聊工具集里。
+    for (const state of this.states.values()) {
+      if (state.activeTurnId || state.queuedTurns.length > 0) continue;
+      replaceRuntimeCtx(this as unknown as RuntimeCtx, state);
+    }
+  }
+
+  private roomReadToolFor(botId: string): Tool[] {
+    if (!this.roomReader) return [];
+    const reader = this.roomReader;
+    return [
+      {
+        name: "room_read",
+        description:
+          "只读查看你所在的 Bot 群聊最近记录，不会唤醒任何成员，也不会向群里发消息。可选 roomId 与 limit（默认 20，最多 100 条）。",
+        risk: "read",
+        idempotent: true,
+        inputSchema: {
+          type: "object",
+          properties: {
+            roomId: { type: "string", description: "群聊房间 id；省略时列出你加入的全部群聊的最近记录" },
+            limit: { type: "number", description: "最多读取多少条，默认 20，最大 100" },
+          },
+          additionalProperties: false,
+        },
+        async run(input) {
+          const raw = (input ?? {}) as { roomId?: unknown; limit?: unknown };
+          const roomId = typeof raw.roomId === "string" && raw.roomId.trim() ? raw.roomId.trim() : undefined;
+          const limit = typeof raw.limit === "number" && Number.isFinite(raw.limit) ? raw.limit : undefined;
+          try {
+            return { ok: true, content: await reader(botId, { ...(roomId ? { roomId } : {}), ...(limit !== undefined ? { limit } : {}) }) };
+          } catch (error) {
+            return { ok: false, content: error instanceof Error ? error.message : String(error) };
+          }
+        },
+      },
+    ];
+  }
+
+  /** 群聊回合可用的协作工具：只保留只读知识检索；委派/自动化/管理/私有状态写入全部禁用。 */
+  roomCollaborationToolsFor(botId: string): Tool[] {
+    const allow = new Set(["knowledge_list", "knowledge_search", "knowledge_read"]);
+    return this.buildKnowledgeTools(botId).filter((tool) => allow.has(tool.name));
+  }
+
+  /** 为群聊成员回合创建独立 runtime（不替换私聊 runtime，也不读私聊消息）。 */
+  async createRoomRuntimeFor(botId: string): Promise<{
+    runtime: AgentRuntime;
+    profile: BotSettings;
+    botName: string;
+    memoryText: string;
+    knowledgeText: string;
+  }> {
+    const state = await this.ensureState(botId);
+    const base = runtimeOptionsForCtx(this as unknown as RuntimeCtx, state);
+    const runtime = createRuntimeCtx(this as unknown as RuntimeCtx, { ...base, roomMode: true });
+    return {
+      runtime,
+      profile: state.profile,
+      botName: state.profile.name || botId,
+      memoryText: stripFactProjection(this.memoryCache.get(botId) ?? "").trim(),
+      knowledgeText: (this.knowledgeSummaryCache.get(botId) ?? "").trim(),
+    };
+  }
+
+  /** 房间回合用的模型调用记账（不带 botId 私聊上下文），按实际调用模型入账。 */
+  recordRoomUsage(botId: string, model: string, usage: Usage, at?: number): void {
+    this.recordUsage({
+      botId,
+      model,
+      usage,
+      source: "turn",
+      ...(at !== undefined ? { at } : {}),
+    });
+  }
+
+  /** 供房间管理器汇总用量 */
+  mergeRoomUsage(current: Usage | undefined, calls: Array<{ usage: Usage }> | undefined, fallback?: Usage): Usage | undefined {
+    const list = (calls ?? []).filter((call) => Boolean(call?.usage));
+    if (list.length > 0) return mergeUsage(...list.map((call) => call.usage));
+    const normalized = fallback ? normalizeUsage(fallback) : undefined;
+    if (!normalized) return current;
+    return current ? mergeUsage(current, normalized) : normalized;
   }
 
   private metaOf(state: ConversationState): ConversationMeta {

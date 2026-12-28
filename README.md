@@ -16,7 +16,7 @@
 - 语音通话（电话式全双工语音）：Bot 聊天页顶部麦克风按钮进入全屏通话层，持续开麦、流式字幕与语音播报、随时开口打断（支持播放中与思考中打断，保留已生成部分回复且不污染上下文）、手动打断、静音与挂断，挂断后语音回合带“语音通话”标识留在原 Bot 会话。全局设置「语音通话」可选两种引擎：**级联**（流式/批量 STT + 现有任意文本模型 Bot + 句级流式 TTS，兼容本地与远端 executor Bot）与**原生实时**（OpenAI Realtime 兼容 WebSocket，支持 `delegate_to_bot` 把需要工具/工作区的任务委托给后台静默 Agent 并播报结果）。密钥只存 Host `settings.json`，音频不落盘，仅转写进入会话；浏览器麦克风需 `localhost`/HTTPS/桌面端。详见 [docs/VOICE.md](docs/VOICE.md)。
 - 统一任务中心：右侧工作区「任务」标签汇总所有 Bot 的运行中 / 排队 / 等待审批 / 最近失败任务，支持取消、重试、跳转对应 Bot；侧栏每个 Bot 显示运行任务标题与排队数。运行态由回合状态机派生经 `task.changed` 增量推送，API 见 `GET /api/tasks/active` 等。
 - 远端节点部署（可回滚）：可把 Bot 部署到 SSH 远端节点，单个节点以独立子进程托管多个 Bot（目录 / 端口 / 凭证 / 日志隔离），AgentRuntime 留在控制面、节点只做受控工具执行与工作区 FS RPC，模型密钥不下发。支持模板版本化、节点编辑 / 配额 / 维护模式 / drain、凭证零停机轮换、agent 升级回滚；节点按租户归属，禁止跨租户共享。协议与安全模型详见 [docs/REMOTE_NODES.md](docs/REMOTE_NODES.md)。
-- 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作。
+- 多 Bot 协作：所有 Bot 均可直接对话，通过 `@` 提及或 `bot_delegate` 后台委派协作；支持 **Bot 群聊（房间）**——多位 Bot 在共享时间线里并行回答，可 `@` 指定成员、配置默认回答规则与自动接龙（每成员一次 + 每根帖预算）、单独批准危险工具、随时停止；每个 Bot 在群里使用独立成员会话，不污染私聊与长期记忆，详见 [docs/GROUP_CHAT.md](docs/GROUP_CHAT.md)。
 - 记忆分层：`MEMORY.md` 手写笔记、结构化事实、情景时间线与会话状态；明确要求记住的内容由后台整合写入事实（事实提案接口仅保留查看与审核历史提案）；知识库与记忆独立。
 - 扩展能力：MCP、Skills、Connectors 可在界面安装与配置，并按 Bot 选择启用；敏感信息通过 `vault://` 引用注入（保管库页管理条目、域名 allowlist 与待确认提案）。内置工具含 `read / write / edit / bash`、`http_request`、`web_search`（联网搜索）、`workspace_search`（工作区全文检索）、`workspace_file_link`（文件下载链接）、`image_generate` / `image_view`（图片生成与查看）、`parallel`（并发子调用）与 `update_plan`（步骤清单）等；默认主 Bot 另有 `bot_list`、`bot_create`、`bot_configure`、`notification_mute` 与 `host_logs`。桌面端 / 无头运行时另有共享浏览器工具组。
 - 电脑操作：21 个 `computer_*` 工具让 Agent 看屏幕、操作鼠标键盘，并按控件名称操作桌面应用。本机 Bot 使用 Windows PowerShell + GDI + SendInput + UI Automation；工作区设为 SSH 远端的 Bot 经同一连接操作远端 Linux（GNOME Wayland / X11）桌面。截图直接作为图片交给模型（多屏、DPI 感知），支持键鼠输入、窗口控制、条件等待与控件级操作。默认**禁用**，到「全局设置 → 电脑操作」选择只读 / 手动批准 / 自动并启用；手动批准在对话输入 `/computer` 批准或撤销，接管时屏幕顶部显示提示条，默认 `Ctrl+Alt+Esc` 急停。右侧工作区面板的「远程桌面」标签（Bot 设置里可开启「自动弹出远程桌面」，调用 `computer_*` 时只读弹出画面）：连接前检测目标环境（60 秒短缓存，可手动重新检测），支持时通过 WebSocket 常驻推流实时查看 Bot 操作的画面（默认「均衡」，可切「流畅 / 高清」，全屏自动高清；远端 Linux 优先使用 WebCodecs 视频流：H.264 优先、VP8 兜底、JPEG 回退，需远端 `x264enc`/`h264parse` 或 `vp8enc`），并可显式接管键鼠、滚轮、文本与剪贴板**双向**同步（本机↔远端，终端自动用 Ctrl+Shift+V；仅接管期间、文本 ≤64KB），不支持时显示明确原因。无原生模块，详见 [docs/COMPUTER.md](docs/COMPUTER.md)。
@@ -253,6 +253,7 @@ git tag v0.0.2 && git push origin v0.0.2
 | [CONFIG.md](docs/CONFIG.md) | 本地配置、模型池与每 Bot 设置 |
 | [WEB_UI.md](docs/WEB_UI.md) | Web / 桌面界面、认证与页面功能 |
 | [MULTI_AGENT.md](docs/MULTI_AGENT.md) | 多 Bot 协作：主 Bot、可对话 Bot、分组与委派 |
+| [GROUP_CHAT.md](docs/GROUP_CHAT.md) | Bot 群聊（Room）：房间规则、自动接龙、会话/工具边界、接口与界面 |
 | [SCHEDULING.md](docs/SCHEDULING.md) | 本地定时任务存储、重复规则与执行路径 |
 | [LONG_TERM_MEMORY.md](docs/LONG_TERM_MEMORY.md) | 记忆、知识库、自学习、主动思考、事实提案与保管库 |
 | [MCP.md](docs/MCP.md) | MCP server 配置、工具选择与热加载 |
