@@ -107,7 +107,19 @@ export function executionSummaryText(
   return undefined;
 }
 
-/** 某个轮次的短标签 */
+/** 某个轮次的短标签；旧记录缺少轮次时只显示通用标题 */
 export function executionRoundLabel(round: number | null): string {
-  return round === null ? "历史步骤" : `第 ${round} 轮`;
+  return round === null ? "执行步骤" : `第 ${round} 轮`;
+}
+
+/** 旧记录步骤首屏显示数量与每次展开数量（执行详情与轨迹共用） */
+export const LEGACY_STEPS_INITIAL = 8;
+export const LEGACY_STEPS_PAGE = 40;
+export const LEGACY_DETAILS_INITIAL = 20;
+export const LEGACY_DETAILS_PAGE = 30;
+
+/** 旧记录按执行顺序平铺时的可见步数：首屏 initial，每次多显示 page 步。 */
+export function legacyVisibleSteps(current: number, total: number, page: number): number {
+  if (total <= 0) return 0;
+  return Math.min(total, Math.max(1, current) + Math.max(1, page));
 }

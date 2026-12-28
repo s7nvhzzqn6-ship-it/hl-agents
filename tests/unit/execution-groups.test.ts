@@ -4,8 +4,12 @@ import type { ToolView, TurnView } from "@hl/contracts";
 import {
   advanceRound,
   executionRoundCount,
+  executionRoundLabel,
   executionSummaryText,
   groupExecutionTools,
+  LEGACY_STEPS_INITIAL,
+  LEGACY_STEPS_PAGE,
+  legacyVisibleSteps,
 } from "../../packages/client/src/ui/app/execution-groups.ts";
 
 function tool(callId: string, name: string, round?: number, state: ToolView["state"] = "done"): ToolView {
@@ -65,7 +69,7 @@ test("execution groups: 同轮多个并行工具合并为一个轮次", () => {
   assert.equal(executionSummaryText(turn({ rounds: 2, tools: [tool("a", "read", 1)] })), "2 轮 · 1 步操作");
 });
 
-test("execution groups: 旧记录缺少 tool.round 时降级为单个历史步骤组", () => {
+test("execution groups: 旧记录缺少 tool.round 时标记为旧记录分组但不冒充轮次", () => {
   const legacy = turn({ steps: 12, tools: [tool("a", "bash"), tool("b", "read")] });
   assert.equal(executionRoundCount(legacy), 12);
   assert.equal(executionSummaryText(legacy), "12 轮 · 2 步操作");
@@ -75,6 +79,18 @@ test("execution groups: 旧记录缺少 tool.round 时降级为单个历史步�
   assert.equal(grouped.groups[0]?.round, null);
   assert.equal(grouped.groups[0]?.legacy, true);
   assert.equal(grouped.lastToolRound, 0);
+  // UI 对旧记录直接按执行顺序平铺，不再显示“历史步骤”文案
+  assert.equal(executionRoundLabel(null), "执行步骤");
+  assert.doesNotMatch(executionRoundLabel(null), /历史/);
+  assert.equal(executionRoundLabel(3), "第 3 轮");
+});
+
+test("execution groups: 旧记录平铺步骤分页展开且不超过总数", () => {
+  assert.equal(LEGACY_STEPS_PAGE > 0, true);
+  assert.equal(legacyVisibleSteps(LEGACY_STEPS_INITIAL, 201, LEGACY_STEPS_PAGE), 48);
+  assert.equal(legacyVisibleSteps(190, 201, LEGACY_STEPS_PAGE), 201);
+  assert.equal(legacyVisibleSteps(10, 5, LEGACY_STEPS_PAGE), 5);
+  assert.equal(legacyVisibleSteps(10, 0, LEGACY_STEPS_PAGE), 0);
 });
 
 test("execution groups: 无工具的回答不显示步数摘要", () => {
