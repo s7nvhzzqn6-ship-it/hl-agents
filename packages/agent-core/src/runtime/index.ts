@@ -406,6 +406,14 @@ const MAX_STALE_TOOL_ARG_TOTAL_CHARS = 50_000;
 const COMPACT_STALE_MARKER = "\n…[较早工具回显已折叠]…\n";
 const COMPACT_ARG_MARKER = "\n…[参数已折叠]…\n";
 /** 每轮最多立即执行的流式动作，防止模型一次吐出过长批次造成失控 */
+/** 单次调用本身就代表批量执行的工具：调用后不再提示模型继续合批 */
+const BATCH_NATIVE_TOOLS = new Set([
+  "parallel",
+  "computer_task",
+  "browser_script",
+  "run_script",
+  "bot_delegate",
+]);
 const MAX_STREAM_ACTIONS = 8;
 /** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
 const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
@@ -833,6 +841,7 @@ export class AgentRuntime {
     let overflowShrinkIndex = -1;
     let overflowCompacted = false;
     let lastStepCalls: ToolCall[] = [];
+    let singleCallStreak = 0;
     let consecutiveExploreCalls = 0;
     let blockedExploreSteps = 0;
     if (this.adaptiveReasoning) {
@@ -871,15 +880,22 @@ export class AgentRuntime {
       this.drainQueuedUserMessages();
       yield { type: "step", index: step };
       if (this.trimEnabled) this.trimHistory();
-      // 弱模型经常把可批处理的步骤拆成多轮单发 bash，模型往返才是任务慢的主因。
-      // 连续单发 bash ≥2 步时在本次请求里临时提示合批/并行/走技能批量流程（不写入历史）。
-      const singleBash = lastStepCalls.length === 1 && lastStepCalls[0]?.name === "bash";
+      // 弱模型经常把可批处理的步骤拆成多轮单发，模型往返才是任务慢的主因。
+      // 上一轮只调用了 1 个非批量工具时，立刻在本次请求里提示同回复多发 tool_calls / parallel；
+      // 连续多轮单发时升级提示，临时注入、不写入历史。
+      const lastCall = lastStepCalls.length === 1 ? lastStepCalls[0] : undefined;
+      const singleNonBatchCall = Boolean(lastCall && !BATCH_NATIVE_TOOLS.has(lastCall.name));
+      if (lastStepCalls.length > 0) {
+        singleCallStreak = singleNonBatchCall ? singleCallStreak + 1 : 0;
+      }
       const batchHint =
-        step >= 3 && toolCalls >= 2 && singleBash
-          ? "【执行效率提示】已连续多步每次只调用 1 个工具，模型往返会让任务变慢、上下文变大。" +
-            "剩余互不依赖的调用请在同一回复里并行发多个 tool_calls（或一次 parallel）；" +
-            "同一串命令、等待与轮询合并进一次 bash；只有确实有前后依赖才分步。" +
-            "已经执行过的命令不要为了写日志/报告再整组重放一遍。"
+        singleNonBatchCall && step < this.maxSteps
+          ? singleCallStreak >= 2
+            ? `【执行效率提示·批量】已连续 ${singleCallStreak} 轮每次只调用 1 个工具（${lastCall!.name}），模型请求轮数会明显增加。` +
+              "如果仍有互不依赖的读取、写入、查询或命令，请在本次回复里一次发出多个 tool_calls（建议 2–8 个）或调用 parallel；" +
+              "同一串命令、等待与轮询合并进一次 bash。只有必须等待上一步结果时才拆到下一轮；能一次完成就不要继续单发。"
+            : `【执行效率提示·批量】上一步只调用了 1 个工具（${lastCall!.name}）；如果还有互不依赖的操作，请在本次回复里一次发出多个 tool_calls（建议 2–8 个）或调用 parallel，` +
+              "把多步合并到同一请求，减少 AI 请求轮数。只有必须等待上一步结果时才拆到下一轮。"
           : "";
       const exploreHint =
         consecutiveExploreCalls >= EXPLORATION_NUDGE_AT

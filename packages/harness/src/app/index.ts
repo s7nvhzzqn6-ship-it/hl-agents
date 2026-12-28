@@ -662,7 +662,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "",
         "## 工作方式",
         "- 用工具行动而不是只描述；改文件前先读，编辑需提供唯一 old_string；验证通过前不声称成功。",
-        "- 以最少步骤推进：互不依赖的调用放在同一条回复或同一次 bash 里并行执行，有依赖才拆步；已拿到的结果不要为写日志/报告重放。",
+        "- 每次模型请求尽量一次完成多步：若多个操作互不依赖（读多个文件、写多个文件、查询多个来源、执行多条命令），必须在同一条回复里同时发出多个 tool_calls（通常 2–8 个）或调用一次 parallel，把它们合并在同一轮执行；只有后一步必须依赖前一步结果时才拆到下一轮。不要每轮只发 1 个工具调用再等结果；能合并成一条 bash/脚本/执行手任务时不要拆成多次往返。已拿到的结果不要为写日志/报告重放。",
         "- 同类任务先复用召回的知识和上次成功做法，目标是比上次同类任务步骤更少；完成后把可复用的步骤/踩坑写回 knowledge，让下次不必重新探索。",
         "- 用户只是在上一轮结果上改参数/补条件/重跑时：沿用上一轮已跑通的命令或脚本，只重做受影响步骤；不要重新探索或从第一步全量重演，除非用户明确要求重来。",
         "- 长耗时命令用 bash timeout_ms（≤300s）同步等待，不要 nohup 后台 + sleep 轮询；文件读写优先用专用文件工具，bash 只做真正的命令/系统操作。",
@@ -680,7 +680,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
   if (options.modelProfile?.trim() && options.modelProfile !== "default") {
     const profiles: Record<string, string> = {
       deepseek:
-        "工具参数必须是合法 JSON；优先批量调用、短输出；有现成技能封装/脚本就直接复用，不重造底层命令。",
+        "工具参数必须是合法 JSON；每次回复尽量一次发出多个 tool_calls（或调用 parallel）批量完成独立操作，减少请求轮数；短输出；有现成技能封装/脚本就直接复用，不重造底层命令。",
       claude: "Prefer direct tool use with concise reasoning; avoid over-explaining before acting.",
       openai: "Prefer direct tool use with concise reasoning; avoid redundant confirmations.",
       gemini: "Keep outputs compact and structured; use tools rather than guessing.",
