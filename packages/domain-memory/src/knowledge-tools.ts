@@ -168,6 +168,9 @@ export const knowledgeTools = {
           "Default status is draft; draft entries still participate in knowledge_search recall, and passing status=\"active\" makes the entry active immediately. Never store secrets or copy large raw tool output.",
         risk: "write",
         idempotent: false,
+        // 同 Bot 的知识库写入串行排队；可与无关工具并发
+        parallelSafe: true,
+        parallelKey: () => "knowledge",
         inputSchema: {
           type: "object",
           properties: {

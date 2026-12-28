@@ -49,6 +49,7 @@ export function createConnectorTools(
         description: def.description,
         risk: def.risk,
         idempotent: def.idempotent,
+        ...(def.risk === "read" ? { parallelSafe: true } : {}),
         inputSchema: def.inputSchema,
         async run(input: unknown): Promise<ToolResult> {
           try {

@@ -32,6 +32,8 @@ export function createImageGenerateTool(options: ImageGenerateOptions): Tool {
       "Returns the saved relative path; use it in markdown or open it with the file viewer.",
     risk: "write",
     idempotent: false,
+    // 多张图片可同时生成，落地文件名独立
+    parallelSafe: true,
     inputSchema: {
       type: "object",
       properties: {
