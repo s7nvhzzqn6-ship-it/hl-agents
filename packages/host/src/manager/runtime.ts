@@ -202,7 +202,11 @@ export interface RuntimeCtx {
   providerFor(entry: ModelEntry, sessionKey?: string): Provider;
   imageConfigFor(entry: ModelEntry): HarnessOptions["imageGenerate"];
   memoryPrompt(botId: string): { content: string; path: string };
-  rolePromptFor(botId: string, codeAgent?: RuntimeOptions["codeAgent"]): string;
+  rolePromptFor(
+    botId: string,
+    codeAgent?: RuntimeOptions["codeAgent"],
+    enabledTools?: string[],
+  ): string;
   mcpToolsFor(botId: string, servers?: string[], tools?: string[]): Tool[];
   /** 该 Bot 可见的插件工具（P2） */
   pluginToolsFor(botId: string): Tool[];
@@ -340,7 +344,9 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         soul: promptFingerprint(ctx.soulCache.get(options.botId) ?? ""),
         memory: promptFingerprint(ctx.memoryPrompt(options.botId).content),
         knowledge: promptFingerprint(ctx.knowledgeSummaryCache.get(options.botId) ?? ""),
-        rolePrompt: promptFingerprint(ctx.rolePromptFor(options.botId, options.codeAgent)),
+        rolePrompt: promptFingerprint(
+          ctx.rolePromptFor(options.botId, options.codeAgent, options.enabledTools),
+        ),
       },
       ...(options.codeAgent
         ? {
@@ -714,7 +720,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           ];
     const persona = ctx.soulCache.get(botId);
     const memory = ctx.memoryPrompt(botId);
-    const rolePrompt = ctx.rolePromptFor(botId, codeAgent);
+    const rolePrompt = ctx.rolePromptFor(botId, codeAgent, enabledTools);
     // OpenUI 规范不再无条件占用 system prompt：作为延迟提示词组按需加载。
     const uiPrompt = undefined;
     const registry =
@@ -843,23 +849,31 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               ? "qwen-kimi"
               : "default";
     const deferredToolGroups: DeferredToolGroup[] = [];
+    // 延迟工具组同样受每 Bot 的 enabledTools 白名单约束：关掉的工具不能继续在
+    // system prompt 里宣传对应的工具组（否则模型会尝试 tool_load 一个空组）。
+    const allowedTool = (name: string): boolean =>
+      toolWhitelist === undefined || toolWhitelist.includes(name);
+    const allowedNames = (tools: Array<{ name: string }>): string[] =>
+      tools.map((tool) => tool.name).filter(allowedTool);
     if (!codeOnly) {
-      if (browserTools.length > 0) {
+      const browserNames = allowedNames(browserTools);
+      if (browserNames.length > 0) {
         deferredToolGroups.push({
           id: "browser",
           description: "浏览器标签页、打开网页、截图、点击/输入、浏览器脚本（需要网页操作时加载）",
-          tools: browserTools.map((tool) => tool.name),
+          tools: browserNames,
           keywords: ["浏览器", "网页", "打开页面", "标签页", "browser", "screenshot", "url", "网站"],
         });
       }
-      if (pluginTools.length > 0) {
+      const pluginNames = allowedNames(pluginTools);
+      if (pluginNames.length > 0) {
         deferredToolGroups.push({
           id: "plugins",
           description: "插件提供的工具（需要时加载）",
-          tools: pluginTools.map((tool) => tool.name),
+          tools: pluginNames,
         });
       }
-      if (imageGenerate) {
+      if (imageGenerate && allowedTool("image_generate")) {
         deferredToolGroups.push({
           id: "image",
           description: "生成图片（image_generate）",
@@ -874,7 +888,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         prompt: OPENUI_PROMPT,
       });
     }
-    if (computerTaskTool) {
+    if (computerTaskTool && allowedTool(computerTaskTool.name)) {
       deferredToolGroups.push({
         id: "computer",
         description: "桌面电脑操作（computer_task 委派给子代理）",
@@ -882,11 +896,12 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         keywords: ["桌面", "屏幕", "鼠标", "键盘", "窗口", "点击", "截图", "打开应用", "电脑操作", "computer", "desktop", "excel", "word"],
       });
     }
-    if (codeTools.length > 0) {
+    const codeNames = allowedNames(codeTools);
+    if (codeNames.length > 0) {
       deferredToolGroups.push({
         id: "code",
         description: "编码执行手（code_task / code_status）",
-        tools: codeTools.map((tool) => tool.name),
+        tools: codeNames,
         keywords: ["代码", "编码", "重构", "实现", "修复", "bug", "测试", "构建", "编译", "code_task"],
       });
     }
@@ -940,7 +955,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       // 不进入 system prompt，避免学习写回后 system 前缀变化导致整段缓存失效。
       memory: { content: "", path: memory.path },
       knowledgeSummary: "",
-      vaultTools: true,
+      vaultTools: allowedTool("vault_list") || allowedTool("vault_propose"),
       rolePrompt,
       uiPrompt,
       workspaceInstructions,
@@ -1027,7 +1042,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       skillTools: aggregated.skill,
       connectorTools: aggregated.connector,
       connectorHint: [connectorHint, pluginPromptFromCaps].filter(Boolean).join("\n"),
-      historySearch: !roomMode,
+      historySearch: !roomMode && allowedTool("history_search"),
     };
     const promptKey = promptFingerprint(
       JSON.stringify({

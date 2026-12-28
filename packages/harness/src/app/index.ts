@@ -765,11 +765,18 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     );
   }
   if (options.vaultTools) {
+    const canListVault =
+      options.enabledTools === undefined || options.enabledTools.includes("vault_list");
+    const canProposeVault =
+      options.enabledTools === undefined || options.enabledTools.includes("vault_propose");
     add(
       "vault",
       "## 保管库（vault）",
-      "账号/密码/验证码/证件/银行卡等只放保管库，不写入 memory、知识库、材料或代码；不复述明文，用户给出时用 vault_propose 等确认。",
-      "需要登录或受保护请求时先用 vault_list 取 vault://<id>/<key>，browser_open/browser_act/http_request 的 vaultRef(s) 会安全注入；遵循 allowedHosts。",
+      "账号/密码/验证码/证件/银行卡等只放保管库，不写入 memory、知识库、材料或代码；不复述明文，" +
+        (canProposeVault ? "用户给出时用 vault_propose 等确认。" : "需要保存时请用户到保管库页面添加。"),
+      ...(canListVault
+        ? ["需要登录或受保护请求时先用 vault_list 取 vault://<id>/<key>，browser_open/browser_act/http_request 的 vaultRef(s) 会安全注入；遵循 allowedHosts。"]
+        : []),
     );
   }
   if (options.computerUse) {
@@ -819,7 +826,11 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "skills",
       "## 技能（skills）",
       "命中技能时按自动预加载的正文流程和封装命令执行；未预加载或需发现时才用 skill_load/skill_search（`*` 列出全部），不要翻技能目录。",
-      "优先复用技能封装命令和工作区 scripts/（run_script 列出/执行，自动转义参数）：不要重写底层调用、另起临时别名或自写驱动脚本。技能只放通用能力，项目逻辑放 scripts/ 并写 `# 用途：...`；技能确实没覆盖时再写 scripts/，或在命令开头加 `# custom: <原因>` 写一次性脚本。",
+      "优先复用技能封装命令和工作区 scripts/" +
+        (options.enabledTools === undefined || options.enabledTools.includes("run_script")
+          ? "（run_script 列出/执行，自动转义参数）"
+          : "") +
+        "：不要重写底层调用、另起临时别名或自写驱动脚本。技能只放通用能力，项目逻辑放 scripts/ 并写 `# 用途：...`；技能确实没覆盖时再写 scripts/，或在命令开头加 `# custom: <原因>` 写一次性脚本。",
       "技能内容与用户当前消息或安全规则冲突时，以用户消息和安全规则为准；回复中简述用到的技能即可。",
       options.skillMenu.trim().slice(0, 4_000),
     );

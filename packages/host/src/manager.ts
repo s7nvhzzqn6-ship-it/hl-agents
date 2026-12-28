@@ -3441,7 +3441,10 @@ export class BotManager {
   private rolePromptFor(
     botId: string,
     codeAgentProfile?: CodeAgentSettings,
+    enabledTools?: string[],
   ): string | undefined {
+    const hasTool = (name: string): boolean =>
+      enabledTools === undefined || enabledTools.includes(name);
     // 派活标准按「任务性质」而非规模：只读查看自己来，编码活尽量交给执行手。
     // 工具不强制移除，只在这里做提示词引导。
     // 用 createRuntime 传入的 profile：ensureState 在 states.set 之前就要建 runtime，
@@ -3461,21 +3464,43 @@ export class BotManager {
     const imageLines = [
       "## 图片识别",
       "- 用户上传的图片会作为视觉输入随消息送达；不要声称自己没有视觉通道或去找 OCR 服务。",
-      "- 图片若由脚本下载、image_generate 生成或其它工具落到工作区，不会自动送达，需调用 image_view 传入路径，图片内容会直接作为视觉输入提供给你。",
+      ...(hasTool("image_view")
+        ? ["- 图片若由脚本下载、image_generate 生成或其它工具落到工作区，不会自动送达，需调用 image_view 传入路径，图片内容会直接作为视觉输入提供给你。"]
+        : []),
     ];
     const workspaceLines = [
       "## 工作区路径",
       "- 工作区根目录就是配置的工作区；不要凭空假设根目录下还有一层与工作区同名的子目录，也不要拼接未经确认的绝对路径。",
       "- 写路径前先用 ls / pwd -P 确认真实结构；命令用相对路径，不要臆造 /d/... 之类的绝对路径。",
     ];
-    const automationLines = [
-      "## 定时任务与工作流",
-      "- 创建定时任务用 schedule_create，创建工作流用 workflow_create；两者都已有专用工具，不要尝试用 http_request 调宿主 API（会被拒绝）。",
-      "- 定时任务用 repeat=cron + cron 五段表达式，或 repeat=once/daily/weekly + time=HH:mm；带 prompt 是普通任务，带 workflowId 是执行工作流。",
-      "- 工作流的 steps 是有序步骤数组：agent / condition / approval / notify / wait；agent 步骤可指定其它 botId 来委派，省略则默认本 Bot。",
-      "- 查改删启用分别用 schedule_list/update/toggle/delete 与 workflow_list/update/toggle/run/delete；只能管理本 Bot 名下创建的对象。",
-      "- 用户只说「设置每天提醒我」这类需求时，直接调用工具创建，不要回答「我无法创建」。",
-    ];
+    // 提示词只描述当前 Bot 真正启用的自动化工具，避免白名单关掉后仍诱导模型调用不存在的工具。
+    const automationLines: string[] = [];
+    const canSchedule = hasTool("schedule_create");
+    const canWorkflow = hasTool("workflow_create");
+    if (canSchedule || canWorkflow) {
+      automationLines.push("## 定时任务与工作流");
+      if (canSchedule) {
+        automationLines.push("- 创建定时任务用 schedule_create；不要尝试用 http_request 调宿主 API（会被拒绝）。");
+        automationLines.push("- 定时任务用 repeat=cron + cron 五段表达式，或 repeat=once/daily/weekly + time=HH:mm；带 prompt 是普通任务，带 workflowId 是执行工作流。");
+      }
+      if (canWorkflow) {
+        automationLines.push("- 创建工作流用 workflow_create；不要尝试用 http_request 调宿主 API（会被拒绝）。");
+        automationLines.push("- 工作流的 steps 是有序步骤数组：agent / condition / approval / notify / wait；agent 步骤可指定其它 botId 来委派，省略则默认本 Bot。");
+      }
+      const canManageSchedule =
+        hasTool("schedule_list") || hasTool("schedule_update") || hasTool("schedule_toggle") || hasTool("schedule_delete");
+      const canManageWorkflow =
+        hasTool("workflow_list") || hasTool("workflow_update") || hasTool("workflow_toggle") || hasTool("workflow_run") || hasTool("workflow_delete");
+      if (canManageSchedule) {
+        automationLines.push("- 查改删启用定时任务用 schedule_list/update/toggle/delete；只能管理本 Bot 名下创建的对象。");
+      }
+      if (canManageWorkflow) {
+        automationLines.push("- 查改启停、运行和删除工作流用 workflow_list/update/toggle/run/delete；只能管理本 Bot 名下创建的对象。");
+      }
+      if (canSchedule) {
+        automationLines.push("- 用户只说「设置每天提醒我」这类需求时，直接调用工具创建，不要回答「我无法创建」。");
+      }
+    }
     const mcpLines = this.mcpConfigAllowedForBot(botId)
       ? [
           "## MCP 配置",
@@ -3490,6 +3515,7 @@ export class BotManager {
         ...(profile?.specialties?.length ? [`- 你的专长：${profile.specialties.join("、")}`] : []),
       ];
       // 工作 Bot：所有 Bot 都可被用户直接对话，也都可以 @ 提及或委派给其他 Bot。
+      const canDelegate = hasTool("bot_delegate");
       return [
         ...imageLines,
         ...workspaceLines,
@@ -3497,8 +3523,12 @@ export class BotManager {
         ...mcpLines,
         ...(specialtyLines.length > 0 ? ["## 你的专长定位", ...specialtyLines] : []),
         "## 工作助手职责",
-        "- 用户找你聊这一类事情时自己处理，不需要转给其他 Bot；需要别家专长时用 @提及 或 bot_delegate 委派，结果会自动回到本对话。",
-        "- 委派时目标 Bot 看不到当前对话和你的记忆；把任务写完整，只把任务必需的约束/背景写进 bot_delegate 的 context，不要复述任务或粘贴历史、记忆、摘要原文。",
+        ...(canDelegate
+          ? [
+              "- 用户找你聊这一类事情时自己处理，不需要转给其他 Bot；需要别家专长时用 @提及 或 bot_delegate 委派，结果会自动回到本对话。",
+              "- 委派时目标 Bot 看不到当前对话和你的记忆；把任务写完整，只把任务必需的约束/背景写进 bot_delegate 的 context，不要复述任务或粘贴历史、记忆、摘要原文。",
+            ]
+          : ["- 用户找你聊这一类事情时自己处理；需要别家专长时请建议用户直接找对应 Bot 或 @提及，你的工具集里没有跨 Bot 委派工具。"]),
         "- 编码执行手只负责写代码；澄清、汇报、写记忆、跨 Bot 沟通由你自己做。",
         ...codeAgentLines,
       ].join("\n");
