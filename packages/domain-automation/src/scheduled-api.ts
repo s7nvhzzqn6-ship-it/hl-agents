@@ -30,6 +30,30 @@ const TRIGGER_MIN_INTERVAL_MS = 2_000;
 const MAX_TRIGGER_PAYLOAD = 4_096;
 const notificationDispatcher = new NotificationDispatcher();
 
+/** Bot 出场时绑定的两个默认自动化（只读巡视 + 夜间记忆维护） */
+export const BOT_AUTOMATION_SEEDS = [
+  {
+    name: "巡视",
+    cron: "0 8,12,16,20 * * 1-5",
+    prompt:
+      "巡视（只读，不要执行实际任务、不要改动文件/配置、不要对外发消息、不要委派新任务）。" +
+      "快速检查你职责范围内可读取的工作区、知识库和已知线索，找出 0–2 件真正值得用户现在知道或下一步推进的事项。" +
+      "不要重复已经汇报过或已经完成的事项；没有值得提醒的，只回复「无新事项」。" +
+      "有值得提醒的：子 Bot 调用 bot_notify_main（title 简短，detail 1–3 句，dedupeKey 稳定），主 Bot 直接用 1–3 句回复要点；" +
+      "不要代替用户做决定，也不要在本轮顺手修复问题。整个巡视控制在一轮内完成，不做大规模扫描。",
+  },
+  {
+    name: "记忆维护",
+    cron: "0 3 * * *",
+    prompt:
+      "记忆维护（夜间整理，静默）：回顾今天（本地时间 00:00 至今）发生的事，把值得长期留下的内容吸收好。" +
+      "1) 今天有值得保留的经历、进展、决定或待跟进：用 daily_record 写 1–3 条简短每日记录，没有就跳过；" +
+      "2) 今天有验证过的可复用经验或踩坑：用 knowledge_write 沉淀，宁缺毋滥，不写一次性细节与密钥；" +
+      "3) 不执行新的用户任务，不改代码或工作区文件，不对外发消息，不修改人格或规则。" +
+      "完成后只回一句整理结果（如「已整理：1 条记录」或「无补充」）。",
+  },
+] as const;
+
 export interface TriggerEvent {
   kind: "file" | "webhook";
   /** 发送方提供的稳定事件 id；重复事件不重复执行 */
@@ -130,6 +154,27 @@ export const scheduledApi = {
       throw new HttpError(error.status, error.code, error.message);
     }
     throw error;
+  },
+
+  /** 给 Bot 绑定默认自动化：巡视（工作日 8/12/16/20 点）与记忆维护（每晚 3 点）；已存在同名任务则跳过 */
+  async bindBotAutomations(this: Ctx, botId: string): Promise<void> {
+    const bot = await this.registry.get(botId);
+    if (!bot) return;
+    const existing = await this.scheduledTasks.list();
+    const names = new Set(existing.filter((task) => task.botId === botId).map((task) => task.name));
+    for (const seed of BOT_AUTOMATION_SEEDS) {
+      if (names.has(seed.name)) continue;
+      await this.scheduledTasks.create({
+        name: seed.name,
+        prompt: seed.prompt,
+        botId,
+        repeat: "cron",
+        cron: seed.cron,
+        enabled: true,
+        silent: true,
+        notifications: [],
+      });
+    }
   },
 
   async startScheduler(this: Ctx, ): Promise<void> {

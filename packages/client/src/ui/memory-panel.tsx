@@ -648,8 +648,8 @@ export function MemoryPage({
             <button
               type="button"
               onClick={() => setTidyModal(true)}
-              aria-label="自动整理设置"
-              title="自动整理设置"
+              aria-label="自学习夜间记忆维护"
+              title="自学习夜间记忆维护"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
             >
               <SlidersIcon size={13} />
@@ -1282,7 +1282,7 @@ function TidyStrip({ tidy }: { tidy: MemoryTidyView | null }) {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-black/[0.035] px-3 py-2 text-[11.5px] text-zinc-500">
       <span className="flex items-center gap-1 text-zinc-700">
         <SparkleIcon size={11} />
-        自动整理{tidy.config.enabled ? "已开启" : "已关闭"}
+        自学习 · 夜间记忆维护{tidy.config.enabled ? "已开启" : "已关闭"}
       </span>
       <span>待整理 {tidy.pendingCount} 条</span>
       <span>
@@ -2030,7 +2030,7 @@ function TidySettingsDialog({
 
   return (
     <DialogShell
-      title="自动整理设置"
+      title="自学习 · 夜间记忆维护"
       subtitle={tidy?.lastRunAt ? "上次整理 " + shortDateTime(tidy.lastRunAt) + "：" + summaryText(tidy.lastSummary) : "尚未整理"}
       onClose={onClose}
       footer={
@@ -2048,8 +2048,8 @@ function TidySettingsDialog({
       <div className="space-y-3">
         <label className="flex items-center justify-between gap-3 rounded-xl bg-black/[0.025] px-3 py-2.5">
           <span>
-            <span className="block text-[12.5px] text-zinc-800">启用自动整理</span>
-            <span className="mt-0.5 block text-[11.5px] text-zinc-500">每晚 {tidy?.config.hour ?? 3}:00 左右整理待处理回合；关闭后仍可手动「立即整理」。</span>
+            <span className="block text-[12.5px] text-zinc-800">启用夜间记忆维护</span>
+            <span className="mt-0.5 block text-[11.5px] text-zinc-500">由自学习在每晚 {tidy?.config.hour ?? 3}:00 左右分批整理当天待处理回合，直到预算用完；关闭后仍可手动「立即整理」。</span>
           </span>
           <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} className="h-4 w-4 accent-zinc-900" />
         </label>

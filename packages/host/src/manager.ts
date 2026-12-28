@@ -349,7 +349,6 @@ export class BotManager {
   private readonly categories: MemoryCategoryStore;
   private readonly memoryHistoryStore: MemoryHistoryStore;
   private readonly tidyStore: MemoryTidyStore;
-  private memoryTidyTimer: NodeJS.Timeout | null = null;
   /** 回合轨迹与显式反馈；只采集，不参与对话 */
   private readonly learning: LearningStore;
   /** 主动思考产生的建议；与学习轨迹分开存储 */
@@ -863,6 +862,7 @@ export class BotManager {
     }
     this.botContextReloader.start();
     await this.startScheduler();
+    await this.bindExistingBotAutomations();
     for (const state of this.states.values()) {
       this.scheduleConsolidation(state);
     }
@@ -877,22 +877,43 @@ export class BotManager {
     });
     this.startDelegationDeadlineSweep();
     this.startSelfImprovementWorker();
-    this.startMemoryTidySweep();
   }
 
-  /** 记忆自动整理调度：每 5 分钟检查一次，到点且有待整理条目时按 Bot 串行运行 */
-  private startMemoryTidySweep(): void {
-    if (this.memoryTidyTimer) clearInterval(this.memoryTidyTimer);
-    const kickoff = setTimeout(() => {
-      if (!this.closing) void this.sweepMemoryTidy().catch(() => undefined);
-    }, 15_000);
-    kickoff.unref?.();
-    this.memoryTidyTimer = setInterval(() => {
-      if (!this.closing) void this.sweepMemoryTidy().catch(() => undefined);
-    }, 5 * 60_000);
-    this.memoryTidyTimer.unref?.();
+  /** 首次升级后为已有 Bot 绑定默认自动化（每个 Bot 只补一次，之后尊重用户删除/停用） */
+  private async bindExistingBotAutomations(): Promise<void> {
+    const file = path.join(this.store.root, "bot-automations.json");
+    let bound: string[] = [];
+    try {
+      const parsed = JSON.parse(await readFile(file, "utf8")) as { bound?: unknown };
+      if (Array.isArray(parsed.bound)) bound = parsed.bound.filter((id): id is string => typeof id === "string");
+    } catch {
+      bound = [];
+    }
+    const api = this as unknown as { bindBotAutomations(botId: string): Promise<void> };
+    let changed = false;
+    for (const bot of await this.registry.list().catch(() => [])) {
+      if (bound.includes(bot.id)) continue;
+      if (bot.status === "active") {
+        await api.bindBotAutomations(bot.id).catch((error) => {
+          this.logger?.({
+            event: "web.bot.automations_bind_failed",
+            botId: bot.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+      bound.push(bot.id);
+      changed = true;
+    }
+    if (changed) {
+      await writeFile(file, JSON.stringify({ bound }, null, 2) + "\n", "utf8").catch(() => undefined);
+    }
   }
 
+  /**
+   * 自学习夜间整理：到点后把该 Bot 所有待整理回合按预算分批送模型吸收（最多耗尽当日预算），
+   * 无待整理时只推进检查时间，避免白天临时触发。
+   */
   private async sweepMemoryTidy(): Promise<void> {
     if (this.closing) return;
     const api = this as unknown as {
@@ -902,11 +923,21 @@ export class BotManager {
     const bots = await this.registry.list().catch(() => []);
     for (const bot of bots) {
       if (bot.status === "retired") continue;
-      const view = await api.memoryTidyView(bot.id).catch(() => null);
-      if (!view || !view.config.enabled || view.pendingCount === 0 || view.running) continue;
-      const due = view.nextRunAt ? Date.parse(view.nextRunAt) <= Date.now() : true;
+      const first = await api.memoryTidyView(bot.id).catch(() => null);
+      if (!first || !first.config.enabled || first.running) continue;
+      const due = first.nextRunAt ? Date.parse(first.nextRunAt) <= Date.now() : true;
       if (!due || this.hasRunningTurn()) continue;
-      await api.runMemoryTidy(bot.id, { mode: "auto" }).catch(() => undefined);
+      let guard = 0;
+      let view = first;
+      while (guard < 12) {
+        if (!view.config.enabled || view.running) break;
+        if (guard > 0 && view.pendingCount === 0) break;
+        if (view.todayCalls >= view.config.callBudget || view.todayTokens >= view.config.tokenBudget) break;
+        const result = await api.runMemoryTidy(bot.id, { mode: "auto" }).catch(() => ({ ran: false }));
+        guard += 1;
+        if (!result.ran) break;
+        view = await api.memoryTidyView(bot.id).catch(() => view);
+      }
     }
   }
 
@@ -1057,6 +1088,8 @@ export class BotManager {
           reaped: result.reaped,
         });
       }
+      // 自学习的夜间步骤：把当天待整理回合分批吸收进长期记忆
+      await this.sweepMemoryTidy().catch(() => undefined);
     } catch (error) {
       this.logger?.({
         event: "web.learning.worker_failed",

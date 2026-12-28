@@ -14,6 +14,8 @@ interface Ctx {
   botSummaries(): BotSummary[];
   noteBotOwner?(botId: string, ownerUserId?: string): void;
   refreshBotProfiles?(): Promise<void>;
+  /** 出场绑定：巡视与记忆维护两个默认自动化 */
+  bindBotAutomations?(botId: string): Promise<void>;
 }
 
 export const botAdmin = {
@@ -125,6 +127,8 @@ export const botAdmin = {
       state.profile = { ...state.profile, avatar };
       await state.botSettings.save(state.profile);
     }
+    // Bot 出场即绑定两个默认自动化：巡视与记忆维护
+    await this.bindBotAutomations?.(bot.id).catch(() => undefined);
     this.broadcastHost({ type: "bot.changed", id: bot.id, action: "created" });
     return this.botSummaries().find((entry) => entry.id === bot.id)!;
   },
