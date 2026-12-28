@@ -58,6 +58,9 @@ import {
   executionRoundLabel,
   executionSummaryText,
   groupExecutionTools,
+  LEGACY_STEPS_INITIAL,
+  LEGACY_STEPS_PAGE,
+  legacyVisibleSteps,
   type ExecutionRoundGroup,
 } from "./execution-groups.ts";
 import { OpenUIBlock, ToolDataBlock } from "./openui-lazy.tsx";
@@ -730,7 +733,7 @@ function ExecutionRoundSection({
   const isCurrent = running && group.round !== null && group.round === currentRound;
   const status = group.errorCount > 0 ? "is-error" : isCurrent ? "is-running" : "is-done";
   return (
-    <div className={"exec-round " + (group.legacy ? "is-legacy " : "") + (expanded ? "is-open" : "")}>
+    <div className={"exec-round " + (expanded ? "is-open" : "")}>
       <button
         type="button"
         onClick={onToggle}
@@ -770,6 +773,67 @@ function ExecutionRoundSection({
             />
           ))}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 旧记录没有保存工具所属轮次：不伪造一个“历史步骤”轮次分组，
+ * 改为按执行顺序平铺；长列表首屏只显示少量步骤，按需继续展开。
+ */
+function LegacyExecutionSteps({
+  tools,
+  indexOf,
+}: {
+  tools: ToolView[];
+  indexOf: Map<string, number>;
+}) {
+  const [visible, setVisible] = useState(LEGACY_STEPS_INITIAL);
+  const total = tools.length;
+  const shown = Math.min(total, visible);
+  const remaining = total - shown;
+  const expandedAll = remaining === 0;
+  return (
+    <div className="exec-legacy">
+      <div className="exec-legacy-head">
+        <span className="exec-legacy-note">旧版本未保存每步所属轮次，以下按执行顺序展示</span>
+        {expandedAll && total > LEGACY_STEPS_INITIAL ? (
+          <button
+            type="button"
+            className="exec-legacy-action"
+            onClick={() => setVisible(LEGACY_STEPS_INITIAL)}
+          >
+            收起
+          </button>
+        ) : !expandedAll ? (
+          <button
+            type="button"
+            className="exec-legacy-action"
+            onClick={() => setVisible(total)}
+          >
+            显示全部 {total} 步
+          </button>
+        ) : null}
+      </div>
+      <div className="exec-legacy-steps">
+        {tools.slice(0, shown).map((tool) => (
+          <ExecutionStep
+            key={tool.callId}
+            tool={tool}
+            index={indexOf.get(tool.callId) ?? 0}
+          />
+        ))}
+      </div>
+      {remaining > 0 ? (
+        <button
+          type="button"
+          className="exec-legacy-more"
+          onClick={() => setVisible((current) => legacyVisibleSteps(current, total, LEGACY_STEPS_PAGE))}
+        >
+          <ChevronDownIcon size={12} />
+          再显示 {Math.min(LEGACY_STEPS_PAGE, remaining)} 步（还剩 {remaining} 步）
+        </button>
       ) : null}
     </div>
   );
@@ -842,7 +906,8 @@ function ExecutionTrace({
   }, [running, currentKey]);
 
   useEffect(() => {
-    if (!open || !following) return;
+    // 只有运行中的当前轮需要自动跟随到底部；打开已完成的历史记录时停留在顶部。
+    if (!running || !open || !following) return;
     const node = bodyRef.current;
     if (!node) return;
     autoFollowRef.current = true;
@@ -855,7 +920,7 @@ function ExecutionTrace({
       autoFollowRef.current = false;
       cancelFollowBottom(node);
     };
-  }, [open, following, traceSignature, expandedRounds]);
+  }, [running, open, following, traceSignature, expandedRounds]);
 
   return (
     <section
@@ -952,52 +1017,61 @@ function ExecutionTrace({
             }}
             className="thin-scroll exec-trace space-y-1.5 overflow-y-auto border-t border-black/[0.055] px-3 py-2.5"
           >
-            {roundKeys.length > 1 ? (
-              <div className="exec-rounds-toolbar">
-                <span>{groups.groups.length} 个轮次分组</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFollowing(false);
-                    setExpandedRounds(allExpanded ? new Set() : new Set(roundKeys));
-                  }}
-                >
-                  {allExpanded ? "全部折叠" : "展开全部"}
-                </button>
-              </div>
-            ) : null}
-            {groups.groups.map((group, index) => {
-              const key = group.round === null ? "legacy" : String(group.round);
-              return (
-                <ExecutionRoundSection
-                  key={key + ":" + index}
-                  group={group}
-                  expanded={expandedRounds.has(key)}
-                  onToggle={() => {
-                    setFollowing(false);
-                    setExpandedRounds((current) => {
-                      const next = new Set(current);
-                      if (next.has(key)) next.delete(key);
-                      else next.add(key);
-                      return next;
-                    });
-                  }}
-                  indexOf={toolIndex}
-                  running={running}
-                  currentRound={currentRound}
-                />
-              );
-            })}
-            {!running &&
-            groups.rounds !== undefined &&
-            groups.lastToolRound > 0 &&
-            groups.rounds > groups.lastToolRound ? (
-              <div className="exec-round exec-round-final">
-                <CheckIcon size={11} />
-                <span className="exec-round-title">第 {groups.rounds} 轮</span>
-                <span className="exec-round-count">最终回复</span>
-              </div>
-            ) : null}
+            {groups.legacy ? (
+              <LegacyExecutionSteps
+                tools={groups.groups[0]?.tools ?? []}
+                indexOf={toolIndex}
+              />
+            ) : (
+              <>
+                {roundKeys.length > 1 ? (
+                  <div className="exec-rounds-toolbar">
+                    <span>{groups.groups.length} 个轮次分组</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFollowing(false);
+                        setExpandedRounds(allExpanded ? new Set() : new Set(roundKeys));
+                      }}
+                    >
+                      {allExpanded ? "全部折叠" : "展开全部"}
+                    </button>
+                  </div>
+                ) : null}
+                {groups.groups.map((group, index) => {
+                  const key = group.round === null ? "legacy" : String(group.round);
+                  return (
+                    <ExecutionRoundSection
+                      key={key + ":" + index}
+                      group={group}
+                      expanded={expandedRounds.has(key)}
+                      onToggle={() => {
+                        setFollowing(false);
+                        setExpandedRounds((current) => {
+                          const next = new Set(current);
+                          if (next.has(key)) next.delete(key);
+                          else next.add(key);
+                          return next;
+                        });
+                      }}
+                      indexOf={toolIndex}
+                      running={running}
+                      currentRound={currentRound}
+                    />
+                  );
+                })}
+                {!running &&
+                groups.rounds !== undefined &&
+                groups.lastToolRound > 0 &&
+                groups.rounds > groups.lastToolRound ? (
+                  <div className="exec-round exec-round-final">
+                    <CheckIcon size={11} />
+                    <span className="exec-round-title">第 {groups.rounds} 轮</span>
+                    <span className="exec-round-count">最终回复</span>
+                  </div>
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       </div>

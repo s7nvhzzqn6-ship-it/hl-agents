@@ -6,6 +6,7 @@ import type {
   BotSummary,
   BotTemplate,
   RemoteConnectionView,
+  ToolView,
   TurnView,
 } from "@hl/contracts";
 import { delegationBriefOf } from "@hl/contracts";
@@ -31,6 +32,9 @@ import {
   executionRoundLabel,
   executionSummaryText,
   groupExecutionTools,
+  LEGACY_DETAILS_INITIAL,
+  LEGACY_DETAILS_PAGE,
+  legacyVisibleSteps,
 } from "./execution-groups.ts";
 import { cleanAssistantMarkdown } from "./artifacts.ts";
 import { RemoteBotTokenPanel } from "./remote-bot-token.tsx";
@@ -1132,6 +1136,7 @@ export function TurnDetailsDialog({
   const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [legacyVisible, setLegacyVisible] = useState(LEGACY_DETAILS_INITIAL);
   const panelRef = useModalChrome(onClose);
   // 流式中的 Turn 自带 thinking；历史 Turn 的快照已剥离，打开详情时再按需读取
   const inlineThinking = turn.assistant?.thinking?.trim() ?? "";
@@ -1162,6 +1167,167 @@ export function TurnDetailsDialog({
   const status = TURN_STATUS_LABELS[turn.status] ?? turn.status;
   const executionGroups = groupExecutionTools(turn);
   const executionText = executionSummaryText(turn);
+  const legacyTools = executionGroups.groups[0]?.tools ?? [];
+  const legacyShown = Math.min(legacyTools.length, legacyVisible);
+  const legacyRemaining = legacyTools.length - legacyShown;
+
+  function renderToolCard(tool: ToolView) {
+    return (
+      <div key={tool.callId} className="rounded-xl border border-black/[0.07] px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 text-[12px]">
+          <code
+            title={tool.name}
+            className="rounded bg-black/[0.04] px-1.5 py-0.5 text-zinc-700"
+          >
+            {toolLabel(tool.name)}
+          </code>
+          <span
+            className={
+              "rounded-full px-2 py-0.5 text-[11.5px] " +
+              (tool.state === "done"
+                ? "bg-emerald-500/10 text-emerald-700"
+                : tool.state === "running"
+                  ? "bg-amber-500/10 text-amber-700"
+                  : "bg-rose-500/10 text-rose-700")
+            }
+          >
+            {toolStateLabel(tool.state)}
+          </span>
+          {tool.errorCode ? (
+            <span className="text-[12px] text-rose-600">
+              {errorLabel(tool.errorCode)}
+            </span>
+          ) : null}
+        </div>
+        {tool.summary ? (
+          <div className="mt-1.5">
+            <p className="mb-1 text-[11.5px] text-zinc-400">参数</p>
+            <pre className="thin-scroll max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-1.5 font-mono text-[12px] leading-5 text-zinc-600">
+              {tool.summary}
+            </pre>
+          </div>
+        ) : null}
+        {tool.steps && tool.steps.length > 0 ? (
+          <div className="mt-2">
+            <p className="mb-1 text-[11.5px] text-zinc-400">
+              子代理执行步骤 · {tool.steps.length}
+            </p>
+            <div className="flex flex-col gap-1">
+              {tool.steps.map((step, index) => (
+                <div
+                  key={index}
+                  className={
+                    "rounded-lg border px-2 py-1.5 " +
+                    (step.state === "error"
+                      ? "border-rose-500/20 bg-rose-500/[0.03]"
+                      : "border-black/[0.06] bg-black/[0.015]")
+                  }
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+                    <span className="w-4 shrink-0 text-right font-mono text-[11px] text-zinc-400">
+                      {index + 1}.
+                    </span>
+                    <span className="font-medium text-zinc-800">
+                      {toolLabel(step.name)}
+                    </span>
+                    <code
+                      className="min-w-0 truncate font-mono text-[10.5px] text-zinc-400"
+                      title={step.name}
+                    >
+                      {step.name}
+                    </code>
+                    <span
+                      className={
+                        "rounded-full px-1.5 py-0.5 text-[10.5px] " +
+                        (step.state === "done"
+                          ? "bg-emerald-500/10 text-emerald-700"
+                          : "bg-rose-500/10 text-rose-700")
+                      }
+                    >
+                      {toolStateLabel(step.state)}
+                    </span>
+                    {step.errorCode ? (
+                      <span className="text-[11px] text-rose-600">
+                        {errorLabel(step.errorCode)}
+                      </span>
+                    ) : null}
+                  </div>
+                  {step.summary ? (
+                    <pre className="thin-scroll mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/[0.03] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-600">
+                      {step.summary}
+                    </pre>
+                  ) : null}
+                  {step.preview ? (
+                    <pre className="thin-scroll mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/[0.03] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-500">
+                      {step.preview}
+                    </pre>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {tool.preview ? (
+          <div className="mt-2">
+            <p className="mb-1 text-[11.5px] text-zinc-400">输出预览</p>
+            <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[12px] leading-5 text-zinc-600">
+              {tool.preview}
+            </pre>
+          </div>
+        ) : null}
+        {tool.state !== "running" ? (
+          <div className="mt-2">
+            {outputs[tool.callId] === undefined ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void loadOutput(tool.callId)}
+                  disabled={loading[tool.callId]}
+                  className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:cursor-default disabled:opacity-50"
+                >
+                  {loading[tool.callId]
+                    ? "读取中…"
+                    : errors[tool.callId]
+                      ? "重试读取完整输出"
+                      : "查看完整输出"}
+                </button>
+                {errors[tool.callId] ? (
+                  <p className="mt-1.5 text-[12px] text-rose-600">
+                    {errors[tool.callId]}
+                  </p>
+                ) : null}
+              </>
+            ) : (
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-3">
+                  <p className="text-[11.5px] text-zinc-400">
+                    完整输出 · {outputs[tool.callId].length} 字
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsed((current) => ({
+                        ...current,
+                        [tool.callId]: !current[tool.callId],
+                      }))
+                    }
+                    className="text-[12px] text-zinc-500 transition hover:text-zinc-800"
+                  >
+                    {collapsed[tool.callId] ? "展开" : "收起"}
+                  </button>
+                </div>
+                {collapsed[tool.callId] ? null : (
+                  <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[12px] leading-5 text-zinc-600">
+                    {outputs[tool.callId] || "（空输出）"}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   async function loadOutput(callId: string): Promise<void> {
     if (outputs[callId] !== undefined || loading[callId]) return;
@@ -1276,6 +1442,37 @@ export function TurnDetailsDialog({
               <p className="rounded-xl bg-black/[0.03] px-3 py-2.5 text-[13px] text-zinc-500">
                 本轮没有工具调用
               </p>
+            ) : executionGroups.legacy ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-zinc-400">
+                  <span>旧版本未保存每步所属轮次，以下按执行顺序展示</span>
+                  <span className="tabular-nums">{legacyTools.length} 步操作</span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {legacyTools.slice(0, legacyShown).map(renderToolCard)}
+                </div>
+                {legacyRemaining > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLegacyVisible((current) =>
+                        legacyVisibleSteps(current, legacyTools.length, LEGACY_DETAILS_PAGE),
+                      )
+                    }
+                    className="rounded-xl border border-black/[0.08] px-3 py-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
+                  >
+                    再显示 {Math.min(LEGACY_DETAILS_PAGE, legacyRemaining)} 步（还剩 {legacyRemaining} 步）
+                  </button>
+                ) : legacyTools.length > LEGACY_DETAILS_INITIAL ? (
+                  <button
+                    type="button"
+                    onClick={() => setLegacyVisible(LEGACY_DETAILS_INITIAL)}
+                    className="rounded-xl border border-black/[0.08] px-3 py-2 text-[12px] text-zinc-600 transition hover:bg-black/[0.04]"
+                  >
+                    收起
+                  </button>
+                ) : null}
+              </div>
             ) : (
               <div className="flex flex-col gap-3">
                 {executionGroups.groups.map((group, groupIndex) => (
@@ -1289,168 +1486,7 @@ export function TurnDetailsDialog({
                         <span className="text-rose-600">{group.errorCount} 异常</span>
                       ) : null}
                     </div>
-                    {group.tools.map((tool) => (
-                  <div
-                    key={tool.callId}
-                    className="rounded-xl border border-black/[0.07] px-3 py-2.5"
-                  >
-                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                      <code
-                        title={tool.name}
-                        className="rounded bg-black/[0.04] px-1.5 py-0.5 text-zinc-700"
-                      >
-                        {toolLabel(tool.name)}
-                      </code>
-                      <span
-                        className={
-                          "rounded-full px-2 py-0.5 text-[11.5px] " +
-                          (tool.state === "done"
-                            ? "bg-emerald-500/10 text-emerald-700"
-                            : tool.state === "running"
-                              ? "bg-amber-500/10 text-amber-700"
-                              : "bg-rose-500/10 text-rose-700")
-                        }
-                      >
-                        {toolStateLabel(tool.state)}
-                      </span>
-                      {tool.errorCode ? (
-                        <span className="text-[12px] text-rose-600">
-                          {errorLabel(tool.errorCode)}
-                        </span>
-                      ) : null}
-                    </div>
-                    {tool.summary ? (
-                      <div className="mt-1.5">
-                        <p className="mb-1 text-[11.5px] text-zinc-400">
-                          参数
-                        </p>
-                        <pre className="thin-scroll max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-1.5 font-mono text-[12px] leading-5 text-zinc-600">
-                          {tool.summary}
-                        </pre>
-                      </div>
-                    ) : null}
-                    {tool.steps && tool.steps.length > 0 ? (
-                      <div className="mt-2">
-                        <p className="mb-1 text-[11.5px] text-zinc-400">
-                          子代理执行步骤 · {tool.steps.length}
-                        </p>
-                        <div className="flex flex-col gap-1">
-                          {tool.steps.map((step, index) => (
-                            <div
-                              key={index}
-                              className={
-                                "rounded-lg border px-2 py-1.5 " +
-                                (step.state === "error"
-                                  ? "border-rose-500/20 bg-rose-500/[0.03]"
-                                  : "border-black/[0.06] bg-black/[0.015]")
-                              }
-                            >
-                              <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
-                                <span className="w-4 shrink-0 text-right font-mono text-[11px] text-zinc-400">
-                                  {index + 1}.
-                                </span>
-                                <span className="font-medium text-zinc-800">
-                                  {toolLabel(step.name)}
-                                </span>
-                                <code
-                                  className="min-w-0 truncate font-mono text-[10.5px] text-zinc-400"
-                                  title={step.name}
-                                >
-                                  {step.name}
-                                </code>
-                                <span
-                                  className={
-                                    "rounded-full px-1.5 py-0.5 text-[10.5px] " +
-                                    (step.state === "done"
-                                      ? "bg-emerald-500/10 text-emerald-700"
-                                      : "bg-rose-500/10 text-rose-700")
-                                  }
-                                >
-                                  {toolStateLabel(step.state)}
-                                </span>
-                                {step.errorCode ? (
-                                  <span className="text-[11px] text-rose-600">
-                                    {errorLabel(step.errorCode)}
-                                  </span>
-                                ) : null}
-                              </div>
-                              {step.summary ? (
-                                <pre className="thin-scroll mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/[0.03] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-600">
-                                  {step.summary}
-                                </pre>
-                              ) : null}
-                              {step.preview ? (
-                                <pre className="thin-scroll mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/[0.03] px-2 py-1 font-mono text-[11.5px] leading-5 text-zinc-500">
-                                  {step.preview}
-                                </pre>
-                              ) : null}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                    {tool.preview ? (
-                      <div className="mt-2">
-                        <p className="mb-1 text-[11.5px] text-zinc-400">
-                          输出预览
-                        </p>
-                        <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[12px] leading-5 text-zinc-600">
-                          {tool.preview}
-                        </pre>
-                      </div>
-                    ) : null}
-                    {tool.state !== "running" ? (
-                      <div className="mt-2">
-                        {outputs[tool.callId] === undefined ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void loadOutput(tool.callId)}
-                              disabled={loading[tool.callId]}
-                              className="rounded-lg border border-black/[0.08] px-2.5 py-1 text-[12px] text-zinc-600 transition hover:bg-black/[0.04] disabled:cursor-default disabled:opacity-50"
-                            >
-                              {loading[tool.callId]
-                                ? "读取中…"
-                                : errors[tool.callId]
-                                  ? "重试读取完整输出"
-                                  : "查看完整输出"}
-                            </button>
-                            {errors[tool.callId] ? (
-                              <p className="mt-1.5 text-[12px] text-rose-600">
-                                {errors[tool.callId]}
-                              </p>
-                            ) : null}
-                          </>
-                        ) : (
-                          <div>
-                            <div className="mb-1 flex items-center justify-between gap-3">
-                              <p className="text-[11.5px] text-zinc-400">
-                                完整输出 · {outputs[tool.callId].length} 字
-                              </p>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setCollapsed((current) => ({
-                                    ...current,
-                                    [tool.callId]: !current[tool.callId],
-                                  }))
-                                }
-                                className="text-[12px] text-zinc-500 transition hover:text-zinc-800"
-                              >
-                                {collapsed[tool.callId] ? "展开" : "收起"}
-                              </button>
-                            </div>
-                            {collapsed[tool.callId] ? null : (
-                              <pre className="thin-scroll max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-black/[0.03] px-2.5 py-2 font-mono text-[12px] leading-5 text-zinc-600">
-                                {outputs[tool.callId] || "（空输出）"}
-                              </pre>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                    ))}
+                    {group.tools.map(renderToolCard)}
                   </div>
                 ))}
                 {turn.status !== "running" &&
