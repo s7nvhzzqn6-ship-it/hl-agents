@@ -171,7 +171,7 @@ export function AgentOverviewPage({
           <StatTile
             label="可用工具"
             value={loading ? "…" : `${enabledTools}/${availableTools}`}
-            hint={settings ? `上限 ${settings.maxSteps} 步 / ${settings.maxToolCalls} 次调用` : undefined}
+            hint={settings ? `上限 ${settings.maxSteps} 轮 / ${settings.maxToolCalls} 步操作` : undefined}
           />
         </div>
 

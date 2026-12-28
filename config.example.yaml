@@ -8,4 +8,5 @@ provider:
   model: deepseek-v4-flash
   api_key_env: DEEPSEEK_API_KEY
 workspace: .
-max_steps: 16
+max_steps: 16        # 单轮最多 AI 请求轮数
+max_tool_calls: 32   # 单轮最多操作步数（顶层工具调用）

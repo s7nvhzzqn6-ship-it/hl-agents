@@ -27,6 +27,11 @@ import {
   turnDurationText,
 } from "./components.tsx";
 import { parseDelegationTask, splitDelegationDetail } from "./delegation-detail.ts";
+import {
+  executionRoundLabel,
+  executionSummaryText,
+  groupExecutionTools,
+} from "./execution-groups.ts";
 import { cleanAssistantMarkdown } from "./artifacts.ts";
 import { RemoteBotTokenPanel } from "./remote-bot-token.tsx";
 
@@ -1155,6 +1160,8 @@ export function TurnDetailsDialog({
   const thinking = (inlineThinking || remoteThinking).trim();
   const duration = turnDurationText(turn);
   const status = TURN_STATUS_LABELS[turn.status] ?? turn.status;
+  const executionGroups = groupExecutionTools(turn);
+  const executionText = executionSummaryText(turn);
 
   async function loadOutput(callId: string): Promise<void> {
     if (outputs[callId] !== undefined || loading[callId]) return;
@@ -1225,7 +1232,7 @@ export function TurnDetailsDialog({
             <p className="mt-0.5 text-[12px] text-zinc-500">
               {formatClock(turn.startedAt)}
               {duration ? ` · 用时 ${duration}` : ""}
-              {` · ${turn.tools.length} 次工具调用`}
+              {executionText ? ` · ${executionText}` : ""}
             </p>
           </div>
           <button
@@ -1263,15 +1270,26 @@ export function TurnDetailsDialog({
 
           <section>
             <h4 className="mb-1.5 text-[12px] text-zinc-500">
-              工具调用 · {turn.tools.length}
+              执行步骤{executionText ? ` · ${executionText}` : ""}
             </h4>
             {turn.tools.length === 0 ? (
               <p className="rounded-xl bg-black/[0.03] px-3 py-2.5 text-[13px] text-zinc-500">
                 本轮没有工具调用
               </p>
             ) : (
-              <div className="flex flex-col gap-2">
-                {turn.tools.map((tool) => (
+              <div className="flex flex-col gap-3">
+                {executionGroups.groups.map((group, groupIndex) => (
+                  <div key={(group.round ?? "legacy") + ":" + groupIndex} className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">
+                      <span className="rounded-full bg-black/[0.04] px-2 py-0.5 font-medium text-zinc-700">
+                        {executionRoundLabel(group.round)}
+                      </span>
+                      <span>{group.tools.length} 步操作</span>
+                      {group.errorCount > 0 ? (
+                        <span className="text-rose-600">{group.errorCount} 异常</span>
+                      ) : null}
+                    </div>
+                    {group.tools.map((tool) => (
                   <div
                     key={tool.callId}
                     className="rounded-xl border border-black/[0.07] px-3 py-2.5"
@@ -1432,7 +1450,20 @@ export function TurnDetailsDialog({
                       </div>
                     ) : null}
                   </div>
+                    ))}
+                  </div>
                 ))}
+                {turn.status !== "running" &&
+                executionGroups.rounds !== undefined &&
+                executionGroups.lastToolRound > 0 &&
+                executionGroups.rounds > executionGroups.lastToolRound ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-black/[0.06] px-3 py-2 text-[12px] text-zinc-500">
+                    <span className="rounded-full bg-black/[0.04] px-2 py-0.5 font-medium text-zinc-700">
+                      第 {executionGroups.rounds} 轮
+                    </span>
+                    <span>最终回复</span>
+                  </div>
+                ) : null}
               </div>
             )}
           </section>

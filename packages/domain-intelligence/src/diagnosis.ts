@@ -119,7 +119,7 @@ export function screenTrace(trace: TurnTrace, now = Date.now()): ScreenResult {
     metrics.push({
       name: "complexity",
       verdict: "good",
-      reason: `复杂任务（${trace.toolCalls} 次工具 / ${trace.steps} 步）`,
+      reason: `复杂任务（${trace.steps} 轮 AI 请求 / ${trace.toolCalls} 步操作）`,
       evidence: { toolCalls: trace.toolCalls, steps: trace.steps },
     });
     escalationReasons.push("复杂任务");
@@ -139,7 +139,7 @@ export function screenTrace(trace: TurnTrace, now = Date.now()): ScreenResult {
     metrics.push({
       name: "efficiency",
       verdict: "bad",
-      reason: `步骤/工具调用过多（${trace.steps} 步 / ${trace.toolCalls} 次工具）`,
+      reason: `AI 轮次/操作步数过多（${trace.steps} 轮 / ${trace.toolCalls} 步操作）`,
       evidence: { steps: trace.steps, toolCalls: trace.toolCalls },
     });
     escalationReasons.push("步骤过多");

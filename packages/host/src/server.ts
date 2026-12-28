@@ -281,6 +281,13 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     if (!ownerUserId) return gatewayHostMeta.ownerUserId === gatewayHostMeta.desktopControlUserId;
     return ownerUserId === gatewayHostMeta.desktopControlUserId;
   };
+  /** MCP 配置是 Host 级资源：Gateway 模式下仅 Host owner 名下的 Bot 可用（本地模式全放行） */
+  const mcpConfigAllowedForOwner = (ownerUserId?: string): boolean => {
+    if (!gatewayAuthEnabled) return true;
+    if (!gatewayHostMeta?.ownerUserId) return false;
+    if (!ownerUserId || ownerUserId === "__owner__") return true;
+    return ownerUserId === gatewayHostMeta.ownerUserId;
+  };
   const canUseDesktopControl = async (principal: Principal | null): Promise<boolean> => {
     if (!gatewayAuthEnabled) return true;
     if (!principal) return false;
@@ -417,6 +424,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       browserRuntime,
       computerInputControl: options.computerInputControl,
       desktopControlAllowed: desktopControlAllowedForOwner,
+      mcpConfigAllowed: mcpConfigAllowedForOwner,
       store,
       settings,
       registry,
@@ -1930,7 +1938,7 @@ async function handleRequest(
   // 共享 Host 的普通成员不能访问 Host 级敏感资源（整机备份、保管库、连接器等）
   if (
     ctx.isHostOwner &&
-    ["/api/backup", "/api/vault", "/api/connectors", "/api/plugins", "/api/remote-connections", "/api/remote-bot-templates"].some((prefix) => pathname === prefix || pathname.startsWith(prefix + "/"))
+    ["/api/backup", "/api/vault", "/api/connectors", "/api/plugins", "/api/mcp", "/api/remote-connections", "/api/remote-bot-templates"].some((prefix) => pathname === prefix || pathname.startsWith(prefix + "/"))
   ) {
     const principal = ctx.auth.authenticate(req.headers.cookie);
     const isOwner = await ctx.isHostOwner(principal).catch(() => false);

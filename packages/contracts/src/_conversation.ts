@@ -61,6 +61,8 @@ export interface ToolView {
   callId: string;
   name: string;
   state: "running" | "done" | "error";
+  /** 所属 AI 请求轮次（1 起）；旧记录可能没有 */
+  round?: number;
   /** skill_load 成功时加载的技能名；用于技能使用效果归因 */
   skill?: string;
   summary?: string;
@@ -152,7 +154,9 @@ export interface TurnView {
   voiceCallId?: string;
   /** 定时任务名称；kind="scheduled" 时展示 */
   taskName?: string;
-  /** 本轮模型步数；用于学习和效率统计，旧记录可能没有 */
+  /** 本轮请求 AI 的轮数；旧记录可能只有 steps */
+  rounds?: number;
+  /** 本轮模型步数（历史字段，语义等同于 rounds）；用于学习和效率统计，旧记录可能没有 */
   steps?: number;
   /** 运行中追加的插话；UI 在首个用户消息之后按时间顺序展示 */
   userMessages?: MessageView[];

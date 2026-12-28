@@ -15,3 +15,4 @@ export * from "@hl/domain-security";
 // 名称在领域包与契约包间重复时，保持原先由 @hl/contracts 提供的定义。
 export type { ConnectorKind, ConnectorSourceKind, FactProposal } from "@hl/contracts";
 export * from "./tools/gateway-tools.ts";
+export * from "./tools/mcp-tools.ts";

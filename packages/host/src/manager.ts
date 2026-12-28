@@ -97,6 +97,7 @@ import { knowledgeTools, type KnowledgeTools } from "./manager/index.ts";
 import { vaultTools, type VaultTools } from "./manager/index.ts";
 import { adminTools, type AdminTools } from "./manager/index.ts";
 import { gatewayTools, type GatewayTools } from "./manager/index.ts";
+import { mcpTools, type McpTools } from "./manager/index.ts";
 import type { GatewaySocialClient } from "./gateway-social.ts";
 import { automationTools, type AutomationTools } from "./manager/index.ts";
 import { scheduledApi, type ScheduledApi } from "./manager/index.ts";
@@ -220,6 +221,8 @@ interface ManagerOptions {
   computerInputControl?: ComputerInputControl;
   /** 桌面控制权限判定：仅 desktopControlUserId 名下的 Bot/用户可使用桌面能力 */
   desktopControlAllowed?: (ownerUserId: string | undefined) => boolean;
+  /** Host 级 MCP 配置权限：仅 Host 所有者/管理员名下的 Bot 可使用 MCP 管理工具 */
+  mcpConfigAllowed?: (ownerUserId: string | undefined) => boolean;
   store: ConversationStore;
   settings: SettingsStore;
   registry: BotRegistry;
@@ -288,6 +291,7 @@ export class BotManager {
   readonly browserRuntime?: BrowserRuntime;
   readonly computerInputControl?: ComputerInputControl;
   private readonly desktopControlAllowed?: (ownerUserId: string | undefined) => boolean;
+  private readonly mcpConfigAllowed?: (ownerUserId: string | undefined) => boolean;
   /** Bot 归属缓存：供同步的 runtime 构造判断桌面控制权限 */
   private readonly botOwnerCache = new Map<string, string | undefined>();
   /** 主 Bot 判定缓存（Gateway 社交工具只注入给主 Bot） */
@@ -535,6 +539,7 @@ export class BotManager {
     this.browserControl = options.browserControl;
     this.computerInputControl = options.computerInputControl;
     this.desktopControlAllowed = options.desktopControlAllowed;
+    this.mcpConfigAllowed = options.mcpConfigAllowed;
     this.gatewaySocial = options.gatewaySocial;
     this.browserRuntime = options.browserRuntime;
     this.store = options.store;
@@ -2622,6 +2627,13 @@ export class BotManager {
       "- 查改删启用分别用 schedule_list/update/toggle/delete 与 workflow_list/update/toggle/run/delete；只能管理本 Bot 名下创建的对象。",
       "- 用户只说「设置每天提醒我」这类需求时，直接调用工具创建，不要回答「我无法创建」。",
     ];
+    const mcpLines = this.mcpConfigAllowedForBot(botId)
+      ? [
+          "## MCP 配置",
+          "- 安装/配置 MCP server 使用 mcp_list、mcp_test、mcp_save、mcp_control；不要用 bash 手改 config.yaml、mcp.d 或 mcp.json，也不要反复读取配置或轮询日志确认生效。",
+          "- mcp_save 返回成功（含 state/toolCount/lastError）即完成；当前任务结束后 runtime 会重建，新 MCP 工具从下一轮对话起可用，无需在本轮轮询。需要 key/账号时先向用户索要，且不要在回复中回显密钥。",
+        ]
+      : [];
     if (botId !== DEFAULT_BOT_ID) {
       const profile = this.botProfileCache.get(botId);
       const specialtyLines = [
@@ -2633,6 +2645,7 @@ export class BotManager {
         ...imageLines,
         ...workspaceLines,
         ...automationLines,
+        ...mcpLines,
         ...(specialtyLines.length > 0 ? ["## 你的专长定位", ...specialtyLines] : []),
         "## 工作助手职责",
         "- 用户找你聊这一类事情时自己处理，不需要转给其他 Bot；需要别家专长时用 @提及 或 bot_delegate 委派，结果会自动回到本对话。",
@@ -2646,6 +2659,7 @@ export class BotManager {
       ...imageLines,
       ...workspaceLines,
       ...automationLines,
+      ...mcpLines,
       "## 主助手职责",
       "- 你是用户唯一的总入口：陪用户聊天、记录日常、理解需求并把事情办完；一句话能答清的短问/陪聊/记录直接自己处理，不为用工具而派活。",
       "- 用户分享今天/最近发生的事、完成的事项或心情时，在对话收尾用 daily_record 记一条简短每日记录（日期、要点/心情/待跟进）；同一天可多条，但只记有意义的事，不要每句闲聊都记成流水账。",
@@ -2702,6 +2716,7 @@ export class BotManager {
       ...(botId === DEFAULT_BOT_ID ? this.buildAdminTools() : []),
       ...(botId === DEFAULT_BOT_ID ? this.buildDiagnosticsTools(botId) : []),
       ...(this.isPrimaryBot(botId) ? this.buildGatewayTools(botId) : []),
+      ...(this.mcpConfigAllowedForBot(botId) ? this.buildMcpTools(botId) : []),
     ];
   }
 
@@ -3692,6 +3707,13 @@ export class BotManager {
     if (!this.desktopControlAllowed) return true;
     if (!this.botOwnerCache.has(botId)) return true;
     return this.desktopControlAllowed(this.botOwnerCache.get(botId));
+  }
+
+  /** 当前 Bot 归属是否允许管理 Host 级 MCP 配置（本地模式全部放行；Gateway 模式仅 Host owner 名下 Bot） */
+  mcpConfigAllowedForBot(botId: string): boolean {
+    if (!this.mcpConfigAllowed) return true;
+    if (!this.botOwnerCache.has(botId)) return true;
+    return this.mcpConfigAllowed(this.botOwnerCache.get(botId));
   }
 
   /** Gateway 侧 desktopControlUserId 变化后重建所有 Bot runtime，使桌面工具开关生效 */
@@ -4778,6 +4800,7 @@ export interface BotManager
     VaultTools,
     AdminTools,
     GatewayTools,
+    McpTools,
     AutomationTools,
     ScheduledApi,
     WorkflowApi,
@@ -4824,7 +4847,7 @@ const MANAGER_FACADES = [
   knowledgeApi, vaultApi, skillsApi, mcpApi, botViews, consolidationRunner,
   inboxApi, proactiveApi, usageApi, approvals, workflowGlue, turnRunner,
   botAdmin, botLifecycle, turnStart, collaborationTools, diagnosticsTools,
-  contextTools, memoryTools, knowledgeTools, vaultTools, adminTools, gatewayTools,
+  contextTools, memoryTools, knowledgeTools, vaultTools, adminTools, gatewayTools, mcpTools,
   automationTools, scheduledApi, workflowApi, tasksApi, webJobsApi, documentsApi, connectorApi, codeAgentApi,
   shellApi, memoryApi, uploadsApi, settingsApi, computerApi, historyApi,
   directoryApi, workspaceApi, pluginApi,

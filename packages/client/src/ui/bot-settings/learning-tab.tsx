@@ -656,7 +656,7 @@ export function LearningTab({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-[11.5px] text-zinc-700">
-                        {item.status} · {item.steps} 步 · {item.toolErrors} 错
+                        {item.status} · {item.steps} 轮 · {item.toolErrors} 错
                       </span>
                       <span className="text-[11.5px] tabular-nums text-zinc-500">
                         {formatAt(String(item.at))}
