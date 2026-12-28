@@ -987,6 +987,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       shellWss.close();
       for (const client of computerLiveWss.clients) client.terminate();
       computerLiveWss.close();
+      for (const client of voiceCallWss.clients) client.terminate();
+      voiceCallWss.close();
       try {
         await manager.close();
       } finally {
