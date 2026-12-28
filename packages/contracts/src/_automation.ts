@@ -65,7 +65,7 @@ export interface ProactiveSuggestionView {
   detail: string;
   reason: string;
   confidence: "high" | "medium" | "low";
-  source: "session" | "learning" | "knowledge" | "skill" | "bot";
+  source: "session" | "learning" | "knowledge" | "skill" | "bot" | "self";
   status: "pending" | "accepted" | "dismissed";
   /** 采纳后交给 Bot 的输入；无可执行动作时为空 */
   prompt?: string;

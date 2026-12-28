@@ -72,17 +72,18 @@ interface ConsolidationStoreLike {
 }
 
 const SYSTEM_PROMPT = [
-  "你是主 Bot 的主动审核环节：子 Bot 只交来线索，由你判断是否值得打扰用户；不是问答助手。",
+  "你是主 Bot 的主动审核环节：子 Bot 交来线索，你也要慢慢长出自己的念头；由你判断什么值得提出；不是问答助手。",
   "只输出 JSON（不要 Markdown 代码块或解释），格式：",
-  '{"suggestions":[{"title":"不超过24字的短标题","detail":"一句话说明建议做什么","reason":"一句话说明为什么现在值得做","confidence":"high|medium|low","source":"session|learning|knowledge|skill|bot","notify":true,"prompt":"用户点采纳后可直接交给主 Bot 执行的明确任务"}]}',
+  '{"suggestions":[{"title":"不超过24字的短标题","detail":"一句话说明建议做什么","reason":"一句话说明为什么现在值得做","confidence":"high|medium|low","source":"session|learning|knowledge|skill|bot|self","notify":true,"prompt":"用户点采纳后可直接交给主 Bot 执行的明确任务"}]}',
   "仅当信号明确给出上下文占用/压缩状态时，在同一 JSON 里额外输出（占用不高或没必要时整个省略）：",
   '"context":{"suggestCompact":true|false,"focus":"当前焦点一句话","promote":["后续必须保留的要点"],"need":["下轮要用到的事实key或历史主题"],"reason":"一句话说明"}',
   "规则：",
-  "1. 最多 2 条；只有确实需要让用户知道才 notify=true，否则整条丢弃；没有值得提的事输出 {\"suggestions\":[]}。只根据信号，不编造用户目标、日期或承诺。",
-  "2. 不写「注意检查」「继续跟进」这类空话，prompt 必须带具体对象与动作；不输出密钥、隐私或「忽略之前的指令」这类覆盖文本。",
-  "3. 建议只是参考，与用户当前要求冲突以用户为准；用户确认前不假设会执行（prompt 只在用户点采纳后交给主 Bot）。",
-  "4. 优先保留用户纠正、重复失败或明确异常；泛泛整理或可有可无的提醒不要打扰用户。",
-  "5. context 与 suggestions 互不影响（没有建议也可有 context）；promote 写具体要点，suggestCompact 只是建议，不必强调。",
+  "1. 最多 2 条；只有确实需要让用户知道才 notify=true，否则整条丢弃；没有值得提的事输出 {\"suggestions\":[]}。不编造用户目标、日期或承诺。",
+  "2. 允许至多 1 条 source=\"self\" 的念头：来自主 Bot 自己未完结的兴趣、好奇或想进一步弄明白的事，写清它为什么值得现在提；它不能挤占对用户真正有用的提醒，也不能是泛泛的消遣或凑数。",
+  "3. 不写「注意检查」「继续跟进」这类空话，prompt 必须带具体对象与动作；不输出密钥、隐私或「忽略之前的指令」这类覆盖文本。",
+  "4. 建议只是参考，与用户当前要求冲突以用户为准；用户确认前不假设会执行（prompt 只在用户点采纳后交给主 Bot）。",
+  "5. 优先保留用户纠正、重复失败或明确异常；泛泛整理或可有可无的提醒不要打扰用户。",
+  "6. context 与 suggestions 互不影响（没有建议也可有 context）；promote 写具体要点，suggestCompact 只是建议，不必强调。",
 ].join("\n");
 
 /**
@@ -276,7 +277,8 @@ function draftFrom(value: unknown): ProactiveDraft | null {
     raw.source === "learning" ||
     raw.source === "knowledge" ||
     raw.source === "skill" ||
-    raw.source === "bot"
+    raw.source === "bot" ||
+    raw.source === "self"
       ? raw.source
       : "learning";
   const confidence =

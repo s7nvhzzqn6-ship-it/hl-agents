@@ -35,7 +35,7 @@ export const DEFAULT_PROACTIVE_CONFIG: ProactiveConfig = {
 };
 
 export type ProactiveStatus = "pending" | "accepted" | "dismissed";
-export type ProactiveSource = "session" | "learning" | "knowledge" | "skill" | "bot";
+export type ProactiveSource = "session" | "learning" | "knowledge" | "skill" | "bot" | "self";
 
 export interface ProactiveDraft {
   title: string;
@@ -173,7 +173,8 @@ function normalizeSuggestion(value: unknown): ProactiveSuggestion | null {
     raw.source === "learning" ||
     raw.source === "knowledge" ||
     raw.source === "skill" ||
-    raw.source === "bot"
+    raw.source === "bot" ||
+    raw.source === "self"
       ? raw.source
       : "learning";
   const status =

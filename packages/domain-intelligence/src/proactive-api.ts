@@ -32,7 +32,7 @@ function viewOf(suggestion: {
   detail: string;
   reason: string;
   confidence: "high" | "medium" | "low";
-  source: "session" | "learning" | "knowledge" | "skill" | "bot";
+  source: "session" | "learning" | "knowledge" | "skill" | "bot" | "self";
   status: "pending" | "accepted" | "dismissed";
   prompt?: string;
   createdAt: number;

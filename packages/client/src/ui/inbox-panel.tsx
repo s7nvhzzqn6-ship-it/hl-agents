@@ -32,6 +32,7 @@ const SOURCE_LABEL: Record<ProactiveSuggestionView["source"], string> = {
   knowledge: "知识库",
   skill: "技能",
   bot: "子 Bot",
+  self: "自主念头",
 };
 
 const CONFIDENCE_LABEL: Record<ProactiveSuggestionView["confidence"], string> = {

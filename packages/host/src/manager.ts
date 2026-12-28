@@ -2869,13 +2869,14 @@ export class BotManager {
     const token = raw.replace(/^@/, "").trim().toLowerCase();
     if (!token) return null;
     const source = await this.registry.get(fromBotId);
-    const sourceOwner = source?.ownerUserId ?? "__owner__";
-    for (const state of this.states.values()) {
-      if (state.record.botId === fromBotId) continue;
-      const definition = await this.registry.get(state.record.botId);
-      if (!definition || definition.status !== "active") continue;
-      // 多租户：委派目标必须与来源 Bot 属于同一 owner，避免跨租户数据泄露和权限提升。
-      if ((definition.ownerUserId ?? "__owner__") !== sourceOwner) continue;
+    const sourceOwner = source?.ownerUserId;
+    // 遍历注册表里的全部 Bot 定义，而不是只遍历已加载的 states：
+    // 休眠（sleeping/未 ensureState）的 Bot 不在 states 里，否则会被误判为不存在。
+    for (const definition of await this.registry.list()) {
+      if (definition.id === fromBotId) continue;
+      if (definition.status !== "active") continue;
+      // 多租户：双方都有 ownerUserId 时才要求严格同租户；缺省 owner 的旧 Bot 视为公共/历史 Bot。
+      if (sourceOwner && definition.ownerUserId && definition.ownerUserId !== sourceOwner) continue;
       if (
         this.displayName(definition).toLowerCase() === token ||
         definition.id.toLowerCase() === token ||
@@ -3675,13 +3676,13 @@ export class BotManager {
     }
     this.teamRosterCache.clear();
     for (const def of defs) {
-      const owner = def.ownerUserId ?? "__owner__";
       const peers = defs
         .filter(
           (peer) =>
             peer.id !== def.id &&
             peer.status === "active" &&
-            (peer.ownerUserId ?? "__owner__") === owner,
+            // 多租户：双方都有 ownerUserId 时才要求严格同租户；缺省 owner 的旧 Bot 视为公共/历史 Bot。
+            (!(def.ownerUserId && peer.ownerUserId) || def.ownerUserId === peer.ownerUserId),
         )
         .sort((a, b) => a.id.localeCompare(b.id))
         .slice(0, 12);

@@ -204,13 +204,14 @@ export const turnStart = {
     if (!mention) return null;
     const token = mention[1].toLowerCase();
     const source = await this.registry.get(botId);
-    const sourceOwner = source?.ownerUserId ?? "__owner__";
-    for (const state of this.states.values()) {
-      if (state.record.botId === botId) continue;
-      const definition = await this.registry.get(state.record.botId);
-      if (!definition || definition.status !== "active") continue;
-      // 多租户：只能在自己的 Bot 之间协作，禁止 @ 到其他用户的 Bot。
-      if ((definition.ownerUserId ?? "__owner__") !== sourceOwner) continue;
+    const sourceOwner = source?.ownerUserId;
+    // 遍历注册表里的全部 Bot 定义，而不是只遍历已加载的 states：
+    // 休眠（未 ensureState）的 Bot 不在 states 里，否则 @提及 会被误判为不存在。
+    for (const definition of await this.registry.list()) {
+      if (definition.id === botId) continue;
+      if (definition.status !== "active") continue;
+      // 多租户：双方都有 ownerUserId 时才要求严格同租户；缺省 owner 的旧 Bot 视为公共/历史 Bot。
+      if (sourceOwner && definition.ownerUserId && definition.ownerUserId !== sourceOwner) continue;
       const name = this.displayName(definition).toLowerCase();
       const alias = definition.alias?.toLowerCase();
       if (name === token || definition.id.toLowerCase() === token || alias === token) {
