@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { BotSettingsView, BotSummary, ConversationSnapshot, TurnView } from "@hl/contracts";
+import { delegationBriefOf, type BotSettingsView, type BotSummary, type ConversationSnapshot, type TurnView } from "@hl/contracts";
 import { api } from "../../../core/index.ts";
 import { BotAvatar } from "../../bot-avatar.tsx";
 import {
@@ -42,7 +42,11 @@ function turnPreview(turn: TurnView): { role: string; text: string; time: string
   if (assistantText) {
     return { role: "Agent", text: assistantText, time: formatTime(turn.endedAt ?? turn.startedAt) };
   }
-  return { role: "你", text: turn.user.content.trim(), time: formatTime(turn.startedAt) };
+  return {
+    role: turn.forwardedBy ? "委托" : "你",
+    text: delegationBriefOf(turn)?.task ?? turn.user.content.trim(),
+    time: formatTime(turn.startedAt),
+  };
 }
 
 /** 单个 Agent 的概览页：状态、工作目录、最近对话与快捷入口。 */

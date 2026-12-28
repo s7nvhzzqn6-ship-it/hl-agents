@@ -136,6 +136,10 @@ export interface TurnView {
   forwardedTo?: string;
   /** 该 Turn 来自其他 Bot 的 @ 委托；值为来源 Bot id */
   forwardedBy?: string;
+  /** 委派轮的真实任务（去掉内部包装）；旧记录可能没有，界面/标题优先使用 */
+  forwardedTask?: string;
+  /** 委派轮来源 Bot 显式提供的补充说明（只读参考）；没有时不设置 */
+  forwardedContext?: string;
   /** 内部 Turn；不写用户 Inbox、不出现在用户对话入口 */
   internal?: boolean;
   /** 静默 Turn（如开启了静默运行的定时任务）；结果只进运行记录，不在任何对话界面展示 */

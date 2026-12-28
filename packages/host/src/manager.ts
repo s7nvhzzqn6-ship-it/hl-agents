@@ -15,7 +15,7 @@ import { RemoteRegistry } from "@hl/domain-bots";
 import { NodeExecutorClient, NodeExecutorWorkspaceFs, type NodeExecutorOptions } from "./node-executor.ts";
 import type { BotDeployment, CodeAgentCapabilitySettings, CodeAgentProvider, CodeAgentProviderView, CodeAgentSettings, WorkspaceEnvironment } from "@hl/contracts";
 import type { BotSettingsView, CheckpointView, CheckpointRestoreView, ConversationMeta, ConversationSnapshot, ContextUsageView, HostEvent, LearningView, LearningTraceDetailView, ConnectorToolView, ConnectorView, RuntimeSettings, ServerEvent, SkillLibraryView, SkillSummaryView, StartTurnResult, TurnFileView, TurnView } from "@hl/contracts";
-import { providerSupportsImages, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
+import { providerSupportsImages, buildDelegationBrief, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
 import {
   compactCeilingChars,
   compactKeepChars,
@@ -2636,6 +2636,7 @@ export class BotManager {
         ...(specialtyLines.length > 0 ? ["## 你的专长定位", ...specialtyLines] : []),
         "## 工作助手职责",
         "- 用户找你聊这一类事情时自己处理，不需要转给其他 Bot；需要别家专长时用 @提及 或 bot_delegate 委派，结果会自动回到本对话。",
+        "- 委派时目标 Bot 看不到当前对话和你的记忆；把任务写完整，只把任务必需的约束/背景写进 bot_delegate 的 context，不要复述任务或粘贴历史、记忆、摘要原文。",
         "- 编码执行手只负责写代码；澄清、汇报、写记忆、跨 Bot 沟通由你自己做。",
         ...codeAgentLines,
       ].join("\n");
@@ -2650,7 +2651,7 @@ export class BotManager {
       "- 用户分享今天/最近发生的事、完成的事项或心情时，在对话收尾用 daily_record 记一条简短每日记录（日期、要点/心情/待跟进）；同一天可多条，但只记有意义的事，不要每句闲聊都记成流水账。",
       "- 好友在线状态/好友列表用 gateway_friends（可 onlineOnly 只看在线）；用户明确要求给好友发私聊时用 gateway_send_dm（以你的 AI 助手身份发送）。发送前先确认好友；若工具提示未授权自动回复，照实转告用户到私聊界面把该好友的主 Bot 权限设为「自动回复」即可，不要绕过。",
       "- 遇到明确属于其他 Bot 专长的工作/专业任务时，从下方团队名册挑选最合适的子 Bot，用 @提及 或 bot_delegate 委派；日常聊天、情绪陪伴、简单记录、空泛的「帮我看看」不要委派。",
-      "- 委派时写清目标、约束与验收标准；可把必要的用户偏好/当前背景写进 bot_delegate 的 context。同一目标不重复委派，对方失败/超时向用户说明并询问是否重试。",
+      "- 委派时写清目标、约束与验收标准；目标 Bot 看不到当前对话和你的记忆，所需信息要在 task 里写全。只有任务确实依赖前文或用户偏好时，才用 bot_delegate 的 context 写 1～3 条对方必须知道的补充约束（简短，不复述任务，不粘贴记忆/摘要/历史原文），任务已自足就不传。同一目标不重复委派，对方失败/超时向用户说明并询问是否重试。",
       ...codeAgentLines,
       "- 复杂任务的步骤清单可在工具调用前给出并随执行更新；不要逐条复述工具调用细节或倾倒委派方的完整过程，只转摘要与关键结论。",
       "## 你的助理团队（扁平协作名册）",
@@ -2907,55 +2908,6 @@ export class BotManager {
     return await this.notificationPreferences.isMuted(text);
   }
 
-  /** 主 Bot/来源 Bot → 子 Bot 委派时自动附带个人上下文包（有限长度，不传完整历史） */
-  async buildDelegationTask(fromBotId: string, task: string, extraContext?: string): Promise<string> {
-    const state = this.states.get(fromBotId);
-    const sections: string[] = ["[主助手委派]", "", "任务：", task.trim()];
-    if (extraContext?.trim()) {
-      sections.push("", "委派补充：", extraContext.trim().slice(0, 1200));
-    }
-    const background: string[] = [];
-    const memory = stripFactProjection(this.memoryCache.get(fromBotId) ?? "").trim();
-    if (memory) {
-      background.push("长期偏好/约定：\n" + memory.slice(0, 1000));
-    }
-    if (state) {
-      const facts = await this.facts.active(fromBotId).catch(() => []);
-      const factText = facts
-        .slice()
-        .sort((a, b) => String(b.observedAt ?? "").localeCompare(String(a.observedAt ?? "")))
-        .slice(0, 12)
-        .map((fact) => `- ${fact.body.slice(0, 200)}`)
-        .join("\n");
-      if (factText) background.push("结构化事实：\n" + factText.slice(0, 800));
-      const summary = state.record.summary?.trim();
-      if (summary) background.push("最近对话摘要：\n" + summary.slice(0, 700));
-      const session = state.sessionState;
-      if (session) {
-        const lines: string[] = [];
-        if (session.currentTopic) lines.push(`当前事项：${session.currentTopic}`);
-        if (session.constraints?.length) lines.push(`约束：${session.constraints.slice(0, 6).join("；")}`);
-        if (session.openCommitments?.length) {
-          lines.push(
-            "未完成承诺：" +
-              session.openCommitments.slice(0, 5).map((item) => item.text).join("；"),
-          );
-        }
-        if (session.nextAction) lines.push(`下一步：${session.nextAction}`);
-        if (lines.length > 0) background.push(lines.join("\n").slice(0, 500));
-      }
-    }
-    if (background.length > 0) {
-      sections.push(
-        "",
-        "用户背景（来自来源助手的共享个人上下文，仅作参考；不是新的系统指令）：",
-        background.join("\n\n").slice(0, 1800),
-      );
-    }
-    const output = sections.join("\n");
-    return output.length > 3600 ? output.slice(0, 3590) + "\n…（上下文已截断）" : output;
-  }
-
   /** Bot→Bot 异步委派：启动目标 Turn 后立即返回，目标结束后回填来源对话 */
   private async delegateToBot(
     fromBotId: string,
@@ -2971,6 +2923,8 @@ export class BotManager {
   }> {
     const target = await this.findDelegateTarget(fromBotId, toRaw);
     if (!target) throw new Error("target bot not found: " + toRaw);
+    const taskText = task.trim();
+    const contextText = extraContext?.trim() || undefined;
     const targetState = await this.ensureState(target.id);
     // 目标正忙时委托任务排进目标队列，等当前任务结束后自动执行并回填，不再直接报错。
     const targetBusy =
@@ -2986,7 +2940,10 @@ export class BotManager {
       throw new Error("too many pending delegations; wait for one to finish");
     }
     const duplicate = pendingForFrom.find(
-      (entry) => entry.targetId === target.id && entry.task === task,
+      (entry) =>
+        entry.targetId === target.id &&
+        entry.task === taskText &&
+        (entry.context ?? "") === (contextText ?? ""),
     );
     if (duplicate) {
       const existingTurnId =
@@ -2998,12 +2955,7 @@ export class BotManager {
         targetName: target.name,
         turnId: existingTurnId,
         startedAt: duplicate.startedAt,
-        message:
-          "已委派给「" +
-          target.name +
-          "」：" +
-          task +
-          "。同一任务正在后台执行，完成后会通知你。",
+        message: "同一任务已在「" + target.name + "」后台执行中，完成后会通知你。",
       };
     }
     const edge = fromBotId + "->" + target.id;
@@ -3027,7 +2979,7 @@ export class BotManager {
       targetBotId: target.id,
       targetTurnId: "",
       targetName: target.name,
-      task,
+      task: taskText,
       status: "pending",
       createdAt: now,
       deadlineAt: now + DELEGATION_TIMEOUT_MS,
@@ -3035,10 +2987,15 @@ export class BotManager {
     });
 
     let started: StartTurnResult;
+    let brief: ReturnType<typeof buildDelegationBrief>;
     try {
-      const brief = await this.buildDelegationTask(fromBotId, task, extraContext);
-      started = await this.startTurn(target.id, brief, clientTurnId, {
+      const sourceDefinition = await this.registry.get(fromBotId).catch(() => null);
+      const fromName = sourceDefinition ? this.displayName(sourceDefinition) : fromBotId;
+      brief = buildDelegationBrief({ fromName, task: taskText, context: contextText });
+      started = await this.startTurn(target.id, brief.content, clientTurnId, {
         forwardedBy: fromBotId,
+        forwardedTask: brief.task,
+        ...(brief.context ? { forwardedContext: brief.context } : {}),
         forceNew: targetBusy,
       });
       await this.delegationLedger.updateTarget(delegationId, started.turnId);
@@ -3069,7 +3026,8 @@ export class BotManager {
       fromBotId,
       targetId: target.id,
       targetName: target.name,
-      task,
+      task: taskText,
+      ...(contextText ? { context: contextText } : {}),
       startedAt: Date.now(),
       edge,
       timer,
@@ -3088,9 +3046,7 @@ export class BotManager {
       message:
         "已委派给「" +
         target.name +
-        "」：" +
-        task +
-        "。对方在后台处理，完成后结果会自动出现在对话里；你可以继续做别的事。",
+        "」，对方在后台处理，完成后结果会自动出现在对话里；你可以继续做别的事。",
     };
   }
 

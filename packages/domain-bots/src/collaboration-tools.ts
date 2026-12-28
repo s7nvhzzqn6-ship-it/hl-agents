@@ -85,6 +85,7 @@ export const collaborationTools = {
           "Start a task on another bot asynchronously and return immediately with the target bot id, " +
           "delegation turn id and start time. The target works in the background; its result appears in " +
           "this conversation when it finishes, with elapsed time and the target's tool call sequence. " +
+          "The target cannot see this conversation or your memory, so put every required detail in task. " +
           "Do not wait, poll, or keep this turn open for the result. Use it when another bot is better suited.",
         risk: "write",
         idempotent: false,
@@ -92,10 +93,15 @@ export const collaborationTools = {
           type: "object",
           properties: {
             to: { type: "string", description: "target bot name or id" },
-            task: { type: "string", description: "the task / message to send" },
+            task: {
+              type: "string",
+              description:
+                "self-contained task: goal, requirements and acceptance criteria (the target cannot see this chat)",
+            },
             context: {
               type: "string",
-              description: "optional extra user background/constraints to include in the delegation brief (main bot's shared memory/summary is added automatically)",
+              description:
+                "optional task-critical constraints/background only (1-3 short points) when the task depends on them; do not repeat the task or paste memory/summary/history; omit when task is self-contained",
             },
           },
           required: ["to", "task"],
@@ -118,17 +124,13 @@ export const collaborationTools = {
             );
             return {
               ok: true,
-              content: JSON.stringify(
-                {
-                  status: "started",
-                  target: { id: result.targetId, name: result.targetName },
-                  turnId: result.turnId,
-                  startedAt: new Date(result.startedAt).toISOString(),
-                  note: result.message,
-                },
-                null,
-                2,
-              ),
+              content: JSON.stringify({
+                status: "started",
+                target: { id: result.targetId, name: result.targetName },
+                turnId: result.turnId,
+                startedAt: new Date(result.startedAt).toISOString(),
+                note: result.message,
+              }),
             };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

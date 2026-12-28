@@ -265,7 +265,10 @@ export const botViews = {
           ? {
               kind: "turn",
               id: active.id,
-              title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+              title:
+                active.forwardedTask ||
+                active.user.content.slice(0, 80) ||
+                active.user.attachments?.[0]?.name,
             }
           : undefined,
         queuedTasks: (state.queuedTurns ?? []).length,
@@ -311,7 +314,9 @@ export const botViews = {
         ...(active
           ? {
               currentActivity:
-                active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+                active.forwardedTask ||
+                active.user.content.slice(0, 80) ||
+                active.user.attachments?.[0]?.name,
             }
           : {}),
       });
@@ -348,7 +353,10 @@ export const botViews = {
         ? {
             kind: "turn",
             id: active.id,
-            title: active.user.content.slice(0, 80) || active.user.attachments?.[0]?.name,
+            title:
+              active.forwardedTask ||
+              active.user.content.slice(0, 80) ||
+              active.user.attachments?.[0]?.name,
           }
         : undefined,
       lastActiveAt: state.record.updatedAt,

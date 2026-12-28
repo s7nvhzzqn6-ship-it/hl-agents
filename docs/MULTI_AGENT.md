@@ -17,6 +17,14 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 
 `bot_delegate` 和 `@` 都不依赖任何角色档案或任务契约，只按 Bot 的名称、id 或别名定位目标。
 
+## 委派内容
+
+- 委派目标看到的只是精简 brief：来源 Bot 显示名、任务正文，以及可选的补充说明。`@` 提及默认只转发去掉开头 `@目标` 后的用户原话。
+- **不会自动附带**来源 Bot 的 `MEMORY.md`、结构化事实、对话摘要、会话状态或完整历史。
+- `bot_delegate` 的目标看不到来源对话与记忆，任务所需信息必须写进 `task`；只有任务确实依赖前文或用户偏好时，才用 `context` 写 1～3 条简短补充（最多约 800 字），不复述任务、不粘贴记忆/摘要原文，任务已自足就不传。
+- 委派内容保留来源 Bot 显示名与来源 Turn 结构化字段（真实任务/显式补充）；旧历史记录中的旧格式（含自动背景）仍可在界面折叠查看，但不会自动改写历史。
+- 新委派内容总长受单轮输入上限（32,000 字符）约束；超长时优先保留任务、收紧补充说明。
+
 ## 工具
 
 所有 Bot 都可使用：文件与命令工具（`read / write / edit / bash`、`http_request`、`browser*`、`web_search`、`workspace_search`、`workspace_file_link`、`image_generate` / `image_view`、`update_plan`、`parallel`）、知识库工具（`knowledge_*`）、私有笔记 `note_write/read/list`、`history_search`、`vault_list/vault_propose`、定时任务与工作流工具（`schedule_*`、`workflow_*`）、`bot_delegate`、`bot_notify_main`，以及按 Bot 配置启用的技能、挂载的模型能力、执行手（`code_*`）与电脑操作工具（`computer_*`，启用后）。默认主 Bot 额外拥有 `bot_list`、`bot_create`、`bot_configure`、`notification_mute`、`host_logs` 等管理与诊断入口。

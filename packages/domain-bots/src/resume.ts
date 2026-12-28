@@ -93,7 +93,7 @@ export function resumeContextFor(
   if (!target) return "";
   const blocked = target.errorCode === "CONTENT_BLOCKED";
   const safe = (value: string): string => sanitizeForResume(value, blocked);
-  const task = safe(target.user.content.trim()).replace(/\s+/g, " ").slice(0, 500);
+  const task = safe((target.forwardedTask || target.user.content).trim()).replace(/\s+/g, " ").slice(0, 500);
   const recent = target.tools.slice(-8).map((tool) => {
     const summary = safe((tool.summary ?? "").replace(/\s+/g, " ").trim()).slice(0, 200);
     return `- ${tool.name}${tool.state !== "done" ? `[${tool.state}]` : ""}${summary ? "：" + summary : ""}`;

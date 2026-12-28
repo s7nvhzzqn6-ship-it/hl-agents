@@ -76,6 +76,9 @@ export async function conversation(
       id: string;
       status: string;
       retryable?: boolean;
+      forwardedBy?: string;
+      forwardedTask?: string;
+      forwardedContext?: string;
       user: { content: string; attachments?: Array<{ name: string; path: string }> };
       userMessages?: Array<{ id: string; content: string }>;
       assistant?: { content: string; deliveryStatus: string };
@@ -90,6 +93,9 @@ export async function conversation(
     activeTurns?: Array<{
       id: string;
       queued?: boolean;
+      forwardedBy?: string;
+      forwardedTask?: string;
+      forwardedContext?: string;
       user: { content: string };
       userMessages?: Array<{ id: string; content: string }>;
     }>;

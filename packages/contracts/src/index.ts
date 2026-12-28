@@ -16,6 +16,7 @@ export * from "./_computer.ts";
 export * from "./_checkpoint.ts";
 export * from "./_connector.ts";
 export * from "./_conversation.ts";
+export * from "./_delegation.ts";
 export * from "./_event.ts";
 export * from "./_memory.ts";
 export * from "./_node-executor.ts";
