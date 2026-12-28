@@ -8,6 +8,7 @@ import type {
   RemoteConnectionView,
   TurnView,
 } from "@hl/contracts";
+import { delegationBriefOf } from "@hl/contracts";
 import { api, ApiError } from "../../core/index.ts";
 import { ResizablePanel } from "../dialog-resize.tsx";
 import { AvatarPicker } from "../avatar-picker.tsx";
@@ -17,6 +18,7 @@ import { ArrowUpIcon, CheckIcon, ChevronDownIcon, FolderIcon, XIcon } from "../i
 import { errorLabel, toolLabel, toolStateLabel } from "../bot-settings/tool-labels.ts";
 import { displayPhaseOf, formatClock, statusLabel, workspaceEnvHint, workspaceEnvLabel, workspacePathPlaceholder } from "./helpers.ts";
 import {
+  DelegatedBriefCard,
   DelegationDetailBar,
   DelegatedTaskCard,
   MarkdownBody,
@@ -641,7 +643,8 @@ export function DelegationThread({
   const bubble =
     "whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-black/[0.06] px-3 py-2 text-[13px] leading-5 text-zinc-800";
   const activeText = activeOut
-    ? stripDelegationMention(activeOut.user.content, [target.name, target.id])
+    ? (delegationBriefOf(activeOut)?.task ??
+      stripDelegationMention(activeOut.user.content, [target.name, target.id]))
     : "";
 
   // 首次打开或新消息到达时，始终停在最新一条
@@ -779,6 +782,7 @@ export function DelegationThread({
             currentBot?.name,
             currentBot?.id,
           ]);
+          const incomingBrief = delegationBriefOf(turn);
           const myReplyText = turn.assistant?.content?.trim() ?? "";
           return (
             <div key={turn.id} className="space-y-1.5">
@@ -802,9 +806,17 @@ export function DelegationThread({
                       </span>
                     ) : null}
                   </div>
-                  <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
-                    {message || "（无内容）"}
-                  </div>
+                  {incomingBrief ? (
+                    <DelegatedBriefCard
+                      task={incomingBrief.task}
+                      context={incomingBrief.context}
+                      background={incomingBrief.background}
+                    />
+                  ) : (
+                    <div className="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl bg-black/[0.03] px-3 py-2 text-[13px] leading-5 text-zinc-800">
+                      {message || "（无内容）"}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="flex justify-end">

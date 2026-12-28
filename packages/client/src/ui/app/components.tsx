@@ -14,7 +14,7 @@ import {
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { showToolDataList, type BotAvatarStyle, type BotSummary, type ContextUsageView, type PlanView, type ToolDataView, type ToolView, type TurnView } from "@hl/contracts";
+import { delegationBriefOf, showToolDataList, type BotAvatarStyle, type BotSummary, type ContextUsageView, type PlanView, type ToolDataView, type ToolView, type TurnView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { BotAvatar, type BotAvatarPhase } from "../bot-avatar.tsx";
 import { BrandMark } from "../brand.tsx";
@@ -360,6 +360,88 @@ export function DelegatedTaskCard({ target, task }: { target: string; task: stri
         >
           {task}
         </p>
+      </div>
+    </div>
+  );
+}
+
+/** 目标 Bot 收到的委派内容：任务优先，补充说明与旧版附带背景默认折叠，避免大段包装文本占满聊天区。 */
+export function DelegatedBriefCard({
+  task,
+  context,
+  background,
+}: {
+  task: string;
+  context?: string;
+  background?: string;
+}) {
+  const [openTask, setOpenTask] = useState(false);
+  const [openContext, setOpenContext] = useState(false);
+  const [openBackground, setOpenBackground] = useState(false);
+  const longTask = task.length > 160 || task.split("\n").length > 2;
+  return (
+    <div className="flex min-w-0 max-w-[85%] items-start gap-1">
+      <CopyButton
+        text={task}
+        label="复制委托内容"
+        className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+      />
+      <div className="min-w-0 rounded-2xl rounded-tl-md border border-black/[0.07] bg-black/[0.025] px-4 py-2.5 text-[13px] leading-6 text-zinc-700">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-[var(--accent)]/10 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+            委托任务
+          </span>
+          {longTask ? (
+            <button
+              type="button"
+              onClick={() => setOpenTask((value) => !value)}
+              aria-expanded={openTask}
+              className="ml-auto shrink-0 rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+            >
+              {openTask ? "收起" : "展开全部"}
+            </button>
+          ) : null}
+        </div>
+        <p
+          className={
+            "mt-1.5 whitespace-pre-wrap break-words " +
+            (longTask && !openTask ? "line-clamp-2 text-zinc-500" : "")
+          }
+        >
+          {task}
+        </p>
+        {context ? (
+          <div className="mt-2 border-t border-black/[0.06] pt-2">
+            <button
+              type="button"
+              onClick={() => setOpenContext((value) => !value)}
+              aria-expanded={openContext}
+              className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+            >
+              {openContext ? "收起补充说明" : `补充说明（${context.length} 字）`}
+            </button>
+            {openContext ? (
+              <p className="mt-1.5 whitespace-pre-wrap break-words text-zinc-600">{context}</p>
+            ) : null}
+          </div>
+        ) : null}
+        {background ? (
+          <div className="mt-2 border-t border-black/[0.06] pt-2">
+            <button
+              type="button"
+              onClick={() => setOpenBackground((value) => !value)}
+              aria-expanded={openBackground}
+              className="rounded-full border border-black/[0.08] px-2 py-0.5 text-[11px] text-zinc-500 transition hover:bg-black/[0.045] hover:text-zinc-800"
+            >
+              {openBackground ? "收起附带背景" : `查看附带背景（${background.length} 字）`}
+            </button>
+            {openBackground ? (
+              <p className="mt-1.5 whitespace-pre-wrap break-words text-zinc-500">
+                {background}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -1026,6 +1108,10 @@ function TurnBlockView({
   }, [assistant?.thinking, streaming]);
   const delegationSplit = useMemo(() => splitDelegationDetail(replyText), [replyText]);
   const delegatedTask = useMemo(() => parseDelegationTask(turn.user.content), [turn.user.content]);
+  const forwardedBrief = useMemo(
+    () => (turn.forwardedBy ? delegationBriefOf(turn) : null),
+    [turn],
+  );
   const name = botName ?? "hl";
   const replyName = turn.forwardedTo ? (forwardedName ?? turn.forwardedTo) : name;
   // 自动通知与定时任务用独立紧凑卡片：不展示整段任务提示词、空用户气泡与「执行详情」。
@@ -1096,16 +1182,24 @@ function TurnBlockView({
               <span>·</span>
               <span>{formatClock(turn.startedAt)}</span>
             </div>
-            <div className="flex max-w-[85%] items-end gap-1">
-              <div className="user-bubble min-w-0 whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-7">
-                {stripDelegationMention(turn.user.content, [name, botId])}
-              </div>
-              <CopyButton
-                text={stripDelegationMention(turn.user.content, [name, botId])}
-                label="复制消息"
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+            {forwardedBrief ? (
+              <DelegatedBriefCard
+                task={forwardedBrief.task}
+                context={forwardedBrief.context}
+                background={forwardedBrief.background}
               />
-            </div>
+            ) : (
+              <div className="flex max-w-[85%] items-end gap-1">
+                <div className="user-bubble min-w-0 whitespace-pre-wrap px-4 py-2.5 text-[15px] leading-7">
+                  {stripDelegationMention(turn.user.content, [name, botId])}
+                </div>
+                <CopyButton
+                  text={stripDelegationMention(turn.user.content, [name, botId])}
+                  label="复制消息"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
+                />
+              </div>
+            )}
           </div>
         </div>
       ) : (

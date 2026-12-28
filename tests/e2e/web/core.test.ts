@@ -2337,18 +2337,30 @@ test("web: @mention to a busy target queues behind its current turn", async () =
     assert.equal(queuedSnap.activeTurns?.length, 2, "两个提及任务都应进入目标任务列表");
     assert.ok(
       queuedSnap.activeTurns?.some(
-        (turn) => turn.queued === true && turn.user.content.includes("补充第二件"),
+        (turn) =>
+          turn.queued === true &&
+          turn.forwardedTask === "补充第二件" &&
+          turn.user.content.includes("补充第二件"),
       ),
-      "第二条提及应显示为目标 Bot 的排队任务",
+      "第二条提及应显示为目标 Bot 的排队任务，并保留结构化任务字段",
     );
 
     provider.releaseFirst();
     const targetDone = await waitForTurns(server, headers, 2, targetPath);
     assert.match(targetDone.turns[0]?.assistant?.content ?? "", /第一件任务完成/);
     assert.match(targetDone.turns[1]?.assistant?.content ?? "", /队列补充任务完成/);
-    const targetTurns = targetDone.turns as Array<{ forwardedBy?: string }>;
+    const targetTurns = targetDone.turns as Array<{
+      forwardedBy?: string;
+      forwardedTask?: string;
+    }>;
     assert.equal(targetTurns[0]?.forwardedBy, "main");
+    assert.equal(targetTurns[0]?.forwardedTask, "先做第一件");
     assert.equal(targetTurns[1]?.forwardedBy, "main", "排队后的委派轮仍保留来源");
+    assert.equal(
+      targetTurns[1]?.forwardedTask,
+      "补充第二件",
+      "排队恢复后的委派轮仍保留真实任务字段",
+    );
 
     let shadowDone = false;
     for (let attempt = 0; attempt < 100 && !shadowDone; attempt += 1) {

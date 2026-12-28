@@ -166,6 +166,9 @@ export interface QueuedTurn {
   attachmentContent: PreparedAttachmentContent;
   /** 其他 Bot 委派/提及的排队任务：恢复执行时仍按委派轮处理，不进入目标 Bot 学习 */
   forwardedBy?: string;
+  /** 委派任务正文与显式补充；与 turn 上的字段一致，便于排队恢复 */
+  forwardedTask?: string;
+  forwardedContext?: string;
   /** 后台/静默任务排队后恢复执行时必须保留，否则会变成用户可见 Turn */
   silent?: boolean;
   background?: boolean;

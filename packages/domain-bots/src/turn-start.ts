@@ -17,7 +17,7 @@ import type { LearningPreferenceStore } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
-import { HttpError } from "@hl/contracts";
+import { buildDelegationBrief, HttpError, stripLeadingBotMention, TURN_INPUT_MAX_CHARS } from "@hl/contracts";
 import { isCompactCommand } from "./turn-runner.ts";
 import { resumeContextFor } from "./resume.ts";
 import {
@@ -27,7 +27,7 @@ import {
   shouldHonorCompact,
 } from "@hl/domain-memory";
 
-const MAX_INPUT = 32_000;
+const MAX_INPUT = TURN_INPUT_MAX_CHARS;
 const MAX_CLIENT_TURN_ID = 120;
 
 function formatBytes(size: number): string {
@@ -101,6 +101,8 @@ interface Ctx {
     clientTurnId: string,
     options?: {
       forwardedBy?: string;
+      forwardedTask?: string;
+      forwardedContext?: string;
       attachments?: unknown;
       internal?: boolean;
       background?: boolean;
@@ -150,7 +152,6 @@ interface Ctx {
   activeTurnOf(state: ConversationState): TurnView | null;
   activeTurnsOf(state: ConversationState): TurnView[];
   displayName(definition: BotDefinition): string;
-  buildDelegationTask?(fromBotId: string, task: string, extraContext?: string): Promise<string>;
   hasOwnRunningTurn(state: ConversationState): boolean;
   preemptConsolidation(state: ConversationState): void;
   maybeCheckpoint(state: ConversationState): Promise<void>;
@@ -172,6 +173,8 @@ interface Ctx {
     clientTurnId: string,
     options?: {
       forwardedBy?: string;
+      forwardedTask?: string;
+      forwardedContext?: string;
       attachments?: unknown;
       internal?: boolean;
       background?: boolean;
@@ -322,20 +325,27 @@ export const turnStart = {
     this.broadcastHost({ type: "bot.changed", id: fromBotId, action: "turn.started" });
 
     try {
-      const targetInput = (await this.buildDelegationTask?.(fromBotId, input)) ?? input;
-      const started = await this.startTurn(targetId, targetInput, clientTurnId, {
+      const sourceDefinition = await this.registry.get(fromBotId).catch(() => null);
+      const fromName = sourceDefinition ? this.displayName(sourceDefinition) : fromBotId;
+      const targetDefinition = await this.registry.get(targetId).catch(() => null);
+      const targetName = targetDefinition ? this.displayName(targetDefinition) : targetId;
+      const cleanTask =
+        stripLeadingBotMention(input, [targetName, targetId, targetDefinition?.alias]) ||
+        input.trim();
+      const brief = buildDelegationBrief({ fromName, task: cleanTask });
+      const started = await this.startTurn(targetId, brief.content, clientTurnId, {
         forwardedBy: fromBotId,
+        forwardedTask: brief.task,
         // 目标忙碌时走队列；空闲时 forceNew 也只是立即创建本轮，不改变行为。
         forceNew: targetBusy,
       });
-      const targetDefinition = await this.registry.get(targetId).catch(() => null);
       this.delegationBackfill.pending.set(started.turnId, {
         kind: "mention",
         fromBotId,
         fromTurnId: turnId,
         clientTurnId,
         targetId,
-        targetName: targetDefinition ? this.displayName(targetDefinition) : targetId,
+        targetName,
         task: input,
         startedAt: now,
       });
@@ -458,6 +468,8 @@ export const turnStart = {
     clientTurnId: string,
     options: {
       forwardedBy?: string;
+      forwardedTask?: string;
+      forwardedContext?: string;
       attachments?: unknown;
       internal?: boolean;
       background?: boolean;
@@ -483,6 +495,8 @@ export const turnStart = {
     clientTurnId: string,
     options: {
       forwardedBy?: string;
+      forwardedTask?: string;
+      forwardedContext?: string;
       attachments?: unknown;
       internal?: boolean;
       /** 后台任务：不占前台配额，也不进入排队 */
@@ -525,6 +539,8 @@ export const turnStart = {
       options.channel = resumeEntry.channel;
       options.voiceCallId = resumeEntry.voiceCallId;
       options.forwardedBy = resumeEntry.forwardedBy;
+      options.forwardedTask = resumeEntry.turn.forwardedTask ?? resumeEntry.forwardedTask;
+      options.forwardedContext = resumeEntry.turn.forwardedContext ?? resumeEntry.forwardedContext;
     }
     if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
@@ -612,6 +628,8 @@ export const turnStart = {
         queued: true,
         startedAt: now,
         ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
+        ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
+        ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
         ...(options.silent ? { silent: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
         ...(options.taskName ? { taskName: options.taskName } : {}),
@@ -640,6 +658,8 @@ export const turnStart = {
         turn: queuedTurn,
         clientTurnId, text, attachments, attachmentContent,
         ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
+        ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
+        ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
         ...(options.silent ? { silent: true } : {}),
         ...(options.background ? { background: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
@@ -657,6 +677,9 @@ export const turnStart = {
         userContent: text,
         userAttachments: attachments.length ? attachments : undefined,
         queued: true,
+        ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
+        ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
+        ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
         ...(options.channel ? { channel: options.channel } : {}),
         ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
         ts: now,
@@ -817,6 +840,8 @@ export const turnStart = {
           clientTurnId,
           status: "running",
           forwardedBy: options.forwardedBy,
+          ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
+          ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
           internal: options.internal,
           silent: options.silent,
           kind: options.kind,
@@ -894,6 +919,9 @@ export const turnStart = {
           userContent: text,
           userAttachments: attachments.length ? attachments : undefined,
           queued: false,
+          ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
+          ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
+          ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
           ...(options.silent ? { silent: true } : {}),
           ...(options.channel ? { channel: options.channel } : {}),
           ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),

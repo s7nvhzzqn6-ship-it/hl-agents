@@ -559,6 +559,9 @@ export function useHostSession({
             status: "running",
             queued: event.queued,
             startedAt: event.ts,
+            ...(event.forwardedBy ? { forwardedBy: event.forwardedBy } : {}),
+            ...(event.forwardedTask ? { forwardedTask: event.forwardedTask } : {}),
+            ...(event.forwardedContext ? { forwardedContext: event.forwardedContext } : {}),
             user: {
               id: "user-" + event.turnId,
               role: "user",

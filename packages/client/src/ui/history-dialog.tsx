@@ -1,9 +1,5 @@
 import { useEffect, useState } from "react";
-import type {
-  BotAvatarStyle,
-  ConversationHistoryEntry,
-  ConversationHistoryView,
-} from "@hl/contracts";
+import { delegationBriefOf, type BotAvatarStyle, type ConversationHistoryEntry, type ConversationHistoryView } from "@hl/contracts";
 import { api } from "../core/index.ts";
 import { DialogShell } from "./dialog-shell.tsx";
 import { TurnBlock } from "./app/components.tsx";
@@ -23,7 +19,8 @@ function formatTime(value: number): string {
 }
 
 function titleOf(entry: ConversationHistoryEntry): string {
-  const line = (entry.user.content.split(/\r?\n/)[0] ?? "").trim() || "（无文字）";
+  const task = entry.turn?.forwardedTask?.trim();
+  const line = (task || (entry.user.content.split(/\r?\n/)[0] ?? "")).trim() || "（无文字）";
   return line.length > 60 ? line.slice(0, 60) + "…" : line;
 }
 
@@ -199,7 +196,7 @@ export function HistoryDialog({
                   {formatTime(selected.startedAt)} · 未完成
                 </span>
                 <div className="max-w-[85%] whitespace-pre-wrap rounded-[24px] rounded-br-lg bg-black/[0.07] px-4 py-2.5 text-[15px] leading-7 text-zinc-900">
-                  {selected.user.content}
+                  {delegationBriefOf({ user: selected.user })?.task ?? selected.user.content}
                 </div>
               </div>
             )

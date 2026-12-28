@@ -13,6 +13,8 @@ export type DelegationBackfill = {
   targetId: string;
   targetName: string;
   task: string;
+  /** bot_delegate 的显式补充说明，用于重复委派判定 */
+  context?: string;
   startedAt: number;
   /** @ 提及在发起时就建好的影子 Turn；bot_delegate 在回填时新建结果 Turn */
   fromTurnId?: string;

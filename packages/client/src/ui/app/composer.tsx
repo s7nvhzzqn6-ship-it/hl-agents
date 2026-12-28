@@ -1,4 +1,4 @@
-import type { ContextUsageView, BotSummary, TurnView, WebMeta } from "@hl/contracts";
+import { delegationBriefOf, type ContextUsageView, type BotSummary, type TurnView, type WebMeta } from "@hl/contracts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import { ArrowUpIcon, MicIcon, PlusIcon, ScreenshotIcon, StopIcon } from "../icons.tsx";
 import { AttachmentChip } from "./components.tsx";
@@ -249,7 +249,7 @@ export function Composer({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[13px] text-zinc-900">
-                            {turn.user.content.slice(0, 40) || "（空消息）"}
+                            {(delegationBriefOf(turn)?.task ?? turn.user.content).slice(0, 40) || "（空消息）"}
                           </span>
                           <span className="block text-[12px] text-zinc-500">
                             {turn.queued ? "排队中" : "执行中"} · 追加到这条任务
