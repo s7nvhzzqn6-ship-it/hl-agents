@@ -31,7 +31,7 @@ export function PwaInstallBanner() {
             // 忽略隐私模式写入失败
           }
         }}
-        className="shrink-0 rounded-md px-2 py-0.5 text-[12px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+        className="shrink-0 rounded-md px-3 py-2 text-[12px] text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
       >
         知道了
       </button>

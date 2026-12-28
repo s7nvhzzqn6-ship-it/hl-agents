@@ -127,16 +127,32 @@ try {
   // 1) 元信息：apple-touch-startup-image / manifest shortcuts / 触摸优化
   const meta = await page.evaluate(() => {
     const splash = [...document.querySelectorAll('link[rel="apple-touch-startup-image"]')].map((el) => el.getAttribute("href"));
+    const viewport = document.querySelector('meta[name="viewport"]')?.getAttribute("content") ?? "";
     return {
       splashCount: splash.length,
       splashSample: splash[0] ?? null,
       manifestHref: document.querySelector('link[rel="manifest"]')?.getAttribute("href") ?? null,
-      viewportFitCover: (document.querySelector('meta[name="viewport"]')?.getAttribute("content") ?? "").includes("viewport-fit=cover"),
+      viewportFitCover: viewport.includes("viewport-fit=cover"),
+      viewportZoomLocked: viewport.includes("maximum-scale=1") && viewport.includes("user-scalable=no"),
       pointerCoarse: window.matchMedia("(pointer: coarse)").matches,
+      htmlTouchAction: getComputedStyle(document.documentElement).touchAction,
+      bodyTouchAction: getComputedStyle(document.body).touchAction,
     };
   });
   check("启动图链接已注入", meta.splashCount >= 20, `count=${meta.splashCount}`);
   check("viewport-fit=cover 存在", meta.viewportFitCover);
+  check("viewport 锁定缩放（禁止聚焦放大/手动放大）", meta.viewportZoomLocked);
+  check(
+    "根元素禁止双击缩放",
+    meta.htmlTouchAction === "manipulation" && meta.bodyTouchAction === "manipulation",
+    `html=${meta.htmlTouchAction} body=${meta.bodyTouchAction}`,
+  );
+  const gesturePrevented = await page.evaluate(() => {
+    const event = new Event("gesturestart", { cancelable: true });
+    document.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  check("iOS 捏合手势被拦截", gesturePrevented);
 
   const splashRes = await fetch(server.url + "/splash/1179x2556-light.png");
   check("启动图文件可访问", splashRes.status === 200 && (splashRes.headers.get("content-type") ?? "").includes("png"));
@@ -164,11 +180,22 @@ try {
     const shell = document.querySelector(".app-shell");
     return {
       height: shell ? Math.round(shell.getBoundingClientRect().height) : null,
+      top: shell ? Math.round(shell.getBoundingClientRect().top) : null,
       cssVar: getComputedStyle(document.documentElement).getPropertyValue("--app-vv-height").trim(),
+      cssTop: getComputedStyle(document.documentElement).getPropertyValue("--app-vv-top").trim(),
       open: document.documentElement.classList.contains("keyboard-open"),
     };
   });
-  check("键盘弹起时添加 keyboard-open 并跟随可视高度", keyboardOpened && keyboardState.open && Math.abs((keyboardState.height ?? 0) - 430) <= 1, JSON.stringify(keyboardState));
+  const composerDock = await page.evaluate(() => {
+    const dock = document.querySelector(".composer-dock");
+    return dock ? parseFloat(getComputedStyle(dock).paddingBottom) : null;
+  });
+  check("键盘弹起时输入框底部留白收紧到 8px", composerDock === 8, `paddingBottom=${composerDock}`);
+  check(
+    "键盘弹起时壳保持贴顶且高度跟随可视区域",
+    keyboardOpened && keyboardState.open && keyboardState.top === 0 && Math.abs((keyboardState.height ?? 0) - 430) <= 1,
+    JSON.stringify(keyboardState),
+  );
 
   await page.evaluate(() => {
     document.activeElement?.blur();
@@ -179,6 +206,19 @@ try {
     .then(() => true)
     .catch(() => false);
   check("键盘收起后恢复 100dvh", keyboardClosed);
+
+  // 3.1) 多行输入自动长高 + 回车键显示“发送”
+  const composer = page.getByTestId("composer-input");
+  check("输入框回车键类型为发送", (await composer.getAttribute("enterkeyhint")) === "send");
+  const baseHeight = await composer.evaluate((el) => el.getBoundingClientRect().height);
+  await composer.fill("第一行\n第二行\n第三行\n第四行\n第五行\n第六行");
+  const grownHeight = await composer.evaluate((el) => el.getBoundingClientRect().height);
+  check(
+    "多行输入框自动长高且不超过上限",
+    grownHeight > baseHeight + 20 && grownHeight <= 192.5,
+    `base=${baseHeight} grown=${grownHeight}`,
+  );
+  await composer.fill("");
 
   // 4) 冷启动深链：?bot=main&turn=<id> 定位并高亮该回合
   await page.goto(server.url + `/?bot=main&turn=${turn1}`, { waitUntil: "domcontentloaded" });

@@ -358,7 +358,7 @@ function toolDataArray(value: unknown): unknown[] | undefined {
 }
 
 /**
- * 把工具输出的 JSON 数组解析成可展示的表格数据。
+ * 历史兼容：把工具输出的 JSON 数组解析成表格数据（界面已不再自动渲染成数据列表）。
  * 支持顶层数组，也支持 `{ data: [...] }` / `{ bugs: [...] }` 这类常见包装。
  */
 export function parseToolData(content: string, toolName?: string): ToolDataView | undefined {

@@ -173,7 +173,7 @@ export function SearchDialog({
   const empty = !loading && !error && trimmed.length > 0 && total === 0;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[10vh]">
+    <div className="search-overlay fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[10vh]">
       <button
         type="button"
         aria-label="关闭搜索"

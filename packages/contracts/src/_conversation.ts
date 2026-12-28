@@ -33,19 +33,10 @@ export interface ToolDataView {
 }
 
 /**
- * 只供模型内部检索的工具：结果直接作为普通工具结果交给模型，
- * 不在聊天正文渲染成醒目的数据列表/表格，避免把检索明细刷到用户面前。
+ * 工具结果不再在聊天正文自动渲染成数据列表/大表格（所有工具统一关闭，保留函数做兼容）。
  */
-const INTERNAL_RETRIEVAL_TOOLS = new Set([
-  "knowledge_search",
-  "knowledge_read",
-  "knowledge_list",
-  "knowledge_maintenance",
-  "history_search",
-]);
-
-export function showToolDataList(toolName: string): boolean {
-  return !INTERNAL_RETRIEVAL_TOOLS.has(toolName);
+export function showToolDataList(_toolName: string): boolean {
+  return false;
 }
 
 /** 子代理（如 computer_task）内部执行的单步摘要：只保留输入摘要与输出预览 */

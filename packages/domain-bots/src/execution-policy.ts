@@ -12,14 +12,28 @@
 export type TurnExecutionMode = "direct" | "single_step_external" | "standard" | "complex";
 
 export interface ActionBudget {
-  /** 软步数：达到后提醒模型尽快收尾；不是硬失败 */
+  /** 软步数：达到后提醒模型尽快收尾；不是硬失败（仅供参考，不再限制 Bot 配置） */
   softSteps: number;
-  /** 硬步数：本轮模型回合上限 */
+  /** 路由规划预算（保留字段；硬上限以 Bot 配置 profile.maxSteps 为准） */
   hardSteps: number;
-  /** 软工具调用数：用于提示与限制规划 */
+  /** 软工具调用数：用于提示与规划（仅供参考） */
   softToolCalls: number;
-  /** 硬工具调用数 */
+  /** 路由规划预算（保留字段；硬上限以 Bot 配置 profile.maxToolCalls 为准） */
   hardToolCalls: number;
+}
+
+/**
+ * 本轮运行硬限制只跟 Bot 配置（最多 AI 轮数 / 最多操作步数），
+ * 不被执行路由的固定预算截断；softSteps 仅按配置上限比例推导“尽快收尾”提醒线。
+ */
+export function resolveTurnLimits(profile: { maxSteps: number; maxToolCalls: number }): {
+  maxSteps: number;
+  maxToolCalls: number;
+  softSteps: number;
+} {
+  const maxSteps = Math.max(1, Math.floor(profile.maxSteps));
+  const maxToolCalls = Math.max(0, Math.floor(profile.maxToolCalls));
+  return { maxSteps, maxToolCalls, softSteps: Math.max(1, Math.ceil(maxSteps * 0.8)) };
 }
 
 export interface CapabilityRequirement {

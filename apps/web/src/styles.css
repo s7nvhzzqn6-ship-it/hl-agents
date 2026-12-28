@@ -64,6 +64,14 @@ body,
   height: 100%;
 }
 
+html {
+  /* 禁止 iOS 横竖屏切换/宽度变化时自动放大字号 */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  /* 整个应用禁用双击缩放，避免浏览消息时误触把页面放大 */
+  touch-action: manipulation;
+}
+
 body {
   margin: 0;
   background: var(--canvas);
@@ -77,6 +85,7 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overscroll-behavior: none;
+  touch-action: manipulation;
 }
 
 .font-mono {
@@ -97,7 +106,10 @@ body {
   position: relative;
   background: var(--canvas);
   box-sizing: border-box;
+  /* 竖屏刘海 / 横屏两侧安全区都避开；桌面端 env() 为 0 无影响 */
   padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 .status-dot {
@@ -1444,6 +1456,49 @@ html.keyboard-open .app-shell {
   padding-bottom: 0;
 }
 
+/* 壳内 fixed 的弹窗/侧栏/浮层跟随可视区域，避免键盘弹起后仍按整个屏幕居中 */
+html.keyboard-open .app-shell .fixed.inset-0 {
+  top: var(--app-vv-top, 0px);
+  bottom: auto;
+  height: var(--app-vv-height, 100dvh);
+}
+
+/* Portal 到 body 的弹窗不受 .app-shell 约束，单独跟随可视区域 */
+html.keyboard-open .keyboard-overlay {
+  top: var(--app-vv-top, 0px);
+  bottom: auto;
+  height: var(--app-vv-height, 100dvh);
+}
+
+/* 键盘弹起时弹窗高度不得超过剩余可视高度，内容区自行滚动 */
+html.keyboard-open .sheet,
+html.keyboard-open .sheet-phone {
+  max-height: calc(var(--app-vv-height, 100dvh) - 16px) !important;
+}
+
+html.keyboard-open .search-overlay {
+  padding-top: 8px;
+}
+
+html.keyboard-open .command-palette {
+  max-height: calc(var(--app-vv-height, 100dvh) - 24px) !important;
+}
+
+/* 键盘已占据底部（含 Home 条区域），安全区留白此时只会把输入框顶高，压缩成小间距 */
+html.keyboard-open .composer-dock {
+  padding-bottom: 8px;
+}
+
+/* 触屏设备弹窗避开头尾安全区，避免内容贴到状态栏 / Home 条下 */
+@media (pointer: coarse) {
+  .sheet {
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom))) !important;
+  }
+  .sheet-phone {
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - 4px) !important;
+  }
+}
+
 /* 可编辑区域也统一 16px，防止 iOS 聚焦时自动放大页面 */
 @media (max-width: 768px), (pointer: coarse) {
   [contenteditable="true"] {
@@ -2608,15 +2663,9 @@ button:active:not(:disabled),
 }
 
 /* ---------- 移动端布局修复 ---------- */
-@media (max-width: 640px) {
-  /* 横屏刘海机两侧内容避开安全区 */
-  .app-shell {
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
-  }
-
-  /* 并排面板在窄屏改为全屏覆盖层：组件按桌面算出的 inline width 会把聊天区挤到 0，
-     这里用 !important 覆盖，让面板独占屏幕、关闭后回到聊天。 */
+@media (max-width: 640px), (pointer: coarse) {
+  /* 并排面板在窄屏/触屏（含横屏手机）改为全屏覆盖层：组件按桌面算出的 inline width
+     会把聊天区挤到 0，这里用 !important 覆盖，让面板独占屏幕、关闭后回到聊天。 */
   .mobile-fullscreen {
     position: fixed !important;
     inset: 0 !important;
@@ -2631,15 +2680,20 @@ button:active:not(:disabled),
   .markdown {
     overflow-wrap: anywhere;
     word-break: break-word;
-    /* 覆盖上方按 ui-font-scale 设的字号，窄屏用稍小的基准值 */
-    font-size: calc(15.5px * var(--ui-font-scale));
-    line-height: calc(26px * var(--ui-font-scale));
   }
 
   /* 弹窗的透明缩放热区在触屏上是贯穿边缘的不可滚动带，直接移除 */
   .dialog-resize-handle,
   .dialog-sheet-resize-handle {
     display: none !important;
+  }
+}
+
+@media (max-width: 640px) {
+  /* 覆盖上方按 ui-font-scale 设的字号，窄屏用稍小的基准值 */
+  .markdown {
+    font-size: calc(15.5px * var(--ui-font-scale));
+    line-height: calc(26px * var(--ui-font-scale));
   }
 }
 
@@ -2699,7 +2753,6 @@ button:active:not(:disabled),
   border-right: 1px solid var(--hairline);
   background: color-mix(in srgb, var(--sidebar) 88%, var(--canvas));
   padding: 10px 0 12px;
-  padding-top: max(10px, env(safe-area-inset-top));
 }
 
 .nav-rail-brand {
@@ -2883,6 +2936,14 @@ button:active:not(:disabled),
   }
 }
 
+/* 移动端抽屉是 fixed 定位，不继承壳的安全区内边距，单独补齐状态栏与 Home 条 */
+@media (max-width: 767px) {
+  .app-sidebar {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
 /* 移动端 Composer：收紧模型 chip，避免右侧动作区溢出 */
 @media (max-width: 639px) {
   .composer .model-chip {
@@ -2895,5 +2956,17 @@ button:active:not(:disabled),
   .composer .model-chip > svg,
   .composer .model-chip .model-chip-effort {
     display: none;
+  }
+}
+
+/* 触屏上放宽常用菜单 / 分区导航的点击高度，降低误触 */
+@media (pointer: coarse) {
+  .section-nav button {
+    min-height: 36px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .menu-popover [role="menuitem"] {
+    min-height: 40px;
   }
 }

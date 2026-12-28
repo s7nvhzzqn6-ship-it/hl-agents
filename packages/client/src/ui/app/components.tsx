@@ -14,7 +14,7 @@ import {
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { delegationBriefOf, showToolDataList, type BotAvatarStyle, type BotSummary, type ContextUsageView, type PlanView, type ToolDataView, type ToolView, type TurnView } from "@hl/contracts";
+import { delegationBriefOf, type BotAvatarStyle, type BotSummary, type ContextUsageView, type PlanView, type ToolView, type TurnView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { BotAvatar, type BotAvatarPhase } from "../bot-avatar.tsx";
 import { BrandMark } from "../brand.tsx";
@@ -48,7 +48,7 @@ import {
   type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
-import { markdownTablesToOpenUI, OpenUIStreamingContext } from "./openui-markdown.ts";
+import { OpenUIStreamingContext } from "./openui-markdown.ts";
 import {
   parseDelegationTask,
   splitDelegationDetail,
@@ -63,7 +63,7 @@ import {
   legacyVisibleSteps,
   type ExecutionRoundGroup,
 } from "./execution-groups.ts";
-import { OpenUIBlock, ToolDataBlock } from "./openui-lazy.tsx";
+import { OpenUIBlock } from "./openui-lazy.tsx";
 import { useShowTurnUsage } from "./appearance.ts";
 const TurnDetailsDialog = lazy(() => import("./dialogs.tsx").then((module) => ({ default: module.TurnDetailsDialog })));
 
@@ -242,13 +242,12 @@ export const MarkdownBody = memo(function MarkdownBody({
   highlight?: boolean;
   streaming?: boolean;
 }) {
-  // 流式阶段每帧都在追字：跳过表格转 OpenUI（等回复结束再转）与整段语法高亮，
-  // 否则手机端每帧都要重新解析整篇 Markdown + highlight.js，明显拖慢文字渲染。
+  // 不再把 Markdown 表格自动转成 OpenUI 大表格（避免刷屏式宽表）；普通表格按 Markdown 渲染。
   const hasCodeFence =
     Boolean(text) && highlight && !streaming && (text.includes("```") || text.includes("~~~"));
   const highlighter = useHighlightPlugin(hasCodeFence);
   if (!text) return null;
-  const source = streaming ? text : markdownTablesToOpenUI(text);
+  const source = text;
   return (
     <OpenUIStreamingContext.Provider value={streaming}>
       <div className={className}>
@@ -1521,20 +1520,6 @@ function TurnBlockView({
           </div>
 
           {turn.plan && turn.plan.steps.length > 0 ? <PlanBlock plan={turn.plan} /> : null}
-
-          {turn.tools
-            .filter(
-              (tool): tool is TurnView["tools"][number] & { data: ToolDataView } =>
-                Boolean(tool.data) && showToolDataList(tool.name),
-            )
-            .slice(-2)
-            .map((tool) => (
-              <ToolDataBlock
-                key={tool.callId}
-                title={`${toolLabel(tool.name)} · 数据列表`}
-                data={tool.data}
-              />
-            ))}
 
           {/* 执行过程放在正文之前：步骤自上而下推进，正文只在下方追加，
               完成后不会再有内容突然插到轨迹上面把整块顶下去 */}
