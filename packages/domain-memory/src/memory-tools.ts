@@ -31,6 +31,12 @@ export const memoryTools = {
           "never store passwords, OTP codes, card numbers or other credentials.",
         risk: "write",
         idempotent: true,
+        parallelSafe: true,
+        parallelKey: (input) => {
+          if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+          const name = (input as { name?: unknown }).name;
+          return typeof name === "string" && name.trim() ? "note:" + name.trim() : undefined;
+        },
         inputSchema: {
           type: "object",
           properties: {
@@ -91,6 +97,13 @@ export const memoryTools = {
           "Record a concise daily journal entry (what happened, wins, mood, follow-ups) into this bot's timeline, grouped by date. Use when the user shares day events or when wrapping up a meaningful day; one entry per meaningful event, do not log every trivial chat line. Same content is idempotent; multiple entries per day are allowed.",
         risk: "write",
         idempotent: true,
+        // 不同日期写不同文件可并行；同一天多条日记串行，避免追加写竞态
+        parallelSafe: true,
+        parallelKey: (input) => {
+          if (!input || typeof input !== "object" || Array.isArray(input)) return "daily:today";
+          const date = (input as { date?: unknown }).date;
+          return "daily:" + (typeof date === "string" && date.trim() ? date.trim() : "today");
+        },
         inputSchema: {
           type: "object",
           properties: {

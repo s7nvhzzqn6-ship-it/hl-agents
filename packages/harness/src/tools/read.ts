@@ -1,6 +1,7 @@
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { asObject, fail, InputError, optionalNumber, requiredString, truncateUtf8 } from "./input.ts";
 import { PathFailure, resolveWorkspacePath } from "./paths.ts";
+import { workspacePathParallelKey } from "./write.ts";
 import { localWorkspaceFs, type WorkspaceFs } from "../remote/index.ts";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -24,6 +25,7 @@ export function createReadTool(
     description: "Read a UTF-8 file inside the workspace. Use offset/limit to page through large files.",
     risk: "read",
     idempotent: true,
+    parallelKey: workspacePathParallelKey,
     inputSchema: {
       type: "object",
       properties: {

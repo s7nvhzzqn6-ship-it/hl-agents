@@ -1312,18 +1312,34 @@ export class AgentRuntime {
         toolCalls += calls.length;
         const results: Array<{ call: ToolCall; result: ToolResult }> = new Array(calls.length);
         const pending = new Map<number, Promise<{ call: ToolCall; result: ToolResult }>>();
+        // 同资源键（如同一路径的 read/write/edit）按调用顺序串行，其余独立调用继续并发。
+        const pendingByKey = new Map<string, Promise<unknown>>();
         calls.forEach((call, position) => {
-          const task = this.executeTool(call, { turnId, runId, signal }, true)
-            .then((result) => ({ call, result }))
-            // 单个调用出现预期外异常时转成失败结果，不能让整批 Promise.race 拒绝并丢失其余结果。
-            .catch((error: unknown) => ({
-              call,
-              result: {
-                ok: false,
-                content: error instanceof Error ? error.message : String(error),
-                error: { code: "INTERNAL", message: "tool failed", retryable: false },
-              },
-            }));
+          const run = () =>
+            this.executeTool(call, { turnId, runId, signal }, true)
+              .then((result) => ({ call, result }))
+              // 单个调用出现预期外异常时转成失败结果，不能让整批 Promise.race 拒绝并丢失其余结果。
+              .catch((error: unknown) => ({
+                call,
+                result: {
+                  ok: false,
+                  content: error instanceof Error ? error.message : String(error),
+                  error: { code: "INTERNAL", message: "tool failed", retryable: false },
+                },
+              }));
+          let key: string | undefined;
+          const tool = this.tools.get(call.name);
+          if (tool?.parallelKey) {
+            try {
+              const input = call.arguments ? JSON.parse(call.arguments) : {};
+              key = tool.parallelKey(input) || undefined;
+            } catch {
+              key = undefined;
+            }
+          }
+          const previous = key ? pendingByKey.get(key) : undefined;
+          const task = previous ? previous.then(run, run) : run();
+          if (key) pendingByKey.set(key, task);
           pending.set(position, task);
         });
         // 先完成先回传事件（界面与日志能立即看到进度），消息仍按原调用顺序写入历史。
