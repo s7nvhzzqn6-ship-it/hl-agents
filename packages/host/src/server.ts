@@ -65,6 +65,7 @@ import { CredentialVault } from "@hl/domain-security";
 import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } from "@hl/domain-observability";
 import { PushService, type PushPayload, type RawPushSubscription } from "./push.ts";
 import { BrowserSiteAccountStore } from "./browser-site-accounts.ts";
+import { RoomManager } from "./rooms/room-manager.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -414,6 +415,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     logger: options.gateway?.logger ?? options.logger,
   });
   let manager: BotManager;
+  let rooms!: RoomManager;
   try {
     manager = new BotManager({
       config: options.config,
@@ -451,6 +453,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     });
     managerRef = manager;
     await manager.init();
+    rooms = new RoomManager({ manager, dataDir, logger: options.logger });
+    await rooms.init();
+    manager.setRoomReader((botId, args) => rooms.readRoomForBot(botId, args));
   } catch (error) {
     await lock.release();
     throw error;
@@ -598,6 +603,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       mcpServers,
       connectors,
       manager,
+      rooms,
       push,
       staticDir,
       publicUrl: options.publicUrl,
@@ -998,6 +1004,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       for (const client of voiceCallWss.clients) client.terminate();
       voiceCallWss.close();
       try {
+        await rooms.close();
         await manager.close();
       } finally {
         await new Promise<void>((resolve) => {
@@ -1087,6 +1094,7 @@ interface HandlerContext {
   mcpServers: McpServerStore;
   connectors: ConnectorLibrary;
   manager: BotManager;
+  rooms: RoomManager;
   push: PushService;
   staticDir: string;
   publicUrl?: string;
@@ -2045,10 +2053,155 @@ async function routeApi(
 ): Promise<void> {
   const method = req.method ?? "GET";
   const segments = url.pathname.split("/").filter(Boolean);
+  if (await routeRoomApi(req, res, url, ctx, segments, method)) return;
   for (const def of ROUTE_DEFINITIONS) {
     if (await def.handler(req, res, url, ctx, segments, method)) return;
   }
   throw new HttpError(404, "NOT_FOUND", "not found");
+}
+
+/** 群聊房间 REST API（/api/rooms...）。 */
+async function routeRoomApi(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+  ctx: HandlerContext,
+  segments: string[],
+  method: string,
+): Promise<boolean> {
+  if (segments[0] !== "api" || segments[1] !== "rooms") return false;
+  const principal = requirePrincipal(ctx, req);
+  const roomId = segments[2] ? decodeURIComponent(segments[2]) : undefined;
+
+  if (!roomId) {
+    if (method === "GET") {
+      sendJson(res, 200, { rooms: ctx.rooms.listSummaries(principal) });
+      return true;
+    }
+    if (method === "POST") {
+      const body = await readJson(req);
+      const room = await ctx.rooms.createRoom(
+        {
+          name: String(body.name ?? ""),
+          members: Array.isArray(body.members) ? (body.members as never) : [],
+          ...(body.replyMode !== undefined ? { replyMode: body.replyMode as never } : {}),
+          ...(body.autoHandoff !== undefined ? { autoHandoff: body.autoHandoff as never } : {}),
+        },
+        principal,
+      );
+      sendJson(res, 201, { room });
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (roomId === "candidates" && method === "GET") {
+    sendJson(res, 200, { bots: await ctx.rooms.candidateBots(principal) });
+    return true;
+  }
+
+  const section = segments[3];
+  if (!section) {
+    if (method === "GET") {
+      const room = ctx.rooms.getRoomRecord(roomId);
+      if (!room) throw new HttpError(404, "ROOM_NOT_FOUND", "群聊不存在");
+      if (!ctx.rooms.canAccessRoom(roomId, principal)) throw new HttpError(403, "FORBIDDEN", "room not visible");
+      sendJson(res, 200, { room: ctx.rooms.roomView(room) });
+      return true;
+    }
+    if (method === "PATCH") {
+      const body = await readJson(req);
+      const room = await ctx.rooms.updateRoom(roomId, body as never, principal);
+      sendJson(res, 200, { room });
+      return true;
+    }
+    if (method === "DELETE") {
+      await ctx.rooms.deleteRoom(roomId, principal);
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  }
+
+  if (section === "timeline" && method === "GET") {
+    const beforeRaw = url.searchParams.get("beforeSeq");
+    const beforeSeq = beforeRaw !== null && beforeRaw !== "" ? Number(beforeRaw) : undefined;
+    const limitRaw = url.searchParams.get("limit");
+    const limit = limitRaw !== null && limitRaw !== "" ? Number(limitRaw) : undefined;
+    sendJson(res, 200, ctx.rooms.timeline(roomId, principal, {
+      ...(beforeSeq !== undefined && Number.isFinite(beforeSeq) ? { beforeSeq } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+    }));
+    return true;
+  }
+
+  if (section === "posts" && segments.length === 4 && method === "POST") {
+    const body = await readJson(req, 2 * 1024 * 1024);
+    const result = await ctx.rooms.postMessage(
+      roomId,
+      {
+        clientPostId: String(body.clientPostId ?? ""),
+        text: String(body.text ?? ""),
+        ...(Array.isArray(body.attachments) ? { attachments: body.attachments as never } : {}),
+        ...(Array.isArray(body.mentionIds) ? { mentionIds: body.mentionIds.map(String) } : {}),
+      },
+      principal,
+    );
+    sendJson(res, result.reused ? 200 : 201, result);
+    return true;
+  }
+
+  if (section === "stop" && segments.length === 4 && method === "POST") {
+    const body = await readJson(req);
+    const turnId = typeof body.turnId === "string" && body.turnId.trim() ? body.turnId.trim() : undefined;
+    sendJson(res, 200, await ctx.rooms.stopRoom(roomId, turnId, principal));
+    return true;
+  }
+
+  if (section === "read" && segments.length === 4 && method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 200, { room: ctx.rooms.markRead(roomId, Number(body.throughSeq ?? 0), principal) });
+    return true;
+  }
+
+  if (section === "turns" && segments[4] && segments[5] === "retry" && method === "POST") {
+    const root = await ctx.rooms.retryTurn(roomId, decodeURIComponent(segments[4]), principal);
+    sendJson(res, 200, { root });
+    return true;
+  }
+
+  if (section === "posts" && segments[4] && segments[5] === "wake" && segments.length === 6 && method === "POST") {
+    const body = await readJson(req);
+    const root = await ctx.rooms.manualWake(roomId, decodeURIComponent(segments[4]), String(body.botId ?? ""), principal);
+    sendJson(res, 200, { root });
+    return true;
+  }
+
+  if (section === "uploads" && segments.length === 4) {
+    if (method === "POST") {
+      const name = url.searchParams.get("name") ?? "file";
+      const rawMime = req.headers["content-type"];
+      const mime =
+        typeof rawMime === "string" && rawMime
+          ? (rawMime.split(";")[0]?.trim() ?? "application/octet-stream")
+          : "application/octet-stream";
+      const data = await readBody(req, 50 * 1024 * 1024);
+      sendJson(res, 201, await ctx.rooms.saveUpload(roomId, name, mime, data, principal));
+      return true;
+    }
+    if (method === "GET") {
+      const file = await ctx.rooms.readUpload(roomId, url.searchParams.get("path") ?? "", principal);
+      res.writeHead(200, {
+        "Content-Type": file.mime,
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "Content-Disposition": "inline",
+      });
+      res.end(file.data);
+      return true;
+    }
+  }
+
+  throw new HttpError(404, "NOT_FOUND", "unknown room route");
 }
 
 async function routeHandler_misc_0(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
@@ -2579,7 +2732,7 @@ if (url.pathname === "/api/relaunch") {
 async function routeHandler_misc_10(req: http.IncomingMessage, res: http.ServerResponse, url: URL, ctx: HandlerContext, segments: string[], method: string): Promise<boolean> {
 if (url.pathname === "/api/events") {
   if (method === "GET") {
-    await subscribeHostEvents(req, res, ctx.manager, ctx.auth);
+    await subscribeHostEvents(req, res, ctx.manager, ctx.auth, ctx.rooms);
     return true;
   }
   throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
@@ -3538,9 +3691,24 @@ async function routeHandler_bots_49(req: http.IncomingMessage, res: http.ServerR
 if (segments[1] === "approvals" && segments.length === 2 && method === "GET") {
   const principal = requirePrincipal(ctx, req);
   const events = ctx.manager.pendingApprovalViews();
-  const visible = [];
+  const visible: Array<Record<string, unknown>> = [];
   for (const event of events) {
-    if (canAccessBot(await ctx.manager.getBotOwner(event.botId), principal)) visible.push(event);
+    if (canAccessBot(await ctx.manager.getBotOwner(event.botId), principal)) visible.push(event as unknown as Record<string, unknown>);
+  }
+  // 群聊回合的审批单独存在 RoomManager，但共用同一个待审批列表与处理接口。
+  for (const approval of ctx.rooms.listPendingApprovals(principal)) {
+    visible.push({
+      type: "approval.requested",
+      id: approval.id,
+      botId: approval.botId,
+      tool: approval.tool,
+      risk: approval.risk,
+      input: approval.input,
+      createdAt: approval.createdAt,
+      roomId: approval.roomId,
+      turnId: approval.turnId,
+      nickname: approval.nickname,
+    });
   }
   sendJson(res, 200, { approvals: visible });
   return true;
@@ -3548,11 +3716,16 @@ if (segments[1] === "approvals" && segments.length === 2 && method === "GET") {
 if (segments[1] === "approvals" && segments[2] && method === "POST") {
   const principal = requirePrincipal(ctx, req);
   const id = decodeURIComponent(segments[2]);
+  const body = await readJson(req);
+  if (ctx.rooms.approvalRoomId(id)) {
+    ctx.rooms.resolveApproval(id, body.approved === true, principal);
+    sendJson(res, 200, { ok: true });
+    return true;
+  }
   const botId = ctx.manager.approvalBotId(id);
   if (botId && !canAccessBot(await ctx.manager.getBotOwner(botId), principal)) {
     throw new HttpError(403, "FORBIDDEN", "approval not visible");
   }
-  const body = await readJson(req);
   ctx.manager.resolveApproval(id, body.approved === true);
   sendJson(res, 200, { ok: true });
   return true;
@@ -4571,7 +4744,7 @@ if (segments[1] === "bots" && segments[2]) {
   }
 
   if (segments[3] === "events" && method === "GET") {
-    await subscribeSse(req, res, botId, url, ctx.manager, ctx.auth);
+    await subscribeSse(req, res, botId, url, ctx.manager, ctx.auth, ctx.rooms);
     return true;
   }
 }
@@ -5458,6 +5631,7 @@ async function subscribeSse(
   url: URL,
   manager: BotManager,
   auth: AuthService,
+  rooms?: RoomManager,
 ): Promise<void> {
   const afterRaw = url.searchParams.get("after");
   const after = afterRaw === null ? undefined : Number(afterRaw);
@@ -5488,6 +5662,14 @@ async function subscribeSse(
   const visibleHostIds = includeHost ? await visibleBotIdsForManager(manager, principal) : undefined;
   const unsubscribeHost = includeHost
     ? manager.subscribeHostEvents((event) => {
+        if (rooms && isRoomScopedHostEvent(event)) {
+          const owner =
+            (event as { ownerUserId?: string }).ownerUserId ??
+            (event.roomId ? rooms.getRoomRecord(event.roomId)?.ownerUserId : undefined);
+          if (!rooms.canAccessOwner(owner, principal)) return;
+          write(event);
+          return;
+        }
         if (canReceiveHostEvent(principal, event, visibleHostIds)) write(event);
       })
     : null;
@@ -5520,18 +5702,51 @@ async function subscribeSse(
   res.on("close", cleanup);
 }
 
+function isRoomScopedHostEvent(event: HostEvent): event is Extract<HostEvent, { roomId: string }> {
+  return (
+    event.type === "room.changed" ||
+    event.type === "room.timeline" ||
+    event.type === "room.turn.delta" ||
+    event.type === "room.approval" ||
+    ((event.type === "approval.requested" || event.type === "approval.resolved") && typeof event.roomId === "string")
+  );
+}
+
 /** host 级 SSE（W2a）：多标签页同步 Bot/Inbox 变化，不传 transcript */
 async function subscribeHostEvents(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   manager: BotManager,
   auth: AuthService,
+  rooms?: RoomManager,
 ): Promise<void> {
   const principal = auth.authenticate(req.headers.cookie);
   const visibleBotIds = await visibleBotIdsForManager(manager, principal);
   const pending: HostEvent[] = [];
   let ready = false;
   const write = (event: HostEvent): void => {
+    // 群聊事件按房间归属过滤；删除事件没有房间记录了，用事件携带的 ownerUserId 兜底。
+    if (rooms) {
+      const roomScoped =
+        event.type.startsWith("room.") ||
+        ((event.type === "approval.requested" || event.type === "approval.resolved") &&
+          typeof (event as { roomId?: string }).roomId === "string");
+      if (roomScoped) {
+        const roomId = (event as { roomId?: string }).roomId;
+        const owner =
+          (event as { ownerUserId?: string }).ownerUserId ??
+          (roomId ? rooms.getRoomRecord(roomId)?.ownerUserId : undefined);
+        if (!rooms.canAccessOwner(owner, principal)) return;
+        // 房间事件已按房间归属校验，继续走统一的 pending/发送流程（不再受 Bot 归属过滤）。
+        if (!ready) {
+          pending.push(event);
+          return;
+        }
+        if (res.writableEnded) return;
+        res.write("event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n");
+        return;
+      }
+    }
     if (!canReceiveHostEvent(principal, event, visibleBotIds)) return; // 按租户归属过滤
     if (!ready) {
       pending.push(event);

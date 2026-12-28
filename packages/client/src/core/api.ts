@@ -73,6 +73,16 @@ import type {
   RemoteConnection,
   RemoteConnectionTestResult,
   RemoteConnectionView,
+  RoomCandidateBot,
+  RoomCreateInput,
+  RoomPostCreateInput,
+  RoomPostCreateResult,
+  RoomRootView,
+  RoomStopResult,
+  RoomSummary,
+  RoomTimelineView,
+  RoomUpdateInput,
+  RoomView,
   ReasoningEffortSetting,
   ScheduledTaskInput,
   ScheduledTaskRunView,
@@ -1899,4 +1909,71 @@ export const api = {
       "/api/browser/emergency-stop",
       { method: "POST" },
     ),
+
+  // ── 群聊房间 ──────────────────────────────────────────────────────────────
+  rooms: (): Promise<{ rooms: RoomSummary[] }> => request<{ rooms: RoomSummary[] }>("/api/rooms"),
+  roomCandidates: (): Promise<{ bots: RoomCandidateBot[] }> =>
+    request<{ bots: RoomCandidateBot[] }>("/api/rooms/candidates"),
+  createRoom: (input: RoomCreateInput): Promise<{ room: RoomView }> =>
+    request<{ room: RoomView }>("/api/rooms", { method: "POST", body: JSON.stringify(input) }),
+  room: (roomId: string): Promise<{ room: RoomView }> =>
+    request<{ room: RoomView }>("/api/rooms/" + encodeURIComponent(roomId)),
+  updateRoom: (roomId: string, input: RoomUpdateInput): Promise<{ room: RoomView }> =>
+    request<{ room: RoomView }>("/api/rooms/" + encodeURIComponent(roomId), {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  deleteRoom: (roomId: string): Promise<{ ok: boolean }> =>
+    request<{ ok: boolean }>("/api/rooms/" + encodeURIComponent(roomId), { method: "DELETE" }),
+  roomTimeline: (roomId: string, beforeSeq?: number, limit = 20): Promise<RoomTimelineView> => {
+    const params = new URLSearchParams();
+    if (beforeSeq !== undefined) params.set("beforeSeq", String(beforeSeq));
+    params.set("limit", String(limit));
+    return request<RoomTimelineView>(
+      "/api/rooms/" + encodeURIComponent(roomId) + "/timeline?" + params.toString(),
+    );
+  },
+  postRoomMessage: (roomId: string, input: RoomPostCreateInput): Promise<RoomPostCreateResult> =>
+    request<RoomPostCreateResult>("/api/rooms/" + encodeURIComponent(roomId) + "/posts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  stopRoom: (roomId: string, turnId?: string): Promise<RoomStopResult> =>
+    request<RoomStopResult>("/api/rooms/" + encodeURIComponent(roomId) + "/stop", {
+      method: "POST",
+      body: JSON.stringify(turnId ? { turnId } : {}),
+    }),
+  markRoomRead: (roomId: string, throughSeq: number): Promise<{ room: RoomView }> =>
+    request<{ room: RoomView }>("/api/rooms/" + encodeURIComponent(roomId) + "/read", {
+      method: "POST",
+      body: JSON.stringify({ throughSeq }),
+    }),
+  retryRoomTurn: (roomId: string, turnId: string): Promise<{ root: RoomRootView }> =>
+    request<{ root: RoomRootView }>(
+      "/api/rooms/" + encodeURIComponent(roomId) + "/turns/" + encodeURIComponent(turnId) + "/retry",
+      { method: "POST", body: "{}" },
+    ),
+  wakeRoomMember: (roomId: string, rootId: string, botId: string): Promise<{ root: RoomRootView }> =>
+    request<{ root: RoomRootView }>(
+      "/api/rooms/" + encodeURIComponent(roomId) + "/posts/" + encodeURIComponent(rootId) + "/wake",
+      { method: "POST", body: JSON.stringify({ botId }) },
+    ),
+  uploadRoomFile: async (roomId: string, file: File): Promise<AttachmentView> => {
+    const response = await fetch(
+      "/api/rooms/" + encodeURIComponent(roomId) + "/uploads?name=" + encodeURIComponent(file.name || "file"),
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": file.type || "application/octet-stream",
+        },
+        body: file,
+      },
+    );
+    if (!response.ok) throw await responseError(response);
+    return (await response.json()) as AttachmentView;
+  },
+  roomAttachmentUrl: (roomId: string, path: string): string =>
+    "/api/rooms/" + encodeURIComponent(roomId) + "/uploads?path=" + encodeURIComponent(path),
 };

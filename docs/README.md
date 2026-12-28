@@ -11,6 +11,7 @@
 ## 能力专题
 
 - [MULTI_AGENT.md](MULTI_AGENT.md) — 多 Bot 协作、分组、归档与委派
+- [GROUP_CHAT.md](GROUP_CHAT.md) — Bot 群聊（Room）：共享时间线、成员独立会话、自动接龙与审批边界
 - [CODE_AGENTS.md](CODE_AGENTS.md) — 编码执行手挂载、派活提示词与全权委托
 - [LONG_TERM_MEMORY.md](LONG_TERM_MEMORY.md) — 记忆、知识库、自学习、主动思考、事实提案与保管库
 - [MCP.md](MCP.md) — MCP server 配置与热加载

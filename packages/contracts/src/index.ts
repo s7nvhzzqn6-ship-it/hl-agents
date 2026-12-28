@@ -10,6 +10,7 @@ export * from "./errors.ts";
 export * from "./domain.ts";
 export * from "./_automation.ts";
 export * from "./_bot.ts";
+export * from "./_room.ts";
 export * from "./_capability.ts";
 export * from "./_common.ts";
 export * from "./_computer.ts";

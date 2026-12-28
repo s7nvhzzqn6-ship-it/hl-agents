@@ -10,6 +10,7 @@ import {
   writeConversationCache,
 } from "./conversation-cache.ts";
 import { fetchConversationSnapshot } from "./conversation-sync.ts";
+import { emitRoomHostEvent } from "../rooms/room-events.ts";
 
 /** 桌面端逐字输出按约 30fps 合并；手机端放宽到约 12fps，避免整篇 Markdown 反复解析拖慢渲染 */
 const RUN_FLUSH_MS = 32;
@@ -330,6 +331,7 @@ export function useHostSession({
           lastEventAt = Date.now();
           // 断线期间可能漏掉 bot.changed：重连后主动对账，避免侧栏一直停在“处理中”。
           refreshBotsSoon();
+          emitRoomHostEvent({ type: "room.timeline", roomId: "__resync__", action: "refresh" });
         },
         onEvent: (event) => {
           lastEventAt = Date.now();
@@ -337,6 +339,20 @@ export function useHostSession({
         },
         onHostEvent: (event) => {
           if (cancelled) return;
+          // 群聊事件交给房间模块处理；群聊审批不能进入当前私聊的审批队列/弹窗。
+          if (
+            event.type === "room.changed" ||
+            event.type === "room.timeline" ||
+            event.type === "room.turn.delta" ||
+            event.type === "room.approval"
+          ) {
+            emitRoomHostEvent(event);
+            return;
+          }
+          if ((event.type === "approval.requested" || event.type === "approval.resolved") && event.roomId) {
+            emitRoomHostEvent(event);
+            return;
+          }
           if (event.type === "bot.changed") {
             refreshBotsSoon();
             if (event.id === botId && event.action === "turn.ended") {
