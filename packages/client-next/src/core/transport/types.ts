@@ -20,6 +20,13 @@ export type TransportErrorCode =
   | "no-adapter"
   | "unsupported"
   | "request-failed"
+  | "p2p-disabled"
+  | "p2p-timeout"
+  | "p2p-failed"
+  | "p2p-session-not-found"
+  | "unauthorized"
+  | "forbidden"
+  | "host-offline"
   | "unknown";
 
 export interface TransportErrorOptions {

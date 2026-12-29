@@ -3,8 +3,8 @@
  * 纯 Node http + JSON；不依赖 host 进程或任何外部数据库。
  */
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { User, UserRole } from "@hl/contracts";
@@ -20,6 +20,22 @@ import { SocialStore } from "./social.ts";
 import { HostTunnelHub, type HostTunnelOptions } from "./tunnel.ts";
 import { GatewayPushHub } from "./push.ts";
 import { clientAddress, GatewayBackupManager, LoginRateLimiter, RateLimiter } from "./maintenance.ts";
+import { DEFAULT_GATEWAY_STUN_URLS } from "./kernel/config.ts";
+import {
+  DEFAULT_TURN_TTL_SECONDS,
+  IceConfigError,
+  P2PSignalingError,
+  P2PSignalingService,
+  TransportTicketService,
+  buildIceServers,
+  createKeyPair,
+  decodeTicket,
+  exportPrivateKeyPem,
+  type P2PParticipant,
+  type P2PSessionView,
+  type P2PSignalType,
+} from "./modules/transport/index.ts";
+import { TransportRelayHub } from "./modules/transport/relay-hub.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 const GATEWAY_ASSET_PREFIX = "/gateway-assets/";
@@ -143,6 +159,18 @@ export interface GatewayOptions {
   sessionRenewMinIntervalMs?: number;
   /** 服务版本号（健康检查与运行指标展示）；缺省读 HL_VERSION 或 0.0.0 */
   version?: string;
+  /** Transport v2（二进制多路复用通道）开关；缺省读 HL_GATEWAY_TRANSPORT_V2 */
+  transportV2?: boolean;
+  /** WebRTC P2P 信令开关；缺省读 HL_GATEWAY_P2P_ENABLED（默认关闭） */
+  p2pEnabled?: boolean;
+  /** P2P ICE 配置覆盖（测试用）；缺省读 HL_GATEWAY_STUN_URLS / HL_GATEWAY_TURN_URLS */
+  stunUrls?: readonly string[];
+  turnUrls?: readonly string[];
+  turnSecret?: string;
+  p2pTurnTtlSeconds?: number;
+  p2pSessionTtlMs?: number;
+  p2pTicketTtlSeconds?: number;
+  p2pSweepMs?: number;
   logger?: (event: Record<string, unknown>) => void;
 }
 
@@ -166,6 +194,14 @@ export interface RunningGateway {
   hostEvents: GatewayHostEvents;
   /** Host 出站 HTTP 隧道（用户入口经此转发到用户当前在线的主电脑） */
   tunnel: HostTunnelHub;
+  /** Transport v2 中继与 Host v2 多路复用管理 */
+  transportHub?: TransportRelayHub;
+  /** P2P signaling 服务（仅 HL_GATEWAY_P2P_ENABLED=1 时存在） */
+  transportSignaling?: P2PSignalingService;
+  /** Ed25519 ticket 签发服务（仅 P2P 启用时存在） */
+  transportTickets?: TransportTicketService;
+  transportV2?: boolean;
+  p2pEnabled?: boolean;
   /** Gateway 统一 Web Push 订阅与投递 */
   push: GatewayPushHub;
   /** 数据快照备份管理 */
@@ -228,9 +264,159 @@ function requireRole(value: unknown): UserRole {
   return value;
 }
 
+const ENV_FLAG_TRUE = new Set(["1", "true", "yes", "on"]);
+
+function envFlag(name: string, fallback = false): boolean {
+  const raw = process.env[name];
+  if (typeof raw !== "string" || raw.trim() === "") return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (ENV_FLAG_TRUE.has(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return fallback;
+}
+
+function envPositiveInt(name: string, fallback: number, min = 1): number {
+  const value = Number(process.env[name] ?? "");
+  return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
+}
+
+function parseEnvUrlList(name: string, fallback: readonly string[]): readonly string[] {
+  const raw = process.env[name];
+  if (typeof raw !== "string" || raw.trim() === "") return fallback;
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function rejectUpgrade(socket: import("node:stream").Duplex, status: number, reason: string): void {
+  try {
+    socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  } catch {
+    // ignore
+  }
+  socket.destroy();
+}
+
+async function loadTicketService(dataDir: string): Promise<TransportTicketService> {
+  const envValue = process.env.HL_GATEWAY_P2P_TICKET_KEY?.trim();
+  if (envValue) {
+    let pem = envValue;
+    if (!pem.includes("-----BEGIN")) {
+      try {
+        pem = await readFile(envValue, "utf8");
+      } catch {
+        throw new HttpError(500, "P2P_KEY_INVALID", "HL_GATEWAY_P2P_TICKET_KEY 不是合法的 PEM 或文件路径");
+      }
+    }
+    try {
+      return new TransportTicketService({ privateKey: pem, kid: "k1" });
+    } catch (error) {
+      throw new HttpError(500, "P2P_KEY_INVALID", error instanceof Error ? error.message : "P2P ticket key invalid");
+    }
+  }
+  const file = path.join(dataDir, "gateway-transport-ticket-key.pem");
+  let pem: string | undefined;
+  try {
+    pem = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (pem !== undefined) {
+    if (!pem.includes("-----BEGIN")) {
+      throw new HttpError(500, "P2P_KEY_INVALID", "P2P ticket key file is not a PEM key");
+    }
+    try {
+      return new TransportTicketService({ privateKey: pem, kid: "k1" });
+    } catch (error) {
+      throw new HttpError(500, "P2P_KEY_INVALID", error instanceof Error ? error.message : "P2P ticket key invalid");
+    }
+  }
+  const pair = createKeyPair("k1");
+  const generated = exportPrivateKeyPem(pair.privateKey);
+  try {
+    await writeFile(file, generated, { mode: 0o600, flag: "wx" });
+    await chmod(file, 0o600).catch(() => undefined);
+    return TransportTicketService.fromKeyPair(pair);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      const existing = await readFile(file, "utf8");
+      try {
+        return new TransportTicketService({ privateKey: existing, kid: "k1" });
+      } catch (inner) {
+        throw new HttpError(500, "P2P_KEY_INVALID", inner instanceof Error ? inner.message : "P2P ticket key invalid");
+      }
+    }
+    throw error;
+  }
+}
+
+function signalTypeFromBody(body: Record<string, unknown>): P2PSignalType | null {
+  const raw = typeof body.kind === "string" ? body.kind : typeof body.type === "string" ? body.type : "";
+  switch (raw) {
+    case "offer":
+      return "offer";
+    case "answer":
+      return "answer";
+    case "ice":
+    case "candidate":
+      return "candidate";
+    case "bye":
+      return "bye";
+    case "error":
+      return "error";
+    default:
+      return null;
+  }
+}
+
+function signalingHttpError(error: P2PSignalingError): HttpError {
+  switch (error.code) {
+    case "session_not_found":
+      return new HttpError(404, "P2P_SESSION_NOT_FOUND", error.message);
+    case "too_many_sessions":
+      return new HttpError(429, "TOO_MANY_P2P_SESSIONS", error.message);
+    case "invalid_input":
+      return new HttpError(422, "INVALID_INPUT", error.message);
+    case "invalid_state":
+      return new HttpError(409, "INVALID_STATE", error.message);
+    case "forbidden_participant":
+      return new HttpError(403, "FORBIDDEN", error.message);
+    case "invalid_signal_type":
+      return new HttpError(422, "INVALID_SIGNAL_TYPE", error.message);
+    case "invalid_payload":
+      return new HttpError(422, "INVALID_PAYLOAD", error.message);
+    case "payload_too_large":
+      return new HttpError(413, "PAYLOAD_TOO_LARGE", error.message);
+    case "signal_quota_exceeded":
+      return new HttpError(429, "SIGNAL_QUOTA_EXCEEDED", error.message);
+    case "invalid_sequence":
+      return new HttpError(409, "INVALID_SEQUENCE", error.message);
+    default:
+      return new HttpError(400, "P2P_ERROR", error.message);
+  }
+}
+
 export async function startGateway(options: GatewayOptions): Promise<RunningGateway> {
   await mkdir(options.dataDir, { recursive: true, mode: 0o700 });
   const version = options.version ?? process.env.HL_VERSION ?? "0.0.0";
+  const transportV2 = options.transportV2 ?? envFlag("HL_GATEWAY_TRANSPORT_V2", false);
+  const p2pEnabled = options.p2pEnabled ?? envFlag("HL_GATEWAY_P2P_ENABLED", false);
+  const stunUrls = options.stunUrls ?? parseEnvUrlList("HL_GATEWAY_STUN_URLS", DEFAULT_GATEWAY_STUN_URLS);
+  const turnUrls = options.turnUrls ?? parseEnvUrlList("HL_GATEWAY_TURN_URLS", []);
+  const turnSecret = options.turnSecret ?? (process.env.HL_GATEWAY_TURN_SECRET || undefined);
+  const p2pTurnTtlSeconds = Math.min(
+    86_400,
+    Math.max(1, options.p2pTurnTtlSeconds ?? envPositiveInt("HL_GATEWAY_TURN_TTL_SECONDS", DEFAULT_TURN_TTL_SECONDS)),
+  );
+  const p2pSessionTtlMs = Math.max(1_000, options.p2pSessionTtlMs ?? envPositiveInt("HL_GATEWAY_P2P_SESSION_TTL_MS", 60_000));
+  const p2pTicketTtlSeconds = Math.max(
+    1,
+    options.p2pTicketTtlSeconds ?? envPositiveInt("HL_GATEWAY_P2P_TICKET_TTL_SECONDS", 60),
+  );
+  const p2pConnectTimeoutMs = envPositiveInt("HL_GATEWAY_P2P_CONNECT_TIMEOUT_MS", 4_000);
+  const p2pSweepMs = Math.max(100, options.p2pSweepMs ?? 5_000);
+  const p2pTurnOnly = envFlag("HL_GATEWAY_P2P_TURN_ONLY", false);
   const accounts = new GatewayAccounts({
     dataDir: options.dataDir,
     secure: options.secure ?? options.publicUrl?.startsWith("https://") ?? false,
@@ -260,13 +446,25 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       ...(options.userTrafficLimitBytes !== undefined ? { userDailyTrafficLimitBytes: options.userTrafficLimitBytes } : {}),
     },
   );
+  const transportHub = new TransportRelayHub({
+    ...(options.logger ? { logger: options.logger } : {}),
+    onHostOnline: (hostId) => {
+      void hosts.setPresence(hostId, true).catch(() => undefined);
+      presence?.evaluateHost(hostId);
+    },
+    onHostOffline: (hostId) => {
+      if (!tunnel.has(hostId)) void hosts.setPresence(hostId, false).catch(() => undefined);
+      presence?.evaluateHost(hostId);
+    },
+  });
   const hostHeartbeatTimeoutMs = Math.max(200, options.hostHeartbeatTimeoutMs ?? HOST_HEARTBEAT_TIMEOUT_MS);
   const hostHeartbeatSweepMs = Math.max(50, options.hostHeartbeatSweepMs ?? 5_000);
   presence = new GatewayPresence({ events, hostEvents, hosts, tunnel, social, hostHeartbeatTimeoutMs });
   social.setPresenceProvider({ isOnline: (userId) => presence!.isOnline(userId) });
-  /** 真正可访问的 Host：隧道在线且最近心跳未过期（控制台与入口共用同一判定） */
+  /** 真正可访问的 Host：隧道（v1 或 v2）在线且最近心跳未过期（控制台与入口共用同一判定） */
   const hostOnline = (hostId: string): boolean =>
-    tunnel.has(hostId) && hosts.isHeartbeatFresh(hostId, Date.now(), hostHeartbeatTimeoutMs);
+    (tunnel.has(hostId) || transportHub.hasV2(hostId)) &&
+    hosts.isHeartbeatFresh(hostId, Date.now(), hostHeartbeatTimeoutMs);
   const liveHost = <T extends { id: string; status: "online" | "offline" }>(host: T): T => ({
     ...host,
     status: hostOnline(host.id) ? "online" : "offline",
@@ -299,10 +497,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   });
   await rooms.load();
   rooms.redispatchPending();
+  let transportSignaling: P2PSignalingService | undefined;
+  let transportTickets: TransportTicketService | undefined;
+  let p2pSweepTimer: ReturnType<typeof setInterval> | undefined;
   /** 统一 Host 生命周期清理：断开入口长连接、隧道与 Host 事件流 */
   const teardownHost = (hostId: string, reason: string, notice?: Record<string, unknown>): void => {
     tunnel.closeEntryConnections([hostId], "电脑已离线，请重新连接");
     tunnel.disconnectHosts([hostId], { reason, ...(notice ? { notice } : {}) });
+    transportHub.disconnectHost(hostId, 4001, reason);
+    transportSignaling?.revokeHost(hostId);
     hostEvents.closeHost(hostId);
     presence?.evaluateHost(hostId);
   };
@@ -318,6 +521,61 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     void expireStaleHosts().catch(() => undefined);
   }, hostHeartbeatSweepMs);
   heartbeatSweep.unref?.();
+  if (p2pEnabled) {
+    transportTickets = await loadTicketService(options.dataDir);
+    transportSignaling = new P2PSignalingService({
+      tickets: transportTickets,
+      sessionTtlMs: p2pSessionTtlMs,
+      ticketTtlSeconds: p2pTicketTtlSeconds,
+      onHostEvent: (event) => {
+        if (event.type === "p2p.session.created") {
+          hostEvents.publish(event.hostId, {
+            type: "p2p.session",
+            sessionId: event.sessionId,
+            hostId: event.hostId,
+            userId: event.userId,
+            deviceId: event.deviceId,
+            role: event.role,
+            desktopControl: event.desktopControl,
+            scopes: event.scopes,
+            expiresAt: event.expiresAt,
+          });
+        } else if (event.type === "p2p.signal") {
+          hostEvents.publish(event.hostId, {
+            type: "p2p.signal",
+            sessionId: event.sessionId,
+            hostId: event.hostId,
+            userId: event.userId,
+            seq: event.seq,
+            from: event.from,
+            to: event.to,
+            signalType: event.signalType,
+            payload: event.payload,
+            createdAt: event.createdAt,
+          });
+        } else {
+          hostEvents.publish(event.hostId, {
+            type: "p2p.session.state",
+            sessionId: event.sessionId,
+            hostId: event.hostId,
+            userId: event.userId,
+            previousState: event.previousState,
+            state: event.state,
+            ...(event.reason !== undefined ? { reason: event.reason } : {}),
+            at: event.at,
+          });
+        }
+      },
+    });
+    p2pSweepTimer = setInterval(() => {
+      try {
+        transportSignaling?.sweep(Date.now());
+      } catch {
+        // ignore sweep failures
+      }
+    }, p2pSweepMs);
+    p2pSweepTimer.unref?.();
+  }
   const push = new GatewayPushHub(options.dataDir, options.logger);
   await push.init();
   const backups = new GatewayBackupManager(options.dataDir, { logger: options.logger });
@@ -419,6 +677,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     for (const hostId of hostIds) {
       teardownHost(hostId, "credentials revoked", { type: "session-revoked", userId, reason: "密码已重置，请重新登录" });
     }
+    transportHub.closeUserConnections(userId, 4001, "密码已重置，请重新登录");
+    transportSignaling?.revokeUser(userId);
     tunnel.closeEntryConnections([], "密码已重置，请重新登录", userId);
   };
 
@@ -482,6 +742,264 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     return { message: result.message, conversation };
   };
 
+  const requireP2P = (): P2PSignalingService => {
+    if (!p2pEnabled || !transportSignaling) {
+      throw new HttpError(409, "P2P_DISABLED", "P2P 传输未启用");
+    }
+    return transportSignaling;
+  };
+  const iceResponse = (userId: string) => {
+    const now = Date.now();
+    const expiresAt = new Date(now + p2pTurnTtlSeconds * 1000).toISOString();
+    let iceServers;
+    try {
+      iceServers = buildIceServers({
+        stunUrls: p2pTurnOnly ? [] : stunUrls,
+        turnUrls,
+        ...(turnSecret !== undefined ? { turnSecret } : {}),
+        userId,
+        ttlSeconds: p2pTurnTtlSeconds,
+        now,
+      });
+    } catch (error) {
+      if (error instanceof IceConfigError) {
+        throw new HttpError(503, "P2P_MISCONFIGURED", error.message);
+      }
+      throw error;
+    }
+    return {
+      iceServers,
+      iceTransportPolicy: p2pTurnOnly ? ("relay" as const) : ("all" as const),
+      ttlSeconds: p2pTurnTtlSeconds,
+      expiresAt,
+    };
+  };
+  const parseSignalBody = (
+    body: Record<string, unknown>,
+  ): { type: P2PSignalType; payload?: unknown; seq?: number } => {
+    const type = signalTypeFromBody(body);
+    if (!type) throw new HttpError(422, "INVALID_SIGNAL_TYPE", "kind 必须是 offer / answer / ice / bye / error");
+    let seq: number | undefined;
+    if (body.seq !== undefined) {
+      if (typeof body.seq !== "number" || !Number.isInteger(body.seq) || body.seq <= 0) {
+        throw new HttpError(422, "INVALID_SEQUENCE", "seq 必须是正整数");
+      }
+      seq = body.seq;
+    }
+    return {
+      type,
+      ...(body.payload !== undefined ? { payload: body.payload } : {}),
+      ...(seq !== undefined ? { seq } : {}),
+    };
+  };
+
+  const handleP2PRequest = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    pathname: string,
+    method: string,
+    knownUser?: User,
+  ): Promise<boolean> => {
+    const isUserRoute = pathname.startsWith("/api/transport/p2p/");
+    const isHostRoute = pathname.startsWith("/api/host/p2p/");
+    if (!isUserRoute && !isHostRoute) return false;
+
+    if (method === "GET" && pathname === "/api/transport/p2p/ice") {
+      const signaling = requireP2P();
+      const user = knownUser ?? requireUser(req);
+      const sessionId = url.searchParams.get("sessionId");
+      if (sessionId) {
+        const session = signaling.getSession(sessionId);
+        if (!session) throw new HttpError(404, "P2P_SESSION_NOT_FOUND", "P2P 会话不存在");
+        if (session.userId !== user.id) throw new HttpError(403, "FORBIDDEN", "无权访问该会话");
+      }
+      sendJson(res, 200, iceResponse(user.id));
+      return true;
+    }
+
+    if (method === "POST" && pathname === "/api/transport/p2p/sessions") {
+      const signaling = requireP2P();
+      const user = knownUser ?? requireUser(req);
+      const body = await readJson(req);
+      const hostId = requireString(body.hostId, "hostId", 128).trim();
+      if (!hostId) throw new HttpError(422, "INVALID_INPUT", "hostId 不能为空");
+      const hostView = hosts.listHosts(user.id).find((entry) => entry.id === hostId);
+      if (!hostView) throw new HttpError(403, "FORBIDDEN", "无权访问该电脑");
+      if (!hostOnline(hostId)) throw new HttpError(409, "HOST_OFFLINE", "该电脑不在线，需要电脑登录才能连接");
+      const deviceId =
+        typeof body.deviceId === "string" && body.deviceId.trim()
+          ? body.deviceId.trim().slice(0, 64)
+          : "client";
+      const globalAdmin = isGlobalAdminUser(user);
+      const desktopControl = hostView.desktopControlUserId === user.id || globalAdmin;
+      let created: ReturnType<P2PSignalingService["createSession"]>;
+      try {
+        created = signaling.createSession({
+          userId: user.id,
+          hostId,
+          deviceId,
+          role: hostView.role,
+          desktopControl,
+          globalAdmin,
+          ...(body.scopes !== undefined ? { scopes: body.scopes as readonly string[] } : {}),
+          ttlMs: p2pSessionTtlMs,
+          ticketTtlSeconds: p2pTicketTtlSeconds,
+        });
+      } catch (error) {
+        if (error instanceof P2PSignalingError) throw signalingHttpError(error);
+        throw error;
+      }
+      const sessionView = signaling.getSession(created.sessionId);
+      const claims = decodeTicket(created.ticket)?.claims;
+      const ice = iceResponse(user.id);
+      sendJson(res, 201, {
+        session: {
+          id: created.sessionId,
+          sessionId: created.sessionId,
+          hostId,
+          userId: user.id,
+          deviceId,
+          role: hostView.role,
+          desktopControl,
+          scopes: sessionView?.scopes ?? [],
+          state: sessionView?.state ?? "created",
+          expiresAt: new Date(created.expiresAt).toISOString(),
+          expiresAtMs: created.expiresAt,
+          signalUrl: `/api/transport/p2p/sessions/${created.sessionId}/signal`,
+          iceUrl: `/api/transport/p2p/ice?sessionId=${created.sessionId}`,
+        },
+        ticket: created.ticket,
+        expiresAt: new Date(created.expiresAt).toISOString(),
+        expiresAtMs: created.expiresAt,
+        ...(claims ? { ticketExpiresAt: new Date(claims.exp * 1000).toISOString() } : {}),
+        iceServers: ice.iceServers,
+        iceTransportPolicy: ice.iceTransportPolicy,
+        connectTimeoutMs: p2pConnectTimeoutMs,
+        fallback: {
+          transport: "relay-v2",
+          available: transportV2 && (transportHub.hasV2(hostId) || tunnel.has(hostId)),
+        },
+      });
+      return true;
+    }
+
+    const clientSignalRoute = /^\/api\/transport\/p2p\/sessions\/([^/]+)\/signal$/.exec(pathname);
+    if (clientSignalRoute) {
+      const signaling = requireP2P();
+      const user = knownUser ?? requireUser(req);
+      const sessionId = decodeURIComponent(clientSignalRoute[1]!);
+      const session = signaling.getSession(sessionId);
+      if (!session) throw new HttpError(404, "P2P_SESSION_NOT_FOUND", "P2P 会话不存在");
+      if (session.userId !== user.id) throw new HttpError(403, "FORBIDDEN", "无权访问该会话");
+      if (method === "GET") {
+        const afterRaw = url.searchParams.get("after") ?? "0";
+        const after = Number(afterRaw);
+        if (!Number.isInteger(after) || after < 0) {
+          throw new HttpError(422, "INVALID_INPUT", "after 必须是非负整数");
+        }
+        const participantRaw = url.searchParams.get("participant") ?? "client";
+        if (participantRaw !== "client" && participantRaw !== "host") {
+          throw new HttpError(422, "INVALID_INPUT", "participant 必须是 client 或 host");
+        }
+        try {
+          const events = signaling.poll(sessionId, participantRaw as P2PParticipant, after);
+          sendJson(res, 200, {
+            sessionId,
+            events,
+            state: signaling.getSession(sessionId)?.state ?? session.state,
+          });
+        } catch (error) {
+          if (error instanceof P2PSignalingError) throw signalingHttpError(error);
+          throw error;
+        }
+        return true;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        const parsed = parseSignalBody(body);
+        let record: ReturnType<P2PSignalingService["accept"]>;
+        try {
+          record = signaling.accept(sessionId, { from: "client", ...parsed });
+        } catch (error) {
+          if (error instanceof P2PSignalingError) throw signalingHttpError(error);
+          throw error;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          sessionId,
+          signal: record,
+          state: signaling.getSession(sessionId)?.state,
+        });
+        return true;
+      }
+    }
+
+    const hostSignalRoute = /^\/api\/host\/p2p\/sessions\/([^/]+)\/signal$/.exec(pathname);
+    if (method === "POST" && hostSignalRoute) {
+      const signaling = requireP2P();
+      const host = verifyHostRequest(req);
+      const sessionId = decodeURIComponent(hostSignalRoute[1]!);
+      const session = signaling.getSession(sessionId);
+      if (!session || session.hostId !== host.id) {
+        throw new HttpError(404, "P2P_SESSION_NOT_FOUND", "P2P 会话不存在");
+      }
+      const body = await readJson(req);
+      const parsed = parseSignalBody(body);
+      let record: ReturnType<P2PSignalingService["accept"]>;
+      try {
+        record = signaling.accept(sessionId, { from: "host", ...parsed });
+      } catch (error) {
+        if (error instanceof P2PSignalingError) throw signalingHttpError(error);
+        throw error;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        sessionId,
+        signal: record,
+        state: signaling.getSession(sessionId)?.state,
+      });
+      return true;
+    }
+
+    if (method === "POST" && pathname === "/api/host/p2p/report") {
+      const signaling = requireP2P();
+      const host = verifyHostRequest(req);
+      const body = await readJson(req);
+      const sessionId = requireString(body.sessionId, "sessionId", 128);
+      const session = signaling.getSession(sessionId);
+      if (!session || session.hostId !== host.id) {
+        throw new HttpError(404, "P2P_SESSION_NOT_FOUND", "P2P 会话不存在");
+      }
+      const result = body.result ?? body.state;
+      const reason =
+        typeof body.reason === "string" && body.reason.trim()
+          ? body.reason.trim().slice(0, 128)
+          : undefined;
+      let view: P2PSessionView;
+      try {
+        if (result === "connected") {
+          view = session.state === "connected" ? session : signaling.markConnected(sessionId);
+        } else if (result === "failed") {
+          view = session.state === "failed" ? session : signaling.markFailed(sessionId, reason ?? "failed");
+        } else if (result === "fallback") {
+          view = session.state === "fallback" ? session : signaling.reportFallback(sessionId, reason ?? "fallback");
+        } else if (result === "closed" || result === "close") {
+          view = session.state === "closed" ? session : signaling.close(sessionId, reason ?? "closed");
+        } else {
+          throw new HttpError(422, "INVALID_INPUT", "result 必须是 connected / failed / fallback / closed");
+        }
+      } catch (error) {
+        if (error instanceof P2PSignalingError) throw signalingHttpError(error);
+        throw error;
+      }
+      sendJson(res, 200, { ok: true, sessionId, state: view.state, session: view });
+      return true;
+    }
+
+    return false;
+  };
+
   const server = createServer(async (req, res) => {
     try {
       if (req.method === "OPTIONS") {
@@ -532,6 +1050,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           needsBootstrap: accounts.bootstrapTokenValue !== null,
         });
         return;
+      }
+
+      if (pathname.startsWith("/api/transport/p2p/") || pathname.startsWith("/api/host/p2p/")) {
+        if (await handleP2PRequest(req, res, url, pathname, method)) return;
       }
 
       // CA 根证书下载：桌面端首次连接自签 HTTPS Gateway 时自动获取并校验（只返回公钥证书）
@@ -687,6 +1209,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         });
         // 该用户的长连接无法区分会话，统一断开后由有效设备自动重连；被撤销设备将无法再认证
         events.closeUser(user.id);
+        transportHub.closeUserConnections(user.id, 4001, "会话已撤销，请重新登录");
+        transportSignaling?.revokeUser(user.id);
         tunnel.closeEntryConnections([], "会话已撤销，请重新登录", user.id);
         sendJson(res, 200, { ok: true });
         return;
@@ -778,6 +1302,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             push.cleanupUser(targetId),
           ]);
           await accounts.deleteUser(targetId);
+          transportHub.closeUserConnections(targetId, 4001, "账号已删除");
+          transportSignaling?.revokeUser(targetId);
           tunnel.closeEntryConnections(hostCleanup.touchedHostIds, "账号已删除", targetId);
           for (const hostId of hostCleanup.deletedHostIds) {
             teardownHost(hostId, "host owner deleted");
@@ -1235,6 +1761,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             hostSse: hostEvents.connectionCount(),
           },
           tunnel: tunnel.stats(),
+          transport: {
+            v2: transportV2,
+            p2p: {
+              enabled: p2pEnabled,
+              signaling: transportSignaling ? transportSignaling.snapshot() : null,
+            },
+            relay: transportHub.stats(),
+          },
           auditEntries: audit.count(),
           backups: (await backups.list()).length,
           timestamp: Date.now(),
@@ -1880,7 +2414,100 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
   });
 
-  tunnel.attach(server);
+  const isV2Upgrade = (req: IncomingMessage, url: URL): boolean => {
+    const transport = url.searchParams.get("transport");
+    if (transport === "v2" || transport === "2") return true;
+    const raw = req.headers["sec-websocket-protocol"];
+    const protocols = Array.isArray(raw) ? raw.join(",") : raw ?? "";
+    return protocols
+      .split(",")
+      .map((item) => item.trim())
+      .includes("hl-transport-v2");
+  };
+  let legacyTunnelUpgrade: ((req: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => void) | undefined;
+  const tunnelAttachTarget = {
+    on(event: string, listener: (...args: unknown[]) => void) {
+      if (event === "upgrade") {
+        legacyTunnelUpgrade = listener as unknown as (
+          req: IncomingMessage,
+          socket: import("node:stream").Duplex,
+          head: Buffer,
+        ) => void;
+      }
+      return tunnelAttachTarget;
+    },
+  };
+  tunnel.attach(tunnelAttachTarget as unknown as Server);
+
+  server.on("upgrade", (req, socket, head) => {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      rejectUpgrade(socket, 400, "Bad Request");
+      return;
+    }
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    if (pathname === "/api/host/tunnel" && isV2Upgrade(req, url)) {
+      if (!transportV2) {
+        rejectUpgrade(socket, 503, "Transport V2 Disabled");
+        return;
+      }
+      const rawHostId = req.headers["x-host-id"];
+      const rawSecret = req.headers["x-host-secret"];
+      const hostId = (Array.isArray(rawHostId) ? rawHostId[0] : rawHostId ?? "").trim();
+      const secret = (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret ?? "").trim();
+      if (!hostId || !secret) {
+        rejectUpgrade(socket, 401, "Unauthorized");
+        return;
+      }
+      try {
+        hosts.verifyHostSecret(hostId, secret);
+      } catch (error) {
+        rejectUpgrade(socket, error instanceof HttpError ? error.status : 401, "Unauthorized");
+        return;
+      }
+      transportHub.handleHostUpgrade(req, socket, head, hostId);
+      return;
+    }
+    if (pathname === "/api/transport/relay" && isV2Upgrade(req, url)) {
+      if (!transportV2) {
+        rejectUpgrade(socket, 503, "Transport V2 Disabled");
+        return;
+      }
+      let user: User;
+      try {
+        user = accounts.requireUser(req.headers.cookie);
+      } catch {
+        rejectUpgrade(socket, 401, "Unauthorized");
+        return;
+      }
+      if (tunnel.trafficExceeded(user.id)) {
+        rejectUpgrade(socket, 429, "Traffic Limit Reached");
+        return;
+      }
+      const routing = entryRoutingFor(user.id, req.headers.cookie, isGlobalAdminUser(user));
+      if (!routing.selectedHostId || !hostOnline(routing.selectedHostId)) {
+        rejectUpgrade(socket, 503, "Host Offline");
+        return;
+      }
+      const hostId = routing.selectedHostId;
+      if (!transportHub.hasV2(hostId)) {
+        rejectUpgrade(socket, 503, "Host Offline");
+        return;
+      }
+      transportHub.handleClientUpgrade(hostId, req, socket, head, {
+        userId: user.id,
+        trafficExceeded: () => tunnel.trafficExceeded(user.id),
+      });
+      return;
+    }
+    if (legacyTunnelUpgrade) {
+      legacyTunnelUpgrade(req, socket, head);
+      return;
+    }
+    rejectUpgrade(socket, 404, "Not Found");
+  });
 
   // ---- 用户入口（2026）：Gateway 账号登录 → 检查用户可用电脑在线 → 经出站隧道反代到所选 Host ----
   const entryCookie = (header: string | undefined, name: string): string => {
@@ -2146,6 +2773,9 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           return;
         }
         if (pathname !== "/api/auth/logout") await renewEntrySession(req, res);
+        if (pathname.startsWith("/api/transport/p2p/")) {
+          if (await handleP2PRequest(req, res, url, pathname, method, user)) return;
+        }
         // /portal 永远展示入口页（切换电脑 / 切换账号 / 查看在线电脑）
         if (pathname === "/portal") {
           serveEntry();
@@ -2190,6 +2820,19 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     });
     entryServer.on("upgrade", (req, socket, head) => {
       try {
+        let url: URL;
+        try {
+          url = new URL(req.url ?? "/", "http://localhost");
+        } catch {
+          entryReject(socket, 400, "Bad Request");
+          return;
+        }
+        const pathname = url.pathname.replace(/\/+$/, "") || "/";
+        const wantsV2Relay = pathname === "/api/transport/relay" && isV2Upgrade(req, url);
+        if (wantsV2Relay && !transportV2) {
+          entryReject(socket, 503, "Transport V2 Disabled");
+          return;
+        }
         let user: User;
         try {
           user = accounts.requireUser(req.headers.cookie);
@@ -2206,7 +2849,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           entryReject(socket, 503, "Host Offline");
           return;
         }
-        tunnel.openWebSocket(routing.selectedHostId, req, socket, head, user.id);
+        const hostId = routing.selectedHostId;
+        if (wantsV2Relay && transportHub.hasV2(hostId)) {
+          transportHub.handleClientUpgrade(hostId, req, socket, head, {
+            userId: user.id,
+            trafficExceeded: () => tunnel.trafficExceeded(user.id),
+          });
+          return;
+        }
+        tunnel.openWebSocket(hostId, req, socket, head, user.id);
       } catch {
         entryReject(socket, 400, "Bad Request");
       }
@@ -2251,6 +2902,11 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     events,
     hostEvents,
     tunnel,
+    transportHub,
+    ...(transportSignaling ? { transportSignaling } : {}),
+    ...(transportTickets ? { transportTickets } : {}),
+    transportV2,
+    p2pEnabled,
     push,
     backups,
     ...(entryActualPort !== undefined
@@ -2259,9 +2915,20 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     close: async () => {
       rooms.shutdown();
       clearInterval(heartbeatSweep);
+      if (p2pSweepTimer) clearInterval(p2pSweepTimer);
+      if (transportSignaling) {
+        for (const session of transportSignaling.listSessions({ activeOnly: true })) {
+          try {
+            transportSignaling.close(session.sessionId, "gateway closing");
+          } catch {
+            // already terminal
+          }
+        }
+      }
       backups.close();
       events.closeAll();
       hostEvents.closeAll();
+      transportHub.close();
       tunnel.close();
       if (entryServer) {
         const closingEntry = new Promise<void>((resolve) => entryServer.close(() => resolve()));

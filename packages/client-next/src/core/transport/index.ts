@@ -6,3 +6,6 @@ export * from "./websocket-carrier.ts";
 export * from "./records.ts";
 export * from "./host-session.ts";
 export * from "./relay-adapter.ts";
+export * from "./signaling-client.ts";
+export * from "./p2p-carrier.ts";
+export * from "./p2p-adapter.ts";

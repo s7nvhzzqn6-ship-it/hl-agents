@@ -9,6 +9,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
 import { createGatewaySocialClient } from "./gateway-social.ts";
 import { GatewayTunnel } from "./gateway-tunnel.ts";
+import { GatewayTunnelV2, buildHostTransportCapability } from "./transport/gateway-tunnel-v2.ts";
 import { deleteGatewayHostIdentity, loadGatewayHostIdentity, saveGatewayHostIdentity } from "./gateway-host-identity.ts";
 import { createDmAssistant } from "./dm-assistant.ts";
 import path from "node:path";
@@ -138,7 +139,7 @@ export interface RunningWebServer {
   /** 出站 Gateway 连接（配置了 gateway 或 HL_GATEWAY_* / 自动绑定后存在） */
   gatewayLink?: GatewayLink;
   /** 出站 HTTP 隧道（2026 用户入口经 Gateway 转发到本机 Host） */
-  gatewayTunnel?: GatewayTunnel;
+  gatewayTunnel?: GatewayTunnel | GatewayTunnelV2;
   close: () => Promise<void>;
 }
 
@@ -198,6 +199,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     process.env.HL_GATEWAY_URL?.trim() ||
     undefined;
   const gatewayAuthEnabled = Boolean(gatewayBaseUrl);
+  const transportV2Env = (process.env.HL_HOST_TRANSPORT_V2 ?? "").trim().toLowerCase();
+  const hostTransportV2Enabled =
+    options.gateway?.transportVersion === 2 ||
+    ["1", "2", "true", "yes", "on", "v2"].includes(transportV2Env);
   let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string; memberUserIds?: string[] } | null = null;
   const auth = new AccountAuthService({
     ...(gatewayBaseUrl ? { gatewayUrl: gatewayBaseUrl } : {}),
@@ -836,8 +841,21 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   };
 
   let activeGatewayLink: GatewayLink | undefined;
-  let activeTunnel: GatewayTunnel | undefined;
+  let activeTunnel: GatewayTunnel | GatewayTunnelV2 | undefined;
+  let tunnelV2FallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let bindingPromise: Promise<void> | null = null;
+
+  const clearTunnelV2FallbackTimer = (): void => {
+    if (tunnelV2FallbackTimer) {
+      clearTimeout(tunnelV2FallbackTimer);
+      tunnelV2FallbackTimer = null;
+    }
+  };
+
+  const stopActiveTunnel = (): void => {
+    clearTunnelV2FallbackTimer();
+    activeTunnel?.stop();
+  };
 
   const handleGatewayHostRejected = (): void => {
     if (gatewayHostRejected) return;
@@ -848,15 +866,17 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       reason: "host credentials revoked; require re-login",
     });
     activeGatewayLink?.stop();
-    activeTunnel?.stop();
+    stopActiveTunnel();
   };
 
   const startGatewayRuntime = (): void => {
     const runtimeUrl = options.gateway?.url?.trim() || gatewayBaseUrl;
     if (!runtimeUrl || !hostIdentity) return;
+    const identity = hostIdentity;
     gatewayHostRejected = false;
     activeGatewayLink?.stop();
-    activeTunnel?.stop();
+    stopActiveTunnel();
+    activeTunnel = undefined;
     const dmAssistant = createDmAssistant({
       url: runtimeUrl,
       hostId: hostIdentity.id,
@@ -923,6 +943,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
             ...(process.env.HL_GATEWAY_HOST_ENDPOINT?.trim()
               ? { endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT.trim() }
               : {}),
+            ...buildHostTransportCapability(hostTransportV2Enabled),
             bots: visible.map((bot) => ({
               id: bot.id,
               name: bot.name,
@@ -934,19 +955,81 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         }),
     });
     activeGatewayLink.start();
-    activeTunnel = new GatewayTunnel({
-      url: runtimeUrl,
-      hostId: hostIdentity.id,
-      hostSecret: hostIdentity.secret,
-      localPort: actualPort,
+    const tunnelCallbacks = {
       logger: options.logger,
       onAuthRejected: () => handleGatewayHostRejected(),
-      onSessionRevoked: (userId) => {
+      onSessionRevoked: (userId: string) => {
         auth.invalidateGatewayUser(userId);
         handleGatewayHostRejected();
       },
-    });
-    activeTunnel.start();
+    };
+    const startLegacyTunnel = (): void => {
+      activeTunnel = new GatewayTunnel({
+        url: runtimeUrl,
+        hostId: identity.id,
+        hostSecret: identity.secret,
+        localPort: actualPort,
+        ...tunnelCallbacks,
+      });
+      activeTunnel.start();
+    };
+    if (hostTransportV2Enabled) {
+      let tunnelV2: GatewayTunnelV2 | undefined;
+      let fellBack = false;
+      const fallbackToLegacyTunnel = (reason: string): void => {
+        if (fellBack || gatewayHostRejected) return;
+        if (!tunnelV2 || activeTunnel !== tunnelV2) return;
+        fellBack = true;
+        clearTunnelV2FallbackTimer();
+        activeTunnel = undefined;
+        const previous = tunnelV2;
+        tunnelV2 = undefined;
+        previous.stop();
+        options.logger?.({
+          event: "gateway.tunnel.v2.fallback",
+          hostId: identity.id,
+          reason,
+        });
+        startLegacyTunnel();
+      };
+      tunnelV2 = new GatewayTunnelV2({
+        url: runtimeUrl,
+        hostId: identity.id,
+        hostSecret: identity.secret,
+        localPort: actualPort,
+        ...tunnelCallbacks,
+        onStatus: (status) => {
+          if (status === "connected") clearTunnelV2FallbackTimer();
+        },
+        onUnsupported: (info) => {
+          fallbackToLegacyTunnel(
+            info.status !== undefined
+              ? `http_${info.status}`
+              : info.code !== undefined
+                ? `close_${info.code}`
+                : info.reason,
+          );
+        },
+      });
+      activeTunnel = tunnelV2;
+      // 短窗口内 v2 未能完成握手则回退 legacy v1 隧道，避免远端旧 Gateway 无法服务
+      const fallbackMs = Math.max(100, options.gateway?.transportV2FallbackMs ?? 2500);
+      tunnelV2FallbackTimer = setTimeout(() => {
+        tunnelV2FallbackTimer = null;
+        if (
+          tunnelV2 &&
+          activeTunnel === tunnelV2 &&
+          tunnelV2.state !== "connected" &&
+          !gatewayHostRejected
+        ) {
+          fallbackToLegacyTunnel("connect_timeout");
+        }
+      }, fallbackMs);
+      tunnelV2FallbackTimer.unref?.();
+      tunnelV2.start();
+    } else {
+      startLegacyTunnel();
+    }
   };
 
   const ensureHostBinding = async (user: User, cookie: string): Promise<void> => {
@@ -1068,7 +1151,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       }
     }
     activeGatewayLink?.stop();
-    activeTunnel?.stop();
+    stopActiveTunnel();
     activeGatewayLink = undefined;
     activeTunnel = undefined;
     hostIdentity = null;
@@ -1090,7 +1173,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     },
     close: async () => {
       activeGatewayLink?.stop();
-      activeTunnel?.stop();
+      stopActiveTunnel();
+      activeTunnel = undefined;
       if (digestTimer) {
         clearInterval(digestTimer);
         digestTimer = null;
