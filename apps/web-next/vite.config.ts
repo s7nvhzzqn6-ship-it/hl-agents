@@ -37,5 +37,19 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: (id) => {
+          if (!id.includes("node_modules")) return undefined;
+          if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
+          if (/@radix-ui|sonner|cmdk/.test(id)) return "ui-vendor";
+          if (/react-markdown|remark-|rehype-|unified|micromark|mdast|hast|highlight\.js|lowlight/.test(id)) {
+            return "markdown";
+          }
+          if (/lucide-react/.test(id)) return "icons";
+          return undefined;
+        },
+      },
+    },
   },
 });

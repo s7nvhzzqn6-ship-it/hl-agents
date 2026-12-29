@@ -9,6 +9,7 @@ import { Toaster } from "../ui/overlays/index.ts";
 import { ThemeEffect } from "../ui/theme.tsx";
 import { AppSidebar } from "./Sidebar.tsx";
 import { AuthScreen } from "./AuthScreen.tsx";
+import { CreateLocalRoomModal } from "./CreateLocalRoomModal.tsx";
 import { AppRoutes } from "./routes.tsx";
 
 function BootScreen({ label = "正在连接工作台…" }: { label?: string }) {
@@ -32,6 +33,7 @@ function AppInner() {
     }
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [createLocalRoomOpen, setCreateLocalRoomOpen] = useState(false);
 
   const metaQuery = useQuery({
     queryKey: ["meta"],
@@ -124,6 +126,7 @@ function AppInner() {
             bots={bots}
             gatewayMode={gatewayMode}
             onNavigate={() => setMobileSidebarOpen(false)}
+            onCreateLocalRoom={() => setCreateLocalRoomOpen(true)}
           />
         }
       >
@@ -142,6 +145,15 @@ function AppInner() {
             <AppRoutes />
           )}
         </div>
+        <CreateLocalRoomModal
+          open={createLocalRoomOpen}
+          bots={bots}
+          onOpenChange={setCreateLocalRoomOpen}
+          onCreated={(roomId) => {
+            void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
+            navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
+          }}
+        />
       </AppShell>
     </GatewayEventsProvider>
   );

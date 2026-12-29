@@ -1,6 +1,7 @@
 import { lazy, Suspense, type ComponentType } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Spinner } from "../ui/kit/index.ts";
+import { UiKitPage } from "./UiKitPage.tsx";
 
 function lazyNamed<TModule extends Record<string, unknown>>(
   loader: () => Promise<TModule>,
@@ -134,6 +135,7 @@ export function AppRoutes() {
           <Route path="/webjobs" element={<WebJobsPage />} />
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/ui-kit" element={<UiKitPage />} />
           <Route path="*" element={<Navigate to="/chats" replace />} />
         </Routes>
       </Suspense>
