@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@hl/contracts": "workspace:*",
+    "@hl/transport": "workspace:*",
     "@hl/domain-auth": "workspace:*",
     "@hl/harness": "workspace:*",
     "ws": "^8.23.2",
