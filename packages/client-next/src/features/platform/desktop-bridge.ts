@@ -122,6 +122,17 @@ export interface DesktopBridge {
     close: () => void;
   };
   /** Gateway 统一账号与本机 Host 绑定（仅桌面端可配置） */
+  media?: {
+    status: (
+      kind: "microphone" | "camera" | "screen",
+    ) => Promise<{ ok: boolean; status?: string; message?: string }>;
+    requestAccess: (
+      kind: "microphone" | "camera",
+    ) => Promise<{ ok: boolean; granted?: boolean; status?: string; message?: string }>;
+    openSystemSettings: (
+      kind: "microphone" | "camera" | "screen",
+    ) => Promise<{ ok: boolean; message?: string }>;
+  };
   gateway?: {
     status: () => Promise<{
       configured: boolean;

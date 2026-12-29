@@ -6,6 +6,10 @@ import type {
 } from "@hl/contracts";
 import voiceWorkletUrl from "./voice-worklet.js?url";
 import { openHostWebSocket } from "../../core/index.ts";
+import {
+  describeMediaAccessError,
+  requestMediaAccess,
+} from "../../ui/overlays/media-permissions.ts";
 import { voiceWsUrl } from "./voice-runtime.ts";
 import type { VoiceCallPhase } from "./voice-types.ts";
 
@@ -95,6 +99,20 @@ export async function connectVoiceSession(ctx: ConnectVoiceSessionContext): Prom
       throw new Error("当前浏览器不支持 AudioWorklet，无法进行实时语音通话");
     }
     await audioCtx.audioWorklet.addModule(voiceWorkletUrl);
+    const micAccess = await requestMediaAccess("microphone");
+    if (closedByUserRef.current) {
+      teardownMedia();
+      return;
+    }
+    if (!micAccess.granted) {
+      const systemDenied =
+        micAccess.status === "denied" || micAccess.status === "restricted";
+      const denied = new Error(
+        systemDenied ? "Permission denied by system" : "Permission denied",
+      );
+      denied.name = "NotAllowedError";
+      throw denied;
+    }
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -170,10 +188,10 @@ export async function connectVoiceSession(ctx: ConnectVoiceSessionContext): Prom
       teardownMedia();
     };
   } catch (caught) {
-    const message = caught instanceof Error ? caught.message : String(caught);
+    const info = describeMediaAccessError(caught, "microphone");
     teardownMedia();
     if (!closedByUserRef.current) {
-      setError({ code: "MIC_ERROR", message });
+      setError({ code: info.code, message: info.message });
       setPhaseSafe("error");
     }
   }

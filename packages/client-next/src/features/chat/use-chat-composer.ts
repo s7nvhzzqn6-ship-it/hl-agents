@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AttachmentView } from "@hl/contracts";
-import { api } from "../../core/index.ts";
+import {
+  MAX_DM_VIDEO_SOURCE_BYTES,
+  api,
+  compressVideo,
+  isUploadableVideoMime,
+  normalizeVideoMime,
+} from "../../core/index.ts";
 import { toast } from "../../ui/overlays/index.ts";
 import {
   INPUT_HISTORY_LIMIT,
@@ -76,25 +82,80 @@ export function useChatComposer({
       const batch = selected.slice(0, remaining);
       uploadSlotsRef.current += batch.length;
       try {
-        for (const file of batch) {
-          if (file.size > MAX_ATTACHMENT_BYTES) {
-            toast.error(`${file.name || "文件"} 超过 50 MB，已跳过`);
+        for (const originalFile of batch) {
+          const videoMime = normalizeVideoMime(originalFile);
+          if (videoMime) {
+            if (originalFile.size > MAX_DM_VIDEO_SOURCE_BYTES) {
+              toast.error(`${originalFile.name || "视频"} 超过 300 MB，已跳过`);
+              continue;
+            }
+          } else if (originalFile.size > MAX_ATTACHMENT_BYTES) {
+            toast.error(`${originalFile.name || "文件"} 超过 50 MB，已跳过`);
             continue;
           }
           const localId = "local-" + Math.random().toString(36).slice(2);
-          const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+          const previewUrl = originalFile.type.startsWith("image/")
+            ? URL.createObjectURL(originalFile)
+            : undefined;
           const pending: PendingAttachment = {
             id: localId,
-            name: file.name || "file",
-            mime: file.type || "application/octet-stream",
-            size: file.size,
+            name: originalFile.name || "file",
+            mime: originalFile.type || "application/octet-stream",
+            size: originalFile.size,
             path: "",
             uploading: true,
             ...(previewUrl ? { previewUrl } : {}),
           };
           setAttachments((current) => [...current, pending]);
           try {
-            const uploaded = await api.upload(botId, file);
+            let uploadFile = originalFile;
+            if (videoMime) {
+              let compressed: Awaited<ReturnType<typeof compressVideo>>;
+              try {
+                compressed = await compressVideo(originalFile, undefined, {
+                  maxOutputBytes: MAX_ATTACHMENT_BYTES,
+                });
+              } catch (cause) {
+                const fallbackMime = normalizeVideoMime(originalFile);
+                const canFallback =
+                  Boolean(fallbackMime) &&
+                  isUploadableVideoMime(fallbackMime!) &&
+                  originalFile.size <= MAX_ATTACHMENT_BYTES;
+                if (!canFallback) throw cause;
+                toast.error(`${errorMessage(cause)}，已按原视频发送`);
+                compressed = {
+                  blob: originalFile,
+                  name: originalFile.name || "video",
+                  mime: fallbackMime!,
+                  width: 0,
+                  height: 0,
+                  durationMs: 0,
+                  compressed: false,
+                  originalSize: originalFile.size,
+                };
+              }
+              uploadFile = new File([compressed.blob], compressed.name, {
+                type: compressed.mime,
+              });
+              if (uploadFile.size > MAX_ATTACHMENT_BYTES) {
+                throw new Error(
+                  `压缩后的视频超过 ${Math.round(MAX_ATTACHMENT_BYTES / (1024 * 1024))} MB，请剪辑后再发送`,
+                );
+              }
+              setAttachments((current) =>
+                current.map((item) =>
+                  item.id === localId
+                    ? {
+                        ...item,
+                        name: compressed.name,
+                        mime: compressed.mime,
+                        size: uploadFile.size,
+                      }
+                    : item,
+                ),
+              );
+            }
+            const uploaded = await api.upload(botId, uploadFile);
             setAttachments((current) =>
               current.map((item) =>
                 item.id === localId ? { ...uploaded, ...(previewUrl ? { previewUrl } : {}) } : item,

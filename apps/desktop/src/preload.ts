@@ -3,6 +3,15 @@ import type { DesktopPreferences, DesktopPreferencesPatch } from "@hl/contracts"
 
 // 桌面壳注入页面的最小桥接；主窗口和连接/设置页都使用这份 preload
 contextBridge.exposeInMainWorld("hlDesktop", {
+  /** 系统媒体权限：麦克风 / 摄像头（桌面端可检测、请求并打开系统隐私设置） */
+  media: {
+    status: (kind: "microphone" | "camera" | "screen") =>
+      ipcRenderer.invoke("hl:media-status", kind),
+    requestAccess: (kind: "microphone" | "camera") =>
+      ipcRenderer.invoke("hl:media-request-access", kind),
+    openSystemSettings: (kind: "microphone" | "camera" | "screen") =>
+      ipcRenderer.invoke("hl:media-open-settings", kind),
+  },
   connect: (input: string): Promise<{ ok: boolean; message?: string }> =>
     ipcRenderer.invoke("hl:connect", input),
   /** 桌面端本机偏好：截屏自动隐藏、内置浏览器代理；只影响当前电脑 */

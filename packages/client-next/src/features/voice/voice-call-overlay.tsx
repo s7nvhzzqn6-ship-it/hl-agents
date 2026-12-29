@@ -3,6 +3,10 @@ import { createPortal } from "react-dom";
 import type { BotAvatarStyle, VoiceCallState, VoiceSettingsView } from "@hl/contracts";
 import { Mic, MicOff, PhoneOff, X } from "lucide-react";
 import { Avatar, Badge, Button, IconButton, cn } from "../../ui/kit/index.ts";
+import {
+  hasDesktopMediaBridge,
+  openSystemMediaSettings,
+} from "../../ui/overlays/index.ts";
 import { isIOSDevice } from "../platform/pwa.ts";
 import { useVoiceCall, type VoiceCallController } from "./use-voice-call.ts";
 
@@ -257,6 +261,17 @@ export function VoiceCallOverlay({
                 {call.phase === "error" || call.phase === "ended" ? (
                   <Button variant="secondary" size="xs" onClick={call.retry}>
                     重试
+                  </Button>
+                ) : null}
+                {hasDesktopMediaBridge() &&
+                (call.error.code === "MIC_PERMISSION_DENIED" ||
+                  call.error.code === "MIC_SYSTEM_PERMISSION_DENIED") ? (
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    onClick={() => void openSystemMediaSettings("microphone")}
+                  >
+                    打开麦克风权限设置
                   </Button>
                 ) : null}
                 {call.error.code === "VOICE_NOT_CONFIGURED" && onOpenVoiceSettings ? (

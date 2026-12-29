@@ -1,4 +1,14 @@
 export { Modal, ConfirmDialog } from "./Modal.tsx";
+export { CameraCaptureDialog } from "./CameraCaptureDialog.tsx";
+export {
+  describeMediaAccessError,
+  hasDesktopMediaBridge,
+  mediaPermissionError,
+  openSystemMediaSettings,
+  requestMediaAccess,
+  type MediaAccessErrorInfo,
+  type MediaAccessKind,
+} from "./media-permissions.ts";
 export {
   Popover,
   PopoverTrigger,

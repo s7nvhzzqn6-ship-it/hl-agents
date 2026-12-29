@@ -67,6 +67,82 @@ const WEBRTC_PEER_PRELOAD = path.join(DIST_DIR, "webrtc-peer-preload.cjs");
 const WEBRTC_PEER_PAGE = path.join(DIST_DIR, "webrtc-peer.html");
 const WINDOW_TITLE = "HL Agents";
 
+function quoteWindowsArgument(value: string): string {
+  if (value === "") return '""';
+  if (!/[\s"]/.test(value)) return value;
+  let result = '"';
+  let backslashes = 0;
+  for (const ch of value) {
+    if (ch === "\\") {
+      backslashes += 1;
+      continue;
+    }
+    if (ch === '"') {
+      result += "\\".repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+      continue;
+    }
+    result += "\\".repeat(backslashes) + ch;
+    backslashes = 0;
+  }
+  result += "\\".repeat(backslashes * 2) + '"';
+  return result;
+}
+
+function isWindowsAdministrator(): boolean {
+  if (process.platform !== "win32") return false;
+  try {
+    const output = execFileSync("whoami", ["/groups"], {
+      encoding: "utf8",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    // S-1-16-12288 = 高完整性（管理员提升后），S-1-16-16384 = 系统完整性
+    return /S-1-16-(?:12288|16384)\b/i.test(output);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Windows 默认以管理员权限启动：
+ * - 安装包 exe 的 manifest 设置了 requireAdministrator，正常双击/快捷方式会直接弹 UAC；
+ * - 这里兜底处理绕过 manifest 的启动方式（例如便携版/特殊自启动），未提升则用 RunAs 重启自身。
+ */
+function ensureWindowsAdministrator(): "ok" | "relaunch" | "failed" {
+  if (process.platform !== "win32") return "ok";
+  if (!app.isPackaged) return "ok";
+  if (process.env.HL_DESKTOP_SKIP_ELEVATION === "1") return "ok";
+  if (isWindowsAdministrator()) return "ok";
+  const executable = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+  const args = process.argv.slice(1);
+  const argLine = args.map(quoteWindowsArgument).join(" ");
+  const psQuote = (value: string): string => "'" + value.replace(/'/g, "''") + "'";
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "try {",
+    `  $params = @{ FilePath = ${psQuote(executable)}; Verb = 'RunAs' }`,
+    ...(argLine ? [`  $params.ArgumentList = ${psQuote(argLine)}`] : []),
+    "  Start-Process @params | Out-Null",
+    "} catch { exit 1 }",
+  ].join("\n");
+  const encoded = Buffer.from(command, "utf16le").toString("base64");
+  try {
+    execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+      { windowsHide: true, stdio: "ignore" },
+    );
+    return "relaunch";
+  } catch {
+    dialog.showErrorBox(
+      "需要管理员权限",
+      "HL Agents 默认以管理员权限启动，但未获得授权（UAC 已取消或失败）。请重新启动并允许管理员权限。",
+    );
+    return "failed";
+  }
+}
+
 /** 开发模式：界面走 Vite（热更新），仅内嵌模式有效 */
 const devUiUrl = process.env.HL_DESKTOP_UI_URL?.replace(/\/$/, "");
 
@@ -2132,7 +2208,11 @@ app.on("open-file", (event, filePath) => {
   queueOpenFiles([filePath]);
 });
 
-if (!app.requestSingleInstanceLock()) {
+const elevationResult =
+  process.platform === "win32" && app.isPackaged ? ensureWindowsAdministrator() : "ok";
+if (elevationResult === "relaunch") {
+  app.exit(0);
+} else if (elevationResult === "failed" || !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
@@ -2214,19 +2294,125 @@ if (!app.requestSingleInstanceLock()) {
       );
       return allowed.has(origin);
     };
-    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
-      if (permission !== "media") return false;
-      const origin =
-        requestingOrigin || (webContents && !webContents.isDestroyed() ? originOfUrl(webContents.getURL()) : "");
-      return trustedMediaOrigin(origin);
-    });
-    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-      if (permission !== "media") {
-        callback(false);
-        return;
+    const isMediaPermission = (permission: string): boolean =>
+      permission === "media" || permission === "display-capture";
+    const trustedMediaRequest = (
+      webContents: Electron.WebContents | null,
+      requestingOrigin: string,
+      securityOrigin?: string,
+    ): boolean => {
+      if (trustedMediaOrigin(requestingOrigin)) return true;
+      if (securityOrigin && trustedMediaOrigin(securityOrigin)) return true;
+      if (!webContents || webContents.isDestroyed()) return false;
+      return trustedMediaOrigin(originOfUrl(webContents.getURL()));
+    };
+    session.defaultSession.setPermissionCheckHandler(
+      (webContents, permission, requestingOrigin, details) => {
+        if (!isMediaPermission(permission)) return false;
+        return trustedMediaRequest(webContents, requestingOrigin, details?.securityOrigin);
+      },
+    );
+    session.defaultSession.setPermissionRequestHandler(
+      (webContents, permission, callback, details) => {
+        if (!isMediaPermission(permission)) {
+          callback(false);
+          return;
+        }
+        const securityOrigin =
+          details && "securityOrigin" in details && typeof details.securityOrigin === "string"
+            ? details.securityOrigin
+            : undefined;
+        callback(trustedMediaRequest(webContents, "", securityOrigin));
+      },
+    );
+
+    type MediaKind = "microphone" | "camera" | "screen";
+    const parseMediaKind = (value: unknown): MediaKind | null =>
+      value === "microphone" || value === "camera" || value === "screen" ? value : null;
+    const mediaSenderTrusted = (event: Electron.IpcMainInvokeEvent): boolean => {
+      let url = event.senderFrame?.url ?? "";
+      try {
+        if (!url && !event.sender.isDestroyed()) url = event.sender.getURL();
+      } catch {
+        // ignore destroyed sender
       }
-      const origin = webContents && !webContents.isDestroyed() ? originOfUrl(webContents.getURL()) : "";
-      callback(trustedMediaOrigin(origin));
+      return trustedMediaOrigin(originOfUrl(url));
+    };
+    ipcMain.handle("hl:media-status", async (event, rawKind: unknown) => {
+      if (!mediaSenderTrusted(event)) return { ok: false, message: "非法请求" };
+      const kind = parseMediaKind(rawKind);
+      if (!kind) return { ok: false, message: "无效的媒体类型" };
+      try {
+        return { ok: true, status: systemPreferences.getMediaAccessStatus(kind) };
+      } catch (error) {
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
+    ipcMain.handle("hl:media-request-access", async (event, rawKind: unknown) => {
+      if (!mediaSenderTrusted(event)) return { ok: false, message: "非法请求" };
+      const kind = parseMediaKind(rawKind);
+      if (!kind) return { ok: false, message: "无效的媒体类型" };
+      if (kind === "screen") return { ok: true, granted: true, status: "granted" };
+      try {
+        if (process.platform === "darwin") {
+          const before = systemPreferences.getMediaAccessStatus(kind);
+          if (before === "not-determined" || before === "unknown") {
+            const granted = await systemPreferences.askForMediaAccess(kind);
+            return {
+              ok: true,
+              granted,
+              status: systemPreferences.getMediaAccessStatus(kind),
+            };
+          }
+          return { ok: true, granted: before === "granted", status: before };
+        }
+        const status = systemPreferences.getMediaAccessStatus(kind);
+        return {
+          ok: true,
+          granted: status !== "denied" && status !== "restricted",
+          status,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
+    ipcMain.handle("hl:media-open-settings", async (event, rawKind: unknown) => {
+      if (!mediaSenderTrusted(event)) return { ok: false, message: "非法请求" };
+      const kind = parseMediaKind(rawKind);
+      if (!kind) return { ok: false, message: "无效的媒体类型" };
+      let target = "";
+      if (process.platform === "win32") {
+        target =
+          kind === "microphone"
+            ? "ms-settings:privacy-microphone"
+            : kind === "camera"
+              ? "ms-settings:privacy-camera"
+              : "ms-settings:privacy-screenshots";
+      } else if (process.platform === "darwin") {
+        target =
+          kind === "microphone"
+            ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            : kind === "camera"
+              ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+              : "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+      } else {
+        return { ok: false, message: "当前系统请手动打开系统隐私设置" };
+      }
+      try {
+        await shell.openExternal(target);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
     });
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
     avatarController = createAvatarController({

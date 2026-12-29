@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BotSummary, ContextUsageView } from "@hl/contracts";
-import { Camera, Paperclip, Send } from "lucide-react";
+import { Camera, Paperclip, Scissors, Send } from "lucide-react";
 import { Avatar, Button, IconButton, Textarea, cn } from "../../ui/kit/index.ts";
+import { CameraCaptureDialog } from "../../ui/overlays/index.ts";
 import { AttachmentChip } from "./content/attachment-chip.tsx";
 import { useScreenCapture } from "./content/screen-capture.tsx";
 import { loadQuickCommands, type QuickCommand } from "./helpers.ts";
@@ -76,6 +77,7 @@ export function ChatComposer({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [slash, setSlash] = useState<SuggestionRange | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [quickCommands] = useState<QuickCommand[]>(() => loadQuickCommands());
   const capture = useScreenCapture((file) => {
     void addFiles([file]);
@@ -234,6 +236,13 @@ export function ChatComposer({
       }}
     >
       {capture.overlay}
+      <CameraCaptureDialog
+        open={cameraOpen}
+        onOpenChange={setCameraOpen}
+        onCapture={(file) => {
+          void addFiles([file]);
+        }}
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -541,6 +550,15 @@ export function ChatComposer({
           >
             <Paperclip size={15} />
           </IconButton>
+          <IconButton
+            label="拍照或录像"
+            tooltip="拍照 / 录像（使用摄像头拍摄并上传）"
+            className="h-8 w-8 rounded-lg"
+            disabled={disabled}
+            onClick={() => setCameraOpen(true)}
+          >
+            <Camera size={15} />
+          </IconButton>
           {canScreenCapture ? (
             <IconButton
               label="截图"
@@ -549,7 +567,7 @@ export function ChatComposer({
               disabled={disabled || capture.busy}
               onClick={() => void capture.start()}
             >
-              <Camera size={15} />
+              <Scissors size={15} />
             </IconButton>
           ) : null}
           <div className="ml-auto flex min-w-0 items-center gap-2">

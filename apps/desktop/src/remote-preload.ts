@@ -7,6 +7,14 @@ import { contextBridge, ipcRenderer } from "electron";
  */
 contextBridge.exposeInMainWorld("hlDesktop", {
   mode: "remote",
+  media: {
+    status: (kind: "microphone" | "camera" | "screen") =>
+      ipcRenderer.invoke("hl:media-status", kind),
+    requestAccess: (kind: "microphone" | "camera") =>
+      ipcRenderer.invoke("hl:media-request-access", kind),
+    openSystemSettings: (kind: "microphone" | "camera" | "screen") =>
+      ipcRenderer.invoke("hl:media-open-settings", kind),
+  },
   remote: {
     status: () => ipcRenderer.invoke("hl:remote-status"),
     openSelector: () => ipcRenderer.invoke("hl:remote-selector-open"),
