@@ -577,6 +577,7 @@ export const settingsApi = {
       group?: unknown;
       purpose?: unknown;
       specialties?: unknown;
+      capability?: unknown;
       workspace?: unknown;
       workspaceEnv?: unknown;
       model?: unknown;
@@ -678,6 +679,18 @@ export const settingsApi = {
         await (this as unknown as { refreshBotProfiles?: () => Promise<void> }).refreshBotProfiles?.();
       } catch (error) {
         throw new HttpError(422, "INVALID_INPUT", error instanceof Error ? error.message : "invalid specialties");
+      }
+    }
+
+    if (input.capability !== undefined) {
+      if (!input.capability || typeof input.capability !== "object" || Array.isArray(input.capability)) {
+        throw new HttpError(422, "INVALID_INPUT", "capability must be an object");
+      }
+      try {
+        await this.registry.setCapability(botId, input.capability as Partial<import("@hl/contracts").BotCapabilityPack>);
+        await (this as unknown as { refreshBotProfiles?: () => Promise<void> }).refreshBotProfiles?.();
+      } catch (error) {
+        throw new HttpError(422, "INVALID_INPUT", error instanceof Error ? error.message : "invalid capability");
       }
     }
 

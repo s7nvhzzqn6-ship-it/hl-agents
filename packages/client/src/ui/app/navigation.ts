@@ -9,6 +9,7 @@ import type { PageKey } from "./chunk-preload.ts";
 
 export type NavDestination =
   | "chats"
+  | "today"
   | "agents"
   | "connections"
   | "capabilities"
@@ -24,7 +25,8 @@ export interface NavDestinationMeta {
 
 export const NAV_DESTINATIONS: readonly NavDestinationMeta[] = [
   { id: "chats", label: "对话", description: "当前 Bot 的工作台" },
-  { id: "agents", label: "助理团队", description: "主 Bot 与专职助理、配置与状态" },
+  { id: "today", label: "今天", description: "等你决定、在跟进与助理简报" },
+  { id: "agents", label: "我的助理", description: "主助理与专长助理、能力与配置" },
   { id: "connections", label: "连接", description: "远端节点与连接配置" },
   { id: "capabilities", label: "能力", description: "技能、MCP、连接器与插件" },
   { id: "library", label: "资源库", description: "知识、记忆、保管库与产物" },
@@ -37,7 +39,8 @@ export const DESTINATION_LABEL: Record<NavDestination, string> = Object.fromEntr
 ) as Record<NavDestination, string>;
 
 export const PAGE_LABELS: Record<PageKey, string> = {
-  agents: "助理团队",
+  today: "今天",
+  agents: "我的助理",
   agent: "助理概览",
   agentSettings: "助理配置",
   connections: "好友与私聊",
@@ -105,6 +108,7 @@ const ROUTINE_PAGES = new Set<PageKey>([
 
 export function destinationOfPage(page: PageKey | null): NavDestination {
   if (!page) return "chats";
+  if (page === "today") return "today";
   if (page === "agents" || page === "agent" || page === "agentSettings") return "agents";
   if (CONNECTION_PAGES.has(page)) return "connections";
   if (CAPABILITY_PAGES.has(page)) return "capabilities";

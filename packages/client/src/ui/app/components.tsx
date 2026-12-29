@@ -45,6 +45,7 @@ import {
   presenceLabel,
   shouldAnimateSidebarAvatar,
   statusLabel,
+  turnUserText,
   type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
@@ -1168,6 +1169,7 @@ function TurnBlockView({
   active = false,
   onStop,
   onOpenDelegation,
+  onOpenMatter,
   onEdit,
   onRegenerate,
   onSpeak,
@@ -1186,6 +1188,7 @@ function TurnBlockView({
   active?: boolean;
   onStop?: () => void;
   onOpenDelegation?: (botId: string) => void;
+  onOpenMatter?: (matterId: string) => void;
   /** 编辑用户消息后从这一轮重跑 */
   onEdit?: (turn: TurnView, input: string) => void;
   /** 用原来的输入重新生成 */
@@ -1200,11 +1203,12 @@ function TurnBlockView({
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [editDraft, setEditDraft] = useState(turn.user.content);
+  const userText = turnUserText(turn);
+  const [editDraft, setEditDraft] = useState(userText);
   useEffect(() => {
-    setEditDraft(turn.user.content);
+    setEditDraft(userText);
     setEditing(false);
-  }, [turn.id, turn.user.content]);
+  }, [turn.id, userText]);
   const assistant = turn.assistant;
   const rawReply = assistant?.content ?? "";
   // 只有正文变化时才重新清洗；流式帧里历史轮次直接复用上次结果
@@ -1278,6 +1282,19 @@ function TurnBlockView({
   }
   return (
     <article id={"turn-" + turn.id} className="fade-in group flex flex-col gap-5">
+      {turn.matterId ? (
+        <button
+          type="button"
+          onClick={() => onOpenMatter?.(turn.matterId!)}
+          className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2.5 py-1 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--accent)] hover:text-[var(--text-1)]"
+          title="打开事项与待跟进"
+        >
+          <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[10.5px] font-medium text-[var(--accent)]">
+            {turn.matterKind === "answer" ? "你的回答" : turn.matterKind === "wake" ? "继续跟进" : turn.matterKind === "synthesis" ? "进展汇总" : "事项"}
+          </span>
+          <span className="truncate">{turn.matterTitle ?? "待跟进事项"}</span>
+        </button>
+      ) : null}
       {turn.forwardedBy ? (
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
@@ -1320,18 +1337,18 @@ function TurnBlockView({
       ) : (
         <>
           <div className="flex flex-col items-end gap-1.5">
-            {turn.user.content ? (
+            {userText ? (
               turn.forwardedTo && delegatedTask ? (
                 <DelegatedTaskCard target={delegatedTask.target} task={delegatedTask.task} />
               ) : (
                 <div className="flex max-w-[85%] items-end gap-1">
                   <CopyButton
-                    text={turn.user.content}
+                    text={userText}
                     label="复制消息"
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
                   />
                   <div className="user-bubble min-w-0 px-4 py-2.5 text-[16px] leading-7">
-                    {turn.user.content}
+                    {userText}
                   </div>
                 </div>
               )
@@ -1737,7 +1754,8 @@ function turnBlockPropsEqual(
     Boolean(prev.onSpeak) === Boolean(next.onSpeak) &&
     Boolean(prev.onOpenArtifact) === Boolean(next.onOpenArtifact) &&
     Boolean(prev.onOpenAllArtifacts) === Boolean(next.onOpenAllArtifacts) &&
-    Boolean(prev.onOpenDelegation) === Boolean(next.onOpenDelegation)
+    Boolean(prev.onOpenDelegation) === Boolean(next.onOpenDelegation) &&
+    Boolean(prev.onOpenMatter) === Boolean(next.onOpenMatter)
   );
 }
 
@@ -1901,7 +1919,13 @@ export const OtherBotRow = memo(function OtherBotRow({
             presenceDotClass(presence)
           }
         />
-        <UnreadBadge count={item.unread} className="absolute -right-1 -top-1" />
+        {item.needsYou ? (
+          <span className="absolute -right-1 -top-1 min-w-[16px] rounded-full bg-amber-500 px-1 text-center text-[9.5px] font-semibold leading-4 text-white">
+            {item.needsYou > 99 ? "99+" : item.needsYou}
+          </span>
+        ) : (
+          <UnreadBadge count={item.unread} className="absolute -right-1 -top-1" />
+        )}
       </button>
     );
   }
@@ -1951,13 +1975,23 @@ export const OtherBotRow = memo(function OtherBotRow({
                 远端
               </span>
             ) : null}
-            <UnreadBadge count={item.unread} />
+            {item.needsYou ? (
+              <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700">
+                {item.needsYou} 件等你决定
+              </span>
+            ) : (
+              <UnreadBadge count={item.unread} />
+            )}
           </div>
           <div className="flex items-center gap-1.5 text-[13px] text-zinc-500">
             <span className="min-w-0 flex-1 truncate">
-              {item.currentActivity?.title
-                ? item.currentActivity.title
-                : statusLabel(phase)}
+              {item.needsYou
+                ? `有 ${item.needsYou} 件事需要你决定`
+                : item.currentMatter?.title
+                  ? `${item.currentMatter.status === "waiting" ? "在等结果" : "在跟进"}：${item.currentMatter.title}`
+                  : item.currentActivity?.title
+                    ? item.currentActivity.title
+                    : statusLabel(phase)}
             </span>
             {item.queuedTasks ? (
               <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 text-[10px] text-amber-700">
@@ -2050,7 +2084,11 @@ export function EmptyState({
   onOpenHistory?: () => void;
   children: React.ReactNode;
 }) {
-  const prompts = ["看看当前目录有什么", "总结一下这个项目", "帮我写一个待办清单"];
+  const capabilityPrompts = (bot.capability?.examples ?? []).map((entry) => entry.trim()).filter(Boolean);
+  const prompts = (capabilityPrompts.length > 0
+    ? capabilityPrompts
+    : ["帮我规划今天要做的事", "帮我记一件要跟进的事", "整理一下最近的进展"]
+  ).slice(0, 3);
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-8 pt-4 text-center sm:pb-12 sm:pt-6">
       <div className="flex flex-col items-center">

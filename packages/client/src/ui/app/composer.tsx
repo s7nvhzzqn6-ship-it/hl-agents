@@ -3,7 +3,7 @@ import { delegationBriefOf, type ContextUsageView, type BotSummary, type TurnVie
 import { BotAvatar } from "../bot-avatar.tsx";
 import { ArrowUpIcon, MicIcon, PlusIcon, ScreenshotIcon, StopIcon } from "../icons.tsx";
 import { AttachmentChip } from "./components.tsx";
-import { displayPhaseOf, speechRecognitionCtor } from "./helpers.ts";
+import { displayPhaseOf, speechRecognitionCtor, turnUserText } from "./helpers.ts";
 import { ModelContextPopups } from "./model-context-popups.tsx";
 import { useScreenCapture } from "./screen-capture.tsx";
 import type { ComposerController } from "./use-composer.ts";
@@ -263,7 +263,7 @@ export function Composer({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[13px] text-zinc-900">
-                            {(delegationBriefOf(turn)?.task ?? turn.user.content).slice(0, 40) || "（空消息）"}
+                            {(delegationBriefOf(turn)?.task ?? turnUserText(turn)).slice(0, 40) || "（空消息）"}
                           </span>
                           <span className="block text-[12px] text-zinc-500">
                             {turn.queued ? "排队中" : "执行中"} · 追加到这条任务

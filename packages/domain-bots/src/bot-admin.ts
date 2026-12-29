@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BotSummary, HostEvent } from "@hl/contracts";
 import type { BotRegistry } from "./bots.ts";
-import { normalizeSpecialties } from "./bots.ts";
+import { normalizeCapabilityPack, normalizeSpecialties } from "./bots.ts";
 import type { ConversationState } from "@hl/domain-bots";
 import { normalizeAvatar } from "./settings.ts";
 import { HttpError } from "@hl/contracts";
@@ -50,6 +50,7 @@ export const botAdmin = {
       alias?: unknown;
       purpose?: unknown;
       specialties?: unknown;
+      capability?: unknown;
       avatar?: unknown;
       id?: unknown;
       group?: unknown;
@@ -60,6 +61,7 @@ export const botAdmin = {
     if (!name || name.length > 40) {
       throw new HttpError(422, "INVALID_INPUT", "name must be 1..40 characters");
     }
+    const capability = input.capability !== undefined ? normalizeCapabilityPack(input.capability) : undefined;
     let group: string | undefined;
     if (input.group !== undefined) {
       if (typeof input.group !== "string" || input.group.trim().length > 40) {
@@ -116,6 +118,7 @@ export const botAdmin = {
           ? input.purpose.trim()
           : undefined,
       specialties,
+      ...(capability ? { capability } : {}),
       group,
       ownerUserId: typeof input.ownerUserId === "string" && input.ownerUserId.trim() ? input.ownerUserId.trim() : undefined,
     });

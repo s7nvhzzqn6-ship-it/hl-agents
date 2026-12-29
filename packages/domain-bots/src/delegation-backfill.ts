@@ -34,6 +34,9 @@ export type DelegationBackfill = {
   /** bot_delegate 专用：超时定时器与防环边 */
   timer?: NodeJS.Timeout;
   edge?: string;
+  /** 委派账本 id 与承载事项：有 matterId 时结果交给主助理汇总，不直接插入原文 Turn */
+  delegationId?: string;
+  matterId?: string;
 };
 
 /** 回填只依赖的会话切片，避免把整个 BotManager 引进来 */
@@ -69,6 +72,15 @@ export interface BackfillCtx {
     targetTurn: TurnView,
     evidence: TaskEvidenceResult,
   ) => Promise<{ turnId: string; timer?: NodeJS.Timeout; registered?: boolean } | null>;
+  /** 事项绑定的委派完成后由宿主写事项事件并安排来源助理汇总；返回后不再插入原文 Turn。 */
+  handleMatterDelegationResult?: (input: {
+    pending: DelegationBackfill;
+    targetTurn: TurnView;
+    content: string;
+    done: boolean;
+    errorCode?: string;
+    files: TurnFileView[];
+  }) => Promise<void>;
 }
 
 export interface DelegationBackfillBook {
@@ -224,6 +236,31 @@ export function createDelegationBackfill(): DelegationBackfillBook {
         "】" +
         (summary ? "\n" + summary : "") +
         detail;
+    // 事项绑定的委派：结果写事项事件，由来源助理（通常是主助理）汇总后再回复用户，
+    // 不再把专长助理的原文作为一个独立 Turn 塞进来源对话。
+    if (pending.kind === "tool" && pending.matterId && ctx.handleMatterDelegationResult) {
+      try {
+        await ctx.handleMatterDelegationResult({
+          pending,
+          targetTurn,
+          content,
+          done,
+          ...(errorCode ? { errorCode } : {}),
+          files,
+        });
+        return;
+      } catch (error) {
+        ctx.logger?.({
+          event: "web.delegate.matter_record_failed",
+          fromBotId: pending.fromBotId,
+          targetId: pending.targetId,
+          matterId: pending.matterId,
+          turnId: targetTurn.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        // 事项记录失败时回退到旧的原文回填，至少不丢结果。
+      }
+    }
     const status: TurnView["status"] = done
       ? "done"
       : targetTurn.status === "aborted"

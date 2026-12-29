@@ -113,7 +113,7 @@ export const historyApi: HistoryApi = {
         const history = await this.store.history(botId, HISTORY_SCAN_LIMIT);
         for (const entry of history.entries) {
           if (conversationHits.length >= limit) break;
-          const user = entry.user.content ?? "";
+          const user = entry.turn?.displayInput ?? entry.user.content ?? "";
           const assistant = entry.turn?.assistant?.content ?? "";
           const matchedUser = matches(user, text);
           if (!matchedUser && !matches(assistant, text)) continue;

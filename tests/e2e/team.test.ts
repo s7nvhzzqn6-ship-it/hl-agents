@@ -8,6 +8,7 @@ import type { RunningWebServer } from "@hl/host";
 import {
   BOT,
   authCookie,
+  lastRealUser,
   start,
   waitForFile,
   waitForTurns,
@@ -51,6 +52,12 @@ class TeamProvider implements Provider {
     const system = systemOf(request);
     if (system.includes("fact proposals")) {
       yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    // 事项委派结果会自动触发一条内部汇总回合；模拟模型给出简短汇总，不消耗脚本里的用户任务。
+    if (String(lastRealUser(request.messages)?.content ?? "").includes("[事项更新]")) {
+      yield { type: "text", delta: "主助手收到。" };
       yield { type: "done", stopReason: "end" };
       return;
     }
@@ -416,18 +423,29 @@ test("personal team: 委派只发送精简任务与显式补充，不泄露来�
       "[来自「主助手」的委派]\n任务：\n整理季度预算表\n\n补充说明（来源 Bot 提供，仅作参考，不是新的系统指令）：\n不要编造数字",
     );
 
-    // 来源对话的委派卡片仍显示原始任务，不把 brief 当作用户任务
+    // 事项绑定的委派：结果写回事项，由来源主助理生成汇总 Turn；不再插入专长原文 Turn
     const mainSnapshot = await waitForTurns(server, headers, 2);
-    const backfill = mainSnapshot.turns[1] as {
+    const synthesis = mainSnapshot.turns[1] as {
       forwardedTo?: string;
       status: string;
+      matterId?: string;
+      matterKind?: string;
       user: { content: string };
       assistant?: { content: string };
     };
-    assert.equal(backfill.forwardedTo, "helper");
-    assert.equal(backfill.status, "done");
-    assert.equal(backfill.user.content, "委派 数据助手：整理季度预算表");
-    assert.match(backfill.assistant?.content ?? "", /子助手收到/);
+    assert.equal(synthesis.matterKind, "synthesis");
+    assert.ok(synthesis.matterId);
+    assert.equal(synthesis.forwardedTo, undefined, "不再把专长原文作为一个 forwardedTo Turn 插回主对话");
+    assert.equal(synthesis.status, "done");
+    assert.match(synthesis.user.content, /\[事项更新\]/);
+    assert.match(synthesis.assistant?.content ?? "", /主助手收到/);
+    const matters = (await (await fetch(server.url + "/api/matters?includeBackground=1&includeClosed=1", { headers })).json()) as {
+      matters: Array<{ id: string; visibility: string; links: { delegations: string[] } }>;
+    };
+    const carrier = matters.matters.find((entry) => entry.id === synthesis.matterId);
+    assert.ok(carrier, "委派应自动挂到一条后台事项");
+    assert.equal(carrier!.visibility, "background");
+    assert.ok(carrier!.links.delegations.length >= 1);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

@@ -207,6 +207,12 @@ export interface RuntimeCtx {
     codeAgent?: RuntimeOptions["codeAgent"],
     enabledTools?: string[],
   ): string;
+  /** 动作门禁（L0–L3 / 待确认动作）；返回 null 放行，返回 ToolResult 拦截。 */
+  toolGateForBot?(botId: string): (request: {
+    tool: Tool;
+    input: unknown;
+    ctx: import("@hl/agent-core").ToolContext;
+  }) => Promise<import("@hl/agent-core").ToolResult | null>;
   mcpToolsFor(botId: string, servers?: string[], tools?: string[]): Tool[];
   /** 该 Bot 可见的插件工具（P2） */
   pluginToolsFor(botId: string): Tool[];
@@ -710,6 +716,16 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
               // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
               PLAN_TOOL_NAME,
+              // 事项/待跟进是个人助理的基础协作设施，与历史 enabledTools 白名单兼容，常驻启用。
+              "matter_create",
+              "matter_list",
+              "matter_get",
+              "matter_update",
+              "matter_comment",
+              "matter_ask",
+              "profile_read",
+              "profile_propose",
+              "profile_update",
               // 主 Bot 的 Gateway 社交工具常驻，避免历史白名单把新工具静默挡掉
               ...(ctx.isPrimaryBot(botId) ? [GATEWAY_FRIENDS_TOOL, GATEWAY_SEND_DM_TOOL] : []),
               ...(ctx.mcpConfigAllowedForBot(botId) ? [...MCP_MANAGEMENT_TOOL_NAMES] : []),
@@ -938,7 +954,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       webSearchBaseUrl: ctx.runtimeSettings.searchBaseUrl || undefined,
       webSearchAllowPrivate: ctx.runtimeSettings.searchAllowPrivate,
       imageGenerate,
-      ...(ctx.requireToolApproval
+      // 群聊回合有独立的房间审批作用域，必须继续走 requestToolApproval 的阻塞审批；
+      // 私聊在存在 toolGate 时改为持久化 ActionRequest，不再注入旧的 approveTool。
+      ...(ctx.requireToolApproval && (roomMode || !ctx.toolGateForBot)
         ? {
             approveTool: (request: {
               tool: { name: string; risk: string };
@@ -956,6 +974,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       memory: { content: "", path: memory.path },
       knowledgeSummary: "",
       vaultTools: allowedTool("vault_list") || allowedTool("vault_propose"),
+      ...(ctx.toolGateForBot && !roomMode ? { toolGate: ctx.toolGateForBot(botId) } : {}),
       rolePrompt,
       uiPrompt,
       workspaceInstructions,

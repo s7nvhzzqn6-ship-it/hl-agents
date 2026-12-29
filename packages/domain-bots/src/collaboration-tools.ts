@@ -9,7 +9,13 @@ interface DelegateStart {
 }
 
 interface Ctx {
-  delegateToBot(fromBotId: string, raw: string, task: string, context?: string): Promise<DelegateStart>;
+  delegateToBot(
+    fromBotId: string,
+    raw: string,
+    task: string,
+    context?: string,
+    options?: { turnId?: string; matterId?: string },
+  ): Promise<DelegateStart & { matterId?: string }>;
   publishNotice(input: {
     fromBotId: string;
     title: string;
@@ -103,13 +109,18 @@ export const collaborationTools = {
               description:
                 "optional task-critical constraints/background only (1-3 short points) when the task depends on them; do not repeat the task or paste memory/summary/history; omit when task is self-contained",
             },
+            matterId: {
+              type: "string",
+              description:
+                "optional 事项 id：把这次委派挂到已有事项上；不传时宿主会按当前回合自动建/复用一个后台事项，用于结果汇总与后续追问",
+            },
           },
           required: ["to", "task"],
           additionalProperties: false,
         },
-        run: async (raw) => {
+        run: async (raw, ctx) => {
           try {
-            const input = raw as { to?: unknown; task?: unknown; context?: unknown };
+            const input = raw as { to?: unknown; task?: unknown; context?: unknown; matterId?: unknown };
             if (typeof input.to !== "string" || !input.to.trim()) {
               throw new Error("to is required");
             }
@@ -121,6 +132,10 @@ export const collaborationTools = {
               input.to.trim(),
               input.task.trim(),
               typeof input.context === "string" && input.context.trim() ? input.context.trim() : undefined,
+              {
+                ...(ctx?.turnId ? { turnId: ctx.turnId } : {}),
+                ...(typeof input.matterId === "string" && input.matterId.trim() ? { matterId: input.matterId.trim() } : {}),
+              },
             );
             return {
               ok: true,
@@ -128,6 +143,7 @@ export const collaborationTools = {
                 status: "started",
                 target: { id: result.targetId, name: result.targetName },
                 turnId: result.turnId,
+                ...(result.matterId ? { matterId: result.matterId } : {}),
                 startedAt: new Date(result.startedAt).toISOString(),
                 note: result.message,
               }),

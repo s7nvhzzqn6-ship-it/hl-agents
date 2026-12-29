@@ -1,10 +1,23 @@
 import type { BotSettingsView, BotSummary } from "@hl/contracts";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import type { BotCapabilityRow } from "./bot-views.ts";
+import { DEFAULT_BOT_ID } from "./bots.ts";
 
 interface Ctx {
   botSummaries(): BotSummary[];
   botCapabilities(): Promise<BotCapabilityRow[]>;
+  proposeBot?(
+    proposerBotId: string,
+    input: {
+      name?: unknown;
+      purpose?: unknown;
+      reason?: unknown;
+      examples?: unknown;
+      notFor?: unknown;
+      autonomy?: unknown;
+      proactive?: { lookAround?: unknown; followUps?: unknown };
+    },
+  ): Promise<unknown>;
   createBot(input: {
     name?: unknown;
     alias?: unknown;
@@ -75,9 +88,56 @@ export const adminTools = {
         },
       },
       {
+        name: "bot_propose",
+        description:
+          "建议用户新增一位专长助理（创建提案卡片）。用户接受后才会真正创建；不要直接创建。当用户反复提出同一类现有助理接不住的需求，或用户明确说“建一个…助理”时使用。",
+        risk: "write",
+        idempotent: false,
+        inputSchema: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "助理名字，1..40 字" },
+            purpose: { type: "string", description: "一句话说明它能帮用户什么（≤200 字）" },
+            reason: { type: "string", description: "为什么现在建议新增（例如最近反复出现的需求）" },
+            examples: {
+              type: "array",
+              items: { type: "string" },
+              description: "3–5 个典型求助，例如“帮我整理体检指标”",
+            },
+            notFor: { type: "array", items: { type: "string" }, description: "不擅长/不接的事，最多 5 条" },
+            autonomy: { type: "string", enum: ["standard", "cautious"] },
+            lookAround: { type: "boolean", description: "是否开启只读巡视（结果只进建议/简报）" },
+            followUps: { type: "boolean", description: "到期跟进是否进入今天/简报" },
+          },
+          required: ["name", "purpose"],
+          additionalProperties: false,
+        },
+        run: async (raw) => {
+          try {
+            if (!this.proposeBot) throw new Error("proposeBot is unavailable");
+            const input = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+            const proposal = await this.proposeBot(DEFAULT_BOT_ID, {
+              name: input.name,
+              purpose: input.purpose,
+              reason: input.reason,
+              examples: input.examples,
+              notFor: input.notFor,
+              autonomy: input.autonomy,
+              ...(input.lookAround !== undefined || input.followUps !== undefined
+                ? { proactive: { lookAround: input.lookAround, followUps: input.followUps } }
+                : {}),
+            });
+            return ok(JSON.stringify({ ok: true, proposal, note: "已生成创建建议卡片；等用户在「我的助理」里确认后才会创建。" }));
+          } catch (error) {
+            return toolError(error);
+          }
+        },
+      },
+      {
         name: "bot_create",
         description:
-          "Create a new bot. Returns the created bot summary. " +
+          "Create a new bot immediately. Returns the created bot summary. " +
+          "Prefer bot_propose unless the user explicitly asked to create and configure the bot right now. " +
           "Pass id explicitly for a stable ASCII id (recommended for Chinese names); otherwise the id is derived from the name.",
         risk: "write",
         idempotent: false,

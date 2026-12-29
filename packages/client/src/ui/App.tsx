@@ -4,7 +4,7 @@ import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
 import { desktopBridge } from "./desktop-bridge.ts";
-import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, LayersIcon, LinkIcon, ListChecksIcon, LockIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
+import { ArrowDownIcon, BookIcon, BotIcon, ClockIcon, InboxIcon, LayersIcon, LinkIcon, ListChecksIcon, LockIcon, MenuIcon, MessageSquareIcon, MicIcon, FileTextIcon, MoreIcon, PanelRightIcon, RepeatIcon, SearchIcon, SettingsIcon, SlidersIcon, SparkleIcon } from "./icons.tsx";
 import { useAppearance } from "./app/appearance.ts";
 import { DebugOverlay } from "./app/debug.tsx";
 import { useMobileViewportKeyboard } from "./app/mobile-viewport.ts";
@@ -70,6 +70,8 @@ import type { GatewayPanelView } from "./gateway-panel.tsx";
 import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate } from "./app/router.tsx";
+import { approvalDetailText, approvalTechnicalText } from "./app/approval-format.ts";
+import { toolLabel } from "./bot-settings/tool-labels.ts";
 import { gatewayApi } from "../core/gateway-api.ts";
 import { CreateRoomDialog } from "./rooms/room-dialogs.tsx";
 import { RoomPage } from "./rooms/room-page.tsx";
@@ -124,6 +126,9 @@ const SettingsPage = memo(lazy(() =>
 ));
 const AgentSettingsPage = memo(lazy(() =>
   pageChunks.agentSettings().then((module) => ({ default: module.BotSettingsDialog })),
+));
+const TodayPage = memo(lazy(() =>
+  pageChunks.today().then((module) => ({ default: module.TodayPage })),
 ));
 const AgentsPage = memo(lazy(() =>
   pageChunks.agents().then((module) => ({ default: module.AgentsPage })),
@@ -243,6 +248,9 @@ export function App() {
   const [meta, setMeta] = useState<WebMeta | null>(null);
   const gatewayEnabled = meta ? meta.gatewayMode !== false : false;
   const [bots, setBots] = useState<BotSummary[]>([]);
+  // 与“今天”共用同一份待决定数据：按 bot 计数供侧栏/助理卡片/输入框提示条使用，避免口径不一致。
+  const [todayNeedsByBot, setTodayNeedsByBot] = useState<Record<string, number> | null>(null);
+  const [todayNeedsTotal, setTodayNeedsTotal] = useState(0);
   /** 合并 Bot 列表刷新：内容没变时保持引用不变，避免流式期间整页重复渲染 */
   const applyBots = useCallback(
     (value: BotSummary[] | ((current: BotSummary[]) => BotSummary[])) => {
@@ -252,6 +260,10 @@ export function App() {
     },
     [],
   );
+  const botsWithTodayNeeds = useMemo(() => {
+    if (!todayNeedsByBot) return bots;
+    return bots.map((entry) => ({ ...entry, needsYou: todayNeedsByBot[entry.id] ?? 0 }));
+  }, [bots, todayNeedsByBot]);
   const [error, setError] = useState<string | null>(null);
   /** 非错误提示（例如 /computer 命令结果），几秒后自动消失 */
   const [notice, setNotice] = useState<string | null>(null);
@@ -382,6 +394,7 @@ export function App() {
   const [proactiveVersion, setProactiveVersion] = useState(0);
   const [pluginsVersion, setPluginsVersion] = useState(0);
   const [tasksVersion, setTasksVersion] = useState(0);
+  const [matterVersion, setMatterVersion] = useState(0);
   // 产物预览分栏面板
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
@@ -747,8 +760,17 @@ export function App() {
     setProactiveVersion,
     setPluginsVersion,
     setTasksVersion,
+    setMatterVersion,
     onComputerTool: handleComputerTool,
   });
+
+  const approvalRawDetail = approval
+    ? approval.source === "workflow"
+      ? approval.context ?? approval.input
+      : approval.input
+    : undefined;
+  const approvalDetail = approvalDetailText(approvalRawDetail);
+  const approvalTechnical = approvalTechnicalText(approvalRawDetail);
 
   useEffect(() => {
     if (!notice) return;
@@ -757,6 +779,27 @@ export function App() {
     }, 6000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // 对话输入框上方的“待你决定”提示条 + 侧栏/助理卡片计数：都取“今天”的同一份 needsYou。
+  useEffect(() => {
+    if (authRequired) return;
+    let alive = true;
+    void api.today()
+      .then((view) => {
+        if (!alive) return;
+        const counts: Record<string, number> = {};
+        for (const entry of view.needsYou) {
+          if (!entry.botId) continue;
+          counts[entry.botId] = (counts[entry.botId] ?? 0) + 1;
+        }
+        setTodayNeedsByBot(counts);
+        setTodayNeedsTotal(view.needsYou.length);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [matterVersion, authRequired]);
 
   useEffect(() => {
     if (authRequired) return;
@@ -940,7 +983,8 @@ export function App() {
 
   const snapshotTurns = snapshot?.turns ?? [];
   const hiddenSnapshotCount = Math.max(0, snapshotTurns.length - visibleTurnCount);
-  const canLoadEarlier = hiddenSnapshotCount > 0 || historyHasMore;
+  const canLoadEarlier =
+    hiddenSnapshotCount > 0 || (historyHasMore && (snapshotTurns.length > 0 || olderTurns.length > 0));
 
   function resetChatHistory(): void {
     setVisibleTurnCount(initialVisibleTurnCount());
@@ -2124,33 +2168,48 @@ export function App() {
     snapshot?.contextUsage?.lastCompactionError?.at;
   const showCompactionNotice =
     compactionAt !== undefined && compactionAt >= compactionBoundary;
+  const pendingForBot = todayNeedsByBot?.[botId] ?? 0;
   const composerBlock = (
-    <Composer
-      composer={composer}
-      bot={bot}
-      bots={bots}
-      botId={botId}
-      active={active}
-      sending={sending}
-      stopping={stopping}
-      stop={stop}
-      meta={meta}
-      contextUsage={snapshot?.contextUsage}
-      panels={modelContext}
-      openSettings={() => void openSettings()}
-      onVoiceCall={() => void openVoiceCall()}
-      voiceCallReady={voiceCallReady}
-      workspaceMode={workspaceMode}
-    />
+    <>
+      {pendingForBot > 0 ? (
+        <div className="mx-auto mb-2 flex w-full max-w-3xl justify-center px-3">
+          <button
+            type="button"
+            onClick={() => void openPage("today")}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,var(--hairline))] bg-[color-mix(in_srgb,var(--accent)_8%,var(--surface-1))] px-3 py-1.5 text-[12px] font-medium text-[var(--text-1)] transition hover:border-[var(--accent)]"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+            {bot.name} 有 {pendingForBot} 件事等你决定 · 去处理
+          </button>
+        </div>
+      ) : null}
+      <Composer
+        composer={composer}
+        bot={bot}
+        bots={bots}
+        botId={botId}
+        active={active}
+        sending={sending}
+        stopping={stopping}
+        stop={stop}
+        meta={meta}
+        contextUsage={snapshot?.contextUsage}
+        panels={modelContext}
+        openSettings={() => void openSettings()}
+        onVoiceCall={() => void openVoiceCall()}
+        voiceCallReady={voiceCallReady}
+        workspaceMode={workspaceMode}
+      />
+    </>
   );
 
   function renderTurn(turn: TurnView, readOnly = false) {
-    const editable = !readOnly && turn.status === "done" && !turn.internal && !turn.forwardedTo;
+    const editable = !readOnly && turn.status === "done" && !turn.internal && !turn.forwardedTo && !turn.displayInput;
     // 失败/中断/中止的 Turn 若服务端标记为可重试，也提供重试入口（阶段 4）
     const retryable =
       !readOnly && turn.retryable === true &&
       (turn.status === "failed" || turn.status === "interrupted" || turn.status === "aborted") &&
-      !turn.internal && !turn.forwardedTo;
+      !turn.internal && !turn.forwardedTo && !turn.displayInput;
     return (
       <TurnBlock
         key={turn.id}
@@ -2171,6 +2230,7 @@ export function App() {
             : undefined
         }
         onOpenDelegation={openPanel}
+        onOpenMatter={() => void openPage("today")}
         onOpenArtifact={openArtifact}
         onOpenAllArtifacts={openAllArtifacts}
         allArtifactCount={allArtifacts.length}
@@ -2183,6 +2243,7 @@ export function App() {
 
   const destinationIcon: Record<NavDestination, React.ReactNode> = {
     chats: <MessageSquareIcon size={13} />,
+    today: <InboxIcon size={13} />,
     agents: <BotIcon size={13} />,
     connections: <LinkIcon size={13} />,
     capabilities: <LayersIcon size={13} />,
@@ -2276,6 +2337,7 @@ export function App() {
       ? routeArg
       : botId;
   const overviewTarget = bots.find((entry) => entry.id === overviewTargetId) ?? bot;
+  const todayNeedsYou = todayNeedsTotal;
   const activePageLabel =
     activePage === "settings" ? SETTINGS_SECTION_LABELS[settingsSection] : pageLabel(activePage);
 
@@ -2286,14 +2348,15 @@ export function App() {
       data-density={appearance.density}
     >
       {showStandaloneRail ? (
-        <NavRail destination={destination} onNavigate={navigateDestination} />
+        <NavRail destination={destination} onNavigate={navigateDestination} badges={{ today: todayNeedsYou }} />
       ) : null}
       <Sidebar
         mode={redesignShell ? "workspace" : "classic"}
         destination={destination}
         onNavigate={navigateDestination}
+        todayCount={todayNeedsYou}
         sidebar={sidebar}
-        bots={bots}
+        bots={botsWithTodayNeeds}
         botId={botId}
         rooms={rooms}
         activeRoomId={activePage === null && !checkpointOpen && !activeSharedRoomId ? activeRoomId : null}
@@ -2766,7 +2829,6 @@ export function App() {
                     workspaceMode && workspaceInfo?.available ? workspaceInfo.root : bot.name
                   }
                   onPrompt={(text) => composer.setInput(text)}
-                  onOpenHistory={() => openHistory()}
                 >
                   {composerBlock}
                 </EmptyState>
@@ -2904,15 +2966,29 @@ export function App() {
             />
           </div>
         ) : null}
+        {visitedPages.has("today") ? (
+          <div className={activePage === "today" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+            <TodayPage
+              refreshToken={matterVersion + proactiveVersion}
+              bots={bots}
+              onOpenPage={(page) => void openPage(page)}
+              onError={(message) => {
+                if (message) setError(message);
+              }}
+            />
+          </div>
+        ) : null}
         {visitedPages.has("agents") ? (
           <div className={activePage === "agents" ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
             <AgentsPage
-              bots={bots}
+              bots={botsWithTodayNeeds}
               activeBotId={botId}
               connection={connection}
               onOpenAgent={openAgentOverview}
               onOpenChat={openBotChat}
               onOpenAgentSettings={(targetId) => void openBotSettings(targetId)}
+              refreshToken={matterVersion}
+              onBotsChanged={() => void refreshBots()}
               onCreateBot={() => {
                 setGatewayPanel(null);
                 setCreatingBot(true);
@@ -3260,12 +3336,21 @@ export function App() {
                   ) : null}
                 </div>
                 <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-                  步骤 <span className="font-mono text-zinc-800">{approval.stepId ?? approval.tool}</span>
-                  ：{approval.title ?? approval.tool}
+                  「{approval.title ?? approval.tool}」等待你确认后继续执行。
                 </p>
-                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-50 p-3 text-[12px] leading-5 text-zinc-600">
-                  {approval.context || approval.input || "{}"}
-                </pre>
+                {approvalDetail ? (
+                  <p className="mt-3 whitespace-pre-wrap rounded-xl bg-[var(--surface-2)] p-3 text-[12px] leading-5 text-[var(--text-2)]">
+                    {approvalDetail}
+                  </p>
+                ) : null}
+                {approvalTechnical ? (
+                  <details className="mt-2 rounded-xl border border-[var(--hairline)] px-3 py-2 text-[12px] text-[var(--text-3)]">
+                    <summary className="cursor-pointer select-none hover:text-[var(--text-1)]">技术详情</summary>
+                    <pre className="thin-scroll mt-2 max-h-52 overflow-auto font-mono text-[11.5px] leading-5 text-[var(--text-2)]">
+                      {approvalTechnical}
+                    </pre>
+                  </details>
+                ) : null}
                 <div className="mt-4 flex justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
                   <button
                     type="button"
@@ -3300,12 +3385,22 @@ export function App() {
               <>
                 <div className="text-[15px] font-semibold text-zinc-900">需要确认危险操作</div>
                 <p className="mt-1 text-[12px] leading-5 text-zinc-500">
-                  Bot 请求执行 <span className="font-mono text-zinc-800">{approval.tool}</span>
-                  （风险：{approval.risk}）。确认后本次调用才会执行。
+                  Bot 请求执行「{toolLabel(approval.tool)}」
+                  {approval.title ? `：${approval.title}` : ""}（风险：{approval.risk}）。确认后本次调用才会执行。
                 </p>
-                <pre className="thin-scroll mt-3 max-h-52 overflow-auto rounded-xl bg-zinc-950 p-3 font-mono text-[12px] leading-5 text-zinc-100">
-                  {approval.input || "{}"}
-                </pre>
+                {approvalDetail ? (
+                  <p className="mt-3 whitespace-pre-wrap rounded-xl bg-[var(--surface-2)] p-3 text-[12px] leading-5 text-[var(--text-2)]">
+                    {approvalDetail}
+                  </p>
+                ) : null}
+                {approvalTechnical ? (
+                  <details className="mt-2 rounded-xl border border-[var(--hairline)] px-3 py-2 text-[12px] text-[var(--text-3)]">
+                    <summary className="cursor-pointer select-none hover:text-[var(--text-1)]">技术详情</summary>
+                    <pre className="thin-scroll mt-2 max-h-52 overflow-auto font-mono text-[11.5px] leading-5 text-[var(--text-2)]">
+                      {approvalTechnical}
+                    </pre>
+                  </details>
+                ) : null}
                 <div className="mt-4 flex justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
                   <button
                     type="button"

@@ -51,7 +51,7 @@ function toTaskView(turn: TurnView, queuePosition = 0): TaskView {
     id: turn.id,
     botId: turn.botId,
     kind: kindOf(turn),
-    title: (turn.forwardedTask || turn.user.content || turn.taskName || "任务").slice(0, 80),
+    title: (turn.displayInput || turn.forwardedTask || turn.user.content || turn.taskName || "任务").slice(0, 80),
     status,
     queuePosition,
     startedAt: turn.startedAt ?? 0,

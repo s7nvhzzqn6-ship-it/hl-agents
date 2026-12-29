@@ -49,6 +49,8 @@ export type ServerEvent =
       turnId: string;
       clientTurnId: string;
       userContent: string;
+      /** 给用户看的输入摘要（内部唤醒/审批回执等回合使用） */
+      displayInput?: string;
       userAttachments?: AttachmentView[];
       /** 已接收但尚未开始执行；界面显示独立的排队任务块 */
       queued?: boolean;
@@ -264,6 +266,28 @@ export type HostEvent =
       approval?: RoomApprovalView;
       approvalId?: string;
       approved?: boolean;
+    }
+  | {
+      type: "matter.changed";
+      id: string;
+      action: "created" | "updated" | "deleted";
+      botId?: string;
+      version?: number;
+    }
+  | {
+      type: "action.changed";
+      id: string;
+      action: "requested" | "resolved" | "executed" | "mode";
+      botId?: string;
+    }
+  | {
+      type: "bot.proposal.changed";
+      id: string;
+      action: "created" | "accepted" | "declined";
+    }
+  | {
+      type: "profile.changed";
+      botId?: string;
     };
 
 /** 远程访问信息（配对二维码/链接） */

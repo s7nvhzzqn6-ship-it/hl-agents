@@ -70,6 +70,34 @@ export interface BotAvatarStyle {
   color: BotAvatarColor;
 }
 
+/** 助理自主级别：standard = 低风险直接做/高风险先问；cautious = 所有副作用动作都先问 */
+export type BotAutonomyLevel = "standard" | "cautious";
+
+/** 能力包：描述“能帮什么、不擅长什么、主动性与边界”，用于助理卡片与主助理自动路由 */
+export interface BotCapabilityPack {
+  /** 3–5 个典型求助 */
+  examples: string[];
+  /** 不擅长或不接的事，供主助理在路由时避开 */
+  notFor: string[];
+  autonomy: BotAutonomyLevel;
+  proactive: {
+    /** 只读巡视，结果只进入建议/简报，不直接推送 */
+    lookAround: boolean;
+    /** 到期跟进进入“今天”和简报 */
+    followUps: boolean;
+  };
+  /** 可读取的个人档案范围：basic=仅基础信息（默认）；full=含健康/财务等敏感分区 */
+  profileAccess?: "basic" | "full";
+}
+
+export const DEFAULT_BOT_CAPABILITY: BotCapabilityPack = {
+  examples: [],
+  notFor: [],
+  autonomy: "standard",
+  proactive: { lookAround: true, followUps: true },
+  profileAccess: "basic",
+};
+
 export interface BotSummary {
   id: string;
   name: string;
@@ -79,6 +107,8 @@ export interface BotSummary {
   purpose?: string;
   /** 专长标签：主 Bot 选人时参考的轻量能力描述 */
   specialties?: string[];
+  /** 能力包（典型求助、边界、自主级别、主动性） */
+  capability?: BotCapabilityPack;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
   /** 是否为用户主 bot（侧栏独立置顶显示；缺省按 id==="main" 兼容） */
@@ -90,6 +120,12 @@ export interface BotSummary {
   /** 最近一次已经结束的 Turn；用于完成/错误停止的展示 */
   lastTurn?: BotLastTurn;
   unread: number;
+  /** 下需要用户拍板的事项数（与 unread 分开，用于“今天”与侧栏徽标） */
+  needsYou?: number;
+  /** 跟进中/等结果的事项数 */
+  following?: number;
+  /** 当前最需要展示的一件事项（按需/等结果优先） */
+  currentMatter?: { id: string; title: string; status: import("./_matter.ts").MatterStatus };
   currentActivity?: CurrentActivity;
   /** 排队等待执行的任务数（阶段 4：侧栏展示） */
   queuedTasks?: number;
@@ -133,6 +169,8 @@ export interface BotSettingsView {
   purpose?: string;
   /** 专长标签（个人助理团队分工） */
   specialties?: string[];
+  /** 能力包（典型求助、边界、自主级别、主动性） */
+  capability: BotCapabilityPack;
   /** 现有分组，供选择或补全 */
   groups: string[];
   workspace: string;
@@ -217,6 +255,26 @@ export interface BotMcpServerView {
 }
 
 /** 每 Bot 可选择的模型/分组选项 */
+/** 主助理提出的“新增一位专长助理”建议；用户接受后才会创建。 */
+export interface BotProposalView {
+  id: string;
+  proposerBotId: string;
+  proposerName?: string;
+  ownerUserId?: string;
+  name: string;
+  purpose: string;
+  reason?: string;
+  examples: string[];
+  notFor: string[];
+  autonomy: BotAutonomyLevel;
+  proactive: { lookAround: boolean; followUps: boolean };
+  status: "pending" | "accepted" | "declined";
+  createdAt: number;
+  decidedAt?: number;
+  createdBotId?: string;
+  importMode?: "manual" | "proposal";
+}
+
 export interface BotOptionView {
   id: string;
   name: string;

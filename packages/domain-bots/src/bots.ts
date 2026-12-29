@@ -1,6 +1,12 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BotDeployment, BotStatus, BotUiDescriptor } from "@hl/contracts";
+import type {
+  BotAutonomyLevel,
+  BotCapabilityPack,
+  BotDeployment,
+  BotStatus,
+  BotUiDescriptor,
+} from "@hl/contracts";
 
 export interface BotDefinition {
   schemaVersion: 1;
@@ -10,6 +16,8 @@ export interface BotDefinition {
   purpose?: string;
   /** 专长标签（最多 8 个，每个不超过 24 字符） */
   specialties?: string[];
+  /** 能力包：典型求助、边界、自主级别与主动性（旧 Bot 可缺省） */
+  capability?: Partial<BotCapabilityPack>;
   /** 侧栏展示分组；空表示未分组 */
   group?: string;
   /** 部署归属（为后续远端部署预留；缺省表示本机，旧数据兼容） */
@@ -30,6 +38,75 @@ const MAX_GROUP = 40;
 const MAX_SOUL_CHARS = 16_000;
 const MAX_SPECIALTIES = 8;
 const MAX_SPECIALTY_CHARS = 24;
+const MAX_CAPABILITY_EXAMPLES = 5;
+const MAX_CAPABILITY_NOT_FOR = 5;
+const MAX_CAPABILITY_LINE = 80;
+
+function normalizeCapabilityLines(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const text = item.trim().replace(/\s+/g, " ").slice(0, MAX_CAPABILITY_LINE);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+export function normalizeCapabilityPack(
+  value: unknown,
+  fallback: Partial<BotCapabilityPack> = {},
+): BotCapabilityPack {
+  const raw = value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Partial<BotCapabilityPack>)
+    : {};
+  const examples = raw.examples !== undefined
+    ? normalizeCapabilityLines(raw.examples, MAX_CAPABILITY_EXAMPLES)
+    : normalizeCapabilityLines(fallback.examples, MAX_CAPABILITY_EXAMPLES);
+  const notFor = raw.notFor !== undefined
+    ? normalizeCapabilityLines(raw.notFor, MAX_CAPABILITY_NOT_FOR)
+    : normalizeCapabilityLines(fallback.notFor, MAX_CAPABILITY_NOT_FOR);
+  const autonomy: BotAutonomyLevel =
+    raw.autonomy === "cautious" || raw.autonomy === "standard"
+      ? raw.autonomy
+      : fallback.autonomy === "cautious"
+        ? "cautious"
+        : "standard";
+  const proactiveRaw: Partial<BotCapabilityPack["proactive"]> =
+    raw.proactive && typeof raw.proactive === "object" ? raw.proactive : {};
+  const fallbackProactive: Partial<BotCapabilityPack["proactive"]> = fallback.proactive ?? {};
+  const lookAround =
+    typeof proactiveRaw.lookAround === "boolean"
+      ? proactiveRaw.lookAround
+      : fallbackProactive.lookAround !== false;
+  const followUps =
+    typeof proactiveRaw.followUps === "boolean"
+      ? proactiveRaw.followUps
+      : fallbackProactive.followUps !== false;
+  const profileAccess =
+    raw.profileAccess === "full" || raw.profileAccess === "basic"
+      ? raw.profileAccess
+      : fallback.profileAccess === "full"
+        ? "full"
+        : "basic";
+  return {
+    examples,
+    notFor,
+    autonomy,
+    proactive: { lookAround, followUps },
+    profileAccess,
+  };
+}
+
+export function effectiveCapabilityPack(value: unknown): BotCapabilityPack {
+  return normalizeCapabilityPack(value);
+}
 
 export function normalizeSpecialties(value: unknown): string[] | undefined {
   if (value === undefined || value === null) return undefined;
@@ -49,11 +126,14 @@ export function normalizeSpecialties(value: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+export const DEFAULT_BOT_PURPOSE = "你的个人主助理";
+const LEGACY_DEFAULT_PURPOSE = "Personal assistant";
+
 function defaultSoul(bot: { name: string; purpose?: string }): string {
   return [
     "# " + bot.name,
     "",
-    bot.purpose ?? "Personal assistant",
+    bot.purpose ?? DEFAULT_BOT_PURPOSE,
     "",
     "## 表达",
     "- 默认极简：先说结论，1–3 句话能说清就不展开",
@@ -119,7 +199,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
     alias: typeof bot.alias === "string" ? bot.alias.slice(0, 64) : undefined,
     purpose:
       typeof bot.purpose === "string" && bot.purpose.trim()
-        ? bot.purpose.trim().slice(0, MAX_PURPOSE)
+        ? (bot.purpose.trim() === LEGACY_DEFAULT_PURPOSE ? DEFAULT_BOT_PURPOSE : bot.purpose.trim().slice(0, MAX_PURPOSE))
         : undefined,
     specialties: (() => {
       try {
@@ -128,6 +208,9 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
         return undefined;
       }
     })(),
+    ...(bot.capability && typeof bot.capability === "object"
+      ? { capability: normalizeCapabilityPack(bot.capability) }
+      : {}),
     group: normalizeGroup(bot.group),
     deployment: normalizeDeployment(bot.deployment),
     ui: normalizeUi(bot.ui),
@@ -222,7 +305,7 @@ export class BotRegistry {
       const main = await this.upsert({
         id: DEFAULT_BOT_ID,
         name: "hl",
-        purpose: "Personal assistant",
+        purpose: DEFAULT_BOT_PURPOSE,
       });
       bots.push(main);
     }
@@ -247,6 +330,7 @@ export class BotRegistry {
     alias?: string;
     purpose?: string;
     specialties?: string[];
+    capability?: Partial<BotCapabilityPack>;
     group?: string;
     status?: BotStatus;
     deployment?: BotDeployment;
@@ -258,10 +342,14 @@ export class BotRegistry {
     const purpose =
       input.purpose?.trim().slice(0, MAX_PURPOSE) ??
       existing?.purpose ??
-      "Personal assistant";
+      DEFAULT_BOT_PURPOSE;
     const specialties = normalizeSpecialties(
       "specialties" in input ? input.specialties : existing?.specialties,
     );
+    const capability =
+      input.capability !== undefined
+        ? normalizeCapabilityPack(input.capability, existing?.capability)
+        : existing?.capability;
     const bot: BotDefinition = {
       schemaVersion: 1,
       id: input.id,
@@ -269,6 +357,7 @@ export class BotRegistry {
       alias: input.alias?.slice(0, 64) ?? existing?.alias,
       purpose,
       ...(specialties ? { specialties } : {}),
+      ...(capability ? { capability } : {}),
       group: normalizeGroup(input.group ?? existing?.group),
       deployment: normalizeDeployment(input.deployment ?? existing?.deployment),
       ui: input.ui ?? existing?.ui,
@@ -298,6 +387,21 @@ export class BotRegistry {
       alias: existing.alias,
       purpose: existing.purpose,
       group: group ?? "",
+    });
+  }
+
+  /** 更新能力包；upsert 会保留其余字段 */
+  async setCapability(id: string, capability: Partial<BotCapabilityPack>): Promise<BotDefinition> {
+    const existing = await this.get(id);
+    if (!existing) throw new Error("bot not found: " + id);
+    return await this.upsert({
+      id,
+      name: existing.name,
+      alias: existing.alias,
+      purpose: existing.purpose,
+      specialties: existing.specialties,
+      capability: normalizeCapabilityPack(capability, existing.capability),
+      group: existing.group,
     });
   }
 

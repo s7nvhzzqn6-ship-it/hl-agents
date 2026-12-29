@@ -16,7 +16,8 @@ export interface PageCapability {
 
 export const PAGE_CAPABILITIES = [
   // Hermes 式一级导航页
-  { key: "agents", label: "助理团队", loader: () => import("./pages/agents-page.tsx") },
+  { key: "today", label: "今天", loader: () => import("./pages/today-page.tsx") },
+  { key: "agents", label: "我的助理", loader: () => import("./pages/agents-page.tsx") },
   { key: "agent", label: "助理概览", loader: () => import("./pages/agent-overview-page.tsx") },
   { key: "agentSettings", label: "助理配置", loader: () => import("../bot-settings-dialog.tsx") },
   { key: "connections", label: "好友与私聊", loader: () => import("./pages/connections-page.tsx") },

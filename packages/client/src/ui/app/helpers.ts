@@ -10,6 +10,11 @@ import { normalizePlan, normalizeToolSteps, summarizeToolArgs } from "@hl/contra
 import { advanceRound } from "./execution-groups.ts";
 import type { BotAvatarPhase } from "../bot-avatar.tsx";
 
+/** 给用户看的输入：优先用系统回合的 displayInput 摘要，其次才是原始用户输入 */
+export function turnUserText(turn: Pick<TurnView, "displayInput" | "user">): string {
+  return turn.displayInput?.trim() || turn.user?.content || "";
+}
+
 /** degraded = SSE 长连不通但 HTTP 会话可用（例如移动网络/第三方浏览器缓冲 SSE） */
 export type Connection = "connecting" | "open" | "degraded" | "reconnecting";
 

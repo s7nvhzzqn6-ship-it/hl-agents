@@ -37,6 +37,8 @@ export interface DelegationRecord {
   /** 最近一次宿主验收证据 */
   evidence?: TaskEvidenceResult;
   failureReason?: string;
+  /** 承载这次委派的事项（用于把结果写回事项并由来源助理汇总） */
+  matterId?: string;
 }
 
 const FILE = "delegations.json";

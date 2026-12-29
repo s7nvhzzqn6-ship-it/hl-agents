@@ -139,6 +139,12 @@ export interface TurnView {
   silent?: boolean;
   /** 自动通知 / 定时任务；UI 用紧凑卡片展示，不按普通对话轮次渲染 */
   kind?: "notice" | "scheduled";
+  /** 绑定的事项（待跟进）；回答/唤醒/汇总等由事项触发的回合会带上 */
+  matterId?: string;
+  matterTitle?: string;
+  matterKind?: "answer" | "wake" | "synthesis";
+  /** 给用户看的输入摘要；系统/事项/审批唤醒回合的实际模型输入可能包含内部指令，界面优先展示它 */
+  displayInput?: string;
   /** 输入通道：语音通话产生的回合带 voice，供对话页标识 */
   channel?: "voice";
   /** 语音通话 id（同一次通话内的多个回合共享） */

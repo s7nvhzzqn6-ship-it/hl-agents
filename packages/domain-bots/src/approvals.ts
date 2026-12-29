@@ -27,6 +27,10 @@ interface Ctx {
   workflowApprovals: Map<string, PendingWorkflowApproval>;
   toolApprovalHandlerFor?: (botId: string) => ((tool: string, risk: string, input: unknown) => Promise<boolean>) | undefined;
   broadcastHost(event: HostEvent): void;
+  /** 持久化审批中心（工作流卡点等）；宿主未注入时退回旧的纯内存行为。 */
+  durableApprovalViews?(): ApprovalRequestedEvent[];
+  durableApprovalBotId?(id: string): string | undefined;
+  durableResolveApproval?(id: string, approved: boolean): Promise<boolean>;
 }
 
 export const approvals = {
@@ -61,20 +65,21 @@ export const approvals = {
 
   /** 待审批列表：刷新/重连后补偿错过的瞬时事件。 */
   pendingApprovalViews(this: Ctx): ApprovalRequestedEvent[] {
-    return [
-      ...[...this.pendingApprovals.values()].map((entry) => entry.event),
-      ...[...this.workflowApprovals.values()].map((entry) => entry.event),
-    ];
+    const byId = new Map<string, ApprovalRequestedEvent>();
+    for (const entry of this.pendingApprovals.values()) byId.set(entry.event.id, entry.event);
+    for (const entry of this.workflowApprovals.values()) byId.set(entry.event.id, entry.event);
+    for (const event of this.durableApprovalViews?.() ?? []) byId.set(event.id, event);
+    return [...byId.values()];
   },
 
   /** 审批归属：用于路由层的多租户可见性校验。 */
   approvalBotId(this: Ctx, id: string): string | undefined {
     const workflow = this.workflowApprovals.get(id);
     if (workflow) return workflow.botId;
-    return this.pendingApprovals.get(id)?.botId;
+    return this.pendingApprovals.get(id)?.botId ?? this.durableApprovalBotId?.(id);
   },
 
-  resolveApproval(this: Ctx, id: string, approved: boolean): void {
+  async resolveApproval(this: Ctx, id: string, approved: boolean): Promise<void> {
     const workflow = this.workflowApprovals.get(id);
     if (workflow) {
       clearTimeout(workflow.timer);
@@ -84,11 +89,15 @@ export const approvals = {
       return;
     }
     const pending = this.pendingApprovals.get(id);
-    if (!pending) throw new HttpError(404, "APPROVAL_NOT_FOUND", "approval not found");
-    clearTimeout(pending.timer);
-    this.pendingApprovals.delete(id);
-    pending.resolve(approved);
-    this.broadcastHost({ type: "approval.resolved", id, approved });
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingApprovals.delete(id);
+      pending.resolve(approved);
+      this.broadcastHost({ type: "approval.resolved", id, approved });
+      return;
+    }
+    if (await this.durableResolveApproval?.(id, approved)) return;
+    throw new HttpError(404, "APPROVAL_NOT_FOUND", "approval not found");
   },
 
   /** 人工卡点：复用审批事件与 API，但保留独立 id 与超时。 */

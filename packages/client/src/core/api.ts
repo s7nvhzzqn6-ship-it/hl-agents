@@ -1,12 +1,15 @@
 import type {
   AttachmentView,
   ActionDecision,
+  ActionGateMode,
+  ActionRequestView,
   ActionPolicyRule,
   ActionPolicyView,
   ActivityEntry,
   BotAvatarStyle,
   BotDetail,
   BotOptionView,
+  BotProposalView,
   BotSettingsView,
   BotSummary,
   BotUiDescriptor,
@@ -54,6 +57,18 @@ import type {
   LearningTraceDetailView,
   LearningView,
   HomeInfo,
+  Matter,
+  MatterAnswerInput,
+  MatterAnswerResult,
+  MatterCreateInput,
+  MatterDetailView,
+  MatterListView,
+  MatterPatchInput,
+  TodayView,
+  DigestSettingsView,
+  ProfileProposalView,
+  ProfileSectionView,
+  ProfileView,
   MemoryBatchAction,
   MemoryCategoryView,
   MemoryEpisodesView,
@@ -1387,6 +1402,100 @@ export const api = {
       { method: "POST" },
     ),
   inbox: (): Promise<InboxView> => request<InboxView>("/api/inbox"),
+  today: (): Promise<TodayView> => request<TodayView>("/api/today"),
+  actionGateStatus: (): Promise<{ mode: ActionGateMode; pendingCount: number }> =>
+    request<{ mode: ActionGateMode; pendingCount: number }>("/api/action-gate"),
+  setActionGateMode: (mode: ActionGateMode): Promise<{ mode: ActionGateMode; pendingCount: number }> =>
+    request<{ mode: ActionGateMode; pendingCount: number }>("/api/action-gate", {
+      method: "PATCH",
+      body: JSON.stringify({ mode }),
+    }),
+  profile: (): Promise<ProfileView> => request<ProfileView>("/api/profile"),
+  saveProfileSection: (input: {
+    id?: string;
+    title: string;
+    category?: string;
+    sensitivity?: "basic" | "sensitive";
+    content: string;
+  }): Promise<{ section: ProfileSectionView }> =>
+    request<{ section: ProfileSectionView }>("/api/profile/sections", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  deleteProfileSection: (id: string): Promise<{ removed: boolean }> =>
+    request<{ removed: boolean }>("/api/profile/sections/" + encodeURIComponent(id), { method: "DELETE" }),
+  decideProfileProposal: (id: string, accept: boolean): Promise<{ proposal: ProfileProposalView }> =>
+    request<{ proposal: ProfileProposalView }>(
+      "/api/profile/proposals/" + encodeURIComponent(id) + "/decide",
+      { method: "POST", body: JSON.stringify({ accept }) },
+    ),
+  digestSettings: (): Promise<DigestSettingsView> => request<DigestSettingsView>("/api/digest-settings"),
+  updateDigestSettings: (patch: Partial<DigestSettingsView>): Promise<DigestSettingsView> =>
+    request<DigestSettingsView>("/api/digest-settings", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  botProposals: (): Promise<{ proposals: BotProposalView[] }> =>
+    request<{ proposals: BotProposalView[] }>("/api/bot-proposals"),
+  acceptBotProposal: (id: string): Promise<{ proposal: BotProposalView; bot: BotSummary }> =>
+    request<{ proposal: BotProposalView; bot: BotSummary }>(
+      "/api/bot-proposals/" + encodeURIComponent(id) + "/accept",
+      { method: "POST" },
+    ),
+  declineBotProposal: (id: string): Promise<{ proposal: BotProposalView }> =>
+    request<{ proposal: BotProposalView }>(
+      "/api/bot-proposals/" + encodeURIComponent(id) + "/decline",
+      { method: "POST" },
+    ),
+  actionRequests: (): Promise<{ requests: ActionRequestView[] }> =>
+    request<{ requests: ActionRequestView[] }>("/api/action-requests"),
+  decideActionRequest: (id: string, approved: boolean): Promise<{ request: ActionRequestView }> =>
+    request<{ request: ActionRequestView }>("/api/action-requests/" + encodeURIComponent(id) + "/decide", {
+      method: "POST",
+      body: JSON.stringify({ approved }),
+    }),
+  matters: (filter: {
+    botId?: string;
+    status?: string;
+    includeClosed?: boolean;
+    includeBackground?: boolean;
+    limit?: number;
+    cursor?: string;
+  } = {}): Promise<MatterListView> => {
+    const params = new URLSearchParams();
+    if (filter.botId) params.set("botId", filter.botId);
+    if (filter.status) params.set("status", filter.status);
+    if (filter.includeClosed) params.set("includeClosed", "1");
+    if (filter.includeBackground) params.set("includeBackground", "1");
+    if (filter.limit) params.set("limit", String(filter.limit));
+    if (filter.cursor) params.set("cursor", filter.cursor);
+    const query = params.toString();
+    return request<MatterListView>("/api/matters" + (query ? "?" + query : ""));
+  },
+  matter: (id: string): Promise<MatterDetailView> =>
+    request<MatterDetailView>("/api/matters/" + encodeURIComponent(id)),
+  createMatter: (input: MatterCreateInput & { botId?: string }): Promise<{ matter: Matter }> =>
+    request<{ matter: Matter }>("/api/matters", { method: "POST", body: JSON.stringify(input) }),
+  updateMatter: (id: string, patch: MatterPatchInput): Promise<{ matter: Matter }> =>
+    request<{ matter: Matter }>("/api/matters/" + encodeURIComponent(id), {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  answerMatter: (id: string, input: MatterAnswerInput): Promise<MatterAnswerResult> =>
+    request<MatterAnswerResult>("/api/matters/" + encodeURIComponent(id) + "/answer", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  commentMatter: (id: string, text: string): Promise<{ matter: Matter }> =>
+    request<{ matter: Matter }>("/api/matters/" + encodeURIComponent(id) + "/comment", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
+  wakeMatter: (id: string, note?: string): Promise<{ matter: Matter; wakeTurnId?: string; wakeSkipped?: string }> =>
+    request<{ matter: Matter; wakeTurnId?: string; wakeSkipped?: string }>(
+      "/api/matters/" + encodeURIComponent(id) + "/wake",
+      { method: "POST", body: JSON.stringify(note ? { note } : {}) },
+    ),
   updateCheck: (): Promise<UpdateStatusView> =>
     request<UpdateStatusView>("/api/update/check", { method: "POST" }),
   updateDownload: (): Promise<{ started: boolean; message?: string }> =>

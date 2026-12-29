@@ -2,6 +2,7 @@ import { BrandMark } from "../../brand.tsx";
 import {
   BookIcon,
   BotIcon,
+  InboxIcon,
   LayersIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -13,6 +14,7 @@ import { NAV_DESTINATIONS } from "../navigation.ts";
 
 const NAV_ICON: Record<NavDestination, (props: { size?: number }) => React.ReactNode> = {
   chats: (props) => <MessageSquareIcon {...props} />,
+  today: (props) => <InboxIcon {...props} />,
   agents: (props) => <BotIcon {...props} />,
   connections: (props) => <LinkIcon {...props} />,
   capabilities: (props) => <LayersIcon {...props} />,
@@ -25,9 +27,11 @@ const NAV_ICON: Record<NavDestination, (props: { size?: number }) => React.React
 export function NavStrip({
   destination,
   onNavigate,
+  badges,
 }: {
   destination: NavDestination;
   onNavigate: (destination: NavDestination) => void;
+  badges?: Partial<Record<NavDestination, number>>;
 }) {
   return (
     <nav
@@ -47,13 +51,18 @@ export function NavStrip({
             title={`${entry.label} · ${entry.description}`}
             onClick={() => onNavigate(entry.id)}
             className={
-              "flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] transition-colors max-md:h-auto max-md:w-full max-md:flex-col max-md:gap-0.5 max-md:px-1 max-md:py-1.5 " +
+              "relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] transition-colors max-md:h-auto max-md:w-full max-md:flex-col max-md:gap-0.5 max-md:px-1 max-md:py-1.5 " +
               (active
                 ? "bg-[color-mix(in_srgb,var(--accent)_13%,transparent)] text-[var(--accent)]"
                 : "text-[var(--text-3)] hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)]")
             }
           >
             <Icon size={15} />
+            {badges?.[entry.id] ? (
+              <span className="absolute -right-1 -top-1 min-w-[15px] rounded-full bg-[var(--accent)] px-1 text-center text-[9px] font-semibold leading-[15px] text-white">
+                {badges[entry.id]! > 99 ? "99+" : badges[entry.id]}
+              </span>
+            ) : null}
             <span className="hidden text-[10px] font-medium leading-none max-md:block">
               {entry.label}
             </span>
@@ -68,9 +77,11 @@ export function NavStrip({
 export function NavRail({
   destination,
   onNavigate,
+  badges,
 }: {
   destination: NavDestination;
   onNavigate: (destination: NavDestination) => void;
+  badges?: Partial<Record<NavDestination, number>>;
 }) {
   const primary = NAV_DESTINATIONS.filter((entry) => entry.id !== "settings");
   const settings = NAV_DESTINATIONS.find((entry) => entry.id === "settings")!;
@@ -92,9 +103,14 @@ export function NavRail({
               aria-current={active ? "page" : undefined}
               title={`${entry.label} · ${entry.description}`}
               onClick={() => onNavigate(entry.id)}
-              className={"nav-rail-item" + (active ? " is-active" : "")}
+              className={"nav-rail-item relative" + (active ? " is-active" : "")}
             >
               <Icon size={18} />
+              {badges?.[entry.id] ? (
+                <span className="absolute right-0.5 top-0.5 min-w-[15px] rounded-full bg-[var(--accent)] px-1 text-center text-[9px] font-semibold leading-[15px] text-white">
+                  {badges[entry.id]! > 99 ? "99+" : badges[entry.id]}
+                </span>
+              ) : null}
             </button>
           );
         })}
