@@ -192,6 +192,53 @@ export function createRemoteAppWindow(
   return win;
 }
 
+/** 桌面虚拟形象「悦悦」：透明置顶、无边框、无阴影、不占任务栏；加载同源 avatar.html。 */
+export function createAvatarWindow(options: {
+  url: string;
+  preloadPath: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  alwaysOnTop: boolean;
+  hideFromCapture: boolean;
+}): BrowserWindow {
+  const win = new BrowserWindow({
+    x: options.x,
+    y: options.y,
+    width: options.width,
+    height: options.height,
+    show: false,
+    title: "悦悦 · 桌面形象",
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    hasShadow: false,
+    skipTaskbar: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: options.preloadPath,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  attachGuards(win, new Set<string>([new URL(options.url).origin]));
+  win.setAlwaysOnTop(options.alwaysOnTop, "floating");
+  win.setSkipTaskbar(true);
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setContentProtection(options.hideFromCapture);
+  // 默认让透明区域穿透鼠标，页面在悬停到角色时再通过 IPC 切回可交互。
+  win.setIgnoreMouseEvents(true, { forward: true });
+  void win.loadURL(options.url);
+  return win;
+}
+
 /**
  * 桌面悬浮远程桌面窗：置顶、无边框、可缩放，加载带 ?overlay=desktop 的精简视图。
  * 关键是 setContentProtection(true)：Windows 下等价于 WDA_EXCLUDEFROMCAPTURE，

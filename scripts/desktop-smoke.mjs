@@ -272,7 +272,10 @@ async function runEmbedded() {
       HL_DESKTOP_CWD: path.join(home, "work"),
       HL_DESKTOP_DATA_DIR: path.join(home, "web"),
     });
-    const page = await waitForTarget(shell.cdpPort, () => true);
+    const page = await waitForTarget(
+      shell.cdpPort,
+      (item) => item.url.startsWith("http://127.0.0.1:") && !item.url.includes("/avatar.html"),
+    );
     cdp = await Cdp.connect(page.webSocketDebuggerUrl);
     await waitForUi(cdp);
     const state = await readState(cdp);
@@ -283,6 +286,25 @@ async function runEmbedded() {
     if (!state.ui) fail("内嵌模式：界面没有渲染出输入框");
     if (state.api !== 200) fail("内嵌模式：会话 cookie 未生效（/api/bots=" + state.api + "）");
     if (!state.url.startsWith("http://127.0.0.1:")) fail("内嵌模式：窗口没加载本机 host：" + state.url);
+    const avatarPage = await waitForTarget(
+      shell.cdpPort,
+      (item) => item.url.includes("/avatar.html"),
+      10_000,
+    );
+    const avatarCdp = await Cdp.connect(avatarPage.webSocketDebuggerUrl);
+    try {
+      const avatarState = {
+        title: await avatarCdp.evaluate("document.title"),
+        bridge: await avatarCdp.evaluate('typeof window.hlAvatar?.dragStart === "function"'),
+        character: await avatarCdp.evaluate('!!document.querySelector(\'[data-testid="avatar-character"]\')'),
+      };
+      log("embedded avatar " + JSON.stringify(avatarState));
+      if (avatarState.title !== "悦悦") fail("内嵌模式：桌面形象窗口标题不正确");
+      if (!avatarState.bridge) fail("内嵌模式：桌面形象窗口没有 avatar preload 桥");
+      if (!avatarState.character) fail("内嵌模式：桌面形象窗口没有渲染占位角色");
+    } finally {
+      avatarCdp.close();
+    }
   } finally {
     cdp?.close();
     await stopShell(shell);
@@ -371,7 +393,7 @@ async function runClient() {
 
     const mainPage = await waitForTarget(
       shell.cdpPort,
-      (item) => item.url.startsWith(host.url),
+      (item) => item.url.startsWith(host.url) && !item.url.includes("/avatar.html"),
       30_000,
     );
     cdp.close();
@@ -399,7 +421,9 @@ async function runClient() {
     });
     const reopened = await waitForTarget(
       shell.cdpPort,
-      (item) => item.url.startsWith(host.url) || item.url.startsWith("file://"),
+      (item) =>
+        !item.url.includes("/avatar.html") &&
+        (item.url.startsWith(host.url) || item.url.startsWith("file://")),
       30_000,
     );
     if (reopened.url.startsWith("file://")) {

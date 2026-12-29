@@ -7,12 +7,16 @@ import {
   proxyValidationError,
 } from "../../apps/desktop/src/preferences.ts";
 
-test("desktop preferences: 默认开启截屏自动隐藏并直连浏览器", () => {
+test("desktop preferences: 默认开启截屏自动隐藏、直连浏览器并显示桌面形象", () => {
   const defaults = defaultDesktopPreferences({} as NodeJS.ProcessEnv);
   assert.deepEqual(defaults, {
     hideFromCapture: true,
     browserProxy: "direct",
     browserProxyBypass: "",
+    avatarEnabled: true,
+    avatarAlwaysOnTop: true,
+    avatarClickThrough: false,
+    avatarSize: "md",
   });
 });
 
@@ -35,7 +39,32 @@ test("desktop preferences: 旧环境变量作为未保存配置时的默认值",
     hideFromCapture: true,
     browserProxy: "system",
     browserProxyBypass: "",
+    avatarEnabled: true,
+    avatarAlwaysOnTop: true,
+    avatarClickThrough: false,
+    avatarSize: "md",
   });
+});
+
+test("desktop preferences: 桌面形象配置校验与非法值回退", () => {
+  const current = defaultDesktopPreferences({} as NodeJS.ProcessEnv);
+  const merged = mergeDesktopPreferencesPatch(current, {
+    avatarEnabled: false,
+    avatarAlwaysOnTop: false,
+    avatarClickThrough: true,
+    avatarSize: "lg",
+  });
+  assert.equal(merged.ok, true);
+  if (merged.ok) {
+    assert.equal(merged.preferences.avatarEnabled, false);
+    assert.equal(merged.preferences.avatarAlwaysOnTop, false);
+    assert.equal(merged.preferences.avatarClickThrough, true);
+    assert.equal(merged.preferences.avatarSize, "lg");
+  }
+  assert.equal(mergeDesktopPreferencesPatch(current, { avatarEnabled: "no" }).ok, false);
+  assert.equal(mergeDesktopPreferencesPatch(current, { avatarSize: "huge" }).ok, false);
+  const normalized = normalizeDesktopPreferences({ avatarSize: "huge" }, {} as NodeJS.ProcessEnv);
+  assert.equal(normalized.avatarSize, "md");
 });
 
 test("desktop preferences: 非法持久化代理值回退，patch 严格校验", () => {

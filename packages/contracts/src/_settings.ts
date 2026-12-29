@@ -53,6 +53,8 @@ export type RuntimeSettingsPatch = Partial<Omit<RuntimeSettings, "embeddingApiKe
   embeddingApiKey?: string | null;
 };
 
+export type AvatarSize = "sm" | "md" | "lg";
+
 /** 桌面端本机偏好（desktop.json；只影响当前这台电脑） */
 export interface DesktopPreferences {
   /** 截屏/录屏时隐藏应用窗口（setContentProtection），默认 true */
@@ -61,6 +63,14 @@ export interface DesktopPreferences {
   browserProxy: string;
   /** 额外代理绕过规则 */
   browserProxyBypass: string;
+  /** 是否在桌面显示虚拟形象「悦悦」 */
+  avatarEnabled: boolean;
+  /** 虚拟形象窗口始终置顶 */
+  avatarAlwaysOnTop: boolean;
+  /** 锁定鼠标穿透（全部点击穿透，需托盘或快捷键恢复） */
+  avatarClickThrough: boolean;
+  /** 虚拟形象窗口尺寸档位 */
+  avatarSize: AvatarSize;
 }
 
 export type DesktopPreferencesPatch = Partial<DesktopPreferences>;

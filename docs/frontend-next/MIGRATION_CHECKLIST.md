@@ -27,6 +27,7 @@
 | 右侧面板宿主 + 工作区 / 产物 / 浏览器 / 终端 / 远程桌面 | `features/panels/*` | 已完成 |
 | 语音通话（WebRTC/AudioWorklet） | `features/voice/*` | 已完成 |
 | 桌面桥接 / DesktopOverlay / PWA 推送与安装/更新提示 / Debug 捕获 | `features/platform/*` | 已完成 |
+| 桌面形象「悦悦」占位版（透明置顶桌宠窗口、拖动/托盘/右键/鼠标穿透/位置持久化、接入主助理状态与语音通话） | `features/avatar/*`、`apps/desktop/src/avatar*.ts` | 已完成（占位立绘使用 CC0 开源图，见 `assets/CREDITS.md`） |
 | 纯模块 / i18n / 旧测试迁移 | `core/legacy/*`、`tests/unit/*` | 已完成 |
 | 旧 `packages/client/src/ui` | 已删除；`@hl/client` 仅保留稳定 core 传输 | 已完成 |
 
@@ -42,6 +43,7 @@
 - [x] 根页面关闭窗口（桌面 bridge）/子页面返回关闭、窗口最小化/最大化/关闭、登录页窗口控制
 - [x] 右侧多标签工作区侧边栏（文件/终端/浏览器/产物/远程桌面统一标签切换、拖拽宽度持久化与旧键兼容、最大化/还原、Esc 焦点归还、移动端 Sheet）
 - [x] 对话执行过程按 AI 轮次分组（轮数/步数/用时/异常摘要、首次工具调用预览、步骤详情按需展开、旧记录平铺分页）
+- [x] 桌面形象「悦悦」占位版：透明置顶窗口、拖动与位置持久化、多显示器夹取、托盘/右键菜单、显示切换与鼠标穿透、语音/主助理状态联动、设置页外观卡片
 - [x] 页面头部固定（滚动到底不消失）、无外层滚动、无横向溢出
 - [x] 旧 UI 测试回归：`local-anonymous-ui`、`memory-ui`
 - [x] `pnpm web:smoke`（新前端冒烟脚本）

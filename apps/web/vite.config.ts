@@ -1,9 +1,11 @@
 import { fileURLToPath } from "node:url";
+import path from "node:path";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 const target = process.env.HL_WEB_URL ?? "http://127.0.0.1:8787";
+const webRoot = fileURLToPath(new URL(".", import.meta.url));
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
@@ -41,6 +43,10 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rollupOptions: {
+      input: {
+        main: path.resolve(webRoot, "index.html"),
+        avatar: path.resolve(webRoot, "avatar.html"),
+      },
       output: {
         manualChunks: (id) => {
           if (!id.includes("node_modules")) return undefined;

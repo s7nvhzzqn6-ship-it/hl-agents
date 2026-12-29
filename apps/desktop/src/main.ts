@@ -25,7 +25,7 @@ import {
 } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { NsisUpdater } from "electron-updater";
-import type { DesktopPreferences, HostEvent } from "@hl/contracts";
+import type { DesktopPreferences, DesktopPreferencesPatch, HostEvent } from "@hl/contracts";
 import {
   DEFAULT_REMOTE_ENTRY_URL,
   connectToHost,
@@ -54,12 +54,14 @@ import {
 } from "./windows.ts";
 import { extractOpenFilePaths } from "./open-file.ts";
 import { browserController, type BrowserBounds } from "./browser-view.ts";
+import { createAvatarController, type AvatarController } from "./avatar.ts";
 
 const DIST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONNECT_PAGE = path.join(DIST_DIR, "connect.html");
 const SETUP_PAGE = path.join(DIST_DIR, "setup.html");
 const REMOTE_PAGE = path.join(DIST_DIR, "remote.html");
 const PRELOAD = path.join(DIST_DIR, "preload.cjs");
+const AVATAR_PRELOAD = path.join(DIST_DIR, "avatar-preload.cjs");
 const REMOTE_PRELOAD = path.join(DIST_DIR, "remote-preload.cjs");
 const WINDOW_TITLE = "HL Agents";
 
@@ -891,11 +893,26 @@ let remoteClientMode = false;
 let remoteTrust: { hostname: string; caFile: string } | null = null;
 /** 桌面端本机偏好；默认值兼容旧 HL_DESKTOP_ALLOW_CAPTURE / HL_BROWSER_PROXY 环境变量 */
 let desktopPreferences: DesktopPreferences = defaultDesktopPreferences();
+let avatarController: AvatarController | null = null;
 
 async function loadDesktopPreferences(): Promise<void> {
   const saved = await readClientConfig();
   desktopPreferences = normalizeDesktopPreferences(saved.preferences);
   applyDesktopPreferences();
+}
+
+async function writeAndApplyDesktopPreferences(next: DesktopPreferences): Promise<DesktopPreferences> {
+  await writeClientConfig({ preferences: next });
+  desktopPreferences = normalizeDesktopPreferences(next);
+  applyDesktopPreferences();
+  refreshTrayMenu();
+  return desktopPreferences;
+}
+
+async function updateDesktopPreferences(patch: DesktopPreferencesPatch): Promise<DesktopPreferences> {
+  const merged = mergeDesktopPreferencesPatch(desktopPreferences, patch);
+  if (!merged.ok) throw new Error(merged.message);
+  return writeAndApplyDesktopPreferences(merged.preferences);
 }
 
 function applyDesktopPreferences(): void {
@@ -906,6 +923,7 @@ function applyDesktopPreferences(): void {
     proxy: desktopPreferences.browserProxy,
     bypass: desktopPreferences.browserProxyBypass,
   });
+  avatarController?.onPreferencesChanged();
 }
 let tray: Tray | null = null;
 let quitting = false;
@@ -1091,6 +1109,8 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
   void win.loadURL(targetUrl);
   // 首次启动时用户可能先双击文件再完成连接；host 就绪后继续处理排队文件
   void processPendingFiles();
+  // 桌面虚拟形象「悦悦」：与主窗口同源，打开主窗口后按偏好显示
+  avatarController?.ensureWindow();
 }
 
 function isLocalFile(candidate: string): boolean {
@@ -1187,6 +1207,8 @@ function refreshTrayMenu(): void {
     Menu.buildFromTemplate([
       { label: "显示主窗口", click: showMainWindow },
       { label: "悬浮远程桌面 (Ctrl+Shift+D)", click: toggleDesktopOverlay },
+      ...(avatarController?.trayMenuItems() ?? []),
+      { type: "separator" },
       {
         label: "开机自启",
         type: "checkbox",
@@ -1646,11 +1668,8 @@ ipcMain.handle("hl:desktop-preferences-update", async (event, input: unknown) =>
   if (!mainWindowSender(event)) return { ok: false, message: "非法请求" };
   const merged = mergeDesktopPreferencesPatch(desktopPreferences, input);
   if (!merged.ok) return merged;
-  const next = merged.preferences;
-  await writeClientConfig({ preferences: next });
-  desktopPreferences = normalizeDesktopPreferences(next);
-  applyDesktopPreferences();
-  return { ok: true, preferences: { ...desktopPreferences } };
+  const next = await writeAndApplyDesktopPreferences(merged.preferences);
+  return { ok: true, preferences: { ...next } };
 });
 
 /** 右侧浏览器面板：只有主窗口能控制，页面区域坐标由 React 占位元素计算后传入 */
@@ -2126,6 +2145,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("activate", showMainWindow);
 
   app.on("before-quit", (event) => {
+    avatarController?.dispose();
     if (quitting || !embeddedHost) return;
     event.preventDefault();
     quitting = true;
@@ -2179,6 +2199,7 @@ if (!app.requestSingleInstanceLock()) {
         [
           mainWindow?.webContents.getURL() ?? "",
           overlayWindow?.webContents.getURL() ?? "",
+          avatarController?.getWindowUrl() ?? "",
           activeHostUrl,
           devUiUrl ?? "",
         ]
@@ -2202,9 +2223,23 @@ if (!app.requestSingleInstanceLock()) {
       callback(trustedMediaOrigin(origin));
     });
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
-    // 全局快捷键唤起/收起桌面悬浮远程桌面窗（Skydive 风格）
+    avatarController = createAvatarController({
+      preloadPath: AVATAR_PRELOAD,
+      getBaseUrl: () => {
+        if (remoteClientMode || !mainWindow || mainWindow.isDestroyed()) return null;
+        return currentUiBaseUrl();
+      },
+      getPreferences: () => desktopPreferences,
+      updatePreferences: updateDesktopPreferences,
+      showMainWindow,
+      refreshTrayMenu,
+    });
+    // 全局快捷键唤起/收起桌面悬浮远程桌面窗（Skydive 风格）与桌面形象「悦悦」
     try {
       globalShortcut.register("CommandOrControl+Shift+D", () => toggleDesktopOverlay());
+      globalShortcut.register("CommandOrControl+Shift+Y", () => {
+        void avatarController?.toggleVisible();
+      });
     } catch {
       // 快捷键被占用时忽略，仍可从 IPC 入口打开
     }

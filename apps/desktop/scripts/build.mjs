@@ -96,6 +96,14 @@ export async function buildMain() {
     outfile: "dist/remote-preload.cjs",
     format: "cjs",
   });
+
+  // 桌面虚拟形象「悦悦」窗口专用 preload
+  await build({
+    ...common,
+    entryPoints: ["src/avatar-preload.ts"],
+    outfile: "dist/avatar-preload.cjs",
+    format: "cjs",
+  });
 }
 
 const invokedDirectly =

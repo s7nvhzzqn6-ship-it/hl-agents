@@ -1,5 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { UiFontSize, UiTheme } from "@hl/contracts";
+import type {
+  AvatarSize,
+  DesktopPreferences,
+  DesktopPreferencesPatch,
+  UiFontSize,
+  UiTheme,
+} from "@hl/contracts";
 import {
   Card,
   CardContent,
@@ -7,9 +13,11 @@ import {
   CardTitle,
   FieldLabel,
   Select,
+  Switch,
   cn,
 } from "../../../ui/kit/index.ts";
 import { useThemeStore } from "../../../ui/theme.tsx";
+import { desktopBridge } from "../../platform/index.ts";
 import {
   appearanceDraftFrom,
   appearanceSchema,
@@ -98,6 +106,142 @@ function ThemePreferences() {
   );
 }
 
+function DesktopAvatarPreferencesCard() {
+  const preferencesApi = desktopBridge()?.preferences;
+  const [prefs, setPrefs] = useState<DesktopPreferences | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!preferencesApi) return undefined;
+    let alive = true;
+    void preferencesApi
+      .get()
+      .then((result) => {
+        if (alive && result.ok && result.preferences) setPrefs(result.preferences);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [preferencesApi]);
+
+  if (!preferencesApi) return null;
+
+  const update = async (patch: DesktopPreferencesPatch): Promise<void> => {
+    setBusy(Object.keys(patch)[0] ?? "avatar");
+    setError(null);
+    try {
+      const result = await preferencesApi.update(patch);
+      if (result.ok && result.preferences) setPrefs(result.preferences);
+      else setError(result.message ?? "保存桌面形象设置失败");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const sizeOptions: Array<{ value: AvatarSize; label: string }> = [
+    { value: "sm", label: "小" },
+    { value: "md", label: "中" },
+    { value: "lg", label: "大" },
+  ];
+
+  return (
+    <Card data-testid="desktop-avatar-settings">
+      <CardHeader>
+        <div>
+          <CardTitle>桌面形象「悦悦」</CardTitle>
+          <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+            透明置顶桌宠窗口：点击或托盘让悦悦说话，拖动移动位置。当前使用占位立绘，后续替换为正式 2.5D 形象。
+          </p>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {!prefs ? (
+          <div className="text-[12px] text-[var(--text-3)]">正在读取桌面形象设置…</div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-[var(--text-1)]">在桌面显示悦悦</div>
+                <div className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+                  关闭后仅保留托盘入口，可用 Ctrl+Shift+Y 或托盘重新显示。
+                </div>
+              </div>
+              <Switch
+                checked={prefs.avatarEnabled}
+                disabled={busy !== null}
+                onCheckedChange={(checked) => void update({ avatarEnabled: checked })}
+                aria-label="在桌面显示悦悦"
+              />
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--text-1)]">始终置顶</div>
+                  <div className="mt-0.5 text-[11px] leading-4 text-[var(--text-3)]">显示在其他窗口上方</div>
+                </div>
+                <Switch
+                  checked={prefs.avatarAlwaysOnTop}
+                  disabled={busy !== null || !prefs.avatarEnabled}
+                  onCheckedChange={(checked) => void update({ avatarAlwaysOnTop: checked })}
+                  aria-label="悦悦始终置顶"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[var(--text-1)]">锁定鼠标穿透</div>
+                  <div className="mt-0.5 text-[11px] leading-4 text-[var(--text-3)]">
+                    完全穿透鼠标，需托盘或 Ctrl+Shift+Y 恢复
+                  </div>
+                </div>
+                <Switch
+                  checked={prefs.avatarClickThrough}
+                  disabled={busy !== null || !prefs.avatarEnabled}
+                  onCheckedChange={(checked) => void update({ avatarClickThrough: checked })}
+                  aria-label="锁定鼠标穿透"
+                />
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel>桌面形象大小</FieldLabel>
+              <div className="grid max-w-xs grid-cols-3 gap-2">
+                {sizeOptions.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={busy !== null || !prefs.avatarEnabled}
+                    aria-pressed={prefs.avatarSize === option.value}
+                    onClick={() => void update({ avatarSize: option.value })}
+                    className={cn(
+                      "rounded-xl border px-3 py-2 text-[12.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]",
+                      prefs.avatarSize === option.value
+                        ? "border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--text-1)]"
+                        : "border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--text-2)] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {error ? (
+              <p role="alert" className="text-[11.5px] leading-4 text-[var(--danger)]">
+                {error}
+              </p>
+            ) : null}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function AppearanceSection({ view, saving, onSave }: SectionProps) {
   const [draft, setDraft] = useState<AppearanceDraft>(() => appearanceDraftFrom(view));
   const [error, setError] = useState<string | null>(null);
@@ -131,6 +275,7 @@ export function AppearanceSection({ view, saving, onSave }: SectionProps) {
   return (
     <div className="space-y-4">
       <ThemePreferences />
+      <DesktopAvatarPreferencesCard />
       <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
         <Card>
           <CardHeader>
