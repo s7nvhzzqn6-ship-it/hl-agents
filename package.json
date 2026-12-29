@@ -40,6 +40,7 @@
     "tokens:check": "node scripts/check-gateway-tokens.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@hl/agent-core": "workspace:*",
     "@hl/ai": "workspace:*",
     "@hl/capabilities": "workspace:*",
@@ -60,6 +61,7 @@
     "oxlint": "^1.99.0",
     "oxlint-tsgolint": "^7.1.2000",
     "playwright": "^1.65.1",
+    "rollup-plugin-visualizer": "^7.3.0",
     "typescript": "^7.0.2"
   }
 }

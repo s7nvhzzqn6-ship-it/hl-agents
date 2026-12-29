@@ -1,0 +1,19 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node", "vite/client"],
+    "allowJs": true,
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "paths": {
+      "@hl/contracts": ["../../packages/contracts/src/index.ts"],
+      "@hl/client": ["../../packages/client/src/index.ts"],
+      "@hl/client/core": ["../../packages/client/src/core/index.ts"],
+      "@hl/client-next": ["./src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"],
+  "exclude": []
+}
