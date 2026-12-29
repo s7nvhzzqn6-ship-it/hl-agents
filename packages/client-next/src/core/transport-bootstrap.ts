@@ -38,7 +38,7 @@ export interface ClientTransportMeta {
 
 interface TransportBootstrapGlobals {
   localStorage?: { getItem(key: string): string | null };
-  location?: { protocol?: string; host?: string; search?: string };
+  location?: { protocol?: string; host?: string; hostname?: string; search?: string };
   __HL_TRANSPORT_V2__?: unknown;
   __hlTransportManager?: TransportManager;
   addEventListener?: (type: string, listener: () => void) => void;
@@ -72,6 +72,18 @@ function isTransportV2Requested(): boolean {
     }
   }
   return true;
+}
+
+function isDirectLocalOrigin(): boolean {
+  const hostname = bootstrapGlobals.location?.hostname?.trim().toLowerCase();
+  if (!hostname) return false;
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]" ||
+    hostname === "0.0.0.0"
+  );
 }
 
 function isP2PRequested(): boolean {
@@ -244,6 +256,9 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
   initialized = true;
   if (!meta) return false;
   if (meta.gatewayMode === false) return false;
+  // 桌面端本机直连（127.0.0.1 / localhost 访问内嵌 Host）不需要也不应启用 Gateway 传输层；
+  // 只有经 Gateway 入口访问（手机 PWA/浏览器、桌面端远程窗口）才走 P2P/Relay。
+  if (isDirectLocalOrigin()) return false;
   if (!isTransportV2Requested()) return false;
 
   const relayUrl = resolveRelayUrl();

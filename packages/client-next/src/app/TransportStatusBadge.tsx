@@ -6,7 +6,28 @@ import {
   type TransportManagerSnapshot,
 } from "../core/index.ts";
 
-type Mode = "p2p" | "relay" | "connecting" | "offline" | "idle";
+type Mode =
+  | "local"
+  | "p2p"
+  | "relay"
+  | "connecting"
+  | "offline"
+  | "idle";
+
+function isDirectLocalOrigin(): boolean {
+  try {
+    const hostname = window.location.hostname.trim().toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "::1" ||
+      hostname === "[::1]" ||
+      hostname === "0.0.0.0"
+    );
+  } catch {
+    return false;
+  }
+}
 
 function resolveMode(snapshot: TransportManagerSnapshot): Mode {
   if (snapshot.state === "connected") {
@@ -26,6 +47,12 @@ const MODE_META: Record<
   Mode,
   { label: string; dot: string; text: string; title: string }
 > = {
+  local: {
+    label: "本机直连",
+    dot: "bg-emerald-500",
+    text: "text-[var(--text-2)]",
+    title: "当前直接访问本机内嵌 Host，不经过 Gateway",
+  },
   p2p: {
     label: "P2P 直连",
     dot: "bg-emerald-500",
@@ -66,11 +93,11 @@ export function TransportStatusBadge() {
 
   useEffect(() => subscribeClientTransport(setSnapshot), []);
 
-  if (!snapshot) return null;
+  if (!snapshot && !isDirectLocalOrigin()) return null;
 
-  const mode = resolveMode(snapshot);
+  const mode: Mode = snapshot ? resolveMode(snapshot) : "local";
   const meta = MODE_META[mode];
-  const fallbackCount = snapshot.counts.fallbacks;
+  const fallbackCount = snapshot?.counts.fallbacks ?? 0;
   const title =
     fallbackCount > 0 && mode === "relay"
       ? `${meta.title}（已回退 ${fallbackCount} 次）`
@@ -90,6 +117,8 @@ export function TransportStatusBadge() {
           <Link2 size={12} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
         ) : mode === "offline" ? (
           <ShieldAlert size={12} className="shrink-0 text-rose-500" />
+        ) : mode === "local" ? (
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
         ) : (
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
         )}
