@@ -3901,6 +3901,19 @@ export class BotManager {
     if (!target) throw new Error("target bot not found: " + toRaw);
     const taskText = task.trim();
     const contextText = extraContext?.trim() || undefined;
+    // 后台回合（定时任务/扫描/上报汇总）发起的委派，结果只进收件箱，不写回主对话。
+    let backgroundDelegation = false;
+    if (options.turnId) {
+      const sourceState = this.states.get(fromBotId) ?? (await this.ensureState(fromBotId).catch(() => null));
+      const sourceTurn = sourceState?.record.turns.find((turn) => turn.id === options.turnId);
+      backgroundDelegation = Boolean(
+        sourceTurn &&
+          (sourceTurn.silent === true ||
+            sourceTurn.internal === true ||
+            sourceTurn.kind === "scheduled" ||
+            sourceTurn.kind === "notice"),
+      );
+    }
     const targetState = await this.ensureState(target.id);
     const contract = buildTaskContract({
       objective: taskText + (contextText ? "\n" + contextText : ""),
@@ -4041,6 +4054,7 @@ export class BotManager {
       ...(options.turnId ? { fromTurnId: options.turnId } : {}),
       delegationId,
       ...(matterId ? { matterId } : {}),
+      ...(backgroundDelegation ? { background: true } : {}),
     });
     this.logger?.({
       event: "web.delegate.started",
@@ -4261,8 +4275,28 @@ export class BotManager {
           done,
           files: files.map((file) => ({ name: file.name, url: file.url })),
         });
+        // 后台委派：交给收件箱而不是唤醒来源助理在主对话里汇报。
+        if (pending.background) {
+          await this.publishNotice({
+            fromBotId: pending.targetId,
+            sourceName: pending.targetName,
+            title: pending.task.replace(/\s+/g, " ").trim().slice(0, 80) || "后台委派结果",
+            detail: content,
+            sourceType: done ? "delegation" : "failure",
+          }).catch((error) => {
+            this.logger?.({
+              event: "web.delegate.background_inbox_failed",
+              fromBotId: pending.fromBotId,
+              targetId: pending.targetId,
+              turnId: targetTurn.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+          return;
+        }
         this.scheduleMatterSynthesis(pending.matterId, pending.fromBotId);
       },
+      publishNotice: (input) => this.publishNotice(input),
       startDelegationRetry: async (pending, previousTurn, evidence) => {
         try {
           const sourceDefinition = await this.registry.get(pending.fromBotId).catch(() => null);

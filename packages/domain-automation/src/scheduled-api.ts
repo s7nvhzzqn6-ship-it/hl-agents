@@ -39,8 +39,8 @@ export const BOT_AUTOMATION_SEEDS = [
       "巡视（只读，不要执行实际任务、不要改动文件/配置、不要对外发消息、不要委派新任务）。" +
       "快速检查你职责范围内可读取的工作区、知识库和已知线索，找出 0–2 件真正值得用户现在知道或下一步推进的事项。" +
       "不要重复已经汇报过或已经完成的事项；没有值得提醒的，只回复「无新事项」。" +
-      "有值得提醒的：子 Bot 调用 bot_notify_main（title 简短，detail 1–3 句，dedupeKey 稳定），主 Bot 直接用 1–3 句回复要点；" +
-      "不要代替用户做决定，也不要在本轮顺手修复问题。整个巡视控制在一轮内完成，不做大规模扫描。",
+      "有值得提醒的：调用 bot_notify_main（title 简短，detail 1–3 句，dedupeKey 稳定）写入收件箱；" +
+      "不要在主对话里汇报，也不要代替用户做决定，更不要在本轮顺手修复问题。整个巡视控制在一轮内完成，不做大规模扫描。",
   },
   {
     name: "记忆维护",
@@ -53,6 +53,66 @@ export const BOT_AUTOMATION_SEEDS = [
       "完成后只回一句整理结果（如「已整理：1 条记录」或「无补充」）。",
   },
 ] as const;
+
+/** 后台任务结果是否值得进收件箱：过滤空回复与“无新事项”这类闲聊式收尾。 */
+function isMeaningfulScheduledSummary(text: string): boolean {
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (cleaned.length < 2) return false;
+  if (/^(无新事项|无补充|无新增|无变化|一切正常|无需处理|没有需要提醒)[。.!！\s]*$/.test(cleaned)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 后台定时任务的结果不再进入任何 Bot 的聊天窗口，而是作为收件箱通知投递。
+ * silent=true 的任务保持“只写运行记录”，除非 Bot 自己调用 bot_notify_main。
+ */
+async function deliverScheduledInbox(
+  ctx: Ctx,
+  task: ScheduledTaskRecord,
+  botId: string,
+  result: { status: string; summary?: string; error?: string; tools?: Array<{ name?: string; state?: string }> },
+): Promise<void> {
+  if (!ctx.publishNotice) return;
+  if (task.silent === true) return;
+  try {
+    if (result.status === "succeeded") {
+      const text = (result.summary ?? "").trim();
+      if (!isMeaningfulScheduledSummary(text)) return;
+      // 本轮已经调用过 bot_notify_main 时，通知正文已经入箱，不再追加重复摘要。
+      const notified = result.tools?.some(
+        (tool) => tool.name === "bot_notify_main" && tool.state === "done",
+      );
+      if (notified) return;
+      await ctx.publishNotice({
+        fromBotId: botId,
+        title: task.name,
+        detail: text.slice(0, 20_000),
+        sourceType: "scheduled",
+        taskName: task.name,
+        dedupeKey: "scheduled:" + task.id,
+      });
+      return;
+    }
+    if (result.status === "failed") {
+      await ctx.publishNotice({
+        fromBotId: botId,
+        title: `${task.name} 运行失败`,
+        detail: result.error ? `错误：${result.error}` : "定时任务未能完成",
+        sourceType: "failure",
+        taskName: task.name,
+        dedupeKey: "scheduled-failed:" + task.id,
+      });
+    }
+  } catch (error) {
+    ctx.logger?.({
+      event: "web.scheduled.inbox_failed",
+      taskId: task.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 
 export interface TriggerEvent {
   kind: "file" | "webhook";
@@ -103,6 +163,7 @@ interface Ctx {
         status: string;
         assistant?: { content?: string } | null;
         errorCode?: string;
+        tools?: Array<{ name?: string; state?: string }>;
       }>;
     };
   }>;
@@ -139,6 +200,16 @@ interface Ctx {
   notificationCallConnector(input: ConnectorCallInput): Promise<{ ok: boolean; error?: { message: string } }>;
   notificationResolveSecret(ref: string): Promise<string | null>;
   notificationStartSkill(botId: string, prompt: string): Promise<unknown>;
+  /** 把后台任务结果投递到主 Bot 收件箱（由宿主 inbox 门面提供） */
+  publishNotice?(input: {
+    fromBotId: string;
+    title: string;
+    detail?: string;
+    dedupeKey?: string;
+    sourceName?: string;
+    sourceType?: "notice" | "scheduled" | "delegation" | "proactive" | "failure" | "reply" | "question";
+    taskName?: string;
+  }): Promise<{ id: string; deduped: boolean; muted?: boolean }>;
   runSchedulerTick(now?: number): Promise<void>;
   syncFileTriggers(): Promise<void>;
   handleTrigger(taskId: string, event: TriggerEvent): Promise<ScheduledTaskRunView | null>;
@@ -486,11 +557,17 @@ export const scheduledApi = {
     }
     if (!definition || definition.status !== "active") {
       await finish({ status: "failed", error: "BOT_UNAVAILABLE" });
+      if (!internal) {
+        await deliverScheduledInbox(this, task, botId, { status: "failed", error: "BOT_UNAVAILABLE" });
+      }
       return finalRun;
     }
     const state = this.states.get(botId);
     if (state?.record.turns.some((turn) => turn.status === "running")) {
       await finish({ status: "failed", error: "BOT_BUSY" });
+      if (!internal) {
+        await deliverScheduledInbox(this, task, botId, { status: "failed", error: "BOT_BUSY" });
+      }
       return finalRun;
     }
 
@@ -512,12 +589,21 @@ export const scheduledApi = {
       if (!turn || turn.status === "running") return;
       done = true;
       const succeeded = turn.status === "done";
+      const rawSummary = turn.assistant?.content ?? "";
       await finish({
         status: succeeded ? "succeeded" : "failed",
         turnId,
-        summary: (turn.assistant?.content ?? "").slice(0, 1_000) || undefined,
+        summary: rawSummary.slice(0, 1_000) || undefined,
         ...(succeeded ? {} : { error: turn.errorCode ?? "TURN_FAILED" }),
       });
+      if (!internal) {
+        await deliverScheduledInbox(this, task, botId, {
+          status: succeeded ? "succeeded" : "failed",
+          summary: rawSummary,
+          ...(succeeded ? {} : { error: turn.errorCode ?? "TURN_FAILED" }),
+          ...(turn.tools ? { tools: turn.tools } : {}),
+        });
+      }
       cleanup();
     };
     unsubscribe = this.subscribeHostEvents((event) => {
@@ -542,10 +628,11 @@ export const scheduledApi = {
         prompt,
         (options?.idPrefix ?? "sched") + "-" + randomUUID(),
         {
+          // 后台运行永不进入聊天窗口：结果按任务是否静默决定只写运行记录或投递收件箱。
           background: true,
           kind: "scheduled",
           taskName: task.name,
-          silent: task.silent === true,
+          silent: true,
         },
       );
       turnId = started.turnId;

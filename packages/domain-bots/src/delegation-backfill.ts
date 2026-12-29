@@ -37,6 +37,8 @@ export type DelegationBackfill = {
   /** 委派账本 id 与承载事项：有 matterId 时结果交给主助理汇总，不直接插入原文 Turn */
   delegationId?: string;
   matterId?: string;
+  /** 后台发起的委派（来自定时任务/后台回合）：结果进收件箱，不写回对话 */
+  background?: boolean;
 };
 
 /** 回填只依赖的会话切片，避免把整个 BotManager 引进来 */
@@ -81,6 +83,15 @@ export interface BackfillCtx {
     errorCode?: string;
     files: TurnFileView[];
   }) => Promise<void>;
+  /** 后台通知投递到收件箱（宿主统一通知总线） */
+  publishNotice?: (input: {
+    fromBotId: string;
+    title: string;
+    detail?: string;
+    dedupeKey?: string;
+    sourceName?: string;
+    sourceType?: "notice" | "scheduled" | "delegation" | "proactive" | "failure" | "reply" | "question";
+  }) => Promise<{ id: string; deduped: boolean; muted?: boolean }>;
 }
 
 export interface DelegationBackfillBook {
@@ -259,6 +270,30 @@ export function createDelegationBackfill(): DelegationBackfillBook {
           error: error instanceof Error ? error.message : String(error),
         });
         // 事项记录失败时回退到旧的原文回填，至少不丢结果。
+      }
+    }
+    // 后台发起的委派：结果作为收件箱通知，不写回任何对话窗口。
+    if (pending.background && ctx.publishNotice) {
+      const firstLine = (content.split("\n")[0] ?? "").trim().slice(0, 100);
+      try {
+        await ctx.publishNotice({
+          fromBotId: pending.targetId,
+          sourceName: pending.targetName,
+          title: pending.task.replace(/\s+/g, " ").trim().slice(0, 80) || "后台委派结果",
+          detail: content,
+          sourceType: done ? "delegation" : "failure",
+        });
+        return;
+      } catch (error) {
+        ctx.logger?.({
+          event: "web.delegate.background_inbox_failed",
+          fromBotId: pending.fromBotId,
+          targetId: pending.targetId,
+          turnId: targetTurn.id,
+          error: error instanceof Error ? error.message : String(error),
+          result: firstLine,
+        });
+        // 投递失败时继续走旧回填，至少保留结果。
       }
     }
     const status: TurnView["status"] = done

@@ -9,14 +9,30 @@ export interface InboxView {
   unreadTotal: number;
 }
 
+/** 收件箱条目来源类型：区分后台通知、定时任务、子 Bot 汇报、失败与主动建议 */
+export type InboxEntrySource =
+  | "notice"
+  | "scheduled"
+  | "delegation"
+  | "proactive"
+  | "failure"
+  | "reply"
+  | "question";
+
 export interface InboxEntryView {
   id: string;
   botId: string;
   botName?: string;
   type: "reply" | "question" | "failure" | "notice";
   title: string;
-  /** 通知正文；收件箱卡片与桌面通知都会展示 */
+  /** 通知正文（完整内容，收件箱详情弹窗与桌面通知都会展示） */
   detail?: string;
+  /** 真实来源名称（例如上报的子 Bot 名或任务名）；缺省时用 botName */
+  sourceName?: string;
+  /** 来源类型，用于收件箱详情展示与筛选 */
+  sourceType?: InboxEntrySource;
+  /** 定时任务名称（sourceType = scheduled 时） */
+  taskName?: string;
   turnId?: string;
   /** 主动建议 id；有值时收件箱卡片展示采纳/忽略操作 */
   suggestionId?: string;

@@ -101,6 +101,7 @@ function ThemePreferences() {
 export function AppearanceSection({ view, saving, onSave }: SectionProps) {
   const [draft, setDraft] = useState<AppearanceDraft>(() => appearanceDraftFrom(view));
   const [error, setError] = useState<string | null>(null);
+  const setFontSize = useThemeStore((state) => state.setFontSize);
 
   useEffect(() => {
     setDraft(appearanceDraftFrom(view));
@@ -121,6 +122,7 @@ export function AppearanceSection({ view, saving, onSave }: SectionProps) {
     try {
       const updated = await onSave(parsed.data);
       setDraft(appearanceDraftFrom(updated));
+      setFontSize(updated.uiFontSize);
     } catch (caught) {
       setError(errorMessage(caught));
     }
@@ -144,9 +146,12 @@ export function AppearanceSection({ view, saving, onSave }: SectionProps) {
               <Select
                 value={draft.uiFontSize}
                 disabled={saving}
-                onChange={(event) =>
-                  setDraft({ ...draft, uiFontSize: event.target.value as UiFontSize })
-                }
+                onChange={(event) => {
+                  const next = event.target.value as UiFontSize;
+                  setDraft({ ...draft, uiFontSize: next });
+                  // 选择即预览并记到本机，点保存后再写入服务端设置。
+                  setFontSize(next);
+                }}
               >
                 <option value="sm">标准</option>
                 <option value="md">较大</option>

@@ -21,6 +21,35 @@ body,
   height: 100%;
 }
 
+/* 界面字号（浏览器兜底；桌面端用 Electron setZoomFactor）：body 缩放并反算宽高，避免溢出。 */
+html[data-font-size="md"] body {
+  zoom: 1.08;
+  width: calc(100% / 1.08);
+  height: calc(100% / 1.08);
+}
+
+html[data-font-size="lg"] body {
+  zoom: 1.16;
+  width: calc(100% / 1.16);
+  height: calc(100% / 1.16);
+}
+
+html[data-font-size="md"] .h-dvh {
+  height: calc(100dvh / 1.08);
+}
+
+html[data-font-size="md"] .min-h-dvh {
+  min-height: calc(100dvh / 1.08);
+}
+
+html[data-font-size="lg"] .h-dvh {
+  height: calc(100dvh / 1.16);
+}
+
+html[data-font-size="lg"] .min-h-dvh {
+  min-height: calc(100dvh / 1.16);
+}
+
 body {
   margin: 0;
   background: var(--canvas);

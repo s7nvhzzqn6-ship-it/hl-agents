@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   /** 让窗口边框与页面内主题保持一致 */
   setTheme: (source: "light" | "dark" | "system"): void =>
     ipcRenderer.send("hl:set-theme", source),
+  /** 界面字号 → 当前窗口缩放（1 为标准，1.08 较大，1.16 特大） */
+  setZoom: (factor: number): void => ipcRenderer.send("hl:set-zoom", factor),
   /** 系统文件关联 / 命令行打开的文件 */
   onOpenFile: (
     callback: (file: { path: string; name: string; bytes: number }) => void,

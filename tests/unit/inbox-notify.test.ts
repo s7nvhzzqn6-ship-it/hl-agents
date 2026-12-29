@@ -6,6 +6,7 @@ import path from "node:path";
 import { InboxStore } from "@hl/domain-bots";
 import { inboxApi } from "@hl/domain-bots";
 import { collaborationTools } from "@hl/domain-bots";
+import { createDelegationBackfill } from "@hl/domain-bots";
 import { NotificationPreferenceStore } from "@hl/domain-intelligence";
 
 function makeCtx(root: string) {
@@ -43,9 +44,15 @@ function makeCtx(root: string) {
     },
     inboxView: () => inboxApi.inboxView.call(ctx as never),
     recomputeUnread: () => inboxApi.recomputeUnread.call(ctx as never),
-    publishNotice: (
-      input: { fromBotId: string; title: string; detail?: string; dedupeKey?: string },
-    ) => inboxApi.publishNotice.call(ctx as never, input),
+    publishNotice: (input: {
+      fromBotId: string;
+      title: string;
+      detail?: string;
+      dedupeKey?: string;
+      sourceName?: string;
+      sourceType?: "notice" | "scheduled" | "delegation" | "proactive" | "failure" | "reply" | "question";
+      taskName?: string;
+    }) => inboxApi.publishNotice.call(ctx as never, input),
   };
   return { ctx, events, turns, contextNotes, conversations };
 }
@@ -190,6 +197,102 @@ test("notification preferences: 关键词全部命中才静默，且可移除", 
     assert.equal(await store.isMuted("GitHub only"), false, "只命中部分词不应静默");
     assert.equal(await store.remove(rule.id), true);
     assert.equal(await store.isMuted("GitHub CI failed"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("inbox: publishNotice 保存完整正文与来源类型，供详情弹窗展示", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-inbox-detail-"));
+  try {
+    const { ctx } = makeCtx(root);
+    const longDetail = "第一段\n" + "详情".repeat(1500);
+    await ctx.publishNotice({
+      fromBotId: "worker",
+      title: "长报告",
+      detail: longDetail,
+      sourceType: "scheduled",
+      taskName: "巡检任务",
+    });
+    const entry = (await ctx.inboxView()).entries[0]!;
+    assert.equal(entry.sourceName, "通信助手");
+    assert.equal(entry.sourceType, "scheduled");
+    assert.equal(entry.taskName, "巡检任务");
+    assert.ok((entry.detail ?? "").length > 2000, "正文不应在 2000 字处截断");
+    assert.ok(entry.detail?.startsWith("第一段"));
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("inbox: 后台委派结果只进收件箱，不写回来源对话", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-inbox-delegation-"));
+  try {
+    const { ctx } = makeCtx(root);
+    const main = {
+      record: { botId: "main", turns: [] as unknown[], messages: [] as unknown[] },
+      profile: { name: "主 Bot" },
+      runtime: { appendContextMessage: () => undefined },
+    };
+    const backfillCtx = {
+      states: new Map([["main", main]]),
+      registry: { get: async () => ({ status: "active" }) },
+      inbox: (ctx as unknown as { inbox: unknown }).inbox,
+      inboxUnread: new Map<string, number>(),
+      store: { root },
+      activeDelegations: new Set<string>(),
+      epoch: "test",
+      ensureState: async () => main,
+      saveNow: async () => undefined,
+      collectDelegationFiles: async () => [],
+      appendTurnEnd: async () => undefined,
+      broadcastHost: () => undefined,
+      broadcast: () => undefined,
+      metaOf: () => ({ botId: "main" }),
+      activeTurnOf: () => null,
+      hasOwnRunningTurn: () => false,
+      linkedWorkspacePaths: () => [],
+      turnFilesNote: () => "",
+      publishNotice: (input: {
+        fromBotId: string;
+        title: string;
+        detail?: string;
+        dedupeKey?: string;
+        sourceName?: string;
+        sourceType?: "notice" | "scheduled" | "delegation" | "proactive" | "failure" | "reply" | "question";
+        taskName?: string;
+      }) => inboxApi.publishNotice.call(ctx as never, input),
+    };
+    const book = createDelegationBackfill();
+    const targetTurn = {
+      id: "turn-target",
+      botId: "worker",
+      clientTurnId: "c1",
+      status: "done",
+      startedAt: Date.now() - 1000,
+      endedAt: Date.now(),
+      user: { id: "u1", role: "user", content: "巡检", createdAt: Date.now() - 1000 },
+      assistant: { id: "a1", role: "assistant", content: "发现 2 台设备重启", deliveryStatus: "delivered", createdAt: Date.now() },
+      tools: [],
+    } as never;
+    book.pending.set("turn-target", {
+      kind: "tool",
+      fromBotId: "main",
+      targetId: "worker",
+      targetName: "通信助手",
+      task: "巡检设备",
+      startedAt: Date.now() - 1000,
+      background: true,
+    });
+    await book.complete(backfillCtx as never, targetTurn);
+    assert.equal(main.record.turns.length, 0, "后台委派结果不应写回主对话 Turn");
+    const view = await inboxApi.inboxView.call(ctx as never);
+    assert.equal(view.unreadTotal, 1);
+    const entry = view.entries[0]!;
+    assert.equal(entry.sourceName, "通信助手");
+    assert.equal(entry.sourceType, "delegation");
+    assert.match(entry.detail ?? "", /发现 2 台设备重启/);
+    assert.match(entry.title, /巡检设备/);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

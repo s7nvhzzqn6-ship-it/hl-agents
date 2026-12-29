@@ -20,4 +20,5 @@ contextBridge.exposeInMainWorld("hlDesktop", {
     }),
   setTheme: (source: "light" | "dark" | "system"): void =>
     ipcRenderer.send("hl:set-theme", source),
+  setZoom: (factor: number): void => ipcRenderer.send("hl:set-zoom", factor),
 });

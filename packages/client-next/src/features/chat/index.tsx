@@ -135,10 +135,11 @@ function ChatSession({
 
   const turns = useMemo(() => {
     const activeIds = new Set(activeTurns.map((turn) => turn.id));
-    const history = historyTurns.filter(
-      (turn) => !turn.internal && !turn.silent && !activeIds.has(turn.id),
-    );
-    const active = activeTurns.filter((turn) => !turn.internal && !turn.silent);
+    // 后台定时任务与旧版通知回合不再出现在主对话里（统一收件箱查看）。
+    const visible = (turn: (typeof historyTurns)[number]): boolean =>
+      !turn.internal && !turn.silent && turn.kind !== "notice" && turn.kind !== "scheduled";
+    const history = historyTurns.filter((turn) => visible(turn) && !activeIds.has(turn.id));
+    const active = activeTurns.filter((turn) => visible(turn));
     return [...history, ...active];
   }, [historyTurns, activeTurns]);
 

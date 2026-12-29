@@ -90,12 +90,27 @@ export const inboxApi = {
    */
   async publishNotice(
     this: Ctx,
-    input: { fromBotId: string; title: string; detail?: string; dedupeKey?: string },
+    input: {
+      fromBotId: string;
+      title: string;
+      detail?: string;
+      dedupeKey?: string;
+      /** 真实来源名称；缺省用来源 Bot 名。用于后台定时任务、事项汇总等 */
+      sourceName?: string;
+      /** 来源类型：默认 notice */
+      sourceType?: InboxEntryView["sourceType"];
+      /** 定时任务名称 */
+      taskName?: string;
+    },
   ): Promise<{ id: string; deduped: boolean; muted?: boolean }> {
     const rawTitle = redactSecrets(input.title.trim()).slice(0, 120);
     if (!rawTitle) throw new Error("title is required");
-    const detail = redactSecrets((input.detail ?? "").trim()).slice(0, 2_000);
-    const source = this.states.get(input.fromBotId)?.profile.name?.trim() || input.fromBotId;
+    // 收件箱保存完整正文供详情弹窗展示，不再在 2000 字处截断。
+    const detail = redactSecrets((input.detail ?? "").trim()).slice(0, 20_000);
+    const source =
+      input.sourceName?.trim() ||
+      this.states.get(input.fromBotId)?.profile.name?.trim() ||
+      input.fromBotId;
     const title = (source + "：" + rawTitle).slice(0, 120);
     const mainId = mainBotIdFor((await this.registry?.get(input.fromBotId))?.ownerUserId);
     if (await this.isNotificationMuted(title + "\n" + detail)) {
@@ -120,6 +135,9 @@ export const inboxApi = {
       type: "notice",
       title,
       ...(detail ? { detail } : {}),
+      sourceName: source,
+      sourceType: input.sourceType ?? "notice",
+      ...(input.taskName?.trim() ? { taskName: input.taskName.trim().slice(0, 120) } : {}),
       createdAt: Date.now(),
       read: false,
     });

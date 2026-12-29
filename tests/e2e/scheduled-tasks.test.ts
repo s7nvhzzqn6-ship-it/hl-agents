@@ -136,6 +136,12 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     await seedBots(path.join(dataDir, "bots-registry"));
     server = await start(workspace, dataDir, new ScheduleProvider());
     const cookie = await authCookie(server);
+    // 清掉出场自动绑定的巡视/记忆维护，避免模拟到点 tick 时触发无关种子任务。
+    for (const seed of (await view(server, cookie)).tasks) {
+      if (seed.name === "巡视" || seed.name === "记忆维护") {
+        await call(server, cookie, "/api/scheduled-tasks/" + seed.id, "DELETE");
+      }
+    }
 
     const bots = (await call(server, cookie, "/api/scheduled-tasks/bots")).json as Array<{
       id: string;
@@ -153,7 +159,7 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     assert.equal(created.status, 201);
     const id = created.json.id as string;
     assert.ok(id.startsWith("sched-"));
-    assert.equal((await view(server, cookie)).tasks.length, 1);
+    assert.equal((await view(server, cookie)).tasks.some((task) => task.id === id), true);
 
     const disabled = await call(server, cookie, "/api/scheduled-tasks/" + id, "PATCH", {
       enabled: false,
@@ -168,21 +174,23 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     assert.equal(mainRun.status, 200);
     assert.equal((await waitRun(server, cookie, id)).status, "succeeded");
     assert.match((await waitRun(server, cookie, id)).summary ?? "", /主 Bot 定时执行完毕/);
+    // 后台定时任务不再在主对话里出现，而是以通知形式进入收件箱。
+    const inbox = (await call(server, cookie, "/api/inbox")).json as {
+      entries: Array<{ title: string; detail?: string; sourceType?: string; taskName?: string }>;
+    };
+    const notice = inbox.entries.find(
+      (entry) => entry.taskName === "主任务" && entry.detail?.includes("主 Bot 定时执行完毕"),
+    );
+    assert.ok(notice, "scheduled result should be delivered to the inbox");
+    assert.equal(notice?.sourceType, "scheduled");
     const conversation = await call(server, cookie, "/api/bots/main/conversation");
     const scheduledTurn = (
       conversation.json.turns as Array<{
         user: { content: string };
-        kind?: string;
-        taskName?: string;
+        silent?: boolean;
       }>
     ).find((turn) => turn.user.content.includes("看看今日股票"));
-    assert.ok(scheduledTurn, "scheduled prompt should be delivered directly to the target bot");
-    assert.equal(
-      scheduledTurn?.kind,
-      "scheduled",
-      "scheduled turn should be marked so the chat renders a compact card",
-    );
-    assert.equal(scheduledTurn?.taskName, "主任务", "compact card should show the task name");
+    assert.ok(!scheduledTurn || scheduledTurn.silent === true, "scheduled turn must stay hidden from chat");
 
     const worker = await call(server, cookie, "/api/scheduled-tasks", "POST", {
       name: "工作 Bot 任务",
@@ -197,11 +205,23 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     const workerRun = await waitRun(server, cookie, workerId);
     assert.equal(workerRun.status, "succeeded");
     assert.equal(workerRun.summary, "工作 Bot 定时执行完毕");
-    const healthConversation = (await call(server, cookie, "/api/bots/health/conversation"))
-      .json as { turns: Array<{ user: { content: string } }> };
+    const inboxAfterWorker = (await call(server, cookie, "/api/inbox")).json as {
+      entries: Array<{ sourceName?: string; detail?: string; taskName?: string }>;
+    };
     assert.ok(
-      healthConversation.turns.some((turn) => turn.user.content.includes("提醒我喝水")),
-      "scheduled prompt should be delivered directly to the target bot",
+      inboxAfterWorker.entries.some(
+        (entry) =>
+          entry.taskName === "工作 Bot 任务" && entry.detail?.includes("工作 Bot 定时执行完毕"),
+      ),
+      "子 Bot 定时任务结果也应进收件箱",
+    );
+    const healthConversation = (await call(server, cookie, "/api/bots/health/conversation"))
+      .json as { turns: Array<{ user: { content: string }; silent?: boolean }> };
+    assert.ok(
+      !healthConversation.turns.some(
+        (turn) => !turn.silent && turn.user.content.includes("提醒我喝水"),
+      ),
+      "scheduled prompt should not appear in visible chat",
     );
 
     const mainOnly = (await call(server, cookie, "/api/scheduled-tasks?botId=main")).json as ScheduledTasksView;
@@ -209,7 +229,12 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     assert.equal(mainOnly.tasks.some((task) => task.id === workerId), false);
     assert.equal(mainOnly.runs.some((run) => run.taskId === workerId), false);
     const healthOnly = (await call(server, cookie, "/api/scheduled-tasks?botId=health")).json as ScheduledTasksView;
-    assert.deepEqual(healthOnly.tasks.map((task) => task.id), [workerId]);
+    assert.deepEqual(
+      healthOnly.tasks
+        .filter((task) => task.name !== "巡视" && task.name !== "记忆维护")
+        .map((task) => task.id),
+      [workerId],
+    );
     assert.equal(healthOnly.runs.some((run) => run.taskId === id), false);
 
     // 到点触发：用注入的 now 避免等待真实 15s tick
@@ -270,7 +295,10 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     await server.close();
     server = await start(workspace, dataDir, new ScheduleProvider());
     const restarted = await view(server, await authCookie(server));
-    assert.equal(restarted.tasks.length, 4);
+    assert.equal(
+      restarted.tasks.filter((task) => task.name !== "巡视" && task.name !== "记忆维护").length,
+      4,
+    );
     assert.equal(
       restarted.runs.filter((run) => run.taskId === missedId && run.status === "missed").length,
       1,
@@ -379,11 +407,14 @@ test("scheduled: webhook trigger 鉴权、去重与执行", async () => {
 
     const run = await waitRun(server, cookie, id);
     assert.equal(run.trigger?.kind, "webhook");
-    const conversation = await call(server, cookie, "/api/bots/main/conversation");
+    const inbox = (await call(server, cookie, "/api/inbox")).json as {
+      entries: Array<{ title: string; detail?: string; sourceType?: string }>;
+    };
     assert.ok(
-      (conversation.json.turns as Array<{ user: { content: string } }>).some((turn) =>
-        turn.user.content.includes("新邮件"),
+      inbox.entries.some(
+        (entry) => entry.title.includes("Webhook 任务") && entry.detail?.includes("主 Bot 定时执行完毕"),
       ),
+      "webhook 后台任务结果应进收件箱而不是主对话",
     );
 
     const rotated = await call(server, cookie, "/api/scheduled-tasks/" + id + "/webhook-token", "POST");
@@ -443,7 +474,12 @@ test("scheduled: 拒绝非法输入、未知任务与非 GET 列表请求", asyn
     assert.ok(Array.isArray(bots.json));
     const list = await call(server, cookie, "/api/scheduled-tasks");
     assert.equal(list.status, 200);
-    assert.deepEqual(list.json.tasks, []);
+    assert.deepEqual(
+      list.json.tasks.filter(
+        (task: { name: string }) => task.name !== "巡视" && task.name !== "记忆维护",
+      ),
+      [],
+    );
   } finally {
     if (server) await server.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });

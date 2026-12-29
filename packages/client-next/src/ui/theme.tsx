@@ -1,13 +1,17 @@
 import { create } from "zustand";
 import { Sun, Moon } from "lucide-react";
 import { useEffect } from "react";
+import type { UiFontSize } from "@hl/contracts";
+import { api } from "../core/index.ts";
 import { IconButton } from "./kit/IconButton.tsx";
 
 type ThemeMode = "light" | "dark";
 type Accent = "copper" | "teal" | "indigo" | "rose";
+type FontSize = UiFontSize;
 
 const THEME_KEY = "hl.theme";
 const ACCENT_KEY = "hl.accent";
+const FONT_SIZE_KEY = "hl.fontSize";
 
 function readInitialTheme(): ThemeMode {
   try {
@@ -29,15 +33,36 @@ function readInitialAccent(): Accent {
   return "copper";
 }
 
+function readInitialFontSize(): FontSize {
+  try {
+    const stored = localStorage.getItem(FONT_SIZE_KEY);
+    if (stored === "sm" || stored === "md" || stored === "lg") return stored;
+  } catch {
+    // ignore
+  }
+  return "md";
+}
+
+function persistFontSize(fontSize: FontSize): void {
+  try {
+    localStorage.setItem(FONT_SIZE_KEY, fontSize);
+  } catch {
+    // ignore
+  }
+}
+
 export const useThemeStore = create<{
   theme: ThemeMode;
   accent: Accent;
+  fontSize: FontSize;
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setAccent: (accent: Accent) => void;
+  setFontSize: (fontSize: FontSize) => void;
 }>((set) => ({
   theme: typeof window === "undefined" ? "light" : readInitialTheme(),
   accent: typeof window === "undefined" ? "copper" : readInitialAccent(),
+  fontSize: typeof window === "undefined" ? "md" : readInitialFontSize(),
   setTheme: (theme) => {
     try {
       localStorage.setItem(THEME_KEY, theme);
@@ -64,18 +89,53 @@ export const useThemeStore = create<{
     }
     set({ accent });
   },
+  setFontSize: (fontSize) => {
+    persistFontSize(fontSize);
+    set({ fontSize });
+  },
 }));
 
-/** 将主题状态同步到 <html data-theme data-accent>（兼容既有 tokens.css）。 */
+/** 将主题、强调色与界面字号同步到 <html>（字号由 CSS zoom 统一缩放全部硬编码像素字号）。 */
 export function ThemeEffect() {
   const theme = useThemeStore((state) => state.theme);
   const accent = useThemeStore((state) => state.accent);
+  const fontSize = useThemeStore((state) => state.fontSize);
+  const setFontSize = useThemeStore((state) => state.setFontSize);
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute("data-theme", theme);
     if (accent === "copper") root.removeAttribute("data-accent");
     else root.setAttribute("data-accent", accent);
   }, [theme, accent]);
+  useEffect(() => {
+    const root = document.documentElement;
+    const factor = fontSize === "lg" ? 1.16 : fontSize === "md" ? 1.08 : 1;
+    const bridge = (window as Window & { hlDesktop?: { setZoom?: (factor: number) => void } })
+      .hlDesktop;
+    if (bridge?.setZoom) {
+      // 桌面端用 Electron 窗口缩放，视口与 100dvh 会一起重算，不产生溢出。
+      root.removeAttribute("data-font-size");
+      bridge.setZoom(factor);
+    } else {
+      // 浏览器端用根级 CSS zoom 兜底，覆盖组件内全部像素字号。
+      root.setAttribute("data-font-size", fontSize);
+    }
+  }, [fontSize]);
+  // 启动时从服务端同步字号偏好（跨设备）；离线或网关模式失败时沿用本机缓存。
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .settings()
+      .then((settings) => {
+        if (cancelled) return;
+        const remote = settings.uiFontSize;
+        if (remote === "sm" || remote === "md" || remote === "lg") setFontSize(remote);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [setFontSize]);
   return null;
 }
 

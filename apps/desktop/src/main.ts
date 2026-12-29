@@ -1600,6 +1600,13 @@ ipcMain.on("hl:file-ready", (event) => {
   flushOpenedFiles();
 });
 
+// 界面字号：由页面按设置发送缩放系数，主进程限制在安全范围内
+ipcMain.on("hl:set-zoom", (event, factor: unknown) => {
+  if (typeof factor !== "number" || !Number.isFinite(factor)) return;
+  const clamped = Math.min(1.6, Math.max(0.7, factor));
+  event.sender.setZoomFactor(clamped);
+});
+
 // 页面内主题变化时同步窗口边框；只接受主窗口发来的合法取值
 ipcMain.on("hl:set-theme", (event, source: unknown) => {
   if (!mainWindow || event.sender.id !== mainWindow.webContents.id) return;

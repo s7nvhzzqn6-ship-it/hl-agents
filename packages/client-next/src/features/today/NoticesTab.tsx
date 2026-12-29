@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { BotSummary, TodayView } from "@hl/contracts";
+import type { BotSummary, InboxEntryView, TodayView } from "@hl/contracts";
 import { Inbox } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../core/index.ts";
 import { Button, Card, EmptyState } from "../../ui/kit/index.ts";
 import { toast } from "../../ui/overlays/index.ts";
+import { INBOX_SOURCE_LABEL, InboxEntryModal } from "../routines/inbox-entry-modal.tsx";
 import { botLabel, errorMessage, formatRelativeTime } from "./helpers.ts";
 import { invalidateToday } from "./hooks.ts";
 
@@ -19,6 +20,16 @@ export function NoticesTab({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const openEntry = (entry: InboxEntryView) => {
+    setSelectedId(entry.id);
+    if (entry.read) return;
+    void api
+      .markInboxRead({ id: entry.id })
+      .then(() => invalidateToday(queryClient))
+      .catch((error) => toast.error(errorMessage(error)));
+  };
 
   const markRead = async (key: string, input: { id?: string }) => {
     if (busy) return;
@@ -36,6 +47,9 @@ export function NoticesTab({
   };
 
   const notifications = view.notifications;
+  const selectedEntry = selectedId
+    ? notifications.find((entry) => entry.id === selectedId)
+    : undefined;
 
   return (
     <div className="space-y-3">
@@ -89,8 +103,11 @@ export function NoticesTab({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-3)]">
                     <span className="font-medium text-[var(--text-2)]">
-                      {entry.botName || botLabel(bots, entry.botId)}
+                      {entry.sourceName || entry.botName || botLabel(bots, entry.botId)}
                     </span>
+                    {entry.sourceType ? (
+                      <span>{INBOX_SOURCE_LABEL[entry.sourceType]}</span>
+                    ) : null}
                     <span>{formatRelativeTime(entry.createdAt)}</span>
                   </div>
                   <div className="mt-0.5 break-words text-[12.5px] font-medium text-[var(--text-1)]">
@@ -102,22 +119,38 @@ export function NoticesTab({
                     </p>
                   ) : null}
                 </div>
-                {!entry.read ? (
+                <div className="flex shrink-0 items-center gap-1">
                   <Button
                     size="xs"
-                    variant="ghost"
-                    loading={busy === entry.id}
-                    disabled={busy !== null}
-                    onClick={() => void markRead(entry.id, { id: entry.id })}
+                    variant="secondary"
+                    onClick={() => openEntry(entry)}
                   >
-                    已读
+                    查看
                   </Button>
-                ) : null}
+                  {!entry.read ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      loading={busy === entry.id}
+                      disabled={busy !== null}
+                      onClick={() => void markRead(entry.id, { id: entry.id })}
+                    >
+                      已读
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             </Card>
           ))}
         </div>
       )}
+      {selectedEntry ? (
+        <InboxEntryModal
+          entry={selectedEntry}
+          botName={botLabel(bots, selectedEntry.botId)}
+          onClose={() => setSelectedId(null)}
+        />
+      ) : null}
     </div>
   );
 }

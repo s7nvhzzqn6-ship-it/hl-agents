@@ -87,6 +87,12 @@ export interface InboxEntry {
   type: "reply" | "question" | "failure" | "notice";
   title: string;
   detail?: string;
+  /** 真实来源名称（例如上报的子 Bot 名或任务名） */
+  sourceName?: string;
+  /** 来源类型 */
+  sourceType?: "notice" | "scheduled" | "delegation" | "proactive" | "failure" | "reply" | "question";
+  /** 定时任务名称 */
+  taskName?: string;
   turnId?: string;
   /** 关联的主动建议；收件箱卡片据此显示采纳/忽略 */
   suggestionId?: string;

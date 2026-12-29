@@ -18,6 +18,7 @@ import {
 } from "../../ui/kit/index.ts";
 import { toast } from "../../ui/overlays/index.ts";
 import { errorMessage, formatShortTime } from "./helpers.ts";
+import { INBOX_SOURCE_LABEL, InboxEntryModal } from "./inbox-entry-modal.tsx";
 import { ProactiveConfigCard } from "./proactive-config.tsx";
 import { useActiveBot } from "./use-active-bot.ts";
 
@@ -51,6 +52,7 @@ export function InboxPage() {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const inboxQuery = useQuery({
     queryKey: ["inbox"],
@@ -134,6 +136,11 @@ export function InboxPage() {
   const botNames = new Map<string, string>();
   for (const bot of bots) botNames.set(bot.id, bot.name);
   const busy = markReadMutation.isPending || suggestionMutation.isPending;
+  const selectedEntry = selectedId ? entries.find((entry) => entry.id === selectedId) : undefined;
+  const openEntry = (entry: InboxEntryView) => {
+    setSelectedId(entry.id);
+    if (!entry.read) markReadMutation.mutate({ id: entry.id });
+  };
 
   let body: ReactNode;
   if (inboxQuery.isLoading) {
@@ -208,10 +215,14 @@ export function InboxPage() {
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge tone={isSuggestion ? "brand" : meta.tone}>
-                          {isSuggestion ? "主动建议" : meta.label}
+                          {isSuggestion
+                            ? "主动建议"
+                            : entry.sourceType
+                              ? INBOX_SOURCE_LABEL[entry.sourceType]
+                              : meta.label}
                         </Badge>
                         <span className="min-w-0 max-w-full truncate text-[12px] font-medium text-[var(--text-1)]">
-                          {entry.botName || botNames.get(entry.botId) || entry.botId}
+                          {entry.sourceName || entry.botName || botNames.get(entry.botId) || entry.botId}
                         </span>
                         {!entry.read ? (
                           <span
@@ -291,7 +302,7 @@ export function InboxPage() {
                             variant="secondary"
                             size="xs"
                             disabled={busy}
-                            onClick={() => navigate(`/chats?bot=${encodeURIComponent(entry.botId)}`)}
+                            onClick={() => openEntry(entry)}
                           >
                             查看
                           </Button>
@@ -321,43 +332,57 @@ export function InboxPage() {
   }
 
   return (
-    <PageLayout
-      header={
-        <PageHeader
-          icon={<Inbox size={16} className="text-[var(--text-2)]" />}
-          title="收件箱"
-          subtitle="需要你处理的失败、问题与 Bot 主动发现的建议；普通回复仍在对话历史里"
-          actions={
-            <>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<RefreshCw size={13} />}
-                loading={inboxQuery.isFetching && !inboxQuery.isLoading}
-                onClick={() => void inboxQuery.refetch()}
-                aria-label="刷新"
-                title="刷新"
-              >
-                <span className="hidden sm:inline">刷新</span>
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<CheckCheck size={13} />}
-                disabled={unreadTotal === 0 || busy}
-                loading={markReadMutation.isPending && !markReadMutation.variables?.id}
-                onClick={() => markReadMutation.mutate({})}
-                aria-label="全部标记已读"
-                title="全部标记已读"
-              >
-                <span className="hidden sm:inline">全部标记已读</span>
-              </Button>
-            </>
+    <>
+      <PageLayout
+        header={
+          <PageHeader
+            icon={<Inbox size={16} className="text-[var(--text-2)]" />}
+            title="收件箱"
+            subtitle="后台任务与子 Bot 的通知都在这里查看；普通对话仍在聊天页"
+            actions={
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<RefreshCw size={13} />}
+                  loading={inboxQuery.isFetching && !inboxQuery.isLoading}
+                  onClick={() => void inboxQuery.refetch()}
+                  aria-label="刷新"
+                  title="刷新"
+                >
+                  <span className="hidden sm:inline">刷新</span>
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<CheckCheck size={13} />}
+                  disabled={unreadTotal === 0 || busy}
+                  loading={markReadMutation.isPending && !markReadMutation.variables?.id}
+                  onClick={() => markReadMutation.mutate({})}
+                  aria-label="全部标记已读"
+                  title="全部标记已读"
+                >
+                  <span className="hidden sm:inline">全部标记已读</span>
+                </Button>
+              </>
+            }
+          />
+        }
+      >
+        <div data-testid="inbox-page">{body}</div>
+      </PageLayout>
+      {selectedEntry ? (
+        <InboxEntryModal
+          entry={selectedEntry}
+          botName={botNames.get(selectedEntry.botId)}
+          suggestion={
+            selectedEntry.suggestionId
+              ? suggestions.get(selectedEntry.suggestionId)
+              : undefined
           }
+          onClose={() => setSelectedId(null)}
         />
-      }
-    >
-      <div data-testid="inbox-page">{body}</div>
-    </PageLayout>
+      ) : null}
+    </>
   );
 }
