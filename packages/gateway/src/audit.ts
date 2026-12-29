@@ -1,9 +1,12 @@
 /**
  * Gateway 管理员审计日志：记录登录、改密、用户管理、Host 凭证/成员变更等安全相关动作。
- * 持久化到 dataDir/gateway-audit.json（保留最近 N 条），可通过 /api/admin/audit 查询。
+ * 持久化到 dataDir/gateway-audit.json（保留最近 N 条）或注入的 SQLite 数据库，
+ * 可通过 /api/admin/audit 查询。
  */
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { SqliteDatabase } from "./storage/database.ts";
+import { SqliteAuditStore, type AuditListOptions } from "./storage/sqlite-audit.ts";
 import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 
 export interface AuditEntry {
@@ -28,8 +31,20 @@ export interface AuditInput {
   detail?: Record<string, string | number | boolean>;
 }
 
+/** GatewayAuditLog 可选 SQLite 运行时配置；未提供 database 时保持 JSON 文件存储。 */
+export interface GatewayAuditLogOptions {
+  database?: SqliteDatabase;
+  logger?: GatewayLogger;
+  maxEntries?: number;
+}
+
 interface AuditState {
   entries: AuditEntry[];
+}
+
+function resolveMaxEntries(value: number | undefined): number {
+  const parsed = value ?? Number(process.env.HL_GATEWAY_AUDIT_MAX_ENTRIES || 2000);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 2000;
 }
 
 function sanitizeDetail(detail: Record<string, unknown> | undefined): Record<string, string | number | boolean> | undefined {
@@ -47,20 +62,54 @@ export class GatewayAuditLog {
   private readonly writer: JsonPersistQueue;
   private readonly logger?: GatewayLogger;
   private readonly maxEntries: number;
+  private readonly sqlite?: SqliteAuditStore;
   private entries: AuditEntry[] = [];
   private persistTimer: NodeJS.Timeout | null = null;
   private scheduled: Promise<void> | null = null;
   private waiters: Array<() => void> = [];
 
-  constructor(dataDir: string, logger?: GatewayLogger) {
+  constructor(
+    dataDir: string,
+    loggerOrOptions?: GatewayLogger | GatewayAuditLogOptions | SqliteDatabase,
+    maybeOptions: GatewayAuditLogOptions | SqliteDatabase | GatewayLogger = {},
+  ) {
+    let logger: GatewayLogger | undefined;
+    let options: GatewayAuditLogOptions = {};
+    const consume = (
+      value: GatewayLogger | GatewayAuditLogOptions | SqliteDatabase | undefined,
+    ): void => {
+      if (!value) return;
+      if (typeof value === "function") {
+        logger = value;
+        return;
+      }
+      if (value instanceof SqliteDatabase) {
+        options = { ...options, database: value };
+        return;
+      }
+      if (typeof value === "object") {
+        const { logger: optionLogger, ...rest } = value as GatewayAuditLogOptions;
+        if (typeof optionLogger === "function") logger = optionLogger;
+        options = { ...options, ...rest };
+      }
+    };
+    consume(loggerOrOptions);
+    consume(maybeOptions);
+
     this.file = path.join(dataDir, "gateway-audit.json");
     this.writer = new JsonPersistQueue(this.file, logger);
     this.logger = logger;
-    const parsed = Number(process.env.HL_GATEWAY_AUDIT_MAX_ENTRIES || 2000);
-    this.maxEntries = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 2000;
+    this.maxEntries = resolveMaxEntries(options.maxEntries);
+    if (options.database) {
+      this.sqlite = new SqliteAuditStore(options.database, {
+        maxEntries: this.maxEntries,
+        ...(logger ? { logger } : {}),
+      });
+    }
   }
 
   async load(): Promise<void> {
+    if (this.sqlite) return this.sqlite.load();
     const loaded = await loadJsonState<AuditState>(
       this.file,
       (raw) => {
@@ -82,6 +131,10 @@ export class GatewayAuditLog {
   }
 
   async record(input: AuditInput): Promise<void> {
+    if (this.sqlite) {
+      this.sqlite.record(input);
+      return;
+    }
     const entry: AuditEntry = {
       id: randomUUID(),
       ts: Date.now(),
@@ -134,10 +187,12 @@ export class GatewayAuditLog {
   }
 
   count(): number {
+    if (this.sqlite) return this.sqlite.count();
     return this.entries.length;
   }
 
   async flush(): Promise<void> {
+    if (this.sqlite) return this.sqlite.flush();
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
@@ -146,7 +201,8 @@ export class GatewayAuditLog {
     await this.writer.flush();
   }
 
-  list(options: { limit?: number; action?: string; actorUserId?: string; targetId?: string } = {}): AuditEntry[] {
+  list(options: AuditListOptions = {}): AuditEntry[] {
+    if (this.sqlite) return this.sqlite.list(options);
     const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
     const out: AuditEntry[] = [];
     for (let index = this.entries.length - 1; index >= 0 && out.length < limit; index -= 1) {

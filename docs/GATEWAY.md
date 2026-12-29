@@ -328,6 +328,18 @@ https://:2025 {
 - 通知深链使用 `/?dm=<peerUserId>`，Bot 界面加载后自动打开对应好友私聊
 - 主 Bot 私聊助手按事件 `ownerUserId` 解析该用户自己的主 Bot（优先 `main-<userId前8位>`；旧 ownerless `main` 只归 Host owner），不再把所有用户的回复都挂到 `main`
 
+## Transport v2 / P2P / SQLite 运维与灰度
+
+新增存储模式、二进制多路复用隧道（Transport v2）与 WebRTC P2P 旁路均**默认关闭**，按阶段开启、可开关回滚；完整架构、环境变量表、SQLite 迁移 runbook、coturn 部署、灰度步骤与验证矩阵见 **[docs/transports/ROLLOUT.md](transports/ROLLOUT.md)**（协议设计见 [docs/transports/P2P_AND_CHANNELS.md](transports/P2P_AND_CHANNELS.md)）。
+
+主要新增环境变量（默认值）：
+
+- 存储：`HL_GATEWAY_STORAGE`（`json`；可切 `sqlite`，库文件默认 `<dataDir>/gateway.sqlite`，支持 `node --import ./scripts/workspace-ts-loader.mjs scripts/migrate-gateway-storage.mjs --data-dir <dir> --dry-run|--backup` 演练/迁移）
+- Transport v2：Gateway `HL_GATEWAY_TRANSPORT_V2`（`0`，注意不是 `_ENABLED`）、Host `HL_HOST_TRANSPORT_V2`（`0`，或 `gateway.transportVersion: 2`）
+- P2P：Gateway `HL_GATEWAY_P2P_ENABLED`（`0`）、`HL_GATEWAY_STUN_URLS`、`HL_GATEWAY_TURN_URLS`、`HL_GATEWAY_TURN_SECRET`（与 coturn `static-auth-secret` 一致）、`HL_GATEWAY_P2P_CONNECT_TIMEOUT_MS`（服务启动路径默认 15000，建议显式设 4000）、`HL_GATEWAY_P2P_TICKET_KEY`（PEM 文本或路径；缺省自动生成 `<dataDir>/gateway-transport-ticket-key.pem`）；Host `HL_HOST_P2P_ENABLED` / `HL_HOST_P2P`（`0`）
+- 客户端（浏览器/PWA/桌面内嵌）：`localStorage["hl.transport.v2"]="1"`、`localStorage["hl.transport.p2p"]="1"`、`localStorage["hl.transport.debug"]="1"`、`window.__HL_TRANSPORT_V2__=true`、`?transport=v2`
+- 就绪与指标：`GET /api/ready`（`checks.storage` / `checks.transport.v2` / `checks.p2p`）、`GET /api/admin/metrics`（`transport.p2p.signaling` 与 `transport.relay` 统计）；SQLite 模式的自动 JSON 备份不包含 `gateway.sqlite`，需单独备份（含 `-wal/-shm`）
+
 ## 云端运维清理（2026-12 已执行）
 
 - 2026/2025 均由 Caddy 直连本机 Gateway（2078/2077）；桌面端已移除 frp/远程连接配置，旧 `frps` 服务停止

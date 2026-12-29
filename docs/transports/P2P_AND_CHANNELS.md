@@ -704,3 +704,14 @@ P2P / 信令：
   3. Electron 隐藏 renderer 与 node-datachannel 的最终选型（依赖 §7 spike）。
   4. ticket 签名密钥托管/轮换运维流程，以及 Gateway 多实例部署时的共享密钥与撤销表广播（当前 Gateway 单实例；若未来多实例需外置撤销/信令状态，不在本期范围）。
   5. 30 秒/60 秒级超时与心跳参数在弱网下的调优（避免首 token 延迟与频繁回退）。
+
+## 11. 实现与运维文档（Wave 10B 更新）
+
+本文是设计与协议 ADR；**实际环境变量名、默认值、灰度步骤、SQLite 迁移、coturn 部署与验证清单**以 [ROLLOUT.md](./ROLLOUT.md) 为准。阅读本文时请对照以下实现差异：
+
+- Transport v2 开关实际为 `HL_GATEWAY_TRANSPORT_V2`（不是 `HL_GATEWAY_TRANSPORT_V2_ENABLED`）；Host 为 `HL_HOST_TRANSPORT_V2`；P2P Host 开关为 `HL_HOST_P2P_ENABLED` 或 `HL_HOST_P2P`。
+- `HL_GATEWAY_P2P_CONNECT_TIMEOUT_MS` 经 `hl-gateway.mjs` 启动（config.ts）默认 15000 ms，直接调用 `startServer` 缺省 4000 ms，建议显式设 4000；`HL_GATEWAY_STUN_URLS` 实际默认 `stun:stun.l.google.com:19302`。
+- P2P ticket 密钥使用 `HL_GATEWAY_P2P_TICKET_KEY`（PEM 文本或路径）或 `<dataDir>/gateway-transport-ticket-key.pem`（自动生成，0600）；`HL_GATEWAY_TRANSPORT_SIGNING_KEY_FILE` 与 `HL_HOST_PEER_IMPL` 当前未实现，Host 仅桌面端 Electron 隐藏 renderer 提供 peer。
+- 当前 P2P 数据面只用一条 `hl-transport` 可靠有序 DataChannel；客户端 P2P 仅由 `localStorage["hl.transport.p2p"]="1"` 开启，且依赖 `hl.transport.v2`。
+- 客户端 v2 只覆盖 eligible 的 Host `/api/*` 路径；`/api/events` 等控制面路径仍走原生请求（不会经 v2/P2P）。
+- 提交前验证与手工矩阵见 [ROLLOUT.md](./ROLLOUT.md) 第 6 节及 [benchmark-checklist.md](../../scripts/coturn/benchmark-checklist.md)。

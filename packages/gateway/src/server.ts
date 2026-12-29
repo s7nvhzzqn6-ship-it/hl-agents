@@ -11,6 +11,7 @@ import { HttpError, isGlobalAdminUser } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
 import { GatewayAuditLog, type AuditInput } from "./audit.ts";
 import { DmStore } from "./dm.ts";
+import { DmImageStore } from "./dm-images.ts";
 import { SharedRoomStore } from "./rooms.ts";
 import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { GatewayPresence } from "./presence.ts";
@@ -27,10 +28,14 @@ import {
 } from "./kernel/config.ts";
 import { createAccessLogger, createRequestId } from "./kernel/observability.ts";
 import {
-  gatewayDmMigrations,
+  gatewayPushAuditMigrations,
+  importLegacyAuditJsonIfNeeded,
   importLegacyAuthJsonIfNeeded,
   importLegacyDmJsonIfNeeded,
   importLegacyHostsJsonIfNeeded,
+  importLegacyPushJsonIfNeeded,
+  importLegacyRoomsJsonIfNeeded,
+  importLegacySocialJsonIfNeeded,
   MigrationRunner,
   SqliteDatabase,
 } from "./storage/index.ts";
@@ -56,6 +61,14 @@ import {
   handleGatewaySocialRequest,
   type GatewaySocialRouteContext,
 } from "./modules/social/routes.ts";
+import {
+  handleGatewayHostsRequest,
+  type GatewayHostsRouteContext,
+} from "./modules/hosts/routes.ts";
+import {
+  handleGatewayAdminRequest,
+  type GatewayAdminRouteContext,
+} from "./modules/admin/routes.ts";
 import { TransportRelayHub } from "./modules/transport/relay-hub.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
@@ -448,7 +461,21 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   if (storageMode === "sqlite") {
     database = options.database ?? new SqliteDatabase(options.sqlitePath ?? path.join(dataDir, "gateway.sqlite"));
     try {
-      new MigrationRunner(database, gatewayDmMigrations).migrate();
+      // 全量运行时迁移 1..7：账号会话 / Host / DM / Social / Rooms / Push+Audit。
+      new MigrationRunner(database, gatewayPushAuditMigrations).migrate();
+    } catch (error) {
+      if (!options.database) database.close();
+      throw error;
+    }
+  }
+  const logLegacyImportError = (kind: string, error: unknown): void => {
+    options.logger?.({
+      event: `gateway.storage.legacy_${kind}_import_failed`,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  };
+  if (database) {
+    try {
       const imported = importLegacyAuthJsonIfNeeded({ dataDir, db: database });
       if (imported && (imported.users > 0 || imported.sessions > 0 || imported.skipped > 0)) {
         options.logger?.({
@@ -459,8 +486,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         });
       }
     } catch (error) {
-      if (!options.database) database.close();
-      throw error;
+      logLegacyImportError("auth", error);
     }
   }
   const accounts = new GatewayAccounts({
@@ -489,17 +515,29 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         });
       }
     } catch (error) {
-      options.logger?.({
-        event: "gateway.storage.legacy_hosts_import_failed",
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logLegacyImportError("hosts", error);
     }
-  }
-  const audit = new GatewayAuditLog(dataDir, options.logger);
-  await audit.load();
-  const social = new SocialStore(dataDir, accounts, options.logger);
-  await social.load();
-  if (database) {
+    try {
+      const importedSocial = importLegacySocialJsonIfNeeded({ dataDir, db: database });
+      if (
+        importedSocial &&
+        (importedSocial.friendships > 0 ||
+          importedSocial.requests > 0 ||
+          importedSocial.blocks > 0 ||
+          importedSocial.groups > 0 ||
+          importedSocial.contacts > 0 ||
+          importedSocial.friendInvites > 0 ||
+          importedSocial.privacy > 0 ||
+          importedSocial.skipped > 0)
+      ) {
+        options.logger?.({
+          event: "gateway.storage.legacy_social_imported",
+          ...importedSocial,
+        });
+      }
+    } catch (error) {
+      logLegacyImportError("social", error);
+    }
     try {
       const importedDm = importLegacyDmJsonIfNeeded({ dataDir, db: database });
       if (
@@ -515,16 +553,68 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         });
       }
     } catch (error) {
-      options.logger?.({
-        event: "gateway.storage.legacy_dm_import_failed",
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logLegacyImportError("dm", error);
+    }
+    try {
+      const importedRooms = importLegacyRoomsJsonIfNeeded({ dataDir, db: database });
+      if (
+        importedRooms &&
+        (importedRooms.rooms > 0 ||
+          importedRooms.members > 0 ||
+          importedRooms.bots > 0 ||
+          importedRooms.invites > 0 ||
+          importedRooms.messages > 0 ||
+          importedRooms.turns > 0 ||
+          importedRooms.skipped > 0)
+      ) {
+        options.logger?.({
+          event: "gateway.storage.legacy_rooms_imported",
+          ...importedRooms,
+        });
+      }
+    } catch (error) {
+      logLegacyImportError("rooms", error);
+    }
+    try {
+      const importedAudit = importLegacyAuditJsonIfNeeded({ dataDir, db: database });
+      if (importedAudit && (importedAudit.entries > 0 || importedAudit.skipped > 0)) {
+        options.logger?.({
+          event: "gateway.storage.legacy_audit_imported",
+          ...importedAudit,
+        });
+      }
+    } catch (error) {
+      logLegacyImportError("audit", error);
+    }
+    try {
+      const importedPush = importLegacyPushJsonIfNeeded({ dataDir, db: database });
+      if (
+        importedPush &&
+        (importedPush.vapid > 0 || importedPush.subscriptions > 0 || importedPush.skipped > 0)
+      ) {
+        options.logger?.({
+          event: "gateway.storage.legacy_push_imported",
+          ...importedPush,
+        });
+      }
+    } catch (error) {
+      logLegacyImportError("push", error);
     }
   }
+  const audit = new GatewayAuditLog(dataDir, {
+    ...(options.logger ? { logger: options.logger } : {}),
+    ...(database ? { database } : {}),
+  });
+  await audit.load();
+  const social = database
+    ? new SocialStore(dataDir, accounts, options.logger, { database })
+    : new SocialStore(dataDir, accounts, options.logger);
+  await social.load();
   const dm = database
     ? new DmStore(dataDir, accounts, social, options.logger, { database })
     : new DmStore(dataDir, accounts, social, options.logger);
   await dm.load();
+  const dmImages = new DmImageStore(dataDir);
   const hosts = database
     ? new HostStore(dataDir, accounts, options.logger, { database, maxHostsPerUser })
     : new HostStore(dataDir, accounts, options.logger);
@@ -581,6 +671,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   };
   const rooms = new SharedRoomStore({
     dataDir,
+    ...(database ? { database } : {}),
     accounts,
     social,
     hosts,
@@ -672,7 +763,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }, p2pSweepMs);
     p2pSweepTimer.unref?.();
   }
-  const push = new GatewayPushHub(dataDir, options.logger);
+  const push = new GatewayPushHub(dataDir, {
+    ...(options.logger ? { logger: options.logger } : {}),
+    ...(database ? { database } : {}),
+  });
   await push.init();
   const backups = new GatewayBackupManager(dataDir, {
     logger: options.logger,
@@ -928,6 +1022,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       listFriends: (userId) => social.listFriends(userId),
     },
     dm,
+    dmImages,
     events,
     push,
     hosts,
@@ -960,6 +1055,86 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     sendJson,
     readJson,
     requireString,
+  };
+
+  const hostsRouteContext: GatewayHostsRouteContext = {
+    accounts: {
+      requireUser: (cookieHeader) => accounts.requireUser(cookieHeader),
+      requireAdmin: (cookieHeader) => accounts.requireAdmin(cookieHeader),
+      requireUserById: (userId) => accounts.requireUserById(userId),
+    },
+    hosts,
+    presence: {
+      evaluate: (userId) => {
+        presence?.evaluate(userId);
+      },
+    },
+    push: {
+      notifyUsers: (userIds, payload) => push.notifyUsers(userIds, payload),
+    },
+    verifyHostRequest: (req) => verifyHostRequest(req),
+    hostOnline: (hostId) => hostOnline(hostId),
+    liveHost,
+    teardownHost: (hostId, reason) => teardownHost(hostId, reason),
+    hostRegisterLimiter: {
+      consume: (userId) => hostRegisterLimiter.consume(userId),
+    },
+    hostNotifyLimiter: {
+      consume: (hostId) => hostNotifyLimiter.consume(hostId),
+    },
+    maxHostsPerUser,
+    entryPublicBase: () => entryPublicBase,
+    entryHostCookie: (req, hostId) => entryHostCookie(req, hostId),
+    recordAudit: (req, input) => recordAudit(req, input),
+    assertSameOrigin: (req) => assertSameOrigin(req),
+    sendJson: (res, status, body, headers) => sendJson(res, status, body, headers),
+    readJson: (req) => readJson(req),
+    requireString: (value, field, max) => requireString(value, field, max),
+  };
+
+  const adminRouteContext: GatewayAdminRouteContext = {
+    accounts: {
+      requireAdmin: (cookieHeader) => accounts.requireAdmin(cookieHeader),
+    },
+    audit: {
+      list: (options) => audit.list(options),
+      count: () => audit.count(),
+    },
+    backups: {
+      list: () => backups.list(),
+      backup: (reason) => backups.backup(reason),
+    },
+    tunnel: {
+      trafficSnapshot: () => tunnel.trafficSnapshot(),
+      stats: () => tunnel.stats(),
+    },
+    metrics: () => {
+      const allHosts = hosts.adminList().map(liveHost);
+      return {
+        hosts: {
+          total: allHosts.length,
+          online: allHosts.filter((host) => host.status === "online").length,
+        },
+        connections: {
+          userSse: events.subscriberCount(),
+          userSseByUser: events.subscriberCounts(),
+          hostSse: hostEvents.connectionCount(),
+        },
+        transport: {
+          v2: transportV2,
+          p2p: {
+            enabled: p2pEnabled,
+            signaling: transportSignaling ? transportSignaling.snapshot() : null,
+          },
+          relay: transportHub.stats(),
+        },
+      };
+    },
+    version,
+    service: "hl-gateway",
+    recordAudit: (req, input) => recordAudit(req, input),
+    assertSameOrigin: (req) => assertSameOrigin(req),
+    sendJson: (res, status, body, headers) => sendJson(res, status, body, headers),
   };
 
   const handleP2PRequest = createTransportP2PRoutes({
@@ -1097,379 +1272,9 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (await handleGatewaySocialRequest(socialRouteContext, req, res, url, method)) return;
       if (await handleGatewayDmRequest(dmRouteContext, req, res, url, method)) return;
 
-      // ---- 主机与成员 ----
-      if (method === "GET" && pathname === "/api/admin/hosts") {
-        requireAdmin(req);
-        sendJson(res, 200, { hosts: hosts.adminList().map(liveHost) });
-        return;
-      }
-      const adminHostEnter = /^\/api\/admin\/hosts\/([^/]+)\/enter$/.exec(pathname);
-      if (method === "GET" && adminHostEnter) {
-        const actor = requireAdmin(req);
-        if (!isGlobalAdminUser(actor)) {
-          throw new HttpError(403, "ADMIN_ONLY", "只有全局 admin 管理员可以进入其他电脑");
-        }
-        const hostId = decodeURIComponent(adminHostEnter[1]!);
-        const host = hosts.adminList().map(liveHost).find((item) => item.id === hostId);
-        if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
-        if (!hostOnline(hostId)) throw new HttpError(409, "HOST_OFFLINE", "电脑当前离线，无法进入");
-        if (!entryPublicBase) throw new HttpError(503, "ENTRY_NOT_CONFIGURED", "用户入口地址未配置，无法进入电脑");
-        await recordAudit(req, {
-          action: "host.admin_enter",
-          actorUserId: actor.id,
-          actorName: actor.name,
-          targetType: "host",
-          targetId: hostId,
-          detail: { name: host.name, ownerUserId: host.ownerUserId },
-        });
-        res.writeHead(302, {
-          Location: entryPublicBase + "/",
-          "Set-Cookie": entryHostCookie(req, hostId),
-          "Cache-Control": "no-store",
-          "Referrer-Policy": "no-referrer",
-          "X-Content-Type-Options": "nosniff",
-        });
-        res.end();
-        return;
-      }
-      if (method === "GET" && pathname === "/api/admin/traffic") {
-        requireAdmin(req);
-        sendJson(res, 200, { traffic: tunnel.trafficSnapshot() });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/admin/backups") {
-        requireAdmin(req);
-        sendJson(res, 200, { backups: await backups.list() });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/admin/backup") {
-        const actor = requireAdmin(req);
-        const backup = await backups.backup("manual");
-        await recordAudit(req, {
-          action: "admin.backup_create",
-          actorUserId: actor.id,
-          actorName: actor.name,
-          targetType: "backup",
-          targetId: backup.id,
-          detail: { reason: backup.reason },
-        });
-        sendJson(res, 201, { backup });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/admin/audit") {
-        requireAdmin(req);
-        const limitRaw = Number(url.searchParams.get("limit") ?? 100);
-        sendJson(res, 200, {
-          entries: audit.list({
-            limit: Number.isFinite(limitRaw) ? limitRaw : 100,
-            ...(url.searchParams.get("action") ? { action: url.searchParams.get("action")! } : {}),
-            ...(url.searchParams.get("actorUserId") ? { actorUserId: url.searchParams.get("actorUserId")! } : {}),
-            ...(url.searchParams.get("targetId") ? { targetId: url.searchParams.get("targetId")! } : {}),
-          }),
-        });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/admin/metrics") {
-        requireAdmin(req);
-        const allHosts = hosts.adminList().map(liveHost);
-        const memory = process.memoryUsage();
-        sendJson(res, 200, {
-          ok: true,
-          service: "hl-gateway",
-          version,
-          uptimeSeconds: Math.floor(process.uptime()),
-          node: process.version,
-          memory: {
-            rssBytes: memory.rss,
-            heapUsedBytes: memory.heapUsed,
-            heapTotalBytes: memory.heapTotal,
-            externalBytes: memory.external,
-          },
-          hosts: {
-            total: allHosts.length,
-            online: allHosts.filter((host) => host.status === "online").length,
-          },
-          connections: {
-            userSse: events.subscriberCount(),
-            userSseByUser: events.subscriberCounts(),
-            hostSse: hostEvents.connectionCount(),
-          },
-          tunnel: tunnel.stats(),
-          transport: {
-            v2: transportV2,
-            p2p: {
-              enabled: p2pEnabled,
-              signaling: transportSignaling ? transportSignaling.snapshot() : null,
-            },
-            relay: transportHub.stats(),
-          },
-          auditEntries: audit.count(),
-          backups: (await backups.list()).length,
-          timestamp: Date.now(),
-        });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/hosts") {
-        const user = requireUser(req);
-        sendJson(res, 200, { hosts: hosts.listHosts(user.id).map(liveHost), homeHostId: hosts.homeHostId(user.id) });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/hosts") {
-        const user = requireUser(req);
-        hostRegisterLimiter.consume(user.id);
-        if (hosts.ownedHostCount(user.id) >= maxHostsPerUser) {
-          throw new HttpError(409, "HOST_LIMIT_REACHED", `每个账号最多可注册 ${maxHostsPerUser} 台电脑`);
-        }
-        const body = await readJson(req);
-        const result = await hosts.registerHost(user.id, {
-          ...(typeof body.id === "string" ? { id: body.id } : {}),
-          name: requireString(body.name, "name", 80),
-          ...(typeof body.platform === "string" ? { platform: body.platform } : {}),
-          ...(typeof body.version === "string" ? { version: body.version } : {}),
-          ...(typeof body.endpoint === "string" ? { endpoint: body.endpoint } : {}),
-          ...(body.makeHome === true ? { makeHome: true } : {}),
-        });
-        await recordAudit(req, {
-          action: "host.register",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "host",
-          targetId: result.host.id,
-          detail: { name: result.host.name, platform: result.host.platform },
-        });
-        sendJson(res, 201, result);
-        return;
-      }
-      if (method === "POST" && pathname === "/api/host/heartbeat") {
-        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
-        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
-        const body: Record<string, unknown> = await readJson(req).catch(() => ({}));
-        await hosts.heartbeat(hostId, secret, body.bots, body.endpoint);
-        const host = hosts.hostSelf(hostId);
-        sendJson(res, 200, { ok: true, host: host ? liveHost(host) : host });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/host/notify") {
-        const host = verifyHostRequest(req);
-        hostNotifyLimiter.consume(host.id);
-        const body = await readJson(req);
-        const title = requireString(body.title, "title", 120);
-        const text = requireString(body.body, "body", 400);
-        const members = new Set(hosts.memberUserIds(host.id));
-        const requested = Array.isArray(body.userIds)
-          ? body.userIds.filter((item): item is string => typeof item === "string" && item.length > 0)
-          : typeof body.ownerUserId === "string" && body.ownerUserId
-            ? [body.ownerUserId]
-            : [];
-        const userIds = [...new Set(requested)].slice(0, 20);
-        if (userIds.some((userId) => !members.has(userId))) {
-          throw new HttpError(403, "FORBIDDEN", "只能通知该电脑的成员");
-        }
-        const result = await push.notifyUsers(userIds, {
-          title,
-          body: text,
-          ...(typeof body.url === "string" && body.url.startsWith("/") ? { url: body.url.slice(0, 500) } : {}),
-          ...(typeof body.tag === "string" && body.tag ? { tag: body.tag.slice(0, 120) } : {}),
-        });
-        sendJson(res, 200, { ok: true, ...result });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/host/self") {
-        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
-        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
-        hosts.verifyHostSecret(hostId, secret);
-        const host = hosts.hostSelf(hostId);
-        if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
-        sendJson(res, 200, { host: liveHost(host) });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/me/bots") {
-        const user = requireUser(req);
-        sendJson(res, 200, { hosts: hosts.botsForUser(user.id).map(liveHost) });
-        return;
-      }
-      const hostInviteRevoke = /^\/api\/host-invites\/([^/]+)$/.exec(pathname);
-      if (method === "DELETE" && hostInviteRevoke) {
-        const user = requireUser(req);
-        const inviteId = decodeURIComponent(hostInviteRevoke[1]!);
-        const invite = await hosts.revokeInvite(user.id, inviteId);
-        await recordAudit(req, {
-          action: "host.invite_revoke",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "host_invite",
-          targetId: inviteId,
-          detail: { hostId: invite.hostId },
-        });
-        sendJson(res, 200, { invite });
-        return;
-      }
-      const hostInviteAccept = /^\/api\/host-invites\/([^/]+)\/accept$/.exec(pathname);
-      if (method === "POST" && hostInviteAccept) {
-        const user = requireUser(req);
-        const inviteId = decodeURIComponent(hostInviteAccept[1]!);
-        const host = await hosts.acceptInvite(user.id, inviteId);
-        await recordAudit(req, {
-          action: "host.invite_accept",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "host",
-          targetId: host.id,
-          detail: { role: host.role },
-        });
-        sendJson(res, 200, { host });
-        return;
-      }
-      const hostHome = /^\/api\/hosts\/([^/]+)\/home$/.exec(pathname);
-      if (method === "POST" && hostHome) {
-        const user = requireUser(req);
-        const hostId = decodeURIComponent(hostHome[1]!);
-        const host = await hosts.setHomeHost(user.id, hostId);
-        presence.evaluate(user.id);
-        await recordAudit(req, {
-          action: "host.set_home",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "host",
-          targetId: hostId,
-        });
-        sendJson(res, 200, { host: liveHost(host), homeHostId: hostId });
-        return;
-      }
-      const hostRotate = /^\/api\/hosts\/([^/]+)\/rotate-secret$/.exec(pathname);
-      if (method === "POST" && hostRotate) {
-        const user = requireUser(req);
-        const hostId = decodeURIComponent(hostRotate[1]!);
-        const result = await hosts.rotateHostSecret(user.id, hostId);
-        teardownHost(hostId, "host secret rotated");
-        await recordAudit(req, {
-          action: "host.rotate_secret",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "host",
-          targetId: hostId,
-        });
-        sendJson(res, 200, { host: liveHost(result.host), hostSecret: result.hostSecret });
-        return;
-      }
-      const hostMatch = /^\/api\/hosts\/([^/]+)$/.exec(pathname);
-      if (hostMatch) {
-        const hostId = decodeURIComponent(hostMatch[1]!);
-        if (method === "GET") {
-          const user = requireUser(req);
-          sendJson(res, 200, { host: liveHost(hosts.getHostView(user.id, hostId)) });
-          return;
-        }
-        if (method === "PATCH") {
-          const user = requireUser(req);
-          const body = await readJson(req);
-          const host = await hosts.updateHost(user.id, hostId, {
-            ...(typeof body.name === "string" ? { name: body.name } : {}),
-            ...(typeof body.endpoint === "string" ? { endpoint: body.endpoint } : {}),
-            ...(typeof body.version === "string" ? { version: body.version } : {}),
-            ...(body.status === "online" || body.status === "offline" ? { status: body.status } : {}),
-          });
-          await recordAudit(req, {
-            action: "host.update",
-            actorUserId: user.id,
-            actorName: user.name,
-            targetType: "host",
-            targetId: hostId,
-          });
-          sendJson(res, 200, { host: liveHost(host) });
-          return;
-        }
-        if (method === "DELETE") {
-          const user = requireUser(req);
-          const removedId = await hosts.removeHost(user.id, hostId);
-          teardownHost(removedId, "host removed");
-          await recordAudit(req, {
-            action: "host.remove",
-            actorUserId: user.id,
-            actorName: user.name,
-            targetType: "host",
-            targetId: hostId,
-          });
-          sendJson(res, 200, { ok: true });
-          return;
-        }
-      }
-      const hostInvites = /^\/api\/hosts\/([^/]+)\/invites$/.exec(pathname);
-      if (hostInvites && (method === "GET" || method === "POST")) {
-        const user = requireUser(req);
-        const hostId = decodeURIComponent(hostInvites[1]!);
-        if (method === "GET") {
-          sendJson(res, 200, { invites: await hosts.listInvites(user.id, hostId) });
-          return;
-        }
-        const body = await readJson(req);
-        const invite = await hosts.invite(user.id, hostId, {
-          ...(body.role !== undefined ? { role: body.role } : {}),
-          ...(typeof body.expiresInMs === "number" ? { expiresInMs: body.expiresInMs } : {}),
-        });
-        await recordAudit(req, {
-          action: "host.invite_create",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "host_invite",
-          targetId: invite.id,
-          detail: { hostId, role: invite.role },
-        });
-        sendJson(res, 201, { invite });
-        return;
-      }
-      const hostMember = /^\/api\/hosts\/([^/]+)\/members\/([^/]+)$/.exec(pathname);
-      if (hostMember) {
-        const user = requireUser(req);
-        const hostId = decodeURIComponent(hostMember[1]!);
-        const targetId = decodeURIComponent(hostMember[2]!);
-        if (method === "PATCH") {
-          const body = await readJson(req);
-          const host = await hosts.updateMemberRole(user.id, hostId, targetId, body.role);
-          await recordAudit(req, {
-            action: "host.member_role",
-            actorUserId: user.id,
-            actorName: user.name,
-            targetType: "host",
-            targetId: hostId,
-            detail: { userId: targetId, role: String(body.role) },
-          });
-          sendJson(res, 200, { host });
-          return;
-        }
-        if (method === "DELETE") {
-          await hosts.removeMember(user.id, hostId, targetId);
-          await recordAudit(req, {
-            action: "host.member_remove",
-            actorUserId: user.id,
-            actorName: user.name,
-            targetType: "host",
-            targetId: hostId,
-            detail: { userId: targetId },
-          });
-          sendJson(res, 200, { ok: true });
-          return;
-        }
-      }
-      const hostDesktop = /^\/api\/hosts\/([^/]+)\/desktop-control$/.exec(pathname);
-      if (method === "POST" && hostDesktop) {
-        const user = requireUser(req);
-        const hostId = decodeURIComponent(hostDesktop[1]!);
-        const body = await readJson(req);
-        const targetId = requireString(body.userId, "userId", 128);
-        const host = await hosts.setDesktopControlUser(user.id, hostId, targetId);
-        await recordAudit(req, {
-          action: "host.desktop_control",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "host",
-          targetId: hostId,
-          detail: { userId: targetId },
-        });
-        sendJson(res, 200, { host });
-        return;
-      }
-
+      // ---- 主机与成员（模块化路由） ----
+      if (await handleGatewayHostsRequest(hostsRouteContext, req, res, url, method)) return;
+      if (await handleGatewayAdminRequest(adminRouteContext, req, res, url, method)) return;
       // ---- 共享群聊（多人 + 主人邀请自己的 Bot） ----
       if (pathname === "/api/rooms" && method === "GET") {
         const user = requireUser(req);

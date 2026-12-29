@@ -80,3 +80,35 @@ export {
   SqliteSocialStore,
   type LegacySocialImportResult,
 } from "./sqlite-social.ts";
+export {
+  gatewayRoomsMigrations,
+  roomsRuntimeMigration,
+} from "./rooms-migrations.ts";
+export {
+  importLegacyRoomsJsonIfNeeded,
+  SqliteRoomsStore,
+  type LegacyRoomsImportResult,
+} from "./sqlite-rooms.ts";
+export {
+  gatewayPushAuditMigrations,
+  pushAuditRuntimeMigration,
+} from "./push-audit-migrations.ts";
+export {
+  DEFAULT_VAPID_SUBJECT,
+  importLegacyPushJsonIfNeeded,
+  normalizePushSubscription,
+  pushSubscriptionId,
+  SqlitePushStore,
+  type LegacyPushImportResult,
+  type PushSubscriptionRecord,
+  type SqlitePushStoreOptions,
+  type VapidKeys,
+} from "./sqlite-push.ts";
+export {
+  DEFAULT_AUDIT_MAX_ENTRIES,
+  importLegacyAuditJsonIfNeeded,
+  SqliteAuditStore,
+  type AuditListOptions,
+  type LegacyAuditImportResult,
+  type SqliteAuditStoreOptions,
+} from "./sqlite-audit.ts";

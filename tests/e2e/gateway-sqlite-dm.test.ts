@@ -149,7 +149,7 @@ test("Gateway SQLite DM runtime: legacy dm.json + hosts import, operations, rest
     assert.equal(existsSync(path.join(dataDir, "gateway-dm.json")), true);
     assert.equal(existsSync(path.join(dataDir, "gateway-hosts.json")), true);
 
-    // 阶段二：HL_GATEWAY_STORAGE=sqlite 启动，组合迁移 1..4 + 旧 JSON 导入
+    // 阶段二：HL_GATEWAY_STORAGE=sqlite 启动，组合迁移 1..7 + 旧 JSON 导入
     process.env.HL_GATEWAY_STORAGE = "sqlite";
     gateway = await startGateway({
       dataDir,
@@ -167,7 +167,7 @@ test("Gateway SQLite DM runtime: legacy dm.json + hosts import, operations, rest
     const appliedVersions = gateway.database
       .all<{ version: number | bigint }>("SELECT version FROM schema_migrations ORDER BY version ASC")
       .map((row) => Number(row.version));
-    assert.deepEqual(appliedVersions, [1, 2, 3, 4]);
+    assert.deepEqual(appliedVersions, [1, 2, 3, 4, 5, 6, 7]);
 
     const dmImported = logs.find((event) => event.event === "gateway.storage.legacy_dm_imported");
     assert.ok(dmImported, "expected legacy dm import log");

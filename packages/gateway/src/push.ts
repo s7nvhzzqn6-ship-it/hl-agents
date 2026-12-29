@@ -1,11 +1,20 @@
 /**
  * Gateway Push Hub：统一保存用户设备的 Web Push 订阅并发送离线通知。
- * VAPID 私钥与订阅仅保存在 Gateway 数据目录；通知载荷只含简短标题/正文/深链。
+ * VAPID 私钥与订阅仅保存在 Gateway 数据目录（或注入的 SQLite 数据库）；
+ * 通知载荷只含简短标题/正文/深链。
  */
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { generateVAPIDKeys, sendNotification, setVapidDetails } from "web-push";
-import { JsonPersistQueue, loadJsonState } from "./storage.ts";
+import { SqliteDatabase } from "./storage/database.ts";
+import {
+  DEFAULT_VAPID_SUBJECT,
+  normalizePushSubscription,
+  pushSubscriptionId,
+  SqlitePushStore,
+  type PushSubscriptionRecord,
+  type VapidKeys,
+} from "./storage/sqlite-push.ts";
+import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 
 export interface GatewayPushPayload {
   title: string;
@@ -14,59 +23,67 @@ export interface GatewayPushPayload {
   tag?: string;
 }
 
-interface StoredSubscription {
-  id: string;
-  userId: string;
-  endpoint: string;
-  keys: { p256dh: string; auth: string };
-  createdAt: number;
-  lastUsedAt: number;
-  userAgent?: string;
-}
-
-interface VapidKeys {
-  publicKey: string;
-  privateKey: string;
-  subject: string;
-}
-
-const DEFAULT_VAPID_SUBJECT = "mailto:hl@localhost";
-
-function normalizeSubscription(raw: unknown): { endpoint: string; p256dh: string; auth: string } | null {
-  if (!raw || typeof raw !== "object") return null;
-  const record = raw as Record<string, unknown>;
-  const endpoint = typeof record.endpoint === "string" ? record.endpoint.trim() : "";
-  if (!endpoint || endpoint.length > 4096) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(endpoint);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:") return null;
-  const keys = record.keys && typeof record.keys === "object" ? (record.keys as Record<string, unknown>) : {};
-  const p256dh = typeof keys.p256dh === "string" ? keys.p256dh.trim() : "";
-  const auth = typeof keys.auth === "string" ? keys.auth.trim() : "";
-  if (!p256dh || !auth || p256dh.length > 512 || auth.length > 256) return null;
-  return { endpoint, p256dh, auth };
+/** GatewayPushHub 可选 SQLite 运行时配置；未提供 database 时保持 JSON 文件存储。 */
+export interface GatewayPushHubOptions {
+  database?: SqliteDatabase;
+  logger?: GatewayLogger;
 }
 
 export class GatewayPushHub {
   private readonly keysFile: string;
   private readonly subscriptionsFile: string;
   private readonly writer: JsonPersistQueue;
-  private readonly logger?: (event: Record<string, unknown>) => void;
+  private readonly logger?: GatewayLogger;
+  private readonly sqlite?: SqlitePushStore;
   private vapid: VapidKeys | null = null;
-  private subscriptions = new Map<string, StoredSubscription>();
+  private subscriptions = new Map<string, PushSubscriptionRecord>();
 
-  constructor(dataDir: string, logger?: (event: Record<string, unknown>) => void) {
+  constructor(
+    dataDir: string,
+    loggerOrOptions?: GatewayLogger | GatewayPushHubOptions | SqliteDatabase,
+    maybeOptions: GatewayPushHubOptions | SqliteDatabase | GatewayLogger = {},
+  ) {
+    let logger: GatewayLogger | undefined;
+    let options: GatewayPushHubOptions = {};
+    const consume = (
+      value: GatewayLogger | GatewayPushHubOptions | SqliteDatabase | undefined,
+    ): void => {
+      if (!value) return;
+      if (typeof value === "function") {
+        logger = value;
+        return;
+      }
+      if (value instanceof SqliteDatabase) {
+        options = { ...options, database: value };
+        return;
+      }
+      if (typeof value === "object") {
+        const { logger: optionLogger, ...rest } = value as GatewayPushHubOptions;
+        if (typeof optionLogger === "function") logger = optionLogger;
+        options = { ...options, ...rest };
+      }
+    };
+    consume(loggerOrOptions);
+    consume(maybeOptions);
+
     this.keysFile = path.join(dataDir, "gateway-push-vapid.json");
     this.subscriptionsFile = path.join(dataDir, "gateway-push-subscriptions.json");
     this.writer = new JsonPersistQueue(this.subscriptionsFile, logger);
     this.logger = logger;
+    if (options.database) {
+      this.sqlite = new SqlitePushStore(options.database, { logger });
+    }
   }
 
   async init(): Promise<void> {
+    if (this.sqlite) {
+      await this.sqlite.load();
+      const vapid = this.sqlite.vapidKeys();
+      if (vapid) {
+        setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+      }
+      return;
+    }
     await this.loadOrCreateVapid();
     if (this.vapid) {
       setVapidDetails(this.vapid.subject, this.vapid.publicKey, this.vapid.privateKey);
@@ -78,8 +95,8 @@ export class GatewayPushHub {
     );
     for (const item of loaded.data ?? []) {
       if (!item || typeof item !== "object") continue;
-      const record = item as Partial<StoredSubscription>;
-      const normalized = normalizeSubscription({ endpoint: record.endpoint, keys: record.keys });
+      const record = item as Partial<PushSubscriptionRecord>;
+      const normalized = normalizePushSubscription({ endpoint: record.endpoint, keys: record.keys });
       if (!normalized || typeof record.userId !== "string" || !record.userId) continue;
       this.subscriptions.set(normalized.endpoint, {
         id: typeof record.id === "string" && record.id ? record.id : this.idFor(normalized.endpoint),
@@ -94,7 +111,7 @@ export class GatewayPushHub {
   }
 
   private idFor(endpoint: string): string {
-    return createHash("sha256").update(endpoint).digest("hex").slice(0, 16);
+    return pushSubscriptionId(endpoint);
   }
 
   private async loadOrCreateVapid(): Promise<void> {
@@ -133,10 +150,12 @@ export class GatewayPushHub {
   }
 
   flush(): Promise<void> {
+    if (this.sqlite) return this.sqlite.flush();
     return this.writer.flush();
   }
 
   status(userId: string): { publicKey: string; subscriptionCount: number } {
+    if (this.sqlite) return this.sqlite.status(userId);
     let subscriptionCount = 0;
     for (const entry of this.subscriptions.values()) {
       if (entry.userId === userId) subscriptionCount += 1;
@@ -145,7 +164,8 @@ export class GatewayPushHub {
   }
 
   async subscribe(userId: string, raw: unknown, userAgent?: string): Promise<{ publicKey: string; subscriptionCount: number }> {
-    const normalized = normalizeSubscription(raw);
+    if (this.sqlite) return this.sqlite.subscribe(userId, raw, userAgent);
+    const normalized = normalizePushSubscription(raw);
     if (!normalized) throw new Error("INVALID_PUSH_SUBSCRIPTION");
     const existing = this.subscriptions.get(normalized.endpoint);
     this.subscriptions.set(normalized.endpoint, {
@@ -162,6 +182,7 @@ export class GatewayPushHub {
   }
 
   async unsubscribe(userId: string, endpoint: string): Promise<{ publicKey: string; subscriptionCount: number }> {
+    if (this.sqlite) return this.sqlite.unsubscribe(userId, endpoint);
     const existing = this.subscriptions.get(endpoint);
     if (existing && existing.userId === userId) {
       this.subscriptions.delete(endpoint);
@@ -171,14 +192,18 @@ export class GatewayPushHub {
   }
 
   async notifyUsers(userIds: readonly string[], payload: GatewayPushPayload): Promise<{ sent: number; failed: number }> {
-    if (!this.vapid || userIds.length === 0) return { sent: 0, failed: 0 };
+    const vapid = this.sqlite ? this.sqlite.vapidKeys() : this.vapid;
+    if (!vapid || userIds.length === 0) return { sent: 0, failed: 0 };
     const wanted = new Set(userIds);
-    const targets = [...this.subscriptions.values()].filter((entry) => wanted.has(entry.userId));
+    const targets: PushSubscriptionRecord[] = this.sqlite
+      ? this.sqlite.listByUsers(userIds)
+      : [...this.subscriptions.values()].filter((entry) => wanted.has(entry.userId));
     if (targets.length === 0) return { sent: 0, failed: 0 };
     const body = JSON.stringify(payload);
     let sent = 0;
     let failed = 0;
     const expired = new Set<string>();
+    const used: string[] = [];
     await Promise.all(targets.map(async (entry) => {
       try {
         await sendNotification(
@@ -187,6 +212,7 @@ export class GatewayPushHub {
           { TTL: 3600, urgency: "normal" },
         );
         entry.lastUsedAt = Date.now();
+        if (this.sqlite) used.push(entry.endpoint);
         sent += 1;
       } catch (error) {
         failed += 1;
@@ -197,10 +223,14 @@ export class GatewayPushHub {
         else this.logger?.({ event: "gateway.push.send_failed", statusCode: statusCode ?? 0 });
       }
     }));
-    if (expired.size > 0) {
-      for (const endpoint of expired) this.subscriptions.delete(endpoint);
+    if (this.sqlite) {
+      this.sqlite.applyDeliveryResults(used, [...expired]);
+    } else {
+      if (expired.size > 0) {
+        for (const endpoint of expired) this.subscriptions.delete(endpoint);
+      }
+      if (sent > 0 || expired.size > 0) await this.persist().catch(() => undefined);
     }
-    if (sent > 0 || expired.size > 0) await this.persist().catch(() => undefined);
     return { sent, failed };
   }
 
@@ -214,6 +244,7 @@ export class GatewayPushHub {
   }
 
   async cleanupUser(userId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.cleanupUser(userId);
     let changed = false;
     for (const [endpoint, entry] of [...this.subscriptions]) {
       if (entry.userId === userId) {

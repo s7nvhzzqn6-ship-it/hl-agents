@@ -15,6 +15,7 @@ import type {
   BotDmMode,
   DmBotPolicyView,
   DmConversationView,
+  DmImageAttachmentView,
   DmMessageView,
   FriendContactView,
   FriendGroupView,
@@ -22,8 +23,10 @@ import type {
   GatewayHostEvent,
   User,
 } from "@hl/contracts";
-import { HttpError } from "@hl/contracts";
+import { HttpError, parseDmImageContent } from "@hl/contracts";
 import type { AuditInput } from "../../audit.ts";
+import type { DmImageMeta } from "../../dm-images.ts";
+import { MAX_DM_IMAGE_BYTES } from "../../dm-images.ts";
 import type { GatewayPushPayload } from "../../push.ts";
 
 export interface GatewayDmStoreView {
@@ -66,6 +69,17 @@ export interface GatewayDmStoreView {
   findConversationBetween(userId: string, peerUserId: string): DmConversationView | null;
 }
 
+export interface GatewayDmImagesView {
+  save(input: {
+    conversationId: string;
+    ownerId: string;
+    name: string;
+    mime: string;
+    data: Buffer;
+  }): Promise<DmImageAttachmentView>;
+  read(id: string): Promise<{ meta: DmImageMeta; data: Buffer } | null>;
+}
+
 export interface GatewayDmEventsView {
   publish(userId: string, event: GatewayEvent): void;
   publishMany(userIds: Iterable<string>, event: GatewayEvent): void;
@@ -88,6 +102,7 @@ export interface GatewayDmRouteContext {
     listFriends(userId: string): FriendContactView[];
   };
   dm: GatewayDmStoreView;
+  dmImages?: GatewayDmImagesView;
   events: GatewayDmEventsView;
   push: {
     notifyUsers(
@@ -140,6 +155,8 @@ const DM_CONVERSATION_RE = /^\/api\/dm\/conversations\/([^/]+)$/;
 const DM_MESSAGES_RE = /^\/api\/dm\/conversations\/([^/]+)\/messages$/;
 const DM_READ_RE = /^\/api\/dm\/conversations\/([^/]+)\/read$/;
 const DM_BOT_POLICY_RE = /^\/api\/dm\/conversations\/([^/]+)\/bot-policy$/;
+const DM_IMAGES_RE = /^\/api\/dm\/conversations\/([^/]+)\/images$/;
+const DM_IMAGE_FILE_RE = /^\/api\/dm\/images\/([^/]+)$/;
 const HOST_DM_MESSAGES_PATH = "/api/host/dm/messages";
 const HOST_SOCIAL_OVERVIEW_PATH = "/api/host/social/overview";
 const HOST_SOCIAL_DM_PATH = "/api/host/social/dm";
@@ -153,11 +170,27 @@ function isDmRoutePath(pathname: string): boolean {
     DM_MESSAGES_RE.test(pathname) ||
     DM_READ_RE.test(pathname) ||
     DM_BOT_POLICY_RE.test(pathname) ||
+    DM_IMAGES_RE.test(pathname) ||
+    DM_IMAGE_FILE_RE.test(pathname) ||
     pathname === HOST_DM_MESSAGES_PATH ||
     pathname === HOST_SOCIAL_OVERVIEW_PATH ||
     pathname === HOST_SOCIAL_DM_PATH ||
     pathname === HOST_DM_DRAFTS_PATH
   );
+}
+
+async function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > maxBytes) {
+      throw new HttpError(413, "IMAGE_TOO_LARGE", "图片不能超过 8 MB");
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
 }
 
 export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequestHandler {
@@ -205,6 +238,63 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
       return true;
     }
 
+    const dmImageUpload = DM_IMAGES_RE.exec(normalizedPath);
+    if (method === "POST" && dmImageUpload) {
+      if (!ctx.dmImages) {
+        throw new HttpError(503, "IMAGE_UPLOAD_DISABLED", "当前 Gateway 未启用图片上传");
+      }
+      const user = ctx.accounts.requireUser(req.headers.cookie);
+      const conversationId = decodeURIComponent(dmImageUpload[1]!);
+      ctx.dm.getConversation(user.id, conversationId);
+      ctx.dmSendRateLimit.consume(user.id);
+      const mime = String(req.headers["content-type"] ?? "")
+        .split(";")[0]!
+        .trim()
+        .toLowerCase();
+      let name = "image";
+      const rawName = req.headers["x-file-name"];
+      if (typeof rawName === "string" && rawName.trim()) {
+        try {
+          name = decodeURIComponent(rawName);
+        } catch {
+          name = rawName;
+        }
+      }
+      const data = await readBinaryBody(req, MAX_DM_IMAGE_BYTES);
+      const image = await ctx.dmImages.save({
+        conversationId,
+        ownerId: user.id,
+        name,
+        mime,
+        data,
+      });
+      ctx.sendJson(res, 201, { image });
+      return true;
+    }
+
+    const dmImageFile = DM_IMAGE_FILE_RE.exec(normalizedPath);
+    if ((method === "GET" || method === "HEAD") && dmImageFile) {
+      if (!ctx.dmImages) {
+        throw new HttpError(404, "IMAGE_NOT_FOUND", "图片不存在");
+      }
+      const user = ctx.accounts.requireUser(req.headers.cookie);
+      const id = decodeURIComponent(dmImageFile[1]!);
+      const stored = await ctx.dmImages.read(id);
+      if (!stored) throw new HttpError(404, "IMAGE_NOT_FOUND", "图片不存在");
+      // 仅该图片所属会话的参与者可以读取
+      ctx.dm.getConversation(user.id, stored.meta.conversationId);
+      res.writeHead(200, {
+        "Content-Type": stored.meta.mime,
+        "Content-Length": String(stored.data.length),
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+      });
+      if (method === "HEAD") res.end();
+      else res.end(stored.data);
+      return true;
+    }
+
     const dmPrefs = DM_PREFS_RE.exec(normalizedPath);
     if (method === "PATCH" && dmPrefs) {
       const user = ctx.accounts.requireUser(req.headers.cookie);
@@ -245,8 +335,16 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
       if (method === "POST") {
         ctx.dmSendRateLimit.consume(user.id);
         const body = await ctx.readJson(req);
+        const content = ctx.requireString(body.content, "content", 4000);
+        const imageContent = parseDmImageContent(content);
+        if (imageContent) {
+          const stored = ctx.dmImages ? await ctx.dmImages.read(imageContent.image.id) : null;
+          if (!stored || stored.meta.conversationId !== conversationId) {
+            throw new HttpError(422, "INVALID_IMAGE", "图片不存在或已失效，请重新上传");
+          }
+        }
         const result = await ctx.dm.sendMessage(user.id, conversationId, {
-          content: ctx.requireString(body.content, "content", 4000),
+          content,
           ...(typeof body.clientMessageId === "string"
             ? { clientMessageId: body.clientMessageId }
             : {}),
@@ -266,7 +364,11 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
             void ctx.push
               .notifyUsers([recipientId], {
                 title: "hl · 新消息",
-                body: `${user.name}: ${String(result.message.content).slice(0, 120)}`,
+                body: `${user.name}: ${
+                  result.message.image
+                    ? "[图片]"
+                    : String(result.message.content).slice(0, 120)
+                }`,
                 url: `/?dm=${encodeURIComponent(user.id)}`,
                 tag: `dm-${conversationId}`,
               })

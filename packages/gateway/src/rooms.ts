@@ -27,9 +27,13 @@ import type {
   User,
 } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
+import { SqliteDatabase } from "./storage/database.ts";
+import { SqliteRoomsStore } from "./storage/sqlite-rooms.ts";
 
 export interface SharedRoomDeps {
   dataDir: string;
+  /** 可选：提供后使用 SQLite 运行时存储；未提供时保持 JSON 文件存储。 */
+  database?: SqliteDatabase;
   accounts: { requireUserById(id: string): User };
   social: { areFriends(a: string, b: string): boolean; isBlockedBetween(a: string, b: string): boolean };
   hosts: { homeHostId(userId: string): string | undefined; verifyHostSecret(hostId: string, secret: string): { id: string; ownerUserId: string } };
@@ -42,7 +46,29 @@ export interface SharedRoomDeps {
   logger?: (event: Record<string, unknown>) => void;
 }
 
-type UserMember = {
+export interface SharedRoomStoreOptions {
+  database?: SqliteDatabase;
+  /** 内部持久化后端（由 SqliteRoomsStore 注入），外部调用方不需要设置。 */
+  persistence?: SharedRoomPersistence;
+}
+
+export interface SharedRoomState {
+  rooms: RoomRecord[];
+  invites: InviteRecord[];
+}
+
+export interface SharedRoomApprovalSnapshot {
+  view: SharedRoomApprovalView;
+  hostId: string;
+  ownerUserId: string;
+}
+
+export interface SharedRoomPersistence {
+  load(): SharedRoomState | Promise<SharedRoomState>;
+  save(state: SharedRoomState, approvals: SharedRoomApprovalSnapshot[]): void | Promise<void>;
+}
+
+export type UserMember = {
   id: string;
   kind: "user";
   userId: string;
@@ -53,7 +79,7 @@ type UserMember = {
   state: "active" | "left" | "removed";
 };
 
-type BotMember = {
+export type BotMember = {
   id: string;
   kind: "bot";
   botId: string;
@@ -70,9 +96,9 @@ type BotMember = {
   state: "active" | "removed";
 };
 
-type MemberRecord = UserMember | BotMember;
+export type MemberRecord = UserMember | BotMember;
 
-type TurnRecord = {
+export type TurnRecord = {
   id: string;
   postId: string;
   botMemberId: string;
@@ -95,7 +121,7 @@ type TurnRecord = {
   handoffStopped?: boolean;
 };
 
-type PostRecord = {
+export type PostRecord = {
   id: string;
   clientPostId: string;
   seq: number;
@@ -107,9 +133,9 @@ type PostRecord = {
   autoUsed: number;
 };
 
-type NoticeRecord = { id: string; seq: number; text: string; createdAt: number };
+export type NoticeRecord = { id: string; seq: number; text: string; createdAt: number };
 
-type InviteRecord = {
+export type InviteRecord = {
   id: string;
   kind: SharedRoomInviteView["kind"];
   roomId: string;
@@ -122,7 +148,7 @@ type InviteRecord = {
   askBot?: boolean;
 };
 
-type RoomRecord = {
+export type RoomRecord = {
   id: string;
   name: string;
   ownerUserId: string;
@@ -182,18 +208,54 @@ function parseMentionTokens(text: string, nicknames: Array<{ nickname: string; k
 
 export class SharedRoomStore {
   private readonly deps: SharedRoomDeps;
-  private state: { rooms: RoomRecord[]; invites: InviteRecord[] } = { rooms: [], invites: [] };
+  private state: SharedRoomState = { rooms: [], invites: [] };
   private readonly file: string;
   private writeChain: Promise<void> = Promise.resolve();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly stoppedTurns = new Set<string>();
+  private readonly persistence?: SharedRoomPersistence;
+  private readonly sqlite?: SqliteRoomsStore;
 
-  constructor(deps: SharedRoomDeps) {
+  constructor(
+    deps: SharedRoomDeps,
+    optionsOrDatabase?: SharedRoomStoreOptions | SqliteDatabase,
+    maybeOptions?: SharedRoomStoreOptions | SqliteDatabase,
+  ) {
     this.deps = deps;
     this.file = path.join(deps.dataDir, "gateway-rooms.json");
+    let options: SharedRoomStoreOptions = {};
+    const consume = (value: SharedRoomStoreOptions | SqliteDatabase | undefined): void => {
+      if (!value) return;
+      if (value instanceof SqliteDatabase) {
+        options = { ...options, database: value };
+        return;
+      }
+      if (typeof value === "object") options = { ...options, ...value };
+    };
+    consume(optionsOrDatabase);
+    consume(maybeOptions);
+    const database = options.database ?? deps.database;
+    if (options.persistence) {
+      this.persistence = options.persistence;
+    } else if (database) {
+      const { database: _ignoredDatabase, ...cleanDeps } = deps;
+      this.sqlite = new SqliteRoomsStore(database, cleanDeps);
+    }
   }
 
   async load(): Promise<void> {
+    if (this.sqlite) {
+      await this.sqlite.load();
+      return;
+    }
+    if (this.persistence) {
+      const loaded = await this.persistence.load();
+      this.state = {
+        rooms: Array.isArray(loaded?.rooms) ? loaded.rooms : [],
+        invites: Array.isArray(loaded?.invites) ? loaded.invites : [],
+      };
+      return;
+    }
     try {
       const raw = await readFile(this.file, "utf8");
       const parsed = JSON.parse(raw) as { rooms?: RoomRecord[]; invites?: InviteRecord[] };
@@ -203,7 +265,35 @@ export class SharedRoomStore {
     }
   }
 
+  /** SQLite 运行时在构造期间同步装载持久化状态；JSON 路径不使用。 */
+  loadSyncFromPersistence(): void {
+    if (!this.persistence) throw new Error("SharedRoomStore has no synchronous persistence backend");
+    const loaded = this.persistence.load();
+    if (loaded && typeof (loaded as PromiseLike<unknown>).then === "function") {
+      throw new Error("SharedRoomStore persistence load must be synchronous");
+    }
+    const state = loaded as SharedRoomState;
+    this.state = {
+      rooms: Array.isArray(state?.rooms) ? state.rooms : [],
+      invites: Array.isArray(state?.invites) ? state.invites : [],
+    };
+  }
+
   private persist(): Promise<void> {
+    if (this.persistence) {
+      const approvals: SharedRoomApprovalSnapshot[] = [...this.pendingApprovals.values()].map((entry) => ({
+        view: entry.view,
+        hostId: entry.hostId,
+        ownerUserId: entry.ownerUserId,
+      }));
+      const result = this.persistence.save(this.state, approvals);
+      if (result && typeof (result as PromiseLike<void>).then === "function") {
+        const chained = Promise.resolve(result);
+        this.writeChain = this.writeChain.catch(() => undefined).then(() => chained);
+        return this.writeChain;
+      }
+      return Promise.resolve();
+    }
     const data = JSON.stringify(this.state);
     this.writeChain = this.writeChain
       .catch(() => undefined)
@@ -342,6 +432,7 @@ export class SharedRoomStore {
   }
 
   roomView(room: RoomRecord, viewerId: string): SharedRoomView {
+    if (this.sqlite) return this.sqlite.roomView(room, viewerId);
     const me = this.activeUser(room, viewerId);
     if (!me) throw new HttpError(403, "NOT_ROOM_MEMBER", "你不是该群聊成员");
     const members = room.members.filter((m) => m.state === "active").map((m) => this.memberView(room, m, viewerId));
@@ -379,10 +470,12 @@ export class SharedRoomStore {
   }
 
   viewRoom(userId: string, roomId: string): SharedRoomView {
+    if (this.sqlite) return this.sqlite.viewRoom(userId, roomId);
     return this.roomView(this.room(roomId), userId);
   }
 
   summary(room: RoomRecord, userId: string): SharedRoomSummary | null {
+    if (this.sqlite) return this.sqlite.summary(room, userId);
     const me = this.activeUser(room, userId);
     if (!me) return null;
     const activeUsers = room.members.filter((m): m is UserMember => m.kind === "user" && m.state === "active");
@@ -478,6 +571,7 @@ export class SharedRoomStore {
   }
 
   listSummaries(userId: string): SharedRoomSummary[] {
+    if (this.sqlite) return this.sqlite.listSummaries(userId);
     return this.state.rooms
       .map((room) => this.summary(room, userId))
       .filter((item): item is SharedRoomSummary => Boolean(item))
@@ -485,6 +579,7 @@ export class SharedRoomStore {
   }
 
   timeline(userId: string, roomId: string, beforeSeq?: number, limit = 30): SharedRoomTimelineView {
+    if (this.sqlite) return this.sqlite.timeline(userId, roomId, beforeSeq, limit);
     const { room, member } = this.requireUserMember(roomId, userId);
     const entries = this.roomEntries(room, member.joinedSeq).filter((entry) => beforeSeq === undefined || entry.seq < beforeSeq);
     const page = entries.slice(-Math.min(Math.max(limit, 1), 60));
@@ -566,6 +661,7 @@ export class SharedRoomStore {
   }
 
   listInvites(userId: string): { incoming: SharedRoomInviteView[]; outgoing: SharedRoomInviteView[] } {
+    if (this.sqlite) return this.sqlite.listInvites(userId);
     this.expireInvites();
     const incoming: SharedRoomInviteView[] = [];
     const outgoing: SharedRoomInviteView[] = [];
@@ -586,6 +682,7 @@ export class SharedRoomStore {
   }
 
   createRoom(actorId: string, input: SharedRoomCreateInput): SharedRoomView {
+    if (this.sqlite) return this.sqlite.createRoom(actorId, input);
     const name = String(input.name ?? "").replace(/\s+/g, " ").trim();
     if (!name || [...name].length > 48) throw new HttpError(422, "INVALID_ROOM", "群聊名称不能为空且不超过 48 个字符");
     const now = Date.now();
@@ -636,6 +733,7 @@ export class SharedRoomStore {
   }
 
   inviteUsers(actorId: string, roomId: string, targetUserIds: string[], askBot = false, note?: string): SharedRoomInviteView[] {
+    if (this.sqlite) return this.sqlite.inviteUsers(actorId, roomId, targetUserIds, askBot, note);
     const room = this.requireOwner(roomId, actorId);
     const created: SharedRoomInviteView[] = [];
     const now = Date.now();
@@ -672,6 +770,7 @@ export class SharedRoomStore {
   }
 
   requestBotInvite(actorId: string, roomId: string, targetUserId: string, note?: string): SharedRoomInviteView {
+    if (this.sqlite) return this.sqlite.requestBotInvite(actorId, roomId, targetUserId, note);
     const { room } = this.requireUserMember(roomId, actorId);
     if (!this.activeUser(room, targetUserId)) throw new HttpError(422, "INVALID_INPUT", "只能请群内成员邀请 TA 的 Bot");
     const now = Date.now();
@@ -694,6 +793,7 @@ export class SharedRoomStore {
   }
 
   acceptInvite(userId: string, inviteId: string): SharedRoomView | { room: SharedRoomView; botRequest: SharedRoomInviteView } {
+    if (this.sqlite) return this.sqlite.acceptInvite(userId, inviteId);
     this.expireInvites();
     const invite = this.state.invites.find((entry) => entry.id === inviteId);
     if (!invite || invite.status !== "pending") throw new HttpError(404, "INVITE_NOT_FOUND", "邀请不存在或已失效");
@@ -762,6 +862,7 @@ export class SharedRoomStore {
   }
 
   declineInvite(userId: string, inviteId: string): void {
+    if (this.sqlite) return this.sqlite.declineInvite(userId, inviteId);
     const invite = this.state.invites.find((entry) => entry.id === inviteId);
     if (!invite || invite.targetUserId !== userId) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请不存在");
     if (invite.status === "pending") invite.status = "declined";
@@ -769,6 +870,7 @@ export class SharedRoomStore {
   }
 
   revokeInvite(actorId: string, inviteId: string): void {
+    if (this.sqlite) return this.sqlite.revokeInvite(actorId, inviteId);
     const invite = this.state.invites.find((entry) => entry.id === inviteId);
     if (!invite) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请不存在");
     if (invite.inviterUserId !== actorId) throw new HttpError(403, "FORBIDDEN", "只能撤回自己发出的邀请");
@@ -779,6 +881,7 @@ export class SharedRoomStore {
   // ── Bot 成员 ────────────────────────────────────────────────────────────
 
   myBots(userId: string, roomId?: string): SharedMyBotOption[] {
+    if (this.sqlite) return this.sqlite.myBots(userId, roomId);
     const room = roomId ? this.room(roomId) : undefined;
     return this.deps.myBots(userId).map((bot) => ({
       botId: bot.botId,
@@ -801,6 +904,7 @@ export class SharedRoomStore {
       sinceCreate?: boolean;
     } = {},
   ): SharedRoomView {
+    if (this.sqlite) return this.sqlite.inviteOwnBot(userId, roomId, botId, options);
     const { room, member: me } = this.requireUserMember(roomId, userId);
     const bots = this.deps.myBots(userId);
     const bot = bots.find((entry) => entry.botId === botId);
@@ -866,6 +970,7 @@ export class SharedRoomStore {
     botMemberId: string,
     input: { nickname?: string; respondTo?: SharedBotRespondTo; allowBotHandoff?: boolean; capabilityProfile?: SharedBotCapability },
   ): SharedRoomView {
+    if (this.sqlite) return this.sqlite.updateBotSettings(userId, roomId, botMemberId, input);
     const { room } = this.requireUserMember(roomId, userId);
     const bot = room.members.find((m): m is BotMember => m.kind === "bot" && m.id === botMemberId && m.state === "active");
     if (!bot) throw new HttpError(404, "BOT_MEMBER_NOT_FOUND", "Bot 不在群聊中");
@@ -904,6 +1009,7 @@ export class SharedRoomStore {
   }
 
   stopTurn(actorId: string, roomId: string, turnId: string): SharedRoomView {
+    if (this.sqlite) return this.sqlite.stopTurn(actorId, roomId, turnId);
     const { room } = this.requireUserMember(roomId, actorId);
     const found = this.findTurn(room, turnId);
     if (!found) throw new HttpError(404, "TURN_NOT_FOUND", "回合不存在");
@@ -931,6 +1037,7 @@ export class SharedRoomStore {
   }
 
   retryTurn(actorId: string, roomId: string, turnId: string): SharedRoomView {
+    if (this.sqlite) return this.sqlite.retryTurn(actorId, roomId, turnId);
     const { room } = this.requireUserMember(roomId, actorId);
     const found = this.findTurn(room, turnId);
     if (!found) throw new HttpError(404, "TURN_NOT_FOUND", "回合不存在");
@@ -966,6 +1073,7 @@ export class SharedRoomStore {
   }
 
   removeBot(actorId: string, roomId: string, botMemberId: string): void {
+    if (this.sqlite) return this.sqlite.removeBot(actorId, roomId, botMemberId);
     const { room } = this.requireUserMember(roomId, actorId);
     const bot = room.members.find((m): m is BotMember => m.kind === "bot" && m.id === botMemberId && m.state === "active");
     if (!bot) throw new HttpError(404, "BOT_MEMBER_NOT_FOUND", "Bot 不在群聊中");
@@ -1009,6 +1117,7 @@ export class SharedRoomStore {
 
   /** 仅用于本地群聊升级：导入到刚创建的空群，保留文字时间线与已完成 Bot 回复，不派发回合。 */
   importTimeline(actorId: string, roomId: string, input: { items?: unknown }): SharedRoomView {
+    if (this.sqlite) return this.sqlite.importTimeline(actorId, roomId, input);
     const room = this.requireOwner(roomId, actorId);
     if (room.posts.length > 0 || room.notices.length > 0 || room.lastSeq > 0) {
       throw new HttpError(409, "ROOM_NOT_EMPTY", "只能导入到刚创建的空共享群聊");
@@ -1087,6 +1196,7 @@ export class SharedRoomStore {
   // ── 用户成员管理 ────────────────────────────────────────────────────────
 
   removeUser(ownerId: string, roomId: string, targetUserId: string): void {
+    if (this.sqlite) return this.sqlite.removeUser(ownerId, roomId, targetUserId);
     const room = this.requireOwner(roomId, ownerId);
     if (targetUserId === ownerId) throw new HttpError(422, "INVALID_INPUT", "群主不能移除自己，请转交群主或解散群聊");
     const target = this.activeUser(room, targetUserId);
@@ -1110,6 +1220,7 @@ export class SharedRoomStore {
   }
 
   leaveRoom(userId: string, roomId: string): void {
+    if (this.sqlite) return this.sqlite.leaveRoom(userId, roomId);
     const { room } = this.requireUserMember(roomId, userId);
     if (room.ownerUserId === userId) throw new HttpError(409, "OWNER_CANNOT_LEAVE", "群主请先转交群主或解散群聊");
     const me = this.activeUser(room, userId)!;
@@ -1128,6 +1239,7 @@ export class SharedRoomStore {
   }
 
   requestTransfer(ownerId: string, roomId: string, targetUserId: string): SharedRoomInviteView {
+    if (this.sqlite) return this.sqlite.requestTransfer(ownerId, roomId, targetUserId);
     const room = this.requireOwner(roomId, ownerId);
     if (targetUserId === ownerId) throw new HttpError(422, "INVALID_INPUT", "不能转交给自己");
     const target = this.activeUser(room, targetUserId);
@@ -1154,10 +1266,12 @@ export class SharedRoomStore {
   }
 
   transferOwner(ownerId: string, roomId: string, targetUserId: string): void {
+    if (this.sqlite) return this.sqlite.transferOwner(ownerId, roomId, targetUserId);
     this.requestTransfer(ownerId, roomId, targetUserId);
   }
 
   dissolveRoom(ownerId: string, roomId: string): void {
+    if (this.sqlite) return this.sqlite.dissolveRoom(ownerId, roomId);
     const room = this.requireOwner(roomId, ownerId);
     for (const post of room.posts) {
       for (const turn of post.turns) {
@@ -1189,6 +1303,7 @@ export class SharedRoomStore {
   }
 
   updateRoom(actorId: string, roomId: string, input: SharedRoomUpdateInput): SharedRoomView {
+    if (this.sqlite) return this.sqlite.updateRoom(actorId, roomId, input);
     const room = this.requireOwner(roomId, actorId);
     if (input.revision !== room.revision) throw new HttpError(409, "ROOM_REVISION_CONFLICT", "群设置已变化，请刷新后重试");
     if (input.name !== undefined) {
@@ -1257,6 +1372,7 @@ export class SharedRoomStore {
   // ── 发帖与回合调度 ──────────────────────────────────────────────────────
 
   postMessage(actorId: string, roomId: string, input: { clientPostId?: string; text?: string }): { room: SharedRoomView; post: SharedRoomPostView; reused?: boolean } {
+    if (this.sqlite) return this.sqlite.postMessage(actorId, roomId, input);
     const { room } = this.requireUserMember(roomId, actorId);
     const text = String(input.text ?? "").trim();
     if (!text || text.length > 10_000) throw new HttpError(422, "INVALID_INPUT", "消息长度需在 1..10000 字之间");
@@ -1378,6 +1494,7 @@ export class SharedRoomStore {
 
   /** 启动/重连时补发仍在排队但未送达的回合（Host 端按 turnId 幂等）。 */
   redispatchPending(): void {
+    if (this.sqlite) return this.sqlite.redispatchPending();
     for (const room of this.state.rooms) {
       for (const post of room.posts) {
         for (const turn of post.turns) {
@@ -1391,6 +1508,7 @@ export class SharedRoomStore {
   }
 
   read(actorId: string, roomId: string, throughSeq: number): SharedRoomView {
+    if (this.sqlite) return this.sqlite.read(actorId, roomId, throughSeq);
     const { room, member } = this.requireUserMember(roomId, actorId);
     const next = Math.min(Math.max(0, Math.floor(Number(throughSeq) || 0)), room.lastSeq);
     if (next > (room.reads[actorId] ?? 0) && next >= member.joinedSeq) {
@@ -1404,6 +1522,7 @@ export class SharedRoomStore {
   // ── Host 上报与审批 ────────────────────────────────────────────────────
 
   reportFromHost(hostId: string, ownerUserId: string, report: SharedRoomHostTurnReport): void {
+    if (this.sqlite) return this.sqlite.reportFromHost(hostId, ownerUserId, report);
     const room = this.room(report.roomId);
     const found = this.findTurn(room, report.turnId);
     if (!found) throw new HttpError(404, "TURN_NOT_FOUND", "回合不存在");
@@ -1415,13 +1534,16 @@ export class SharedRoomStore {
       if (turn.status !== "queued" && turn.status !== "running") return;
       turn.status = "running";
       turn.startedAt = now;
+      this.persist().catch(() => undefined);
       this.broadcastTurn(room, post, turn);
       return;
     }
     if (report.status === "delta") {
       if (!report.delta || (turn.status !== "running" && turn.status !== "queued")) return;
+      const wasQueued = turn.status === "queued";
       turn.status = "running";
       turn.startedAt = turn.startedAt ?? now;
+      if (wasQueued) this.persist().catch(() => undefined);
       if (this.roomBelongs(room, turn)) {
         this.notifyRoom(room, { type: "room.turn.delta", roomId: room.id, turnId: turn.id, delta: report.delta });
       }
@@ -1429,6 +1551,7 @@ export class SharedRoomStore {
     }
     if (report.status === "waiting_approval") {
       turn.status = "waiting_approval";
+      this.persist().catch(() => undefined);
       this.broadcastTurn(room, post, turn);
       return;
     }
@@ -1534,6 +1657,7 @@ export class SharedRoomStore {
     ownerUserId: string,
     input: { roomId: string; turnId: string; botId: string; tool: string; risk: string; input: string },
   ): Promise<boolean> {
+    if (this.sqlite) return this.sqlite.createApprovalFromHost(hostId, ownerUserId, input);
     const room = this.room(input.roomId);
     const found = this.findTurn(room, input.turnId);
     if (!found) throw new HttpError(404, "TURN_NOT_FOUND", "回合不存在");
@@ -1582,15 +1706,20 @@ export class SharedRoomStore {
         const live = this.findTurn(room, turn.id);
         if (live && live.turn.status === "waiting_approval") {
           live.turn.status = "running";
+          this.persist().catch(() => undefined);
           this.broadcastTurn(room, live.post, live.turn);
+        } else {
+          this.persist().catch(() => undefined);
         }
       }, APPROVAL_TTL_MS);
       timer.unref?.();
       this.pendingApprovals.set(approval.id, { view: approval, resolve: finish, timer, hostId, ownerUserId });
+      this.persist().catch(() => undefined);
     });
   }
 
   resolveApproval(userId: string, approvalId: string, approved: boolean): void {
+    if (this.sqlite) return this.sqlite.resolveApproval(userId, approvalId, approved);
     const pending = this.pendingApprovals.get(approvalId);
     if (!pending) throw new HttpError(404, "APPROVAL_NOT_FOUND", "审批不存在或已处理");
     if (pending.ownerUserId !== userId) throw new HttpError(403, "NOT_BOT_OWNER", "只有 Bot 主人可以处理该审批");
@@ -1604,23 +1733,37 @@ export class SharedRoomStore {
       found.turn.status = "running";
       this.broadcastTurn(room, found.post, found.turn);
     }
+    this.persist().catch(() => undefined);
   }
 
   pendingApprovalViews(userId: string): SharedRoomApprovalView[] {
+    if (this.sqlite) return this.sqlite.pendingApprovalViews(userId);
     return [...this.pendingApprovals.values()].filter((entry) => entry.ownerUserId === userId).map((entry) => entry.view);
   }
 
   async flush(): Promise<void> {
+    if (this.sqlite) {
+      await this.sqlite.flush();
+      return;
+    }
     this.shutdown();
     await this.writeChain.catch(() => undefined);
   }
 
   shutdown(): void {
+    if (this.sqlite) {
+      this.sqlite.shutdown();
+      return;
+    }
     for (const entry of this.pendingApprovals.values()) {
       clearTimeout(entry.timer);
       entry.resolve(false);
     }
     this.pendingApprovals.clear();
+    if (this.persistence) {
+      // 清除 SQLite 中尚未处理的审批快照；同步保存，flush 会等待 writeChain。
+      this.persist().catch(() => undefined);
+    }
   }
 }
 

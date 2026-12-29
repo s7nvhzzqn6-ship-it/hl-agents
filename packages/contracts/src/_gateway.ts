@@ -130,6 +130,74 @@ export interface FriendInviteSummary {
   revokedAt?: number;
 }
 
+export interface DmImageAttachmentView {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+const DM_IMAGE_PREFIX = "[[hl-dm-image:";
+
+/** 把图片消息编码为可持久化的文本内容（真实图片字节保存在 Gateway 上传目录）。 */
+export function encodeDmImageContent(
+  image: DmImageAttachmentView,
+  caption?: string,
+): string {
+  const trimmedCaption = caption?.trim();
+  return (
+    DM_IMAGE_PREFIX +
+    JSON.stringify({
+      image: { id: image.id, name: image.name, mime: image.mime, size: image.size },
+      ...(trimmedCaption ? { caption: trimmedCaption } : {}),
+    }) +
+    "]]"
+  );
+}
+
+export interface DmImageContent {
+  image: DmImageAttachmentView;
+  caption?: string;
+}
+
+/** 解析图片消息标记；普通文本或损坏标记返回 null。 */
+export function parseDmImageContent(content: string): DmImageContent | null {
+  if (typeof content !== "string" || !content.startsWith(DM_IMAGE_PREFIX) || !content.endsWith("]]")) {
+    return null;
+  }
+  try {
+    const raw = JSON.parse(content.slice(DM_IMAGE_PREFIX.length, -2)) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const record = raw as Record<string, unknown>;
+    const imageRaw = record.image;
+    if (!imageRaw || typeof imageRaw !== "object" || Array.isArray(imageRaw)) return null;
+    const imageRecord = imageRaw as Record<string, unknown>;
+    if (
+      typeof imageRecord.id !== "string" ||
+      !/^[A-Za-z0-9-]{8,80}$/.test(imageRecord.id) ||
+      typeof imageRecord.name !== "string" ||
+      typeof imageRecord.mime !== "string" ||
+      typeof imageRecord.size !== "number" ||
+      !Number.isFinite(imageRecord.size)
+    ) {
+      return null;
+    }
+    return {
+      image: {
+        id: imageRecord.id,
+        name: imageRecord.name,
+        mime: imageRecord.mime,
+        size: imageRecord.size,
+      },
+      ...(typeof record.caption === "string" && record.caption.trim()
+        ? { caption: record.caption.trim() }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface DmMessageView {
   id: string;
   conversationId: string;
@@ -137,7 +205,10 @@ export interface DmMessageView {
   senderUserId?: string;
   senderBotId?: string;
   onBehalfOfUserId?: string;
+  /** 文本消息正文；图片消息时为可选文字说明。 */
   content: string;
+  /** 图片消息附件；普通文本消息不存在。 */
+  image?: DmImageAttachmentView;
   clientMessageId?: string;
   createdAt: number;
 }
