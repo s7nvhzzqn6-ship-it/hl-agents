@@ -719,6 +719,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       isHostOwner: isHostOwnerPrincipal,
       isHostMember,
       desktopGatewayStatus: () => desktopGatewayStatus(),
+      gatewayHostId: () => hostIdentity?.id ?? savedHostIdentity?.id ?? null,
       unbindGatewayHost: (cookieHeader) => unbindGatewayHost(cookieHeader),
       browserRuntime,
       siteAccounts,
@@ -851,21 +852,15 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   };
 
   let activeGatewayLink: GatewayLink | undefined;
-  let activeTunnel: GatewayTunnel | GatewayTunnelV2 | undefined;
+  let activeLegacyTunnel: GatewayTunnel | undefined;
+  let activeTunnelV2: GatewayTunnelV2 | undefined;
   let activeP2PCoordinator: HostP2PCoordinator | undefined;
-  let tunnelV2FallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let bindingPromise: Promise<void> | null = null;
 
-  const clearTunnelV2FallbackTimer = (): void => {
-    if (tunnelV2FallbackTimer) {
-      clearTimeout(tunnelV2FallbackTimer);
-      tunnelV2FallbackTimer = null;
-    }
-  };
-
   const stopActiveTunnel = (): void => {
-    clearTunnelV2FallbackTimer();
-    activeTunnel?.stop();
+    activeLegacyTunnel?.stop();
+    activeTunnelV2?.stop();
+    activeTunnelV2 = undefined;
   };
 
   const stopP2PCoordinator = (): void => {
@@ -895,7 +890,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     activeGatewayLink?.stop();
     stopActiveTunnel();
     stopP2PCoordinator();
-    activeTunnel = undefined;
+    activeLegacyTunnel = undefined;
     const dmAssistant = createDmAssistant({
       url: runtimeUrl,
       hostId: hostIdentity.id,
@@ -1015,71 +1010,43 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       },
     };
     const startLegacyTunnel = (): void => {
-      activeTunnel = new GatewayTunnel({
+      activeLegacyTunnel = new GatewayTunnel({
         url: runtimeUrl,
         hostId: identity.id,
         hostSecret: identity.secret,
         localPort: actualPort,
         ...tunnelCallbacks,
       });
-      activeTunnel.start();
+      activeLegacyTunnel.start();
     };
+    // 兼容窗口内同时保留 v1 隧道：Gateway 入口的普通 HTTP/SSE 代理仍走 v1，
+    // 新版客户端通过 /api/transport/relay?transport=v2 走 v2 多路复用。
+    // 待入口 HTTP 全部支持 v2 后可以移除 v1 这半条隧道。
+    startLegacyTunnel();
     if (hostTransportV2Enabled) {
-      let tunnelV2: GatewayTunnelV2 | undefined;
-      let fellBack = false;
-      const fallbackToLegacyTunnel = (reason: string): void => {
-        if (fellBack || gatewayHostRejected) return;
-        if (!tunnelV2 || activeTunnel !== tunnelV2) return;
-        fellBack = true;
-        clearTunnelV2FallbackTimer();
-        activeTunnel = undefined;
-        const previous = tunnelV2;
-        tunnelV2 = undefined;
-        previous.stop();
-        options.logger?.({
-          event: "gateway.tunnel.v2.fallback",
-          hostId: identity.id,
-          reason,
-        });
-        startLegacyTunnel();
-      };
-      tunnelV2 = new GatewayTunnelV2({
+      const tunnelV2 = new GatewayTunnelV2({
         url: runtimeUrl,
         hostId: identity.id,
         hostSecret: identity.secret,
         localPort: actualPort,
         ...tunnelCallbacks,
-        onStatus: (status) => {
-          if (status === "connected") clearTunnelV2FallbackTimer();
-        },
         onUnsupported: (info) => {
-          fallbackToLegacyTunnel(
-            info.status !== undefined
-              ? `http_${info.status}`
-              : info.code !== undefined
-                ? `close_${info.code}`
-                : info.reason,
-          );
+          options.logger?.({
+            event: "gateway.tunnel.v2.unsupported",
+            hostId: identity.id,
+            reason:
+              info.status !== undefined
+                ? `http_${info.status}`
+                : info.code !== undefined
+                  ? `close_${info.code}`
+                  : info.reason,
+          });
+          if (activeTunnelV2 === tunnelV2) activeTunnelV2 = undefined;
+          tunnelV2.stop();
         },
       });
-      activeTunnel = tunnelV2;
-      // 短窗口内 v2 未能完成握手则回退 legacy v1 隧道，避免远端旧 Gateway 无法服务
-      const fallbackMs = Math.max(100, options.gateway?.transportV2FallbackMs ?? 2500);
-      tunnelV2FallbackTimer = setTimeout(() => {
-        tunnelV2FallbackTimer = null;
-        if (
-          tunnelV2 &&
-          activeTunnel === tunnelV2 &&
-          tunnelV2.state !== "connected" &&
-          !gatewayHostRejected
-        ) {
-          fallbackToLegacyTunnel("connect_timeout");
-        }
-      }, fallbackMs);
-      tunnelV2FallbackTimer.unref?.();
+      activeTunnelV2 = tunnelV2;
       tunnelV2.start();
-    } else {
-      startLegacyTunnel();
     }
   };
 
@@ -1173,7 +1140,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     rejected: gatewayHostRejected,
     hostId: hostIdentity?.id ?? null,
     link: activeGatewayLink?.state ?? "stopped",
-    tunnel: activeTunnel?.state ?? "stopped",
+    tunnel:
+      activeTunnelV2?.state === "connected"
+        ? "connected"
+        : activeLegacyTunnel?.state ?? activeTunnelV2?.state ?? "stopped",
     ownerUserId: gatewayHostMeta?.ownerUserId ?? null,
     desktopControlUserId: gatewayHostMeta?.desktopControlUserId ?? null,
     identityFile: Boolean(hostIdentity && !explicitHostId),
@@ -1205,7 +1175,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     stopActiveTunnel();
     stopP2PCoordinator();
     activeGatewayLink = undefined;
-    activeTunnel = undefined;
+    activeLegacyTunnel = undefined;
     hostIdentity = null;
     gatewayHostRejected = false;
     await deleteGatewayHostIdentity(dataDir);
@@ -1221,7 +1191,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       return activeGatewayLink;
     },
     get gatewayTunnel() {
-      return activeTunnel;
+      return activeTunnelV2 ?? activeLegacyTunnel;
     },
     get p2pCoordinator() {
       return activeP2PCoordinator;
@@ -1230,7 +1200,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       activeGatewayLink?.stop();
       stopActiveTunnel();
       stopP2PCoordinator();
-      activeTunnel = undefined;
+      activeLegacyTunnel = undefined;
       if (digestTimer) {
         clearInterval(digestTimer);
         digestTimer = null;
@@ -1360,6 +1330,8 @@ interface HandlerContext {
   isHostMember?: (userId: string) => Promise<boolean>;
   /** 桌面端 Gateway 连接/绑定状态 */
   desktopGatewayStatus?: () => Record<string, unknown>;
+  /** 当前 Host 在 Gateway 注册的 hostId（未绑定/Gateway 模式关闭时为 null） */
+  gatewayHostId?: () => string | null;
   /** 解绑当前 Host（删除 Gateway Host 记录、停止隧道与本地身份文件） */
   unbindGatewayHost?: (cookieHeader: string | undefined) => Promise<void>;
 }
@@ -2454,6 +2426,7 @@ if (method === "GET" && url.pathname === "/api/meta") {
     ...meta,
     gatewayMode: ctx.auth.gatewayMode,
     host: { ...meta.host, version: ctx.version, instanceId: ctx.instanceId },
+    gatewayHostId: ctx.auth.gatewayMode ? (ctx.gatewayHostId?.() ?? null) : null,
     desktopControl: { allowed, ...ctx.desktopControlInfo?.() },
   });
   return true;

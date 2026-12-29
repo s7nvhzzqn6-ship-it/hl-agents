@@ -32,6 +32,8 @@ import type {
 export interface ClientTransportMeta {
   gatewayMode?: boolean;
   host?: { id?: string };
+  /** Gateway 中注册的当前 Host id；经入口代理/本地模式时用于 P2P 信令目标 */
+  gatewayHostId?: string | null;
 }
 
 interface TransportBootstrapGlobals {
@@ -210,7 +212,7 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
     relay: () => createRelayTransport({ url: relayUrl }),
   };
   const priority: TransportKind[] = ["relay"];
-  const hostId = meta.host?.id;
+  const hostId = meta.gatewayHostId || meta.host?.id;
   if (isP2PRequested() && typeof hostId === "string" && hostId.length > 0) {
     factories.p2p = () => createP2PTransport({ hostId });
     priority.unshift("p2p");
