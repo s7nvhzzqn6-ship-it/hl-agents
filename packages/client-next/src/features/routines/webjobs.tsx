@@ -115,6 +115,7 @@ export function WebJobsPage() {
   } else if (!showAll && !activeBotId) {
     body = (
       <EmptyState
+        fill
         icon={<Globe size={20} />}
         title="没有可用的 Bot"
         description="请先到「助理团队」创建或启用一个 Bot，或勾选「显示全部 Bot」。"
@@ -136,6 +137,7 @@ export function WebJobsPage() {
         {actionError ? <ErrorState title="操作失败" message={actionError} /> : null}
         {jobs.length === 0 ? (
           <EmptyState
+            fill
             icon={<Globe size={20} />}
             title="还没有网页任务"
             description="复杂网页流程可以创建为持久化任务，记录每一步状态、检查点与需要你接管的验证。"

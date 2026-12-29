@@ -303,6 +303,7 @@ export function TemplatesPage() {
               />
             ) : botTemplates.length === 0 ? (
               <EmptyState
+                fill
                 icon={<FileText size={20} />}
                 title="还没有 Bot 模板"
                 description="Bot 模板在创建 Bot 时选择，用于套用模型、工具、Skills、MCP、连接器与人格等配置。可以从当前 Bot 另存创建第一个模板。"
@@ -419,6 +420,7 @@ export function TemplatesPage() {
               />
             ) : deployTemplates.length === 0 ? (
               <EmptyState
+                fill
                 icon={<FileText size={20} />}
                 title="还没有部署模板"
                 description="部署模板声明远端 Bot 实例启用哪些能力，部署时随 worker 下发。"

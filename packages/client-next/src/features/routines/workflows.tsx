@@ -252,6 +252,7 @@ export function WorkflowsPage() {
   } else if (!activeBotId) {
     body = (
       <EmptyState
+        fill
         icon={<ListChecks size={20} />}
         title="没有可用的 Bot"
         description="请先到「助理团队」创建或启用一个 Bot，再编排工作流。"
@@ -291,7 +292,7 @@ export function WorkflowsPage() {
 
           <TabsContent value="definitions" className="mt-4 space-y-3">
             {workflows.length === 0 ? (
-              <div className="space-y-3">
+              <div className="flex min-h-[calc(100dvh-300px)] flex-col items-center justify-center gap-3">
                 <EmptyState
                   icon={<ListChecks size={20} />}
                   title="还没有工作流"
@@ -394,6 +395,7 @@ export function WorkflowsPage() {
           <TabsContent value="runs" className="mt-4 space-y-2">
             {runs.length === 0 ? (
               <EmptyState
+                fill
                 icon={<ListChecks size={20} />}
                 title="还没有运行记录"
                 description="手动运行或触发器启动后会出现在这里。"
@@ -406,6 +408,7 @@ export function WorkflowsPage() {
           <TabsContent value="approvals" className="mt-4 space-y-2">
             {approvals.length === 0 ? (
               <EmptyState
+                fill
                 icon={<ListChecks size={20} />}
                 title="没有待审批的运行"
                 description="工作流执行到人工卡点时，会在这里等待你批准或拒绝。"

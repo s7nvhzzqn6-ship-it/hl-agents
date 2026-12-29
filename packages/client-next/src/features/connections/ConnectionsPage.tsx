@@ -211,6 +211,7 @@ export function ConnectionsPage() {
   } else if (status === "unconfigured") {
     content = (
       <EmptyState
+        fill
         icon={<WifiOff size={20} />}
         title="尚未连接 Gateway"
         description={
@@ -232,6 +233,7 @@ export function ConnectionsPage() {
   } else if (status === "signed-out" || !user) {
     content = (
       <EmptyState
+        fill
         icon={<LogIn size={20} />}
         title="需要登录 Gateway 账号"
         description="当前 Gateway 账号未登录或登录已过期，请先登录后再使用好友、私聊与共享群聊邀请。"

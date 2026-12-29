@@ -180,6 +180,7 @@ export function PluginsPage() {
           />
         ) : plugins.length === 0 ? (
           <EmptyState
+            fill
             icon={<Puzzle size={20} />}
             title="还没有安装插件"
             description="粘贴插件 manifest JSON 即可安装工具级能力插件；安装后对下一轮对话生效，无需重启。"

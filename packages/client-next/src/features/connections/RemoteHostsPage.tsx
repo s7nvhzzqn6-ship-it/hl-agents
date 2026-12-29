@@ -145,6 +145,7 @@ export function RemoteHostsPage() {
         ) : null}
         {connections.length === 0 ? (
           <EmptyState
+            fill
             icon={<Terminal size={20} />}
             title="还没有远端主机"
             description="添加一个 SSH 目标后，Bot 的工作区、技能与执行手都可以放到远端运行。"
