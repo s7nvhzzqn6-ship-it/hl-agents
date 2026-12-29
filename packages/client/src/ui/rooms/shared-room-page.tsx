@@ -19,6 +19,8 @@ import {
   LockIcon,
   MenuIcon,
   MoreIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   PlusIcon,
   SettingsIcon,
   StopIcon,
@@ -1139,6 +1141,8 @@ export function SharedRoomPage({
   onAddBotOpened,
   onClose,
   onOpenSidebar,
+  sidebarCollapsed = false,
+  onToggleSidebar,
   onRemoved,
   onOpenInviteCenter,
 }: {
@@ -1148,6 +1152,8 @@ export function SharedRoomPage({
   onAddBotOpened?: () => void;
   onClose: () => void;
   onOpenSidebar?: () => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onRemoved: () => void;
   onOpenInviteCenter?: () => void;
 }) {
@@ -1574,11 +1580,17 @@ export function SharedRoomPage({
         <div className="mx-auto flex min-h-[54px] w-full max-w-[1000px] items-center gap-2.5 py-2">
           <button
             type="button"
-            onClick={() => onOpenSidebar?.()}
-            aria-label="打开侧栏"
-            className="desktop-no-drag flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 hover:bg-black/[0.05] md:hidden"
+            onClick={() => (onToggleSidebar ? onToggleSidebar() : onOpenSidebar?.())}
+            aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
+            title={sidebarCollapsed ? "展开侧栏（Ctrl/⌘+B）" : "收起侧栏（Ctrl/⌘+B）"}
+            className="desktop-no-drag flex h-8 w-8 items-center justify-center rounded-lg text-zinc-600 transition hover:bg-black/[0.05] hover:text-zinc-900"
           >
-            <MenuIcon size={16} />
+            <span className="md:hidden">
+              <MenuIcon size={16} />
+            </span>
+            <span className="hidden md:inline-flex">
+              {sidebarCollapsed ? <PanelLeftOpenIcon size={16} /> : <PanelLeftCloseIcon size={16} />}
+            </span>
           </button>
           {room ? <SharedRoomAvatar room={room} size={32} /> : <span className="h-8 w-8 rounded-xl bg-[var(--surface-3)]" />}
           <div className="min-w-0 flex-1">
@@ -1736,6 +1748,15 @@ export function SharedRoomPage({
               ) : null}
             </div>
           ) : null}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭群聊"
+            title="关闭群聊"
+            className="desktop-no-drag flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+          >
+            <XIcon size={16} />
+          </button>
         </div>
       </header>
 

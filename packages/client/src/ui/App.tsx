@@ -1899,6 +1899,15 @@ export function App() {
     };
   }
 
+  function toggleRoomSidebar(): void {
+    if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
+      if (sidebar.drawerOpen) sidebar.closeDrawer();
+      else sidebar.openDrawer();
+      return;
+    }
+    sidebar.setCollapsed(!sidebar.collapsed);
+  }
+
   function switchBot(nextBotId: string): void {
     closePages();
     setActiveRoomId(null);
@@ -3130,6 +3139,8 @@ export function App() {
               onSwitchBot(botId);
             }}
             onOpenSidebar={() => sidebar.openDrawer()}
+            sidebarCollapsed={sidebar.rail}
+            onToggleSidebar={toggleRoomSidebar}
             onOpenInviteCenter={() => setSharedInviteCenterOpen(true)}
             onRemoved={() => {
               const removedId = activeSharedRoomId;
@@ -3152,6 +3163,8 @@ export function App() {
               setActiveRoomId(null);
             }}
             onOpenSidebar={() => sidebar.openDrawer()}
+            sidebarCollapsed={sidebar.rail}
+            onToggleSidebar={toggleRoomSidebar}
             onPromoted={gatewayEnabled ? (sharedRoomId) => {
               setActiveRoomId(null);
               setActiveSharedRoomId(sharedRoomId);
