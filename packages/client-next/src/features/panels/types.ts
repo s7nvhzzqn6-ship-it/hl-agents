@@ -96,12 +96,11 @@ function estimatedAvailableWidth(): number {
   return Math.max(600, window.innerWidth - (collapsed ? 0 : 268));
 }
 
-export function defaultPanelWidth(kind: SidePanelKind): number {
+export function defaultPanelWidth(kind: SidePanelKind, availableWidth?: number): number {
   if (kind === "workspace") {
-    return clampPanelWidth(
-      "workspace",
-      Math.round(estimatedAvailableWidth() * DEFAULT_SIDEBAR_RATIO),
-    );
+    const available =
+      availableWidth && availableWidth > 0 ? availableWidth : estimatedAvailableWidth();
+    return clampPanelWidth("workspace", Math.round(available * DEFAULT_SIDEBAR_RATIO));
   }
   return DEFAULT_WIDTHS[kind];
 }
@@ -111,14 +110,16 @@ export function clampPanelWidth(kind: SidePanelKind, value: number): number {
   return Math.max(SIDE_PANEL_MIN_WIDTH, Math.min(SIDE_PANEL_MAX_WIDTH, Math.round(value)));
 }
 
-function readLegacyWorkspaceWidth(): number | null {
+function readLegacyWorkspaceWidth(availableWidth?: number): number | null {
   try {
+    const available =
+      availableWidth && availableWidth > 0 ? availableWidth : estimatedAvailableWidth();
     const rawRatio = localStorage.getItem(LEGACY_WORKSPACE_WIDTH_RATIO_KEY);
     if (rawRatio) {
       const ratio = Number(rawRatio);
       if (Number.isFinite(ratio) && ratio > 0) {
         const clampedRatio = Math.max(0.15, Math.min(0.85, ratio));
-        return clampPanelWidth("workspace", Math.round(estimatedAvailableWidth() * clampedRatio));
+        return clampPanelWidth("workspace", Math.round(available * clampedRatio));
       }
     }
     const rawWidth = localStorage.getItem(LEGACY_WORKSPACE_WIDTH_KEY);
@@ -135,6 +136,7 @@ function readLegacyWorkspaceWidth(): number | null {
 export function readPanelWidth(
   botId: string | null | undefined,
   kind: SidePanelKind,
+  availableWidth?: number,
 ): number {
   try {
     const raw = localStorage.getItem(panelWidthKey(botId, kind));
@@ -143,13 +145,13 @@ export function readPanelWidth(
       if (Number.isFinite(parsed) && parsed > 0) return clampPanelWidth(kind, parsed);
     }
     if (kind === "workspace") {
-      const legacy = readLegacyWorkspaceWidth();
+      const legacy = readLegacyWorkspaceWidth(availableWidth);
       if (legacy !== null) return legacy;
     }
   } catch {
     // 存储不可用时回退默认宽度
   }
-  return defaultPanelWidth(kind);
+  return defaultPanelWidth(kind, availableWidth);
 }
 
 export function writePanelWidth(
