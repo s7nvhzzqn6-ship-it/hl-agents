@@ -66,6 +66,7 @@ import { applyPendingRestore, createBackup, stageRestore, type BackupRoots } fro
 import { PushService, type PushPayload, type RawPushSubscription } from "./push.ts";
 import { BrowserSiteAccountStore } from "./browser-site-accounts.ts";
 import { RoomManager } from "./rooms/room-manager.ts";
+import { SharedRoomExecutor } from "./rooms/shared-room-executor.ts";
 
 const DEFAULT_PORT = 8787;
 
@@ -781,6 +782,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         manager.recordUsage({ ...input, source: "turn" }),
       logger: options.gateway?.logger ?? options.logger,
     });
+    const sharedRooms = new SharedRoomExecutor({
+      url: runtimeUrl,
+      hostId: hostIdentity.id,
+      hostSecret: hostIdentity.secret,
+      manager,
+      dataDir,
+      logger: options.gateway?.logger ?? options.logger,
+    });
     activeGatewayLink = new GatewayLink({
       ...(options.gateway ?? {}),
       url: runtimeUrl,
@@ -790,6 +799,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       onEvent: (event) => {
         options.gateway?.onEvent?.(event);
         dmAssistant(event);
+        sharedRooms.handle(event);
       },
       onHostInfo: (host) => applyGatewayHostMeta(host),
       onAuthRejected: () => handleGatewayHostRejected(),

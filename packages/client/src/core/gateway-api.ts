@@ -12,6 +12,16 @@ import type {
   GatewayHostView,
   HostInviteSummary,
   HostInviteView,
+  SharedBotCapability,
+  SharedBotRespondTo,
+  SharedMyBotOption,
+  SharedRoomCreateInput,
+  SharedRoomImportInput,
+  SharedRoomInviteView,
+  SharedRoomSummary,
+  SharedRoomTimelineView,
+  SharedRoomUpdateInput,
+  SharedRoomView,
   User,
 } from "@hl/contracts";
 
@@ -232,4 +242,123 @@ export const gatewayApi = {
       `/api/hosts/${encodeURIComponent(hostId)}/rotate-secret`,
       { method: "POST" },
     ),
+
+  // ── 共享群聊（多人 + 各自主人邀请自己的 Bot） ─────────────────────────────
+  sharedRooms: () => gw<{ rooms: SharedRoomSummary[] }>("/api/rooms"),
+  createSharedRoom: (input: SharedRoomCreateInput) =>
+    gw<{ room: SharedRoomView }>("/api/rooms", { method: "POST", body: jsonBody(input) }),
+  sharedRoom: (roomId: string) =>
+    gw<{ room: SharedRoomView }>(`/api/rooms/${encodeURIComponent(roomId)}`),
+  updateSharedRoom: (roomId: string, input: SharedRoomUpdateInput) =>
+    gw<{ room: SharedRoomView }>(`/api/rooms/${encodeURIComponent(roomId)}`, {
+      method: "PATCH",
+      body: jsonBody(input),
+    }),
+  dissolveSharedRoom: (roomId: string) =>
+    gw<{ ok: true }>(`/api/rooms/${encodeURIComponent(roomId)}/dissolve`, { method: "POST" }),
+  leaveSharedRoom: (roomId: string) =>
+    gw<{ ok: true }>(`/api/rooms/${encodeURIComponent(roomId)}/leave`, { method: "POST" }),
+  transferSharedRoom: (roomId: string, targetUserId: string) =>
+    gw<{ ok: true }>(`/api/rooms/${encodeURIComponent(roomId)}/transfer`, {
+      method: "POST",
+      body: jsonBody({ targetUserId }),
+    }),
+  sharedRoomTimeline: (roomId: string, beforeSeq?: number, limit = 30) =>
+    gw<SharedRoomTimelineView>(
+      `/api/rooms/${encodeURIComponent(roomId)}/timeline?limit=${limit}` +
+        (beforeSeq !== undefined ? `&beforeSeq=${beforeSeq}` : ""),
+    ),
+  postSharedRoomMessage: (roomId: string, text: string, clientPostId?: string) =>
+    gw<{ room: SharedRoomView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/posts`,
+      { method: "POST", body: jsonBody({ text, ...(clientPostId ? { clientPostId } : {}) }) },
+    ),
+  markSharedRoomRead: (roomId: string, throughSeq: number) =>
+    gw<{ room: SharedRoomView }>(`/api/rooms/${encodeURIComponent(roomId)}/read`, {
+      method: "POST",
+      body: jsonBody({ throughSeq }),
+    }),
+  importSharedRoomTimeline: (roomId: string, input: SharedRoomImportInput) =>
+    gw<{ room: SharedRoomView }>(`/api/rooms/${encodeURIComponent(roomId)}/import-timeline`, {
+      method: "POST",
+      body: jsonBody(input),
+    }),
+  sharedRoomInvites: () =>
+    gw<{ incoming: SharedRoomInviteView[]; outgoing: SharedRoomInviteView[] }>("/api/rooms/invites"),
+  acceptSharedRoomInvite: (inviteId: string) =>
+    gw<{ room: SharedRoomView; botRequest?: SharedRoomInviteView }>(
+      `/api/rooms/invites/${encodeURIComponent(inviteId)}/accept`,
+      { method: "POST" },
+    ),
+  declineSharedRoomInvite: (inviteId: string) =>
+    gw<{ ok: true }>(`/api/rooms/invites/${encodeURIComponent(inviteId)}/decline`, { method: "POST" }),
+  revokeSharedRoomInvite: (inviteId: string) =>
+    gw<{ ok: true }>(`/api/rooms/invites/${encodeURIComponent(inviteId)}/revoke`, { method: "POST" }),
+  sharedRoomMyBots: (roomId?: string) =>
+    gw<{ bots: SharedMyBotOption[] }>(
+      `/api/rooms/my-bots${roomId ? `?roomId=${encodeURIComponent(roomId)}` : ""}`,
+    ),
+  addSharedRoomBot: (
+    roomId: string,
+    input: {
+      botId: string;
+      nickname?: string;
+      respondTo?: SharedBotRespondTo;
+      allowBotHandoff?: boolean;
+      capabilityProfile?: SharedBotCapability;
+    },
+  ) =>
+    gw<{ room: SharedRoomView }>(`/api/rooms/${encodeURIComponent(roomId)}/my-bots`, {
+      method: "POST",
+      body: jsonBody(input),
+    }),
+  updateSharedRoomBot: (
+    roomId: string,
+    botMemberId: string,
+    input: {
+      nickname?: string;
+      respondTo?: SharedBotRespondTo;
+      allowBotHandoff?: boolean;
+      capabilityProfile?: SharedBotCapability;
+    },
+  ) =>
+    gw<{ room: SharedRoomView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/bots/${encodeURIComponent(botMemberId)}`,
+      { method: "PATCH", body: jsonBody(input) },
+    ),
+  removeSharedRoomBot: (roomId: string, botMemberId: string) =>
+    gw<{ ok: true }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/bots/${encodeURIComponent(botMemberId)}`,
+      { method: "DELETE" },
+    ),
+  inviteToSharedRoom: (roomId: string, userIds: string[], askBot = false, note?: string) =>
+    gw<{ invites: SharedRoomInviteView[] }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/invite-users`,
+      { method: "POST", body: jsonBody({ userIds, askBot, ...(note ? { note } : {}) }) },
+    ),
+  requestSharedBotInvite: (roomId: string, targetUserId: string, note?: string) =>
+    gw<{ invite: SharedRoomInviteView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/request-bot`,
+      { method: "POST", body: jsonBody({ targetUserId, ...(note ? { note } : {}) }) },
+    ),
+  removeSharedRoomMember: (roomId: string, userId: string) =>
+    gw<{ ok: true }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" },
+    ),
+  stopSharedRoomTurn: (roomId: string, turnId: string) =>
+    gw<{ room: SharedRoomView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/turns/${encodeURIComponent(turnId)}/stop`,
+      { method: "POST" },
+    ),
+  retrySharedRoomTurn: (roomId: string, turnId: string) =>
+    gw<{ room: SharedRoomView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/turns/${encodeURIComponent(turnId)}/retry`,
+      { method: "POST" },
+    ),
+  resolveSharedRoomApproval: (approvalId: string, approved: boolean) =>
+    gw<{ ok: true }>(`/api/rooms/approvals/${encodeURIComponent(approvalId)}`, {
+      method: "POST",
+      body: jsonBody({ approved }),
+    }),
 };

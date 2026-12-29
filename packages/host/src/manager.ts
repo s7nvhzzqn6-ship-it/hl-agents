@@ -4320,6 +4320,34 @@ export class BotManager {
     };
   }
 
+  /** 共享群 safe 档：纯文本模型调用，无工具、无私有记忆/知识库注入。 */
+  async completeSharedRoomSafeReply(
+    botId: string,
+    systemPrompt: string,
+    userPrompt: string,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; model: string }> {
+    const state = await this.ensureState(botId);
+    const entry = this.modelEntry(state.profile.model);
+    const provider = this.providerFor(entry, botId);
+    let text = "";
+    let usage: Usage | undefined;
+    for await (const event of provider.complete({
+      model: entry.model,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      tools: [],
+      ...(signal ? { signal } : {}),
+    })) {
+      if (event.type === "text") text += event.delta;
+      if (event.type === "usage") usage = mergeUsage(usage, event.usage) ?? event.usage;
+    }
+    if (usage) this.recordRoomUsage(botId, entry.name, usage);
+    return { text, model: entry.name };
+  }
+
   /** 房间回合用的模型调用记账（不带 botId 私聊上下文），按实际调用模型入账。 */
   recordRoomUsage(botId: string, model: string, usage: Usage, at?: number): void {
     this.recordUsage({

@@ -73,3 +73,44 @@ SSE（复用 `/api/bots/:id/events?host=1` 与 `/api/events`，按房间 owner �
 
 - 已提供：最终回复上的「引用」会生成带引用块和 `@成员` 的新用户发言继续追问；私聊 Bot 可用只读 `room_read` 查看所在群聊最近记录（不会唤醒成员）。
 - 话题线程（独立成员会话）、群聊定时任务/自动化发帖、按成员插话（steer）、群消息全局搜索、推送通知、共享工作区、跨电脑成员与多人房间尚未实现。
+
+## 共享群聊（Gateway 多人 + 各自主人的 Bot）
+
+共享群聊是 Gateway 托管的新房间类型（`SharedRoomStore`，`packages/gateway/src/rooms.ts`），与上面的本地房间并行、互不影响。本地房间仍由单个 Host 的 `RoomManager` 执行；共享群聊的元数据/成员/邀请/文字时间线/回合状态在 Gateway，Bot 回合通过 Host 出站通道回到 Bot 主人主电脑执行。
+
+### 成员与邀请
+
+- 成员包括用户成员 `(userId, role, joinedSeq)` 和 Bot 成员 `(botId, ownerUserId, homeHostId, nickname, respondTo, allowBotHandoff, capabilityProfile)`。
+- 只有群主可以邀请 Gateway 好友；邀请可附带“请带一个 Bot”，被邀请人接受后成为成员并收到 `bot_request`。
+- 只有 Bot 主人可以邀请自己的 Bot，且必须是群成员；Gateway 通过主电脑心跳上报的 Bot 摘要校验归属（Host 侧仅能执行本机托管的 Bot）。
+- 新成员只能看到 `joinedSeq` 及之后的消息：Gateway API、时间线分页、SSE 触发后的重拉以及送给 Bot 的 transcript 全部遵守同一加入边界；`GET /api/rooms/:id/timeline` 返回 `myJoinedSeq` 供界面展示边界。
+- 其他成员的 Bot 默认：`respondTo="mention_only"`、`allowBotHandoff=false`、`capabilityProfile="safe"`（纯文本调用，无工具、无私有记忆/知识库注入）；Bot 主人可在“我的 Bot 在群里”里改成 `room_rules` / `full`（受限群聊工具集），工具审批只发给 Bot 主人。
+- 权限矩阵：群主管理群名称/回答规则/成员/移除任意 Bot/解散；用户成员只能邀请/移除自己的 Bot、请其他成员带 Bot、退群；Bot 主人批准/重试/停止自己的 Bot 回合；群主也可停止任意回合，但非主人不能批准/重试/唤醒别人的 Bot。
+
+### 路由、执行与信息流隔离
+
+- 显式 `@Bot 称呼` 只唤醒被点名的 Bot；`@所有人` 只提醒成员，不唤醒任何 Bot；没有 `@` 时按群规则（仅 @ / 指定默认 Bot / 所有按群规则回答的 Bot），其他成员默认仅 @ 的 Bot 不会被打扰。
+- Bot 回合由 Gateway 通过 `room.turn.requested` 下发到 `homeHostId` 的 Host 出站事件流；Host 的 `SharedRoomExecutor` 在主人电脑上执行并通过 host 凭证回传 `started/delta/completed/failed/stopped`。离线目标只记录 `skipped/offline` 回合，不补发积压消息。
+- 自动接龙只解析正常完成回合的最终正文里明确 `@` 的群内 Bot，仅限 `respondTo="room_rules"` 且 `allowBotHandoff=true` 的 Bot；同一 Bot 每帖最多被自动唤醒一次，并受群 `autoHandoff.maxAutoTurns`（2/3/5）预算限制；停止或移除会中止正在执行的 Host 回合，Host 对幂等 turnId 去重。
+- 信息流隔离：非 Bot 主人看不到错误详情 `errorMessage`、工具步骤/参数和审批输入；等待审批时只显示“等待{主人}批准”。`approvalsForMe` 只返回给对应 Bot 主人。其他成员的视角不会返回 Bot 的 `homeHostId`。
+- 共享群聊 v1 仅支持文字消息：不支持附件、访客链接、公开邀请二维码、非成员 Bot 托管、共享工作区、话题线程与自动化。
+
+### Gateway API 与 SSE
+
+- `GET/POST /api/rooms`：我的共享群聊摘要 / 创建群聊（`name`、`botIds`、`replyMode`、`defaultBotId`、`memberUserIds`、`askBotForInvitees`）
+- `GET/PATCH /api/rooms/:id`、`POST /api/rooms/:id/dissolve|leave|transfer`
+- `GET /api/rooms/:id/timeline?beforeSeq=&limit=`、`POST /api/rooms/:id/posts`（`clientPostId` 幂等）、`POST /api/rooms/:id/read`
+- `POST /api/rooms/:id/import-timeline`：本地群聊升级为空共享群后导入文字时间线/通知/已完成 Bot 回复（仅空群一次）
+- `GET/POST /api/rooms/:id/my-bots`、`PATCH/DELETE /api/rooms/:id/bots/:botMemberId`
+- `POST /api/rooms/:id/invite-users`、`POST /api/rooms/:id/request-bot`、`DELETE /api/rooms/:id/members/:userId`
+- `POST /api/rooms/:id/turns/:turnId/stop|retry`、`POST /api/rooms/approvals/:approvalId`
+- `GET /api/rooms/invites`、`POST /api/rooms/invites/:id/accept|decline|revoke`
+- Host 通道：`POST /api/host/room-turns/:turnId/report`、`POST /api/host/room-approvals`（长轮询等待 Bot 主人批准）
+- 用户 SSE（复用 `/api/events`）：`room.invite`、`room.changed`、`room.timeline`、`room.turn`、`room.turn.delta`、`room.approval`；事件只含元数据/状态，正文由受权时间线接口读取。
+
+### 存储与界面
+
+- Gateway 数据在 `<gateway dataDir>/gateway-rooms.json`；Bot 成员会话独立保存在 Host `~/.hl/web/shared-rooms/<roomId>/<botMemberId>/<sessionId>.json`。
+- 本地群聊空闲时可在「更多」菜单选择「升级为共享群聊」：创建空共享群、带上本机在线 Bot，并导入文字时间线与已完成 Bot 回复；原附件保留在本地群聊存档，不迁移。
+- 侧栏新增「共享群聊」分区与邀请中心（收到/发出的邀请、接受、拒绝、撤回、带 Bot 提示）；创建弹窗可选择自己的在线 Bot 和好友。
+- 共享群聊页：共享徽标、用户/Bot 成员分组浮层（群主/我/在线状态/请带 Bot/移除）、文字时间线、加入边界提示、Bot 回合状态、仅主人可见的审批卡与错误详情、更多菜单（我的 Bot 在群里/邀请好友/群设置/转交群主/解散/退出）、移动端侧栏与底部弹层适配。

@@ -12,6 +12,7 @@ import { HttpError, isGlobalAdminUser } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
 import { GatewayAuditLog, type AuditInput } from "./audit.ts";
 import { DmStore } from "./dm.ts";
+import { SharedRoomStore } from "./rooms.ts";
 import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { GatewayPresence } from "./presence.ts";
 import { HOST_HEARTBEAT_TIMEOUT_MS, HostStore } from "./hosts.ts";
@@ -159,6 +160,7 @@ export interface RunningGateway {
   audit: GatewayAuditLog;
   social: SocialStore;
   dm: DmStore;
+  rooms: SharedRoomStore;
   hosts: HostStore;
   events: GatewayEvents;
   hostEvents: GatewayHostEvents;
@@ -269,6 +271,34 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     ...host,
     status: hostOnline(host.id) ? "online" : "offline",
   });
+  const ownerBots = (userId: string): Array<import("@hl/contracts").SharedMyBotOption & { homeHostId: string }> => {
+    const home = hosts.homeHostId(userId);
+    if (!home) return [];
+    const host = hosts.listHosts(userId).find((entry) => entry.id === home);
+    const online = hostOnline(home);
+    return (host?.bots ?? []).map((bot) => ({
+      botId: bot.id,
+      name: bot.name,
+      ...(bot.group ? { purpose: bot.group } : {}),
+      online,
+      alreadyInRoom: false,
+      homeHostId: home,
+    }));
+  };
+  const rooms = new SharedRoomStore({
+    dataDir: options.dataDir,
+    accounts,
+    social,
+    hosts,
+    events,
+    hostEvents,
+    isUserOnline: (userId) => presence?.isOnline(userId) ?? false,
+    isHostOnline: hostOnline,
+    myBots: ownerBots,
+    logger: options.logger,
+  });
+  await rooms.load();
+  rooms.redispatchPending();
   /** 统一 Host 生命周期清理：断开入口长连接、隧道与 Host 事件流 */
   const teardownHost = (hostId: string, reason: string, notice?: Record<string, unknown>): void => {
     tunnel.closeEntryConnections([hostId], "电脑已离线，请重新连接");
@@ -1489,6 +1519,193 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
+      // ---- 共享群聊（多人 + 主人邀请自己的 Bot） ----
+      if (pathname === "/api/rooms" && method === "GET") {
+        const user = requireUser(req);
+        sendJson(res, 200, { rooms: rooms.listSummaries(user.id) });
+        return;
+      }
+      if (pathname === "/api/rooms" && method === "POST") {
+        const user = requireUser(req);
+        const body = await readJson(req);
+        const input = body as unknown as import("@hl/contracts").SharedRoomCreateInput;
+        const room = rooms.createRoom(user.id, {
+          name: String(input.name ?? ""),
+          ...(Array.isArray(input.botIds) ? { botIds: input.botIds.map(String) } : {}),
+          ...(input.replyMode ? { replyMode: input.replyMode } : {}),
+          ...(typeof input.defaultBotId === "string" ? { defaultBotId: input.defaultBotId } : {}),
+        });
+        const askSet = new Set(Array.isArray(input.askBotForInvitees) ? input.askBotForInvitees.map(String) : []);
+        for (const targetUserId of Array.isArray(input.memberUserIds) ? input.memberUserIds.map(String) : []) {
+          try {
+            rooms.inviteUsers(user.id, room.id, [targetUserId], askSet.has(targetUserId));
+          } catch {
+            // 非好友/拉黑等单个邀请失败不阻塞建群；调用方可在邀请中心重试
+          }
+        }
+        sendJson(res, 201, { room: rooms.viewRoom(user.id, room.id), invitesSent: true });
+        return;
+      }
+      if (pathname === "/api/rooms/invites" && method === "GET") {
+        const user = requireUser(req);
+        sendJson(res, 200, rooms.listInvites(user.id));
+        return;
+      }
+      if (pathname === "/api/rooms/my-bots" && method === "GET") {
+        const user = requireUser(req);
+        const roomId = url.searchParams.get("roomId") || undefined;
+        sendJson(res, 200, { bots: rooms.myBots(user.id, roomId) });
+        return;
+      }
+      {
+        const inviteAccept = /^\/api\/rooms\/invites\/([^/]+)\/(accept|decline|revoke)$/.exec(pathname);
+        if (inviteAccept && method === "POST") {
+          const user = requireUser(req);
+          const id = decodeURIComponent(inviteAccept[1]!);
+          const action = inviteAccept[2];
+          if (action === "accept") {
+            const result = rooms.acceptInvite(user.id, id);
+            if ("room" in result && "botRequest" in result && result.botRequest) {
+              sendJson(res, 200, { room: result.room, botRequest: result.botRequest });
+            } else {
+              sendJson(res, 200, { room: result });
+            }
+          } else if (action === "decline") {
+            rooms.declineInvite(user.id, id);
+            sendJson(res, 200, { ok: true });
+          } else {
+            rooms.revokeInvite(user.id, id);
+            sendJson(res, 200, { ok: true });
+          }
+          return;
+        }
+      }
+      {
+        const approvalMatch = /^\/api\/rooms\/approvals\/([^/]+)$/.exec(pathname);
+        if (approvalMatch && method === "POST") {
+          const user = requireUser(req);
+          const body = await readJson(req);
+          rooms.resolveApproval(user.id, decodeURIComponent(approvalMatch[1]!), body.approved === true);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+      {
+        const roomRoute = /^\/api\/rooms\/([^/]+)(?:\/(.*))?$/.exec(pathname);
+        if (roomRoute) {
+          const user = requireUser(req);
+          const roomId = decodeURIComponent(roomRoute[1]!);
+          const rest = roomRoute[2] ?? "";
+          if (!rest && method === "GET") {
+            sendJson(res, 200, { room: rooms.viewRoom(user.id, roomId) });
+            return;
+          }
+          if (!rest && method === "PATCH") {
+            const body = await readJson(req);
+            const room = rooms.updateRoom(user.id, roomId, body as unknown as import("@hl/contracts").SharedRoomUpdateInput);
+            sendJson(res, 200, { room });
+            return;
+          }
+          if (rest === "dissolve" && method === "POST") {
+            rooms.dissolveRoom(user.id, roomId);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          if (rest === "leave" && method === "POST") {
+            rooms.leaveRoom(user.id, roomId);
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          if (rest === "transfer" && method === "POST") {
+            const body = await readJson(req);
+            const invite = rooms.requestTransfer(user.id, roomId, requireString(body.targetUserId, "targetUserId", 128));
+            sendJson(res, 200, { ok: true, invite });
+            return;
+          }
+          if (rest === "timeline" && method === "GET") {
+            const beforeRaw = url.searchParams.get("beforeSeq");
+            const before = beforeRaw !== null && beforeRaw !== "" ? Number(beforeRaw) : undefined;
+            const limitRaw = url.searchParams.get("limit");
+            sendJson(res, 200, rooms.timeline(user.id, roomId, before !== undefined && Number.isFinite(before) ? before : undefined, limitRaw ? Number(limitRaw) : 30));
+            return;
+          }
+          if (rest === "posts" && method === "POST") {
+            const body = await readJson(req);
+            const result = rooms.postMessage(user.id, roomId, { clientPostId: body.clientPostId as string | undefined, text: body.text as string | undefined });
+            sendJson(res, result.reused ? 200 : 201, result);
+            return;
+          }
+          if (rest === "read" && method === "POST") {
+            const body = await readJson(req);
+            sendJson(res, 200, { room: rooms.read(user.id, roomId, Number(body.throughSeq ?? 0)) });
+            return;
+          }
+          if (rest === "import-timeline" && method === "POST") {
+            const body = await readJson(req);
+            const room = rooms.importTimeline(user.id, roomId, { items: body.items });
+            sendJson(res, 200, { room });
+            return;
+          }
+          if (rest === "invite-users" && method === "POST") {
+            const body = await readJson(req);
+            const targets = Array.isArray(body.userIds) ? body.userIds.map(String) : [];
+            const created = rooms.inviteUsers(user.id, roomId, targets, body.askBot === true, typeof body.note === "string" ? body.note : undefined);
+            sendJson(res, 200, { invites: created });
+            return;
+          }
+          if (rest === "request-bot" && method === "POST") {
+            const body = await readJson(req);
+            const invite = rooms.requestBotInvite(user.id, roomId, requireString(body.targetUserId, "targetUserId", 128), typeof body.note === "string" ? body.note : undefined);
+            sendJson(res, 200, { invite });
+            return;
+          }
+          if (rest === "my-bots" && method === "POST") {
+            const body = await readJson(req);
+            const room = rooms.inviteOwnBot(user.id, roomId, requireString(body.botId, "botId", 128), {
+              ...(typeof body.nickname === "string" ? { nickname: body.nickname } : {}),
+              ...(body.respondTo === "mention_only" || body.respondTo === "room_rules" ? { respondTo: body.respondTo } : {}),
+              ...(typeof body.allowBotHandoff === "boolean" ? { allowBotHandoff: body.allowBotHandoff } : {}),
+              ...(body.capabilityProfile === "safe" || body.capabilityProfile === "full" ? { capabilityProfile: body.capabilityProfile } : {}),
+            });
+            sendJson(res, 200, { room });
+            return;
+          }
+          const botMemberRoute = /^bots\/([^/]+)$/.exec(rest);
+          if (botMemberRoute) {
+            const botMemberId = decodeURIComponent(botMemberRoute[1]!);
+            if (method === "PATCH") {
+              const body = await readJson(req);
+              const room = rooms.updateBotSettings(user.id, roomId, botMemberId, {
+                ...(typeof body.nickname === "string" ? { nickname: body.nickname } : {}),
+                ...(body.respondTo === "mention_only" || body.respondTo === "room_rules" ? { respondTo: body.respondTo } : {}),
+                ...(typeof body.allowBotHandoff === "boolean" ? { allowBotHandoff: body.allowBotHandoff } : {}),
+                ...(body.capabilityProfile === "safe" || body.capabilityProfile === "full" ? { capabilityProfile: body.capabilityProfile } : {}),
+              });
+              sendJson(res, 200, { room });
+              return;
+            }
+            if (method === "DELETE") {
+              rooms.removeBot(user.id, roomId, botMemberId);
+              sendJson(res, 200, { ok: true });
+              return;
+            }
+          }
+          const memberRoute = /^members\/([^/]+)$/.exec(rest);
+          if (memberRoute && method === "DELETE") {
+            rooms.removeUser(user.id, roomId, decodeURIComponent(memberRoute[1]!));
+            sendJson(res, 200, { ok: true });
+            return;
+          }
+          const turnRoute = /^turns\/([^/]+)\/(stop|retry)$/.exec(rest);
+          if (turnRoute && method === "POST") {
+            const turnId = decodeURIComponent(turnRoute[1]!);
+            const room = turnRoute[2] === "stop" ? rooms.stopTurn(user.id, roomId, turnId) : rooms.retryTurn(user.id, roomId, turnId);
+            sendJson(res, 200, { room });
+            return;
+          }
+        }
+      }
+
       // ---- 主电脑 Host 出站事件通道（私聊监听 / Bot 回复） ----
       if (method === "GET" && pathname === "/api/host/events") {
         const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
@@ -1496,6 +1713,33 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         const host = hosts.verifyHostSecret(hostId, secret);
         await hosts.heartbeat(host.id, secret);
         hostEvents.subscribe(host.id, res);
+        rooms.redispatchPending();
+        return;
+      }
+      {
+        const reportMatch = /^\/api\/host\/room-turns\/([^/]+)\/report$/.exec(pathname);
+        if (reportMatch && method === "POST") {
+          const host = verifyHostRequest(req);
+          const body = await readJson(req);
+          const report = body.report as import("@hl/contracts").SharedRoomHostTurnReport | undefined;
+          if (!report || typeof report !== "object") throw new HttpError(422, "INVALID_INPUT", "缺少回合上报");
+          rooms.reportFromHost(host.id, host.ownerUserId, { ...report, turnId: decodeURIComponent(reportMatch[1]!) });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+      if (pathname === "/api/host/room-approvals" && method === "POST") {
+        const host = verifyHostRequest(req);
+        const body = await readJson(req);
+        const approved = await rooms.createApprovalFromHost(host.id, host.ownerUserId, {
+          roomId: requireString(body.roomId, "roomId", 128),
+          turnId: requireString(body.turnId, "turnId", 128),
+          botId: requireString(body.botId, "botId", 128),
+          tool: requireString(body.tool, "tool", 128),
+          risk: requireString(body.risk, "risk", 64),
+          input: typeof body.input === "string" ? body.input : JSON.stringify(body.input ?? {}),
+        });
+        sendJson(res, 200, { approved });
         return;
       }
       if (method === "POST" && pathname === "/api/host/dm/messages") {
@@ -2002,6 +2246,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     audit,
     social,
     dm,
+    rooms,
     hosts,
     events,
     hostEvents,
@@ -2012,6 +2257,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       ? { entryPort: entryActualPort, entryUrl: `http://${entryHostForUrl}:${entryActualPort}` }
       : {}),
     close: async () => {
+      rooms.shutdown();
       clearInterval(heartbeatSweep);
       backups.close();
       events.closeAll();
@@ -2031,6 +2277,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         audit.flush(),
         social.flush(),
         dm.flush(),
+        rooms.flush(),
         hosts.flush(),
         push.flush(),
       ]);

@@ -318,6 +318,7 @@ function RoomSidebarRow({
             <span className={"truncate text-[14px] " + (room.unreadCount > 0 ? "font-semibold text-zinc-900" : "font-medium")}>
               {room.name}
             </span>
+            <span className="shrink-0 rounded-full bg-black/[0.05] px-1 text-[9.5px] font-medium text-zinc-500">本地</span>
           </div>
           <div
             className={
