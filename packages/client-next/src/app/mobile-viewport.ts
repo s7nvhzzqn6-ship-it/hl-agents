@@ -1,5 +1,15 @@
 import { useEffect } from "react";
 
+function readPageZoom(): number {
+  try {
+    const raw = window.getComputedStyle(document.body).zoom;
+    const zoom = Number(raw);
+    return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  } catch {
+    return 1;
+  }
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -30,8 +40,12 @@ export function useMobileViewportKeyboard(): void {
         // iOS 弹出键盘时会尝试滚动整个页面把输入框露出来，会把固定壳一起顶出屏幕；
         // 壳已经按可视高度贴好，这里把页面滚动复位，避免顶栏被顶到屏幕外。
         if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
-        root.style.setProperty("--app-vv-height", `${Math.round(vv.height)}px`);
-        root.style.setProperty("--app-vv-top", `${Math.max(0, Math.round(vv.offsetTop))}px`);
+        // 浏览器端界面字号用 body zoom 兜底：CSS 变量需反算 zoom，才能让缩放后的壳贴合 visualViewport。
+        const zoom = readPageZoom();
+        const visibleHeight = vv.height / zoom;
+        const visibleTop = Math.max(0, vv.offsetTop) / zoom;
+        root.style.setProperty("--app-vv-height", `${Math.round(visibleHeight * 100) / 100}px`);
+        root.style.setProperty("--app-vv-top", `${Math.round(visibleTop * 100) / 100}px`);
         root.classList.add("keyboard-open");
       } else {
         root.classList.remove("keyboard-open");
