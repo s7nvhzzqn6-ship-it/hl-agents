@@ -1,32 +1,29 @@
 import {
   Suspense,
   lazy,
+  useCallback,
   useEffect,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
 } from "react";
-import { Group, Panel, Separator } from "react-resizable-panels";
-import {
-  FileText,
-  FolderTree,
-  Globe,
-  Monitor,
-  Terminal,
-  X,
-} from "lucide-react";
-import { ErrorState, IconButton, LoadingState, cn } from "../../../ui/kit/index.ts";
+import { ErrorState, LoadingState, cn } from "../../../ui/kit/index.ts";
 import { Modal } from "../../../ui/overlays/index.ts";
+import { WindowControls } from "../../platform/index.ts";
 import {
-  SIDE_PANEL_LABELS,
+  SIDE_PANEL_MAX_WIDTH,
   SIDE_PANEL_MIN_WIDTH,
   readPanelWidth,
   writePanelWidth,
   type SidePanelKind,
   type SidePanelPayload,
+  type SidePanelTab,
 } from "../types.ts";
 import { useIsMobile } from "../hooks/use-media-query.ts";
 import { useOptionalSidePanel } from "../hooks/use-side-panel.tsx";
+import { NewTabPicker } from "./NewTabPicker.tsx";
+import { PanelTabBar } from "./PanelTabBar.tsx";
 
 const LazyWorkspacePanel = lazy(() =>
   import("./WorkspacePanel.tsx").then((module) => ({ default: module.WorkspacePanel })),
@@ -44,14 +41,6 @@ const LazyRemoteDesktopPanel = lazy(() =>
   import("./RemoteDesktopPanel.tsx").then((module) => ({ default: module.RemoteDesktopPanel })),
 );
 
-function PanelIcon({ kind }: { kind: SidePanelKind }) {
-  if (kind === "workspace") return <FolderTree size={14} />;
-  if (kind === "artifact") return <FileText size={14} />;
-  if (kind === "browser") return <Globe size={14} />;
-  if (kind === "terminal") return <Terminal size={14} />;
-  return <Monitor size={14} />;
-}
-
 function stringPayload(payload: SidePanelPayload | null, ...keys: string[]): string | undefined {
   if (!payload) return undefined;
   for (const key of keys) {
@@ -61,15 +50,18 @@ function stringPayload(payload: SidePanelPayload | null, ...keys: string[]): str
   return undefined;
 }
 
-function PanelBody({
-  kind,
+function PanelTabBody({
+  tab,
   botId,
-  payload,
+  onPickKind,
 }: {
-  kind: SidePanelKind;
+  tab: SidePanelTab;
   botId: string | null;
-  payload: SidePanelPayload | null;
+  onPickKind: (kind: SidePanelKind) => void;
 }) {
+  if (tab.kind === "new") {
+    return <NewTabPicker onPick={onPickKind} />;
+  }
   if (!botId) {
     return (
       <ErrorState
@@ -79,86 +71,131 @@ function PanelBody({
       />
     );
   }
-  if (kind === "workspace") {
-    return <LazyWorkspacePanel botId={botId} initialPath={stringPayload(payload, "path", "initialPath")} />;
+  if (tab.kind === "workspace") {
+    return (
+      <LazyWorkspacePanel
+        botId={botId}
+        initialPath={stringPayload(tab.payload ?? null, "path", "initialPath")}
+      />
+    );
   }
-  if (kind === "artifact") {
+  if (tab.kind === "artifact") {
     return (
       <LazyArtifactPanel
         botId={botId}
-        files={Array.isArray(payload?.files) ? payload.files : undefined}
-        path={stringPayload(payload, "path", "initialPath")}
+        files={tab.payload?.files}
+        path={stringPayload(tab.payload ?? null, "path", "initialPath")}
       />
     );
   }
-  if (kind === "browser") {
+  if (tab.kind === "browser") {
     return (
       <LazyBrowserPanel
         botId={botId}
-        initialUrl={stringPayload(payload, "url", "initialUrl")}
+        initialUrl={stringPayload(tab.payload ?? null, "url", "initialUrl")}
       />
     );
   }
-  if (kind === "terminal") {
+  if (tab.kind === "terminal") {
     return <LazyTerminalPanel botId={botId} />;
   }
   return <LazyRemoteDesktopPanel botId={botId} />;
 }
 
-function PanelSurface({
-  kind,
+function SidebarSurface({
   botId,
-  payload,
-  onClose,
-  containerRef,
-  className,
+  tabs,
+  activeTabId,
+  maximized,
+  isMobile,
+  asideRef,
+  onActivate,
+  onCloseTab,
+  onAddTab,
+  onPickKind,
+  onClosePanel,
+  onToggleMaximized,
 }: {
-  kind: SidePanelKind;
   botId: string | null;
-  payload: SidePanelPayload | null;
-  onClose: () => void;
-  containerRef?: RefObject<HTMLDivElement | null>;
-  className?: string;
+  tabs: SidePanelTab[];
+  activeTabId: string | null;
+  maximized: boolean;
+  isMobile: boolean;
+  asideRef: RefObject<HTMLElement | null>;
+  onActivate: (id: string) => void;
+  onCloseTab: (id: string) => void;
+  onAddTab: () => void;
+  onPickKind: (tabId: string, kind: SidePanelKind) => void;
+  onClosePanel: () => void;
+  onToggleMaximized: () => void;
 }) {
   return (
-    <div
-      ref={containerRef}
+    <aside
+      ref={asideRef}
       tabIndex={-1}
-      role="region"
-      aria-label={SIDE_PANEL_LABELS[kind]}
-      data-testid={`side-panel-${kind}`}
-      className={cn(
-        "flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--surface-1)] text-[var(--text-1)] outline-none",
-        className,
-      )}
+      data-testid="right-sidebar"
+      data-maximized={maximized ? "true" : "false"}
+      aria-label="右侧边栏"
+      className="flex h-full min-h-0 min-w-0 w-full flex-col overflow-hidden bg-[var(--surface-1)] text-[var(--text-1)] outline-none"
     >
-      <header className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--hairline)] bg-[var(--surface-2)] px-3">
-        <span className="shrink-0 text-[var(--text-2)]">
-          <PanelIcon kind={kind} />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">
-          {SIDE_PANEL_LABELS[kind]}
-        </span>
-        <IconButton label="关闭面板" tooltip="关闭（Esc）" size="sm" onClick={onClose}>
-          <X size={14} />
-        </IconButton>
-      </header>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <Suspense fallback={<LoadingState label="正在加载面板…" className="h-full" />}>
-          <PanelBody kind={kind} botId={botId} payload={payload} />
-        </Suspense>
+      <PanelTabBar
+        tabs={tabs}
+        activeTabId={activeTabId}
+        maximized={maximized}
+        showMaximize={!isMobile}
+        onActivate={onActivate}
+        onCloseTab={onCloseTab}
+        onAddTab={onAddTab}
+        onClosePanel={onClosePanel}
+        onToggleMaximized={onToggleMaximized}
+        windowControls={!isMobile && maximized ? <WindowControls /> : undefined}
+      />
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {tabs.map((tab) => {
+          const active = tab.id === activeTabId;
+          return (
+            <div
+              key={tab.id}
+              data-testid={`side-panel-${tab.kind}`}
+              role="region"
+              aria-label={tab.title}
+              aria-hidden={!active}
+              className={
+                active
+                  ? "flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+                  : "hidden"
+              }
+            >
+              <Suspense fallback={<LoadingState label="正在加载面板…" className="h-full" />}>
+                <PanelTabBody
+                  tab={tab}
+                  botId={botId}
+                  onPickKind={(kind) => onPickKind(tab.id, kind)}
+                />
+              </Suspense>
+            </div>
+          );
+        })}
+        {tabs.length === 0 ? (
+          <div className="flex h-full items-center justify-center p-6">
+            <div className="text-center">
+              <div className="text-[13px] font-semibold text-[var(--text-1)]">还没有打开面板</div>
+              <p className="mt-1 text-[12px] leading-5 text-[var(--text-3)]">
+                点击右上角的 + 新建文件、终端、浏览器、产物或远程桌面标签。
+              </p>
+            </div>
+          </div>
+        ) : null}
       </div>
-    </div>
+    </aside>
   );
 }
 
 /**
- * 统一右侧面板宿主：桌面端使用 react-resizable-panels v4 的 Group/Panel/Separator
- * 分栏并可拖拽调宽；移动端自动降级为底部 Sheet（Modal）。Esc 关闭、关闭后焦点归还触发元素，
- * 面板内容按需懒加载。
- *
- * 用法一（布局模式）：把主内容作为 children 传入，宿主负责主区 + 右侧面板分栏。
- * 用法二（浮层模式）：不传 children，面板以右侧浮层形式固定在工作台右侧。
+ * 右侧多标签侧边栏宿主：
+ * - 桌面端与主内容并排（旧版工作区效果），可拖拽调宽、最大化/还原、Esc 收起并归还焦点；
+ * - 标签统一管理文件/终端/浏览器/产物/远程桌面，非激活标签保持挂载，切换不丢失连接状态；
+ * - 移动端降级为底部 Sheet（Modal），内部复用同一标签栏与内容。
  */
 export function SidePanelHost({
   botId,
@@ -173,40 +210,69 @@ export function SidePanelHost({
   if (!context) {
     throw new Error("SidePanelHost 必须在 SidePanelProvider 内使用");
   }
-  const { activeKind, payload, isOpen, close } = context;
+  const {
+    tabs,
+    activeTabId,
+    activeTab,
+    isOpen,
+    maximized,
+    close,
+    addTab,
+    activateTab,
+    closeTab,
+    setTabKind,
+    toggleMaximized,
+  } = context;
   const effectiveBotId = botId ?? context.botId;
   const isMobile = useIsMobile();
   const hasLayout = children !== undefined;
 
-  const panelRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const closeRef = useRef(close);
   closeRef.current = close;
 
-  const kind = activeKind;
-  const width = kind ? readPanelWidth(effectiveBotId, kind) : SIDE_PANEL_MIN_WIDTH;
+  const [width, setWidth] = useState(() => readPanelWidth(effectiveBotId, "workspace"));
+  useEffect(() => {
+    setWidth(readPanelWidth(effectiveBotId, "workspace"));
+  }, [effectiveBotId]);
 
-  // 打开时记录触发焦点并聚焦面板；关闭时归还焦点。
+  const clampWidth = useCallback((value: number) => {
+    const total =
+      containerRef.current?.clientWidth ||
+      (typeof window !== "undefined" ? window.innerWidth : 1280);
+    const max = Math.max(SIDE_PANEL_MIN_WIDTH, Math.min(SIDE_PANEL_MAX_WIDTH, total - 320));
+    return Math.max(SIDE_PANEL_MIN_WIDTH, Math.min(value, max));
+  }, []);
+
+  useEffect(() => {
+    const onResize = (): void => setWidth((current) => clampWidth(current));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [clampWidth]);
+
+  // 打开时记录触发焦点并聚焦侧栏；关闭时归还焦点。
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
       const focused = document.activeElement;
       previousFocusRef.current = focused instanceof HTMLElement ? focused : null;
-      if (!isMobile) {
-        const timer = window.setTimeout(() => {
-          panelRef.current?.focus({ preventScroll: true });
-        }, 30);
-        wasOpenRef.current = isOpen;
-        return () => window.clearTimeout(timer);
-      }
-    } else if (!isOpen && wasOpenRef.current) {
+      if (isMobile) return undefined;
+      const timer = window.setTimeout(() => {
+        asideRef.current?.focus({ preventScroll: true });
+      }, 30);
+      return () => window.clearTimeout(timer);
+    }
+    if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
       const previous = previousFocusRef.current;
       previousFocusRef.current = null;
       if (previous && previous.isConnected) previous.focus({ preventScroll: true });
     }
-    wasOpenRef.current = isOpen;
     return undefined;
-  }, [isOpen, isMobile, activeKind]);
+  }, [isOpen, isMobile]);
 
   // 卸载时尽量归还焦点（例如路由切换导致面板宿主卸载）。
   useEffect(
@@ -219,7 +285,7 @@ export function SidePanelHost({
     [],
   );
 
-  // 桌面端 Escape 关闭面板
+  // 桌面端 Escape 收起面板
   useEffect(() => {
     if (!isOpen || isMobile) return;
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -231,111 +297,175 @@ export function SidePanelHost({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, isMobile]);
 
-  const panelSurface =
-    kind !== null ? (
-      <PanelSurface
-        key={`${effectiveBotId ?? "none"}:${kind}`}
-        kind={kind}
-        botId={effectiveBotId}
-        payload={payload}
-        onClose={close}
-        containerRef={panelRef}
-      />
-    ) : null;
+  const persistWidth = useCallback(
+    (value: number) => {
+      const next = clampWidth(value);
+      setWidth(next);
+      writePanelWidth(effectiveBotId, "workspace", next);
+      return next;
+    },
+    [clampWidth, effectiveBotId],
+  );
+
+  const startResize = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+        // 指针捕获不可用仍可依赖 window 监听
+      }
+      const startX = event.clientX;
+      const startWidth = width;
+      let next = startWidth;
+      const onMove = (moveEvent: PointerEvent): void => {
+        next = clampWidth(startWidth - (moveEvent.clientX - startX));
+        setWidth(next);
+      };
+      const cleanup = (): void => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        document.body.style.userSelect = "";
+      };
+      const onUp = (): void => {
+        cleanup();
+        writePanelWidth(effectiveBotId, "workspace", next);
+      };
+      document.body.style.userSelect = "none";
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [clampWidth, effectiveBotId, width],
+  );
+
+  const onSeparatorKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      persistWidth(width + 24);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      persistWidth(width - 24);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      persistWidth(SIDE_PANEL_MIN_WIDTH);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      persistWidth(SIDE_PANEL_MAX_WIDTH);
+    }
+  };
+
+  const sidebarSurface = (
+    <SidebarSurface
+      botId={effectiveBotId}
+      tabs={tabs}
+      activeTabId={activeTabId}
+      maximized={!isMobile && maximized}
+      isMobile={isMobile}
+      asideRef={asideRef}
+      onActivate={activateTab}
+      onCloseTab={closeTab}
+      onAddTab={addTab}
+      onPickKind={setTabKind}
+      onClosePanel={close}
+      onToggleMaximized={toggleMaximized}
+    />
+  );
 
   if (isMobile) {
     return (
       <>
         {children}
         <Modal
-          open={isOpen && kind !== null}
+          open={isOpen}
           onOpenChange={(next) => {
             if (!next) close();
           }}
-          title={kind ? SIDE_PANEL_LABELS[kind] : "面板"}
+          title={
+            activeTab
+              ? activeTab.kind === "new"
+                ? "右侧边栏"
+                : activeTab.title
+              : "右侧边栏"
+          }
+          description="文件、终端、浏览器、产物与远程桌面"
           size="lg"
           className="sm:max-w-[720px]"
         >
           <div className="-mx-4 -my-4 flex h-[68dvh] min-h-[240px] flex-col overflow-hidden sm:-mx-5">
-            {panelSurface}
+            {isOpen ? sidebarSurface : null}
           </div>
         </Modal>
       </>
     );
   }
 
-  const saveWidth = (kindValue: SidePanelKind) => (size: { inPixels: number }) => {
-    if (Number.isFinite(size.inPixels) && size.inPixels > 0) {
-      writePanelWidth(effectiveBotId, kindValue, size.inPixels);
-    }
-  };
-
   if (hasLayout) {
+    const isMaximized = isOpen && maximized;
     return (
-      <Group
-        orientation="horizontal"
-        id="side-panel-group"
-        className={cn("flex h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden", className)}
+      <div
+        ref={containerRef}
+        className={cn(
+          "flex h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden",
+          className,
+        )}
       >
-        <Panel id="side-panel-main" minSize="25%" className="h-full min-h-0 min-w-0 overflow-hidden">
-          {children}
-        </Panel>
-        {isOpen && kind !== null ? (
+        {!isMaximized ? (
+          <div
+            key="main"
+            className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          >
+            {children}
+          </div>
+        ) : null}
+        {isOpen ? (
           <>
-            <Separator
-              id="side-panel-separator"
-              aria-label="调整侧面板宽度"
-              className="w-1.5 shrink-0 cursor-col-resize bg-[var(--hairline)] transition hover:bg-[var(--accent)]"
-            />
-            <Panel
-              key={`${effectiveBotId ?? "none"}:${kind}`}
-              id="side-panel-side"
-              defaultSize={width}
-              minSize={SIDE_PANEL_MIN_WIDTH}
-              maxSize="75%"
-              groupResizeBehavior="preserve-pixel-size"
-              onResize={saveWidth(kind)}
-              className="h-full min-h-0 min-w-0 overflow-hidden"
+            {!isMaximized ? (
+              <div
+                key="separator"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="调整侧边栏宽度"
+                tabIndex={0}
+                title="拖动调整宽度"
+                onPointerDown={startResize}
+                onKeyDown={onSeparatorKeyDown}
+                className="group relative w-1.5 shrink-0 cursor-col-resize touch-none bg-[var(--hairline)] outline-none transition hover:bg-[var(--accent)] focus-visible:bg-[var(--accent)]"
+              >
+                <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-transparent group-hover:bg-[var(--accent)]" />
+              </div>
+            ) : null}
+            <div
+              key="sidebar"
+              className="flex h-full min-h-0 min-w-0 shrink-0 flex-col overflow-hidden"
+              style={
+                isMaximized
+                  ? { width: "100%" }
+                  : { width, maxWidth: "calc(100% - 320px)" }
+              }
             >
-              {panelSurface}
-            </Panel>
+              {sidebarSurface}
+            </div>
           </>
         ) : null}
-      </Group>
+      </div>
     );
   }
 
+  // 浮层模式（无主内容 children）：右侧固定面板。
   return (
-    <div className="pointer-events-none fixed inset-0 z-40">
-      <Group orientation="horizontal" id="side-panel-overlay-group" className="pointer-events-none h-full w-full">
-        <Panel id="side-panel-spacer" className="pointer-events-none min-w-0" />
-        {isOpen && kind !== null ? (
-          <>
-            <Separator
-              id="side-panel-overlay-separator"
-              aria-label="调整侧面板宽度"
-              className="pointer-events-auto w-1.5 shrink-0 cursor-col-resize bg-[var(--hairline)] transition hover:bg-[var(--accent)]"
-            />
-            <Panel
-              key={`${effectiveBotId ?? "none"}:${kind}`}
-              id="side-panel-overlay-side"
-              defaultSize={width}
-              minSize={SIDE_PANEL_MIN_WIDTH}
-              maxSize="85%"
-              groupResizeBehavior="preserve-pixel-size"
-              onResize={saveWidth(kind)}
-              className="pointer-events-auto min-h-0 min-w-0"
-            >
-              <aside
-                aria-label={SIDE_PANEL_LABELS[kind]}
-                className="pointer-events-auto flex h-full min-h-0 flex-col overflow-hidden border-l border-[var(--hairline)] bg-[var(--surface-1)] shadow-[var(--shadow-3)]"
-              >
-                {panelSurface}
-              </aside>
-            </Panel>
-          </>
-        ) : null}
-      </Group>
+    <div className="pointer-events-none fixed inset-0 z-40 flex justify-end">
+      {isOpen ? (
+        <div
+          key="sidebar-overlay"
+          className="pointer-events-auto flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-[var(--hairline)] shadow-[var(--shadow-3)]"
+          style={{ width: maximized ? "100%" : width }}
+        >
+          {sidebarSurface}
+        </div>
+      ) : null}
     </div>
   );
 }

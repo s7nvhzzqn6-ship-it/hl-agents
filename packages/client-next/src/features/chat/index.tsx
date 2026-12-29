@@ -68,9 +68,6 @@ const HistoryDialog = lazy(() =>
 const CheckpointDialog = lazy(() =>
   import("./dialogs/checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointDialog })),
 );
-const ArtifactViewer = lazy(() =>
-  import("./content/artifact-viewer.tsx").then((module) => ({ default: module.ArtifactViewer })),
-);
 
 function ChatSession({
   bot,
@@ -119,7 +116,6 @@ function ChatSession({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFocusId, setHistoryFocusId] = useState<string | null>(null);
   const [checkpointOpen, setCheckpointOpen] = useState(false);
-  const [previewFile, setPreviewFile] = useState<ArtifactRef | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);
   const sidePanel = useSidePanel();
@@ -211,9 +207,28 @@ function ChatSession({
     },
     [setDraft],
   );
-  const handleOpenArtifact = useCallback((file: ArtifactRef) => {
-    setPreviewFile(file);
-  }, []);
+  const artifactFiles = useMemo(
+    () =>
+      turns.flatMap((turn) =>
+        (turn.files ?? []).map((file) => ({
+          path: file.path,
+          name: file.name,
+          size: file.size,
+          url: file.url,
+        })),
+      ),
+    [turns],
+  );
+  const handleOpenArtifact = useCallback(
+    (file: ArtifactRef) => {
+      const files = [
+        { path: file.path, name: file.name, size: file.size, url: file.url },
+        ...artifactFiles.filter((item) => item.path !== file.path),
+      ];
+      sidePanel.open("artifact", { path: file.path, name: file.name, url: file.url, files });
+    },
+    [artifactFiles, sidePanel],
+  );
 
   const handleSearchHit = useCallback(
     (hit: SearchHit) => {
@@ -306,9 +321,12 @@ function ChatSession({
                 </IconButton>
                 <IconButton
                   label="侧边面板"
-                  tooltip="工作区 / 面板"
+                  tooltip="右侧边栏（文件 / 终端 / 浏览器 / 产物 / 远程桌面）"
                   className="hidden md:inline-flex"
-                  onClick={() => sidePanel.toggle("workspace")}
+                  aria-pressed={sidePanel.isOpen}
+                  onClick={() =>
+                    sidePanel.isOpen ? sidePanel.close() : sidePanel.open("workspace")
+                  }
                 >
                   <PanelRight size={15} />
                 </IconButton>
@@ -501,11 +519,6 @@ function ChatSession({
           />
         </Suspense>
       ) : null}
-      {previewFile ? (
-        <Suspense fallback={null}>
-          <ArtifactViewer file={previewFile} onClose={() => setPreviewFile(null)} />
-        </Suspense>
-      ) : null}
       {voiceOpen ? (
         <VoiceCallOverlay
           botId={bot.id}
@@ -608,7 +621,7 @@ export function ChatPage() {
   }
 
   return (
-    <SidePanelProvider botId={activeBot.id}>
+    <SidePanelProvider key={activeBot.id} botId={activeBot.id}>
       <ChatSession key={activeBot.id} bot={activeBot} deepLinkNonce={deepLinkNonce} />
     </SidePanelProvider>
   );
