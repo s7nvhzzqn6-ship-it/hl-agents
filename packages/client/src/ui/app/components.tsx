@@ -1168,6 +1168,7 @@ function TurnBlockView({
   active = false,
   onStop,
   onOpenDelegation,
+  onOpenMatter,
   onEdit,
   onRegenerate,
   onSpeak,
@@ -1186,6 +1187,7 @@ function TurnBlockView({
   active?: boolean;
   onStop?: () => void;
   onOpenDelegation?: (botId: string) => void;
+  onOpenMatter?: (matterId: string) => void;
   /** 编辑用户消息后从这一轮重跑 */
   onEdit?: (turn: TurnView, input: string) => void;
   /** 用原来的输入重新生成 */
@@ -1278,6 +1280,19 @@ function TurnBlockView({
   }
   return (
     <article id={"turn-" + turn.id} className="fade-in group flex flex-col gap-5">
+      {turn.matterId ? (
+        <button
+          type="button"
+          onClick={() => onOpenMatter?.(turn.matterId!)}
+          className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-2.5 py-1 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--accent)] hover:text-[var(--text-1)]"
+          title="打开事项与待跟进"
+        >
+          <span className="rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-px text-[10.5px] font-medium text-[var(--accent)]">
+            {turn.matterKind === "answer" ? "你的回答" : turn.matterKind === "wake" ? "继续跟进" : turn.matterKind === "synthesis" ? "进展汇总" : "事项"}
+          </span>
+          <span className="truncate">{turn.matterTitle ?? "待跟进事项"}</span>
+        </button>
+      ) : null}
       {turn.forwardedBy ? (
         <div className="flex items-start gap-3">
           <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
@@ -1737,7 +1752,8 @@ function turnBlockPropsEqual(
     Boolean(prev.onSpeak) === Boolean(next.onSpeak) &&
     Boolean(prev.onOpenArtifact) === Boolean(next.onOpenArtifact) &&
     Boolean(prev.onOpenAllArtifacts) === Boolean(next.onOpenAllArtifacts) &&
-    Boolean(prev.onOpenDelegation) === Boolean(next.onOpenDelegation)
+    Boolean(prev.onOpenDelegation) === Boolean(next.onOpenDelegation) &&
+    Boolean(prev.onOpenMatter) === Boolean(next.onOpenMatter)
   );
 }
 

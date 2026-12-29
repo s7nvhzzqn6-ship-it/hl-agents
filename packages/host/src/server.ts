@@ -4944,7 +4944,17 @@ async function routeHandler_assistant_62(
   method: string,
 ): Promise<boolean> {
   const pathname = url.pathname;
-  if (!pathname.startsWith("/api/today") && !pathname.startsWith("/api/matters")) return false;
+  if (
+    !pathname.startsWith("/api/today") &&
+    !pathname.startsWith("/api/matters") &&
+    !pathname.startsWith("/api/action-requests") &&
+    !pathname.startsWith("/api/action-gate") &&
+    !pathname.startsWith("/api/digest-settings") &&
+    !pathname.startsWith("/api/profile") &&
+    !pathname.startsWith("/api/bot-proposals")
+  ) {
+    return false;
+  }
   const principal = requirePrincipal(ctx, req);
   const parseTime = (value: unknown): number | null | undefined => {
     if (value === null || value === "") return null;
@@ -4973,6 +4983,106 @@ async function routeHandler_assistant_62(
   if (pathname === "/api/today" && method === "GET") {
     const allowed = await scopedBotIds(ctx, principal);
     sendJson(res, 200, await ctx.manager.todayView(allowed));
+    return true;
+  }
+
+  const profileOwner = principal.kind === "user" ? principal.userId : undefined;
+  if (pathname === "/api/profile" && method === "GET") {
+    sendJson(res, 200, await ctx.manager.profileView(profileOwner));
+    return true;
+  }
+  if (pathname === "/api/profile/sections" && method === "POST") {
+    const body = await readJson(req);
+    const section = await ctx.manager.profileSectionUpsert(
+      profileOwner,
+      {
+        ...(typeof body.id === "string" && body.id ? { id: body.id } : {}),
+        title: String(body.title ?? ""),
+        ...(typeof body.category === "string" ? { category: body.category } : {}),
+        ...(body.sensitivity !== undefined ? { sensitivity: body.sensitivity } : {}),
+        content: String(body.content ?? ""),
+      },
+      "user",
+    );
+    sendJson(res, 200, { section });
+    return true;
+  }
+  const profileSectionMatch = /^\/api\/profile\/sections\/([^/]+)$/.exec(pathname);
+  if (profileSectionMatch && method === "DELETE") {
+    const removed = await ctx.manager.profileSectionDelete(profileOwner, decodeURIComponent(profileSectionMatch[1]!));
+    sendJson(res, 200, { removed });
+    return true;
+  }
+  const profileProposalMatch = /^\/api\/profile\/proposals\/([^/]+)\/decide$/.exec(pathname);
+  if (profileProposalMatch && method === "POST") {
+    const body = await readJson(req);
+    const proposal = await ctx.manager.profileDecision(profileOwner, decodeURIComponent(profileProposalMatch[1]!), body.accept === true);
+    sendJson(res, 200, { proposal });
+    return true;
+  }
+  if (pathname === "/api/digest-settings" && method === "GET") {
+    sendJson(res, 200, ctx.manager.digestSettingsView());
+    return true;
+  }
+  if (pathname === "/api/digest-settings" && method === "PATCH") {
+    const body = await readJson(req);
+    const patch: import("@hl/contracts").DigestSettingsView = {
+      digestTime: typeof body.digestTime === "string" ? body.digestTime : "",
+      quietStart: typeof body.quietStart === "string" ? body.quietStart : "",
+      quietEnd: typeof body.quietEnd === "string" ? body.quietEnd : "",
+      narrative: body.narrative === true,
+    };
+    const current = ctx.manager.digestSettingsView();
+    sendJson(res, 200, await ctx.manager.updateDigestSettings({
+      digestTime: patch.digestTime || current.digestTime,
+      quietStart: patch.quietStart || current.quietStart,
+      quietEnd: patch.quietEnd || current.quietEnd,
+      narrative: body.narrative !== undefined ? body.narrative === true : current.narrative,
+    }));
+    return true;
+  }
+  if (pathname === "/api/bot-proposals" && method === "GET") {
+    const allowed = await scopedBotIds(ctx, principal);
+    sendJson(res, 200, {
+      proposals: await ctx.manager.botProposalViews({
+        ...(allowed ? { allowedBotIds: allowed } : {}),
+      }),
+    });
+    return true;
+  }
+  const proposalDecide = /^\/api\/bot-proposals\/([^/]+)\/(accept|decline)$/.exec(pathname);
+  if (proposalDecide && method === "POST") {
+    const allowed = await scopedBotIds(ctx, principal);
+    const options = allowed ? { allowedBotIds: allowed } : {};
+    const id = decodeURIComponent(proposalDecide[1]!);
+    if (proposalDecide[2] === "accept") {
+      sendJson(res, 200, await ctx.manager.acceptBotProposal(id, options));
+    } else {
+      sendJson(res, 200, { proposal: await ctx.manager.declineBotProposal(id, options) });
+    }
+    return true;
+  }
+  if (pathname === "/api/action-gate" && method === "GET") {
+    sendJson(res, 200, ctx.manager.actionGateStatus());
+    return true;
+  }
+  if (pathname === "/api/action-gate" && method === "PATCH") {
+    const body = await readJson(req);
+    const mode = body.mode === "standard" ? "standard" : "open";
+    sendJson(res, 200, await ctx.manager.setActionGateMode(mode));
+    return true;
+  }
+  if (pathname === "/api/action-requests" && method === "GET") {
+    const allowed = await scopedBotIds(ctx, principal);
+    sendJson(res, 200, { requests: ctx.manager.actionRequestViews(allowed) });
+    return true;
+  }
+  const actionDecide = /^\/api\/action-requests\/([^/]+)\/decide$/.exec(pathname);
+  if (actionDecide && method === "POST") {
+    const body = await readJson(req);
+    const allowed = await scopedBotIds(ctx, principal);
+    const request = await ctx.manager.decideActionRequest(decodeURIComponent(actionDecide[1]!), body.approved === true, allowed ? { allowedBotIds: allowed } : {});
+    sendJson(res, 200, { request });
     return true;
   }
 

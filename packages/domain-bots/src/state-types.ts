@@ -174,6 +174,9 @@ export interface QueuedTurn {
   background?: boolean;
   kind?: "notice" | "scheduled";
   taskName?: string;
+  matterId?: string;
+  matterTitle?: string;
+  matterKind?: "answer" | "wake" | "synthesis";
   channel?: "voice";
   voiceCallId?: string;
 }

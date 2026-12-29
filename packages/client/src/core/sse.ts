@@ -26,6 +26,9 @@ const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "plugin.changed",
   "task.changed",
   "matter.changed",
+  "action.changed",
+  "bot.proposal.changed",
+  "profile.changed",
 ]);
 
 /** 用同一个 SSE 读取循环消费 data: 块，并在请求失败时广播 401 重新登录事件。 */

@@ -86,6 +86,8 @@ export interface BotCapabilityPack {
     /** 到期跟进进入“今天”和简报 */
     followUps: boolean;
   };
+  /** 可读取的个人档案范围：basic=仅基础信息（默认）；full=含健康/财务等敏感分区 */
+  profileAccess?: "basic" | "full";
 }
 
 export const DEFAULT_BOT_CAPABILITY: BotCapabilityPack = {
@@ -93,6 +95,7 @@ export const DEFAULT_BOT_CAPABILITY: BotCapabilityPack = {
   notFor: [],
   autonomy: "standard",
   proactive: { lookAround: true, followUps: true },
+  profileAccess: "basic",
 };
 
 export interface BotSummary {
@@ -252,6 +255,26 @@ export interface BotMcpServerView {
 }
 
 /** 每 Bot 可选择的模型/分组选项 */
+/** 主助理提出的“新增一位专长助理”建议；用户接受后才会创建。 */
+export interface BotProposalView {
+  id: string;
+  proposerBotId: string;
+  proposerName?: string;
+  ownerUserId?: string;
+  name: string;
+  purpose: string;
+  reason?: string;
+  examples: string[];
+  notFor: string[];
+  autonomy: BotAutonomyLevel;
+  proactive: { lookAround: boolean; followUps: boolean };
+  status: "pending" | "accepted" | "declined";
+  createdAt: number;
+  decidedAt?: number;
+  createdBotId?: string;
+  importMode?: "manual" | "proposal";
+}
+
 export interface BotOptionView {
   id: string;
   name: string;

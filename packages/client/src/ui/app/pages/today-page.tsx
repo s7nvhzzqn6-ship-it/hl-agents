@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   BotSummary,
   Matter,
+  ProfileView,
   MatterDetailView,
   MatterEvent,
   MatterQuestion,
@@ -105,6 +106,10 @@ function eventText(event: MatterEvent): string {
       return "交给了一位助理处理";
     case "delegation_result":
       return typeof data.summary === "string" ? `助理结果：${data.summary.slice(0, 240)}` : "助理返回了结果";
+    case "action_requested":
+      return typeof data.toolName === "string" ? `请求你确认：${data.toolName}` : "有一个动作等你确认";
+    case "action_resolved":
+      return data.approved === true ? "你确认了该动作" : "你暂未同意该动作";
     case "follow_up_due":
       return "到了约定跟进的时间";
     case "linked":
@@ -118,6 +123,88 @@ function actorLabel(event: MatterEvent, bots: BotSummary[]): string {
   if (event.actor.kind === "owner") return "你";
   if (event.actor.kind === "system") return "系统";
   return botLabel(bots, event.actor.botId);
+}
+
+function DigestSettingsEditor({
+  settings,
+  onSaved,
+}: {
+  settings: TodayView["digestSettings"];
+  onSaved: (message: string) => Promise<void>;
+}) {
+  const [digestTime, setDigestTime] = useState(settings.digestTime);
+  const [quietStart, setQuietStart] = useState(settings.quietStart);
+  const [quietEnd, setQuietEnd] = useState(settings.quietEnd);
+  const [narrative, setNarrative] = useState(settings.narrative);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    setDigestTime(settings.digestTime);
+    setQuietStart(settings.quietStart);
+    setQuietEnd(settings.quietEnd);
+    setNarrative(settings.narrative);
+  }, [settings.digestTime, settings.quietStart, settings.quietEnd, settings.narrative]);
+  return (
+    <details className="mt-2.5 border-t border-[var(--hairline)] pt-2">
+      <summary className="cursor-pointer select-none text-[11.5px] text-[var(--text-3)] hover:text-[var(--text-1)]">
+        简报设置 · 每天 {settings.digestTime} · 安静时段 {settings.quietStart}–{settings.quietEnd}
+      </summary>
+      <div className="mt-2 flex flex-wrap items-end gap-3 text-[11.5px] text-[var(--text-2)]">
+        <label className="flex flex-col gap-1">
+          简报时间
+          <input
+            type="time"
+            value={digestTime}
+            onChange={(event) => setDigestTime(event.target.value)}
+            className="h-8 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-1)]"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          安静开始
+          <input
+            type="time"
+            value={quietStart}
+            onChange={(event) => setQuietStart(event.target.value)}
+            className="h-8 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-1)]"
+          />
+        </label>
+        <label className="flex flex-col gap-1">
+          安静结束
+          <input
+            type="time"
+            value={quietEnd}
+            onChange={(event) => setQuietEnd(event.target.value)}
+            className="h-8 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-1)]"
+          />
+        </label>
+        <label className="flex items-center gap-1.5 pb-1.5">
+          <input
+            type="checkbox"
+            checked={narrative}
+            onChange={(event) => setNarrative(event.target.checked)}
+            className="h-3.5 w-3.5 accent-[var(--accent)]"
+          />
+          附主助理文字摘要
+        </label>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={saving}
+          onClick={() => {
+            setSaving(true);
+            void api.updateDigestSettings({ digestTime, quietStart, quietEnd, narrative })
+              .then(() => onSaved("简报设置已保存。"))
+              .catch(() => undefined)
+              .finally(() => setSaving(false));
+          }}
+        >
+          {saving ? "保存中…" : "保存"}
+        </Button>
+      </div>
+      <p className="mt-1 text-[11px] leading-4 text-[var(--text-3)]">
+        安静时段内，非紧急通知只进入“今天”，不即时推送；时效性强的事项仍会提醒。
+      </p>
+    </details>
+  );
 }
 
 function AnswerForm({
@@ -313,6 +400,146 @@ function AnswerForm({
   );
 }
 
+function ProfileDrawer({
+  onClose,
+  onChanged,
+}: {
+  onClose: () => void;
+  onChanged: () => void;
+}) {
+  const [view, setView] = useState<ProfileView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [title, setTitle] = useState("");
+  const [category, setCategory] = useState("偏好");
+  const [sensitivity, setSensitivity] = useState<"basic" | "sensitive">("basic");
+  const [content, setContent] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setView(await api.profile());
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setTitle("");
+    setCategory("偏好");
+    setSensitivity("basic");
+    setContent("");
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/25" role="dialog" aria-modal="true" aria-label="个人档案" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="flex h-full w-full max-w-[540px] flex-col border-l border-[var(--hairline)] bg-[var(--surface-1)] shadow-2xl">
+        <div className="flex items-start justify-between gap-2 border-b border-[var(--hairline)] px-4 py-3">
+          <div>
+            <h2 className="text-[15px] font-semibold text-[var(--text-1)]">个人档案</h2>
+            <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+              主助理始终可读；其他助理默认只读“基础”，标注为“敏感”的分区需在助理设置里授权完整访问。
+            </p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭个人档案" className="rounded p-1.5 text-[var(--text-3)] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]">
+            <XIcon size={14} />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          {error ? <div className="mb-2 rounded-[var(--radius-md)] border border-[var(--danger)]/30 px-3 py-2 text-[12px] text-[var(--danger)]">{error}</div> : null}
+          <div className="space-y-2">
+            {(view?.sections ?? []).length === 0 ? (
+              <p className="py-4 text-center text-[12px] text-[var(--text-3)]">还没有档案分区。主助理会在你明确表达长期偏好或目标时逐步记下来。</p>
+            ) : (
+              (view?.sections ?? []).map((section) => (
+                <div key={section.id} className="rounded-[var(--radius-md)] border border-[var(--hairline)] p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--text-1)]">{section.title}</span>
+                    <Badge tone={section.sensitivity === "sensitive" ? "warning" : "neutral"}>
+                      {section.sensitivity === "sensitive" ? "敏感" : "基础"} · {section.category}
+                    </Badge>
+                    <div className="ml-auto flex items-center gap-1">
+                      <button
+                        type="button"
+                        className="rounded px-2 py-1 text-[11.5px] text-[var(--text-3)] hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+                        onClick={() => {
+                          setEditingId(section.id);
+                          setTitle(section.title);
+                          setCategory(section.category);
+                          setSensitivity(section.sensitivity);
+                          setContent(section.content);
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded px-2 py-1 text-[11.5px] text-[var(--text-3)] hover:bg-[var(--surface-2)] hover:text-[var(--danger)]"
+                        disabled={busy}
+                        onClick={() => {
+                          setBusy(true);
+                          void api.deleteProfileSection(section.id)
+                            .then(() => { onChanged(); return load(); })
+                            .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
+                            .finally(() => setBusy(false));
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                  <p className="mt-1.5 whitespace-pre-wrap text-[12px] leading-5 text-[var(--text-2)]">{section.content}</p>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="mt-4 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-2)]/50 p-3">
+            <div className="text-[12px] font-semibold text-[var(--text-2)]">{editingId ? "编辑分区" : "新增分区"}</div>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="标题，如：沟通偏好" className="field h-8 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px]" />
+              <input value={category} onChange={(event) => setCategory(event.target.value)} placeholder="分类" className="field h-8 rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[12px]" />
+            </div>
+            <div className="mt-2 flex items-center gap-3 text-[12px] text-[var(--text-2)]">
+              <label className="flex items-center gap-1.5">
+                <input type="radio" checked={sensitivity === "basic"} onChange={() => setSensitivity("basic")} className="accent-[var(--accent)]" />
+                基础（所有助理可读）
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input type="radio" checked={sensitivity === "sensitive"} onChange={() => setSensitivity("sensitive")} className="accent-[var(--accent)]" />
+                敏感（默认仅主助理）
+              </label>
+            </div>
+            <textarea value={content} onChange={(event) => setContent(event.target.value)} rows={3} placeholder="内容…" className="field mt-2 w-full resize-y rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-2 text-[12px]" />
+            <div className="mt-2 flex gap-2">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || !title.trim() || !content.trim()}
+                onClick={() => {
+                  setBusy(true);
+                  void api.saveProfileSection({ ...(editingId ? { id: editingId } : {}), title, category, sensitivity, content })
+                    .then(() => { resetForm(); onChanged(); return load(); })
+                    .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
+                    .finally(() => setBusy(false));
+                }}
+              >
+                {editingId ? "保存修改" : "添加分区"}
+              </Button>
+              {editingId ? <Button size="sm" variant="ghost" onClick={resetForm}>取消编辑</Button> : null}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function MatterDrawer({
   matterId,
   bots,
@@ -333,11 +560,29 @@ function MatterDrawer({
   const [busy, setBusy] = useState<string | null>(null);
   const [comment, setComment] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [relatedTurns, setRelatedTurns] = useState<Array<{ id: string; user: string; reply: string; at: number }>>([]);
 
   const load = useCallback(async () => {
     try {
-      setDetail(await api.matter(matterId));
+      const next = await api.matter(matterId);
+      setDetail(next);
       setError(null);
+      const targetBot = next.matter.assignee.kind === "bot" ? next.matter.assignee.botId : next.matter.ownerBotId;
+      const snapshot = await api.conversation(targetBot, 50).catch(() => null);
+      if (snapshot) {
+        const linked = new Set(next.matter.links.turns);
+        setRelatedTurns(
+          (snapshot.turns ?? [])
+            .filter((turn) => turn.matterId === matterId || linked.has(turn.id))
+            .slice(-8)
+            .map((turn) => ({
+              id: turn.id,
+              user: (turn.user?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 180),
+              reply: (turn.assistant?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 360),
+              at: turn.startedAt,
+            })),
+        );
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -534,6 +779,26 @@ function MatterDrawer({
                 </div>
               </div>
 
+              {relatedTurns.length > 0 ? (
+                <div className="mt-5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <h3 className="text-[12px] font-semibold text-[var(--text-2)]">这个话题下的对话</h3>
+                    <span className="text-[11px] text-[var(--text-3)]">{relatedTurns.length} 个回合</span>
+                  </div>
+                  <div className="space-y-2">
+                    {relatedTurns.map((turn) => (
+                      <div key={turn.id} className="rounded-[var(--radius-md)] border border-[var(--hairline)] px-3 py-2">
+                        <div className="flex items-center gap-2 text-[11px] text-[var(--text-3)]">
+                          <span>{formatDateTime(turn.at)}</span>
+                        </div>
+                        {turn.user ? <p className="mt-1 text-[11.5px] leading-4 text-[var(--text-3)]">你/系统：{turn.user}</p> : null}
+                        {turn.reply ? <p className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--text-2)]">{turn.reply}</p> : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
               {matter.links.turns.length > 0 || matter.links.delegations.length > 0 ? (
                 <div className="mt-4 text-[11.5px] text-[var(--text-3)]">
                   关联进展：{matter.links.turns.length} 个回合
@@ -603,14 +868,18 @@ export function TodayPage({
   const [tab, setTab] = useState<TabKey>("needs");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [openMatterId, setOpenMatterId] = useState<string | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [gateMode, setGateMode] = useState<"open" | "standard">("open");
+  const [gateBusy, setGateBusy] = useState(false);
   const initialTabChosen = useRef(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const next = await api.today();
+      const [next, gate] = await Promise.all([api.today(), api.actionGateStatus().catch(() => null)]);
       setView(next);
+      if (gate) setGateMode(gate.mode);
       if (!initialTabChosen.current) {
         initialTabChosen.current = true;
         if (next.counts.needsYou > 0) setTab("needs");
@@ -714,9 +983,38 @@ export function TodayPage({
         title="今天"
         subtitle={view ? `${view.digest.summary ?? ""}` : "等你决定、在跟进和助理的新消息"}
         actions={
-          <Button size="sm" variant="ghost" onClick={() => void refresh()} disabled={loading}>
-            刷新
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={gateBusy}
+              title={
+                gateMode === "open"
+                  ? "当前全部放开：助理执行动作前不再询问。点击切换为“高风险先问”。"
+                  : "当前标准模式：对外发送、花钱、删除等高风险动作会先进入“等你决定”。点击切换为“全部放开”。"
+              }
+              onClick={() => {
+                const next = gateMode === "open" ? "standard" : "open";
+                setGateBusy(true);
+                void api.setActionGateMode(next)
+                  .then((result) => {
+                    setGateMode(result.mode);
+                    setNotice(result.mode === "open" ? "已切换为全部放开：动作不再先询问。" : "已切换为标准模式：高风险动作会先询问你。");
+                    return refresh();
+                  })
+                  .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
+                  .finally(() => setGateBusy(false));
+              }}
+            >
+              {gateMode === "open" ? "门禁：全部放开" : "门禁：高风险先问"}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setProfileOpen(true)}>
+              个人档案
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => void refresh()} disabled={loading}>
+              刷新
+            </Button>
+          </>
         }
       />
       <PageContent>
@@ -744,6 +1042,13 @@ export function TodayPage({
                   <span className="text-[11px] text-[var(--text-3)]">{view.digest.date}</span>
                 </div>
                 <p className="mt-1 text-[12.5px] leading-5 text-[var(--text-2)]">{view.digest.summary}</p>
+                <DigestSettingsEditor
+                  settings={view.digestSettings}
+                  onSaved={async (message) => {
+                    setNotice(message);
+                    await load(true);
+                  }}
+                />
               </div>
             </div>
           </Card>
@@ -801,7 +1106,7 @@ export function TodayPage({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--text-3)]">
                           <span className="font-medium text-[var(--text-2)]">{botLabel(bots, entry.botId, entry.botName)}</span>
-                          <Badge tone={entry.source === "matter" ? "warning" : "neutral"}>{entry.source === "matter" ? "决定" : entry.source === "approval" || entry.source === "workflow_approval" ? "审批" : entry.source === "fact_proposal" || entry.source === "vault_proposal" ? "提案" : "待处理"}</Badge>
+                          <Badge tone={entry.source === "matter" ? "warning" : "neutral"}>{entry.source === "matter" ? "决定" : entry.source === "action" ? "动作确认" : entry.source === "approval" || entry.source === "workflow_approval" ? "审批" : entry.source === "fact_proposal" || entry.source === "vault_proposal" || entry.source === "profile_proposal" ? "提案" : "待处理"}</Badge>
                           <span>{formatRelativeTime(entry.createdAt)}</span>
                           {entry.expiresAt ? <span>· 约 {Math.max(1, Math.ceil((entry.expiresAt - view.generatedAt) / 60000))} 分钟内有效</span> : null}
                         </div>
@@ -820,7 +1125,7 @@ export function TodayPage({
                           />
                         ) : (
                           <div className="mt-3 flex flex-wrap items-center gap-2">
-                            {entry.source === "approval" || entry.source === "workflow_approval" ? (
+                            {entry.source === "approval" || entry.source === "workflow_approval" || entry.source === "action" ? (
                               <>
                                 <Button
                                   size="sm"
@@ -828,13 +1133,16 @@ export function TodayPage({
                                   disabled={busyKey === entry.id}
                                   onClick={() => {
                                     setBusyKey(entry.id);
-                                    void api.resolveApproval(entry.sourceId, true)
+                                    const action = entry.source === "action"
+                                      ? api.decideActionRequest(entry.sourceId, true)
+                                      : api.resolveApproval(entry.sourceId, true);
+                                    void action
                                       .then(() => refresh())
                                       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
                                       .finally(() => setBusyKey(null));
                                   }}
                                 >
-                                  同意
+                                  {entry.source === "action" ? "确认执行" : "同意"}
                                 </Button>
                                 <Button
                                   size="sm"
@@ -842,13 +1150,16 @@ export function TodayPage({
                                   disabled={busyKey === entry.id}
                                   onClick={() => {
                                     setBusyKey(entry.id);
-                                    void api.resolveApproval(entry.sourceId, false)
+                                    const action = entry.source === "action"
+                                      ? api.decideActionRequest(entry.sourceId, false)
+                                      : api.resolveApproval(entry.sourceId, false);
+                                    void action
                                       .then(() => refresh())
                                       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
                                       .finally(() => setBusyKey(null));
                                   }}
                                 >
-                                  拒绝
+                                  {entry.source === "action" ? "先不执行" : "拒绝"}
                                 </Button>
                               </>
                             ) : (
@@ -856,7 +1167,38 @@ export function TodayPage({
                                 {entry.source === "fact_proposal" ? "去审核" : entry.source === "vault_proposal" ? "去确认" : "查看"}
                               </Button>
                             )}
-                            {entry.source !== "approval" && entry.source !== "workflow_approval" ? (
+                            {entry.source === "profile_proposal" ? (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={busyKey === entry.id}
+                                  onClick={() => {
+                                    setBusyKey(entry.id);
+                                    void api.decideProfileProposal(entry.sourceId, true)
+                                      .then(() => { setNotice("已写入个人档案。"); return refresh(); })
+                                      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
+                                      .finally(() => setBusyKey(null));
+                                  }}
+                                >
+                                  记住
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busyKey === entry.id}
+                                  onClick={() => {
+                                    setBusyKey(entry.id);
+                                    void api.decideProfileProposal(entry.sourceId, false)
+                                      .then(() => refresh())
+                                      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
+                                      .finally(() => setBusyKey(null));
+                                  }}
+                                >
+                                  忽略
+                                </Button>
+                              </>
+                            ) : entry.source !== "approval" && entry.source !== "workflow_approval" && entry.source !== "action" ? (
                               <Button size="sm" variant="ghost" onClick={() => openEntry(entry)}>详情</Button>
                             ) : null}
                           </div>
@@ -1024,6 +1366,9 @@ export function TodayPage({
         ) : null}
       </PageContent>
 
+      {profileOpen ? (
+        <ProfileDrawer onClose={() => setProfileOpen(false)} onChanged={() => void refresh()} />
+      ) : null}
       {openMatterId ? (
         <MatterDrawer
           matterId={openMatterId}

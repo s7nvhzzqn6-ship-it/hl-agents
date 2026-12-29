@@ -7,9 +7,12 @@ import path from "node:path";
 import type { Tool, ToolResult } from "@hl/agent-core";
 import { HttpError } from "@hl/contracts";
 import type {
+  ActionRequestView,
   BotCapabilityPack,
+  DigestSettingsView,
   FactProposalView,
   HostEvent,
+  ProfileProposalView,
   InboxView,
   Matter,
   MatterActor,
@@ -80,13 +83,25 @@ interface MatterCtx {
     botId: string,
     input: string,
     clientTurnId: string,
-    options?: { forceNew?: boolean },
+    options?: {
+      forceNew?: boolean;
+      matterId?: string;
+      matterTitle?: string;
+      matterKind?: "answer" | "wake" | "synthesis";
+    },
   ): Promise<{ turnId: string }>;
   inboxView(allowedBotIds?: string[]): Promise<InboxView>;
   proactiveView(botId: string): Promise<ProactiveView>;
   factProposalList(filter: { status?: string; limit?: number }): Promise<{ proposals: FactProposalView[] }>;
   vaultProposals(): Promise<{ proposals: VaultProposalView[] }>;
   pendingApprovalViews(): PendingApprovalLike[];
+  digestSettingsStore: {
+    get(): DigestSettingsView;
+    update(patch: Partial<DigestSettingsView>): Promise<DigestSettingsView>;
+  };
+  digestSettingsView(): DigestSettingsView;
+  actionRequestViews?(botIds?: string[]): ActionRequestView[];
+  profileProposalViews?(botIds?: string[]): Promise<ProfileProposalView[]>;
   matterStoreForOwner(ownerUserId?: string): Promise<MatterStore>;
   matterStoreForBot(botId: string): Promise<MatterStore>;
   matterStoresAll(): Promise<Array<{ key: string; store: MatterStore }>>;
@@ -387,6 +402,150 @@ export const mattersApi = {
     throw new HttpError(404, "MATTER_NOT_FOUND", "事项不存在");
   },
 
+  /** 委派前获取/创建承载事项：显式 matterId 优先；否则复用来源 Turn 的后台事项或新建一条。 */
+  async matterForDelegation(
+    this: MatterCtx,
+    input: {
+      fromBotId: string;
+      targetBotId: string;
+      task: string;
+      turnId?: string;
+      explicitMatterId?: string;
+    },
+  ): Promise<Matter> {
+    const actor: MatterActor = {
+      kind: "bot",
+      botId: input.fromBotId,
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+    };
+    if (input.explicitMatterId) {
+      const { store, matter } = await this._resolveWritableMatter(input.explicitMatterId, actor);
+      if (matter.status === "done" || matter.status === "canceled") {
+        throw new HttpError(409, "MATTER_CLOSED", "已关闭的事项不能再关联委派");
+      }
+      if (input.turnId && !matter.links.turns.includes(input.turnId)) {
+        const linked = await store.link(matter.id, { turnId: input.turnId }, actor);
+        await this.afterMatterMutation(linked, "updated");
+        return decorateMatter(linked);
+      }
+      return decorateMatter(matter);
+    }
+    const store = await this.matterStoreForBot(input.fromBotId);
+    if (input.turnId) {
+      const listed = await store.list({ includeBackground: true, includeClosed: true, limit: 200 });
+      const existing = listed.matters.find(
+        (item) =>
+          item.visibility === "background" &&
+          item.ownerBotId === input.fromBotId &&
+          item.links.turns.includes(input.turnId!) &&
+          item.status !== "done" &&
+          item.status !== "canceled",
+      );
+      if (existing) return existing;
+    }
+    const title = input.task.replace(/\s+/g, " ").trim().slice(0, 80) || "后台委派";
+    const created = await store.create({
+      title,
+      ownerBotId: input.fromBotId,
+      assignee: { kind: "bot", botId: input.targetBotId },
+      visibility: "background",
+      origin: this.isPrimaryBot(input.fromBotId) ? "assistant" : "specialist",
+      actor,
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+    });
+    await this.afterMatterMutation(created, "created");
+    return decorateMatter(created);
+  },
+
+  /** 委派结果写入事项时间线（不可信外部内容）；由回填流程调用。 */
+  async matterRecordDelegationResult(
+    this: MatterCtx,
+    input: {
+      matterId: string;
+      fromBotId: string;
+      targetBotId: string;
+      targetName: string;
+      delegationId?: string;
+      targetTurnId?: string;
+      summary: string;
+      done: boolean;
+      files?: Array<{ name: string; url: string }>;
+    },
+  ): Promise<Matter> {
+    const actor: MatterActor = {
+      kind: "bot",
+      botId: input.targetBotId,
+      ...(input.targetTurnId ? { turnId: input.targetTurnId } : {}),
+    };
+    const { store } = await this._resolveWritableMatter(input.matterId, {
+      kind: "bot",
+      botId: input.fromBotId,
+    });
+    const updated = await store.appendTimelineEvent(
+      input.matterId,
+      "delegation_result",
+      actor,
+      {
+        delegationId: input.delegationId,
+        targetBotId: input.targetBotId,
+        targetName: input.targetName,
+        done: input.done,
+        summary: input.summary.slice(0, 4_000),
+        ...(input.files?.length ? { files: input.files.slice(0, 10) } : {}),
+      },
+      true,
+    );
+    if (input.delegationId) {
+      await store.link(input.matterId, { delegationId: input.delegationId }, { kind: "system", reason: "delegation" }).catch(() => undefined);
+    }
+    for (const file of input.files ?? []) {
+      await store
+        .link(input.matterId, { artifact: { kind: "file", ref: file.url, label: file.name } }, { kind: "system", reason: "delegation" })
+        .catch(() => undefined);
+    }
+    const latest = (await store.get(input.matterId)) ?? updated;
+    await this.afterMatterMutation(latest, "updated");
+    return decorateMatter(latest);
+  },
+
+  /** 待确认动作创建/裁决时写入事项时间线（不改变事项状态，供详情与回顾）。 */
+  async matterActionEvent(
+    this: MatterCtx,
+    matterId: string,
+    event: { phase: "requested" | "approved" | "denied"; actionId: string; toolName: string; riskLabel?: string },
+  ): Promise<Matter | null> {
+    try {
+      const stores = await this.matterStoresAll();
+      for (const { store } of stores) {
+        const matter = await store.get(matterId);
+        if (!matter) continue;
+        const updated = await store.appendTimelineEvent(
+          matterId,
+          event.phase === "requested" ? "action_requested" : "action_resolved",
+          event.phase === "requested" ? { kind: "bot", botId: matter.assignee.kind === "bot" ? matter.assignee.botId : matter.ownerBotId } : { kind: "owner" },
+          { actionId: event.actionId, toolName: event.toolName, approved: event.phase === "approved" ? true : event.phase === "denied" ? false : undefined, ...(event.riskLabel ? { riskLabel: event.riskLabel } : {}) },
+        );
+        await this.afterMatterMutation(updated, "updated");
+        return decorateMatter(updated);
+      }
+    } catch {
+      // 事项记录失败不影响动作门禁本身
+    }
+    return null;
+  },
+
+  /** 把由事项触发的回合挂到事项时间线（回答/唤醒/汇总）。 */
+  async matterAttachTurn(this: MatterCtx, matterId: string, botId: string, turnId: string): Promise<Matter | null> {
+    try {
+      const store = await this.matterStoreForBot(botId);
+      const updated = await store.link(matterId, { turnId }, { kind: "system", reason: "turn" });
+      await this.afterMatterMutation(updated, "updated");
+      return decorateMatter(updated);
+    } catch {
+      return null;
+    }
+  },
+
   async matterUpdate(
     this: MatterCtx,
     actor: MatterActor,
@@ -469,7 +628,12 @@ export const mattersApi = {
       "",
       "请基于事项当前进展继续处理；需要用户决定时用 matter_ask；完成后更新事项状态并简要汇报。",
     ].filter(Boolean);
-    const started = await this.startTurn(assignee.botId, lines.join("\n"), "matter-wake-" + randomUUID(), { forceNew: true });
+    const started = await this.startTurn(assignee.botId, lines.join("\n"), "matter-wake-" + randomUUID(), {
+      forceNew: true,
+      matterId: matter.id,
+      matterTitle: matter.title,
+      matterKind: "wake",
+    });
     if (matter.status === "planned") {
       await store.update(id, { status: "working", expectedVersion: matter.version, reason: "user-wake" }, { kind: "owner" }).catch(() => undefined);
     }
@@ -506,6 +670,9 @@ export const mattersApi = {
         try {
           const started = await this.startTurn(assignee.botId, buildWakeInput(result.matter), "matter-answer-" + randomUUID(), {
             forceNew: true,
+            matterId: result.matter.id,
+            matterTitle: result.matter.title,
+            matterKind: "answer",
           });
           wakeTurnId = started.turnId;
           await store.link(id, { turnId: started.turnId }, { kind: "system", reason: "matter-answer" });
@@ -580,6 +747,14 @@ export const mattersApi = {
     return this.matterPulse.get(botId) ?? defaultPulse();
   },
 
+  digestSettingsView(this: MatterCtx): DigestSettingsView {
+    return this.digestSettingsStore.get();
+  },
+
+  async updateDigestSettings(this: MatterCtx, patch: Partial<DigestSettingsView>): Promise<DigestSettingsView> {
+    return await this.digestSettingsStore.update(patch);
+  },
+
   async todayView(this: MatterCtx, allowedBotIds?: string[]): Promise<TodayView> {
     const now = Date.now();
     const allowed = allowedBotIds ? new Set(allowedBotIds) : undefined;
@@ -617,6 +792,27 @@ export const mattersApi = {
           { id: "snooze", label: "晚点再说", kind: "snooze", tone: "secondary" },
         ],
         ...(item.question ? { question: item.question } : {}),
+      });
+    }
+
+    // L2/L3 待确认动作（动作门禁）：与工具审批同属“需要你确认才执行”。
+    for (const request of this.actionRequestViews?.(allowedBotIds) ?? []) {
+      needsYou.push({
+        id: "action:" + request.id,
+        source: "action",
+        sourceId: request.id,
+        botId: request.botId,
+        ...(botName(request.botId) ? { botName: botName(request.botId) } : {}),
+        ...(request.matterId ? { matterId: request.matterId } : {}),
+        title: `确认执行：${request.toolName}`,
+        summary: `${request.riskLabel} · ${request.preview}`,
+        risk: request.riskClass,
+        createdAt: request.createdAt,
+        expiresAt: request.expiresAt,
+        actions: [
+          { id: "approve", label: "确认执行", kind: "approve", tone: "primary" },
+          { id: "deny", label: "先不执行", kind: "deny", tone: "secondary" },
+        ],
       });
     }
 
@@ -680,6 +876,29 @@ export const mattersApi = {
         summary: `${proposal.kind} · ${proposal.fields.length} 个字段`,
         createdAt: Date.parse(proposal.createdAt) || now,
         actions: [{ id: "open", label: "去确认", kind: "open", tone: "secondary" }],
+      });
+    }
+
+    let profileProposals: ProfileProposalView[] = [];
+    try {
+      profileProposals = (await this.profileProposalViews?.(allowedBotIds)) ?? [];
+    } catch {
+      profileProposals = [];
+    }
+    for (const proposal of profileProposals) {
+      needsYou.push({
+        id: "profile_proposal:" + proposal.id,
+        source: "profile_proposal",
+        sourceId: proposal.id,
+        botId: proposal.botId,
+        ...(botName(proposal.botId) ? { botName: botName(proposal.botId) } : {}),
+        title: `建议记住：${proposal.title}`,
+        summary: `${proposal.content.slice(0, 300)}${proposal.reason ? `（${proposal.reason}）` : ""}`,
+        createdAt: proposal.createdAt,
+        actions: [
+          { id: "accept", label: "记住", kind: "accept", tone: "primary" },
+          { id: "decline", label: "忽略", kind: "dismiss", tone: "secondary" },
+        ],
       });
     }
 
@@ -762,6 +981,7 @@ export const mattersApi = {
 
     return {
       generatedAt: now,
+      digestSettings: this.digestSettingsView(),
       counts: {
         needsYou: needsYou.length,
         following: following.length,

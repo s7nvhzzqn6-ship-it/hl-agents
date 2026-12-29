@@ -316,6 +316,7 @@ export function App() {
   const [pluginsVersion, setPluginsVersion] = useState(0);
   const [tasksVersion, setTasksVersion] = useState(0);
   const [matterVersion, setMatterVersion] = useState(0);
+  const [pendingForBot, setPendingForBot] = useState(0);
   // 产物预览分栏面板
   const [artifactWindowOpen, setArtifactWindowOpen] = useState(false);
   const [artifactTabs, setArtifactTabs] = useState<ArtifactRef[]>([]);
@@ -690,6 +691,21 @@ export function App() {
     }, 6000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // 对话输入框上方的“待你决定”提示条：只在当前 Bot 有待办时出现，完整列表在“今天”。
+  useEffect(() => {
+    if (authRequired) return;
+    let alive = true;
+    void api.today()
+      .then((view) => {
+        if (!alive) return;
+        setPendingForBot(view.needsYou.filter((entry) => entry.botId === botId).length);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [botId, matterVersion, authRequired]);
 
   const composer = useComposer({
     botId,
@@ -2008,23 +2024,37 @@ export function App() {
   const showCompactionNotice =
     compactionAt !== undefined && compactionAt >= compactionBoundary;
   const composerBlock = (
-    <Composer
-      composer={composer}
-      bot={bot}
-      bots={bots}
-      botId={botId}
-      active={active}
-      sending={sending}
-      stopping={stopping}
-      stop={stop}
-      meta={meta}
-      contextUsage={snapshot?.contextUsage}
-      panels={modelContext}
-      openSettings={() => void openSettings()}
-      onVoiceCall={() => void openVoiceCall()}
-      voiceCallReady={voiceCallReady}
-      workspaceMode={workspaceMode}
-    />
+    <>
+      {pendingForBot > 0 ? (
+        <div className="mx-auto mb-2 flex w-full max-w-3xl justify-center px-3">
+          <button
+            type="button"
+            onClick={() => void openPage("today")}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent)_35%,var(--hairline))] bg-[color-mix(in_srgb,var(--accent)_8%,var(--surface-1))] px-3 py-1.5 text-[12px] font-medium text-[var(--text-1)] transition hover:border-[var(--accent)]"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+            {bot.name} 有 {pendingForBot} 件事等你决定 · 去处理
+          </button>
+        </div>
+      ) : null}
+      <Composer
+        composer={composer}
+        bot={bot}
+        bots={bots}
+        botId={botId}
+        active={active}
+        sending={sending}
+        stopping={stopping}
+        stop={stop}
+        meta={meta}
+        contextUsage={snapshot?.contextUsage}
+        panels={modelContext}
+        openSettings={() => void openSettings()}
+        onVoiceCall={() => void openVoiceCall()}
+        voiceCallReady={voiceCallReady}
+        workspaceMode={workspaceMode}
+      />
+    </>
   );
 
   function renderTurn(turn: TurnView, readOnly = false) {
@@ -2054,6 +2084,7 @@ export function App() {
             : undefined
         }
         onOpenDelegation={openPanel}
+        onOpenMatter={() => void openPage("today")}
         onOpenArtifact={openArtifact}
         onOpenAllArtifacts={openAllArtifacts}
         allArtifactCount={allArtifacts.length}
@@ -2780,6 +2811,8 @@ export function App() {
               onOpenAgent={openAgentOverview}
               onOpenChat={openBotChat}
               onOpenAgentSettings={(targetId) => void openBotSettings(targetId)}
+              refreshToken={matterVersion}
+              onBotsChanged={() => void refreshBots()}
               onCreateBot={() => {
                 setGatewayPanel(null);
                 setCreatingBot(true);

@@ -816,6 +816,24 @@ export class MatterStore {
     });
   }
 
+  /** 追加一条系统/外部事件（如委派结果），供宿主的委派回填或动作回执使用。 */
+  async appendTimelineEvent(
+    id: string,
+    type: MatterEventType,
+    actor: MatterActor,
+    data: Record<string, unknown>,
+    untrusted = false,
+  ): Promise<Matter> {
+    await this.load();
+    return await this.enqueue(async () => {
+      const item = this.find(id);
+      const now = Date.now();
+      await this.record(item, type, actor, data, now, untrusted);
+      await this.persist();
+      return this.clone(item);
+    });
+  }
+
   async link(
     id: string,
     patch: {

@@ -225,10 +225,12 @@ export interface MatterQuestionInput {
 /** “今天”统一待处理条目：来自事项或现有审批/提案/建议/收件箱等域 */
 export type NeedsYouSource =
   | "matter"
+  | "action"
   | "approval"
   | "workflow_approval"
   | "fact_proposal"
   | "vault_proposal"
+  | "profile_proposal"
   | "suggestion"
   | "web_job"
   | "inbox";
@@ -267,8 +269,16 @@ export interface TodayDigest {
   summary?: string;
 }
 
+export interface DigestSettingsView {
+  digestTime: string;
+  quietStart: string;
+  quietEnd: string;
+  narrative: boolean;
+}
+
 export interface TodayView {
   generatedAt: number;
+  digestSettings: DigestSettingsView;
   counts: {
     needsYou: number;
     following: number;

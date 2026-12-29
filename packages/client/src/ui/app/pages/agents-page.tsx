@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
-import type { BotSummary } from "@hl/contracts";
+import { useEffect, useMemo, useState } from "react";
+import type { BotProposalView, BotSummary } from "@hl/contracts";
+import { api } from "../../../core/index.ts";
 import { BotAvatar } from "../../bot-avatar.tsx";
 import { BotIcon, MessageSquareIcon, PlusIcon, SearchIcon, SettingsIcon, XIcon } from "../../icons.tsx";
-import { Badge, Button, PageContent } from "../ui/controls.tsx";
+import { Badge, Button, Card, PageContent } from "../ui/controls.tsx";
 import { PageHeader } from "../primitives.tsx";
 import {
   botPresence,
@@ -158,6 +159,8 @@ export function AgentsPage({
   onOpenChat,
   onOpenAgentSettings,
   onCreateBot,
+  refreshToken = 0,
+  onBotsChanged,
 }: {
   bots: BotSummary[];
   activeBotId: string;
@@ -166,8 +169,41 @@ export function AgentsPage({
   onOpenChat: (botId: string) => void;
   onOpenAgentSettings: (botId: string) => void;
   onCreateBot: () => void;
+  refreshToken?: number;
+  onBotsChanged?: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [proposals, setProposals] = useState<BotProposalView[]>([]);
+  const [proposalBusy, setProposalBusy] = useState<string | null>(null);
+  const [proposalError, setProposalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void api.botProposals()
+      .then((result) => {
+        if (alive) setProposals(result.proposals.filter((proposal) => proposal.status === "pending"));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [refreshToken]);
+
+  const decideProposal = async (proposal: BotProposalView, accept: boolean) => {
+    if (proposalBusy) return;
+    setProposalBusy(proposal.id);
+    setProposalError(null);
+    try {
+      if (accept) await api.acceptBotProposal(proposal.id);
+      else await api.declineBotProposal(proposal.id);
+      setProposals((current) => current.filter((entry) => entry.id !== proposal.id));
+      onBotsChanged?.();
+    } catch (caught) {
+      setProposalError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setProposalBusy(null);
+    }
+  };
   const primary = bots.find((bot) => bot.primary || bot.id === "main") ?? bots[0];
   const others = bots.filter((bot) => bot.id !== primary?.id);
   const search = query.trim().toLowerCase();
@@ -208,6 +244,69 @@ export function AgentsPage({
         }
       />
       <PageContent>
+        {proposalError ? (
+          <div className="mb-3 rounded-[var(--radius-md)] border border-[var(--danger)]/30 px-3 py-2 text-[12px] text-[var(--danger)]">
+            {proposalError}
+          </div>
+        ) : null}
+        {proposals.length > 0 ? (
+          <section className="mb-5 space-y-2.5">
+            <h2 className="text-[11.5px] font-semibold tracking-[0.02em] text-[var(--text-3)]">
+              主助理建议新增的助理
+            </h2>
+            {proposals.map((proposal) => (
+              <Card key={proposal.id} className="p-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13.5px] font-semibold text-[var(--text-1)]">{proposal.name}</span>
+                      <Badge tone="accent">创建建议</Badge>
+                      <span className="text-[11px] text-[var(--text-3)]">
+                        {proposal.proposerName || "主助理"} 提议
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[12.5px] leading-5 text-[var(--text-2)]">{proposal.purpose}</p>
+                    {proposal.reason ? (
+                      <p className="mt-1 text-[11.5px] leading-4 text-[var(--text-3)]">原因：{proposal.reason}</p>
+                    ) : null}
+                    {proposal.examples.length > 0 ? (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {proposal.examples.slice(0, 4).map((example) => (
+                          <span key={example} className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] text-[var(--text-2)]">
+                            {example}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    <p className="mt-2 text-[11.5px] text-[var(--text-3)]">
+                      自主级别：{proposal.autonomy === "cautious" ? "更谨慎" : "标准"} · 主动性：
+                      {proposal.proactive.lookAround ? "只读巡视（只进建议）" : "关闭巡视"}
+                      {proposal.proactive.followUps ? " · 到期跟进" : ""}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={proposalBusy !== null}
+                      onClick={() => void decideProposal(proposal, true)}
+                    >
+                      {proposalBusy === proposal.id ? "处理中…" : "创建助理"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={proposalBusy !== null}
+                      onClick={() => void decideProposal(proposal, false)}
+                    >
+                      暂不
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            ))}
+          </section>
+        ) : null}
         <div className="mb-5 flex flex-wrap items-center gap-2">
           <div className="relative min-w-[200px] flex-1">
             <SearchIcon

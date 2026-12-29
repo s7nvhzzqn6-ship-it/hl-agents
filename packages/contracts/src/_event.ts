@@ -234,6 +234,21 @@ export type HostEvent =
       action: "created" | "updated" | "deleted";
       botId?: string;
       version?: number;
+    }
+  | {
+      type: "action.changed";
+      id: string;
+      action: "requested" | "resolved" | "executed" | "mode";
+      botId?: string;
+    }
+  | {
+      type: "bot.proposal.changed";
+      id: string;
+      action: "created" | "accepted" | "declined";
+    }
+  | {
+      type: "profile.changed";
+      botId?: string;
     };
 
 /** 远程访问信息（配对二维码/链接） */

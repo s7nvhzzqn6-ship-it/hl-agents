@@ -203,6 +203,12 @@ export interface RuntimeCtx {
   imageConfigFor(entry: ModelEntry): HarnessOptions["imageGenerate"];
   memoryPrompt(botId: string): { content: string; path: string };
   rolePromptFor(botId: string, codeAgent?: RuntimeOptions["codeAgent"]): string;
+  /** 动作门禁（L0–L3 / 待确认动作）；返回 null 放行，返回 ToolResult 拦截。 */
+  toolGateForBot?(botId: string): (request: {
+    tool: Tool;
+    input: unknown;
+    ctx: import("@hl/agent-core").ToolContext;
+  }) => Promise<import("@hl/agent-core").ToolResult | null>;
   mcpToolsFor(botId: string, servers?: string[], tools?: string[]): Tool[];
   /** 该 Bot 可见的插件工具（P2） */
   pluginToolsFor(botId: string): Tool[];
@@ -703,6 +709,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               "matter_update",
               "matter_comment",
               "matter_ask",
+              "profile_read",
+              "profile_propose",
+              "profile_update",
               // 主 Bot 的 Gateway 社交工具常驻，避免历史白名单把新工具静默挡掉
               ...(ctx.isPrimaryBot(botId) ? [GATEWAY_FRIENDS_TOOL, GATEWAY_SEND_DM_TOOL] : []),
               ...(ctx.mcpConfigAllowedForBot(botId) ? [...MCP_MANAGEMENT_TOOL_NAMES] : []),
@@ -940,6 +949,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       memory: { content: "", path: memory.path },
       knowledgeSummary: "",
       vaultTools: true,
+      ...(ctx.toolGateForBot ? { toolGate: ctx.toolGateForBot(botId) } : {}),
       rolePrompt,
       uiPrompt,
       workspaceInstructions,

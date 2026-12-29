@@ -344,7 +344,10 @@ export function useHostSession({
             if (event.id === botId && event.action === "turn.ended") {
               void refreshSnapshot();
             }
-          } else if (event.type === "matter.changed") {
+          } else if (event.type === "matter.changed" || event.type === "action.changed") {
+            refreshBotsSoon();
+            setMatterVersion((value) => value + 1);
+          } else if (event.type === "bot.proposal.changed" || event.type === "profile.changed") {
             refreshBotsSoon();
             setMatterVersion((value) => value + 1);
           } else if (event.type === "inbox.changed") {

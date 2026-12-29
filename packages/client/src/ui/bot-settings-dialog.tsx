@@ -443,6 +443,7 @@ export function BotSettingsDialog({
       notFor: string[];
       autonomy: "standard" | "cautious";
       proactive: { lookAround: boolean; followUps: boolean };
+      profileAccess?: "basic" | "full";
     };
     workspace?: string;
     workspaceEnv?: BotSettingsView["workspaceEnv"];
@@ -1494,6 +1495,28 @@ export function BotSettingsDialog({
                   onChange={(next) => {
                     setFollowUps(next);
                     void patch({ capability: { examples, notFor, autonomy, proactive: { lookAround, followUps: next } } });
+                  }}
+                />
+              </div>
+              <div className="flex items-start justify-between gap-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-black/[0.06]">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-zinc-700">读取敏感个人档案</div>
+                  <div className="mt-0.5 text-[11.5px] leading-4 text-zinc-500">关闭时只能读取称呼、语言、通用偏好等基础分区；开启后可读取健康、财务等敏感分区。</div>
+                </div>
+                <Toggle
+                  checked={view?.capability?.profileAccess === "full"}
+                  disabled={saving}
+                  label="读取敏感个人档案"
+                  onChange={(next) => {
+                    void patch({
+                      capability: {
+                        examples,
+                        notFor,
+                        autonomy,
+                        proactive: { lookAround, followUps },
+                        profileAccess: next ? "full" : "basic",
+                      },
+                    });
                   }}
                 />
               </div>

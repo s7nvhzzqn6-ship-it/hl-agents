@@ -89,11 +89,18 @@ export function normalizeCapabilityPack(
     typeof proactiveRaw.followUps === "boolean"
       ? proactiveRaw.followUps
       : fallbackProactive.followUps !== false;
+  const profileAccess =
+    raw.profileAccess === "full" || raw.profileAccess === "basic"
+      ? raw.profileAccess
+      : fallback.profileAccess === "full"
+        ? "full"
+        : "basic";
   return {
     examples,
     notFor,
     autonomy,
     proactive: { lookAround, followUps },
+    profileAccess,
   };
 }
 

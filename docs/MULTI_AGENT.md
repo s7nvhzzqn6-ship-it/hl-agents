@@ -48,7 +48,34 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 - `autonomy`：`standard`（默认，低风险直接做、高风险先问）或 `cautious`（所有副作用动作先问）。
 - `proactive`：`lookAround`（只读巡视，结果只进入建议/简报）与 `followUps`（到期跟进进入“今天”和简报）。
 
-字段可在 Bot 设置 → 基本 →「能力与边界」编辑；旧 Bot 缺省时回退为 `standard` 与两项主动性均开启。当前 `autonomy` 作为配置与路由依据保存，L0–L3 动作门禁尚未接入执行层。
+- `profileAccess`：`basic`（默认，仅基础档案）/ `full`（可读取健康、财务等敏感档案分区）。
+
+字段可在 Bot 设置 → 基本 →「能力与边界」编辑；旧 Bot 缺省时回退为 `standard`、两项主动性均开启、`profileAccess=basic`。
+
+## 动作门禁与待确认动作
+
+- `GET/PATCH /api/action-gate`：`mode=open`（默认，全部放开）或 `standard`（按 L0–L3 与 Bot 自主级别决定是否先问）；Today 页顶部可一键切换。
+- `ActionGateStore` 持久化到 `<dataDir>/web/action-gate.json`：`open` 直接放行；`standard` 下 L0 只读、L1 本地可逆写入（`write/edit/image_generate/matter_*/...`）直接做，L2（对外请求、浏览器/电脑操作、bash、未声明动作）与 L3（删除/支付/权限等）生成待确认动作。
+- 工具执行前由宿主 `toolGate` 拦截（覆盖内置、连接器、MCP、执行手等经 registry 注册的工具）；被拦截时工具返回 `ACTION_CONFIRMATION_REQUIRED` 并生成待确认卡片，不执行实际动作。
+- 用户确认后生成一次性授权（绑定 Bot + 工具 + 规范化参数哈希 + 事项 + 1 小时有效期），负责 Bot 在新回合以完全相同参数重新调用工具时消费授权并执行；改参数、过期或重复调用会重新请求确认。拒绝不唤醒 Bot。
+- `GET /api/action-requests`、`POST /api/action-requests/:id/decide`；待确认动作出现在「今天 → 等你决定」，卡片展示风险级别、工具、参数预览、过期时间与确认/先不执行按钮。
+
+## 创建提案与个人档案
+
+- 主助理可通过 `bot_propose` 提议新增专长助理（名称、一句话职责、理由、典型求助、边界、自主级别、主动性）；写入 `bot-proposals.json`，同 owner 最多 3 条待确认。用户在「我的助理」卡片上接受后才真正创建，并带入能力包；`bot_create` 仅保留为“用户明确要求立即创建”的兼容入口。
+- 共享个人档案保存在 `profiles.json`（按 owner scope）：基础分区（称呼、语言、通用偏好等）所有活跃助理可读；健康/财务等敏感分区默认仅主助理可读，需在专长助理设置里开启“读取敏感个人档案”（`profileAccess=full`）。
+- 工具：`profile_read`（按权限读取）、`profile_propose`（专长助理提交档案建议，进入“今天 → 等你决定”，用户点“记住”后才写入）、`profile_update`（仅主助理直接维护，同名分区覆盖更新）。Today 页“个人档案”抽屉可查看、编辑、删除分区与调整敏感级别。
+
+## 委派与事项的衔接
+
+- `bot_delegate` 支持可选 `matterId`；未传时按来源 Turn 自动创建/复用后台事项（`visibility: background`）。
+- 委派完成后不再把专长原文作为一个独立 Turn 插回来源对话：结果以 `delegation_result`（不可信标记）写入事项时间线，宿主在短延迟后唤醒来源助理（主助理）执行一次 `matterKind=synthesis` 汇总回合；同一事项的一批结果会合并，汇总运行期间到达的新结果在结束后再合并一次。
+- 主对话中只展示主助理汇总；事项详情抽屉提供“这个话题下的对话”（按 `matterId`/关联 Turn 过滤的回合列表）。
+
+## 通知与简报
+
+- `bot_notify_main` / 收件箱通知只写入收件箱与「今天 → 通知」，不再伪装成对话消息进入主 Bot 上下文或记忆。
+- 简报与安静时段设置保存在 `digest-settings.json`（`GET/PATCH /api/digest-settings`）：`digestTime`、`quietStart`、`quietEnd`、`narrative`；Today 页“简报设置”可编辑。当前简报为确定性聚合摘要，安静时段用于通知策略展示与后续推送调度；模型 narrative 与服务器定时推送尚未接入。
 
 ## 事项 / 待跟进与“今天”
 
@@ -63,4 +90,4 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 - “今天”页聚合事项提问、待审批（工具/工作流）、fact/vault 提案、主动建议、收件箱未读问题/失败与确定性简报；`GET /api/today` 按当前主体可见 Bot 过滤。待办页签分为「等你决定 / 在跟进 / 建议 / 通知」。
 - 侧栏与「我的助理」卡片展示 `needsYou / following / currentMatter`（由宿主事项计数缓存派生，与 `unread` 通知数分开）。
 
-当前尚未接入：自动委派时把委派结果合并为主助理汇总、L0–L3 动作确认、持久化的工具审批、个人档案分层、多会话 Home/话题隔离。
+仍待后续：真正独立的 Home / 话题多会话上下文隔离（当前事项抽屉只做话题回合聚合，仍共用每个 Bot 的一条持续会话）、跨重启的持久化工具审批（现有 `approval.requested` 仍为内存态 120 秒）、简报模型 narrative 与定时推送调度。

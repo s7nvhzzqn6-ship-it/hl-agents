@@ -92,6 +92,12 @@ export interface HarnessOptions {
     input: unknown;
     ctx: import("@hl/agent-core").ToolContext;
   }) => Promise<boolean>;
+  /** 动作门禁：返回 ToolResult 则拦截本次调用（如生成待确认动作），返回 null 放行。 */
+  toolGate?: (request: {
+    tool: import("@hl/agent-core").Tool;
+    input: unknown;
+    ctx: import("@hl/agent-core").ToolContext;
+  }) => Promise<import("@hl/agent-core").ToolResult | null>;
   logger?: (event: Record<string, unknown>) => void;
   /** Bot 人格（SOUL.md 内容）；注入 system prompt */
   persona?: string;
@@ -208,7 +214,17 @@ export function createHarness(options: HarnessOptions): Harness {
         options.logger?.({ event: "tool.duplicate_skipped", name: tool.name });
         return;
       }
-      registry.register(toolGroupGate(tool));
+      const gated = options.toolGate
+        ? {
+            ...tool,
+            async run(input: unknown, ctx: import("@hl/agent-core").ToolContext) {
+              const blocked = await options.toolGate!({ tool, input, ctx });
+              if (blocked) return blocked;
+              return await tool.run(input, ctx);
+            },
+          }
+        : tool;
+      registry.register(toolGroupGate(gated));
     }
   };
   // Bot 记忆目录显式授权为文件工具的额外可写根

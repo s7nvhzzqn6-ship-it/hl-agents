@@ -112,7 +112,8 @@ export const inboxApi = {
       : "notice-" + randomUUID();
     const existing = await this.inbox.list();
     if (existing.some((entry) => entry.id === id)) return { id, deduped: true };
-    const noticeTurnId = "turn-" + randomUUID();
+    // 通知只进入收件箱 / “今天”的通知流，不再伪装成对话消息写进主 Bot 上下文。
+    // 主 Bot 需要时可通过 Today / matter_list / inbox 视图查看，避免通知污染主对话与记忆。
     await this.inbox.append({
       id,
       botId: mainId,
@@ -121,52 +122,7 @@ export const inboxApi = {
       ...(detail ? { detail } : {}),
       createdAt: Date.now(),
       read: false,
-      turnId: noticeTurnId,
     });
-
-    // 同一条通知也落进主 Bot 对话：用户能直接在聊天界面看到，并针对它给出反馈。
-    const main = this.states.get(mainId);
-    if (main) {
-      const now = Date.now();
-      // 标题已带来源 Bot 名，正文不再重复「[xx 上报]」前缀，避免聊天里出现双重来源。
-      const text = title + (detail ? "\n" + detail : "");
-      const turn: TurnView = {
-        id: noticeTurnId,
-        botId: mainId,
-        clientTurnId: "notice-" + randomUUID(),
-        kind: "notice",
-        status: "done",
-        startedAt: now,
-        endedAt: now,
-        user: { id: "msg-" + randomUUID(), role: "user", content: "", createdAt: now },
-        assistant: {
-          id: "msg-" + randomUUID(),
-          role: "assistant",
-          content: text,
-          deliveryStatus: "delivered",
-          createdAt: now,
-        },
-        tools: [],
-      };
-      main.record.turns.push(turn);
-      const note: Message = { role: "user", content: text };
-      main.runtime.appendContextMessage(note);
-      main.record.messages.push(note);
-      if (!this.hasOwnRunningTurn(main)) main.record.status = "idle";
-      main.record.updatedAt = new Date().toISOString();
-      await this.saveNow(main);
-      await this.appendTurnEnd(main, turn);
-      this.broadcastHost({ type: "bot.changed", id: mainId, action: "turn.ended" });
-      this.broadcast(main, (seq) => ({
-        type: "conversation",
-        conversation: this.metaOf(main),
-        activeTurn: this.activeTurnOf(main),
-        lastSeq: main.seq,
-        epoch: this.epoch,
-        seq,
-      }));
-    }
-
     await this.recomputeUnread();
     this.broadcastHost({ type: "inbox.changed", id: mainId, action: "appended" });
     return { id, deduped: false };

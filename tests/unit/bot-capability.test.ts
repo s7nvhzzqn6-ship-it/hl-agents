@@ -50,5 +50,6 @@ test("bot capability: 典型求助/边界/自主级别/主动性规范化并持�
     notFor: [],
     autonomy: "standard",
     proactive: { lookAround: true, followUps: true },
+    profileAccess: "basic",
   });
 });

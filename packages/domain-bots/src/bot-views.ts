@@ -96,6 +96,7 @@ interface Ctx {
   }>;
   buildDelegateTools(botId: string): Tool[];
   buildMatterTools(botId: string): Tool[];
+  buildProfileTools?(botId: string): Tool[];
   buildNoteTools(botId: string): Tool[];
   buildHistoryTools(botId: string): Tool[];
   buildKnowledgeTools(botId: string): Tool[];
@@ -179,6 +180,7 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
   const collaboration = [
     ...ctx.buildDelegateTools(botId),
     ...(ctx.buildMatterTools ? ctx.buildMatterTools(botId) : []),
+    ...(ctx.buildProfileTools ? ctx.buildProfileTools(botId) : []),
     ...ctx.buildNoteTools(botId),
     ...ctx.buildHistoryTools(botId),
     ...ctx.buildKnowledgeTools(botId),

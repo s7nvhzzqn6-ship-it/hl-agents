@@ -120,6 +120,9 @@ interface Ctx {
       resumeQueuedTurnId?: string;
       kind?: "notice" | "scheduled";
       taskName?: string;
+      matterId?: string;
+      matterTitle?: string;
+      matterKind?: "answer" | "wake" | "synthesis";
       channel?: "voice";
       voiceCallId?: string;
     },
@@ -189,6 +192,9 @@ interface Ctx {
       kind?: "notice" | "scheduled";
       /** 定时任务名称；配合 kind="scheduled" 展示 */
       taskName?: string;
+      matterId?: string;
+      matterTitle?: string;
+      matterKind?: "answer" | "wake" | "synthesis";
       /** 静默任务：结果只进运行记录，不在对话界面显示 */
       silent?: boolean;
       /** 显式新开一个任务：占用独立任务块，排队等前一轮结束后执行 */
@@ -506,6 +512,9 @@ export const turnStart = {
       resumeQueuedTurnId?: string;
       kind?: "notice" | "scheduled";
       taskName?: string;
+      matterId?: string;
+      matterTitle?: string;
+      matterKind?: "answer" | "wake" | "synthesis";
       channel?: "voice";
       voiceCallId?: string;
     } = {},
@@ -532,6 +541,9 @@ export const turnStart = {
       kind?: "notice" | "scheduled";
       /** 定时任务名称；配合 kind="scheduled" 展示 */
       taskName?: string;
+      matterId?: string;
+      matterTitle?: string;
+      matterKind?: "answer" | "wake" | "synthesis";
       /** 静默任务：结果只进运行记录，不在对话界面显示 */
       silent?: boolean;
       forceNew?: boolean;
@@ -568,6 +580,9 @@ export const turnStart = {
       options.forwardedBy = resumeEntry.forwardedBy;
       options.forwardedTask = resumeEntry.turn.forwardedTask ?? resumeEntry.forwardedTask;
       options.forwardedContext = resumeEntry.turn.forwardedContext ?? resumeEntry.forwardedContext;
+      options.matterId = resumeEntry.turn.matterId ?? resumeEntry.matterId;
+      options.matterTitle = resumeEntry.turn.matterTitle ?? resumeEntry.matterTitle;
+      options.matterKind = resumeEntry.turn.matterKind ?? resumeEntry.matterKind;
     }
     if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
@@ -683,6 +698,9 @@ export const turnStart = {
         ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
         ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
         ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
+        ...(options.matterId ? { matterId: options.matterId } : {}),
+        ...(options.matterTitle ? { matterTitle: options.matterTitle } : {}),
+        ...(options.matterKind ? { matterKind: options.matterKind } : {}),
         ...(options.silent ? { silent: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
         ...(options.taskName ? { taskName: options.taskName } : {}),
@@ -713,6 +731,9 @@ export const turnStart = {
         ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
         ...(options.forwardedTask ? { forwardedTask: options.forwardedTask } : {}),
         ...(options.forwardedContext ? { forwardedContext: options.forwardedContext } : {}),
+        ...(options.matterId ? { matterId: options.matterId } : {}),
+        ...(options.matterTitle ? { matterTitle: options.matterTitle } : {}),
+        ...(options.matterKind ? { matterKind: options.matterKind } : {}),
         ...(options.silent ? { silent: true } : {}),
         ...(options.background ? { background: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
@@ -877,6 +898,9 @@ export const turnStart = {
           silent: options.silent,
           kind: options.kind,
           taskName: options.taskName,
+          ...(options.matterId ? { matterId: options.matterId } : {}),
+          ...(options.matterTitle ? { matterTitle: options.matterTitle } : {}),
+          ...(options.matterKind ? { matterKind: options.matterKind } : {}),
           ...(options.channel ? { channel: options.channel } : {}),
           ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
           startedAt: now,
