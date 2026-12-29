@@ -56,21 +56,28 @@ function readLocalStorage(key: string): string | null {
 }
 
 function isTransportV2Requested(): boolean {
-  if (readLocalStorage("hl.transport.v2") === "1") return true;
+  // 默认开启：Gateway 模式下手机无需手动配置；仅当用户显式关闭时停用。
+  const stored = readLocalStorage("hl.transport.v2");
+  if (stored === "0" || stored === "off") return false;
+  if (bootstrapGlobals.__HL_TRANSPORT_V2__ === false) return false;
+  if (stored === "1") return true;
   if (bootstrapGlobals.__HL_TRANSPORT_V2__ === true) return true;
   const search = bootstrapGlobals.location?.search;
   if (typeof search === "string" && search.length > 0) {
     try {
-      if (new URLSearchParams(search).get("transport") === "v2") return true;
+      const param = new URLSearchParams(search).get("transport");
+      if (param === "off" || param === "v1") return false;
     } catch {
       // ignore malformed query strings
     }
   }
-  return false;
+  return true;
 }
 
 function isP2PRequested(): boolean {
-  return readLocalStorage("hl.transport.p2p") === "1";
+  // 默认优先尝试 P2P；失败/不可用时 TransportManager 自动回退 Relay。
+  const stored = readLocalStorage("hl.transport.p2p");
+  return stored !== "0" && stored !== "off";
 }
 
 function isTransportDebug(): boolean {

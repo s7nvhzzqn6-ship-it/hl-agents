@@ -420,3 +420,4 @@ pnpm desktop:smoke   # 视本机 Electron 环境需要
 - **SQLite 运维限制**：自动 JSON 备份（`GatewayBackupManager`）不包含 `gateway.sqlite`；必须单独备份并处理 `-wal/-shm`。Node `node:sqlite` 可能在 stderr 打印 experimental 警告。迁移脚本只做基线导入（auth/sessions/hosts/social/dm + rooms 报告 skipped），rooms/audit/push 由 SQLite 模式启动时的运行时自动导入补全；报告中的 `skipped`（如 contacts 备注/置顶、会话 prefs、隐私与 friendInvites 等字段）需人工确认是否符合预期。切回 JSON 会回到迁移时点，SQLite 期间新增数据需先导出/备份。
 - **指标格式**：没有 Prometheus `/metrics`；`/api/admin/metrics` 为 JSON 计数器，P2P 未细分 direct vs TURN；需要用 Host 上报/日志与 coturn 统计补充。
 - **文档/代码不一致风险**：另有一个并行任务在调整 Gateway 服务端代码；上线前请以实际 `/api/ready`、`/api/admin/metrics`、`HL_GATEWAY_*` 环境变量解析结果和本文命令冒烟为准，若发现文档与运行行为不一致，以代码与测试为准并更新本文。
+
