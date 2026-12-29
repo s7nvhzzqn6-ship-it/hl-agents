@@ -272,7 +272,7 @@ export function SitesPage() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <TabsList
             aria-label="站点与手册分区"
-            className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap"
+            className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap"
           >
             <TabsTrigger value="accounts" className="shrink-0 whitespace-nowrap">
               站点账号

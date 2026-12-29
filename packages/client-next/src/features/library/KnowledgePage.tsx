@@ -447,7 +447,7 @@ export function KnowledgePage() {
         >
           <TabsList
             aria-label="知识库分区"
-            className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap"
+            className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap"
           >
             <TabsTrigger value="docs" className="shrink-0 whitespace-nowrap">
               知识文档

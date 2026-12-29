@@ -239,7 +239,7 @@ export function MemoryPage() {
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <TabsList
             aria-label="记忆分区"
-            className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap"
+            className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap"
           >
             <TabsTrigger value="timeline" className="shrink-0 whitespace-nowrap">
               时间线

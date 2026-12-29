@@ -475,7 +475,7 @@ export function SharedRoomPage() {
           }
         }}
       >
-        <div className="mx-auto w-full min-w-0 max-w-[1000px] px-3 py-4 sm:px-5">
+        <div className="w-full min-w-0 px-3 py-3 sm:px-4">
           {loading && !view ? (
             <LoadingState label="正在加载群聊…" />
           ) : error && !view ? (
@@ -549,8 +549,8 @@ export function SharedRoomPage() {
       </div>
 
       {room && view ? (
-        <div className="min-w-0 shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-5">
-          <div className="mx-auto w-full min-w-0 max-w-[1000px]">
+        <div className="min-w-0 shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-4">
+          <div className="w-full min-w-0">
             {view.approvalsForMe && view.approvalsForMe.length > 0 ? (
               <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
                 <Lock size={12} />

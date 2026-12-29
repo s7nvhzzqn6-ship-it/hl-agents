@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import type { PlanView, TurnView } from "@hl/contracts";
+import { delegationBriefOf, type PlanView, type TurnView } from "@hl/contracts";
 import {
   AlertCircle,
   ChevronDown,
@@ -15,7 +15,14 @@ import { AttachmentChip } from "./content/attachment-chip.tsx";
 import { botIdFromArtifactUrl, cleanAssistantMarkdown, type ArtifactRef } from "./content/artifacts.ts";
 import { RichMarkdown } from "./content/markdown.tsx";
 import { ExecutionTrace } from "./execution-trace.tsx";
-import { errorLabel, formatClock, turnUserText } from "./helpers.ts";
+import { errorLabel, formatClock, isInternalTraceTool, isSystemInputTurn, turnUserText } from "./helpers.ts";
+
+function matterKindLabel(kind: TurnView["matterKind"]): string {
+  if (kind === "answer") return "你的回答";
+  if (kind === "wake") return "继续跟进";
+  if (kind === "synthesis") return "进展汇总";
+  return "事项";
+}
 
 function PlanBlock({ plan }: { plan: PlanView }) {
   const done = plan.steps.filter((step) => step.status === "done").length;
@@ -73,15 +80,26 @@ function durationText(turn: TurnView): string | null {
   return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
 }
 
-function metaText(turn: TurnView): string | null {
+function metaText(turn: TurnView, steps: number): string | null {
   const parts: string[] = [];
+  const rounds = turn.rounds ?? turn.steps;
+  if (rounds && rounds > 0) parts.push(`${rounds} 轮`);
+  if (steps > 0) parts.push(`${steps} 步`);
   const duration = durationText(turn);
-  if (duration) parts.push(`本轮耗时 ${duration}`);
+  if (duration) parts.push(`耗时 ${duration}`);
   const usage = turn.usage;
-  if (usage && turn.status !== "running") {
-    const digits = (value: number): string => Math.round(value).toLocaleString("zh-CN");
-    parts.push(`输入 ${digits(usage.inputTokens)} · 输出 ${digits(usage.outputTokens)}`);
-    if (turn.cost !== undefined && turn.cost !== null) parts.push(`费用约 ${turn.cost.toFixed(4)}`);
+  if (
+    duration &&
+    turn.endedAt &&
+    turn.endedAt > turn.startedAt &&
+    turn.status !== "running" &&
+    usage &&
+    usage.outputTokens > 0
+  ) {
+    const seconds = (turn.endedAt - turn.startedAt) / 1000;
+    const rate = usage.outputTokens / Math.max(seconds, 0.001);
+    const rateText = rate >= 100 ? String(Math.round(rate)) : rate.toFixed(1);
+    parts.push(`${rateText} token/s`);
   }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
@@ -108,13 +126,23 @@ export const TurnItem = memo(function TurnItem({
 }: TurnItemProps) {
   const running = turn.status === "running";
   const queued = Boolean(turn.queued);
-  const tools = turn.tools ?? [];
+  const visibleTools = useMemo(
+    () => (turn.tools ?? []).filter((tool) => !isInternalTraceTool(tool.name)),
+    [turn.tools],
+  );
   const content = turn.assistant?.content ?? "";
   const thinking = turn.assistant?.thinking ?? "";
-  const hasRunningTool = tools.some((tool) => tool.state === "running");
+  const hasRunningTool = visibleTools.some((tool) => tool.state === "running");
   const working = running && !queued && !turn.forwardedTo && !content && !hasRunningTool;
   const replyText = useMemo(() => cleanAssistantMarkdown(content), [content]);
-  const userText = turnUserText(turn);
+  const forwardedBrief = useMemo(
+    () => (turn.forwardedBy ? delegationBriefOf(turn) : null),
+    [turn],
+  );
+  const rawUserText = turnUserText(turn);
+  const userText = forwardedBrief?.task ?? rawUserText;
+  const systemInput = isSystemInputTurn(turn);
+  const matterTitle = turn.matterTitle?.trim() || turn.displayInput?.trim() || "";
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(userText);
@@ -124,17 +152,40 @@ export const TurnItem = memo(function TurnItem({
     setEditing(false);
   }, [turn.id, userText]);
 
-  const meta = metaText(turn);
+  const meta = metaText(turn, visibleTools.length);
 
   return (
     <article id={"turn-" + turn.id} className="group flex flex-col gap-2.5">
+      {turn.matterId || turn.matterKind ? (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+            {matterKindLabel(turn.matterKind)}
+          </span>
+          {matterTitle ? (
+            <span className="min-w-0 truncate text-[11.5px] text-[var(--text-2)]" title={matterTitle}>
+              {matterTitle}
+            </span>
+          ) : null}
+        </div>
+      ) : systemInput ? (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 rounded-full border border-[var(--hairline)] bg-[var(--surface-2)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-2)]">
+            自动处理
+          </span>
+          {rawUserText ? (
+            <span className="min-w-0 truncate text-[11.5px] text-[var(--text-3)]" title={rawUserText}>
+              {rawUserText}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {turn.forwardedBy ? (
         <div className="text-[11.5px] text-[var(--text-3)]">
-          来自 {turn.forwardedBy} 的委托
+          来自 {forwardedBrief?.source || turn.forwardedBy} 的委托
         </div>
       ) : null}
       <div className="flex flex-col items-end gap-1.5">
-        {userText || turn.displayInput ? (
+        {!systemInput && userText ? (
           <div className="flex max-w-[88%] items-end gap-1 sm:max-w-[78%]">
             <CopyButton
               text={userText}
@@ -259,7 +310,9 @@ export const TurnItem = memo(function TurnItem({
               ) : null}
             </details>
           ) : null}
-          {tools.length > 0 && !queued ? <ExecutionTrace turn={turn} /> : null}
+          {visibleTools.length > 0 && !queued ? (
+            <ExecutionTrace turn={{ ...turn, tools: visibleTools }} />
+          ) : null}
           {replyText ? (
             <RichMarkdown
               text={replyText}

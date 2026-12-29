@@ -69,6 +69,35 @@ export function dayLabel(ts: number): string {
   return date.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
 }
 
+const WEEKDAY_LABEL = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+
+function startOfDay(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/** 会话列表时间：今天 HH:mm，昨天，七天内星期几，更早显示日期。 */
+export function conversationTimeLabel(ts: number, now = Date.now()): string {
+  const date = new Date(ts);
+  if (sameCalendarDay(ts, now)) return formatClock(ts);
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(ts)) / 86_400_000);
+  if (dayDiff === 1) return "昨天";
+  if (dayDiff > 1 && dayDiff < 7) return WEEKDAY_LABEL[date.getDay()] ?? "";
+  return date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+}
+
+/** 聊天时间分隔：今天 HH:mm，昨天 HH:mm，七天内 星期X HH:mm，更早 日期 时间。 */
+export function messageTimeLabel(ts: number, now = Date.now()): string {
+  const date = new Date(ts);
+  const clock = formatClock(ts);
+  if (sameCalendarDay(ts, now)) return clock;
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(ts)) / 86_400_000);
+  if (dayDiff === 1) return `昨天 ${clock}`;
+  if (dayDiff > 1 && dayDiff < 7) return `${WEEKDAY_LABEL[date.getDay()] ?? ""} ${clock}`;
+  return `${date.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" })} ${clock}`;
+}
+
 const ROLE_LABEL: Record<string, string> = {
   owner: "所有者",
   admin: "管理员",

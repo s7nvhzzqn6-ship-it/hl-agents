@@ -262,7 +262,7 @@ export function TemplatesPage() {
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as "bot" | "deploy")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+            <TabsList className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap">
               <TabsTrigger value="bot" className="shrink-0 whitespace-nowrap">
                 Bot 模板 · {botTemplates.length}
               </TabsTrigger>

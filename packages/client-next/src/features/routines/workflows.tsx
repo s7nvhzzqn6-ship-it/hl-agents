@@ -278,7 +278,7 @@ export function WorkflowsPage() {
             setTab(value === "runs" ? "runs" : value === "approvals" ? "approvals" : "definitions")
           }
         >
-          <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+          <TabsList className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap">
             <TabsTrigger value="definitions" className="shrink-0 whitespace-nowrap">
               流程定义 ({workflows.length})
             </TabsTrigger>

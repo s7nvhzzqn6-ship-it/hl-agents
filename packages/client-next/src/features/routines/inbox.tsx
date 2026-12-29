@@ -164,7 +164,7 @@ export function InboxPage() {
             onValueChange={(value) => setFilter(value === "unread" ? "unread" : "all")}
             className="min-w-0 max-w-full"
           >
-            <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+            <TabsList className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap">
               <TabsTrigger value="all" className="shrink-0 whitespace-nowrap">
                 全部 ({entries.length})
               </TabsTrigger>

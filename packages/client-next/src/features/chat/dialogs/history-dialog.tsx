@@ -9,7 +9,7 @@ import { Button, Spinner, cn } from "../../../ui/kit/index.ts";
 import { Modal } from "../../../ui/overlays/index.ts";
 import { AttachmentChip } from "../content/attachment-chip.tsx";
 import { TurnItem } from "../turn.tsx";
-import { errorMessage } from "../helpers.ts";
+import { errorMessage, isDelegationShadowTurn } from "../helpers.ts";
 
 const PAGE_SIZE = 50;
 
@@ -77,7 +77,11 @@ export function HistoryDialog({
             cursor,
           );
           if (cancelled) return;
-          collected.push(...view.entries);
+          collected.push(
+            ...view.entries.filter(
+              (entry) => !entry.turn || !isDelegationShadowTurn(entry.turn),
+            ),
+          );
           if (focusTurnId && collected.some((entry) => entry.turnId === focusTurnId)) {
             found = true;
           }
@@ -106,7 +110,10 @@ export function HistoryDialog({
     setLoadingMore(true);
     try {
       const view = await api.conversationHistory(botId, PAGE_SIZE, nextBefore);
-      setEntries((current) => [...current, ...view.entries]);
+      setEntries((current) => [
+        ...current,
+        ...view.entries.filter((entry) => !entry.turn || !isDelegationShadowTurn(entry.turn)),
+      ]);
       setHasMore(view.hasMore);
       setNextBefore(view.nextBefore);
     } catch (caught) {

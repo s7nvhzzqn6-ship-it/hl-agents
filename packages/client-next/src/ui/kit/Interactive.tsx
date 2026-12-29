@@ -17,7 +17,7 @@ export const TabsList = forwardRef<
     <TabsPrimitive.List
       ref={ref}
       className={cn(
-        "inline-flex h-9 items-center gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] p-1",
+        "inline-flex min-h-9 items-center gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] p-1",
         className,
       )}
       {...props}

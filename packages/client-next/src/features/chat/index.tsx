@@ -52,7 +52,7 @@ import {
 } from "./components.tsx";
 import { ChatComposer } from "./composer.tsx";
 import type { ArtifactRef } from "./content/artifacts.ts";
-import { errorMessage } from "./helpers.ts";
+import { errorMessage, isDelegationShadowTurn, isSystemInputTurn } from "./helpers.ts";
 import { TurnItem } from "./turn.tsx";
 import { useChatComposer } from "./use-chat-composer.ts";
 import { VoiceCallOverlay } from "../voice/index.ts";
@@ -71,9 +71,11 @@ const CheckpointDialog = lazy(() =>
 
 function ChatSession({
   bot,
+  bots,
   deepLinkNonce,
 }: {
   bot: BotSummary;
+  bots: BotSummary[];
   deepLinkNonce: number;
 }) {
   const {
@@ -131,9 +133,14 @@ function ChatSession({
 
   const turns = useMemo(() => {
     const activeIds = new Set(activeTurns.map((turn) => turn.id));
-    // 后台定时任务与旧版通知回合不再出现在主对话里（统一收件箱查看）。
+    // 后台定时任务、旧版通知与委派回填影子回合不再出现在主对话里：
+    // 主对话只展示当前 Bot 自己的回复（委派结果由主助理或事项汇总统一给出）。
     const visible = (turn: (typeof historyTurns)[number]): boolean =>
-      !turn.internal && !turn.silent && turn.kind !== "notice" && turn.kind !== "scheduled";
+      !turn.internal &&
+      !turn.silent &&
+      turn.kind !== "notice" &&
+      turn.kind !== "scheduled" &&
+      !isDelegationShadowTurn(turn);
     const history = historyTurns.filter((turn) => visible(turn) && !activeIds.has(turn.id));
     const active = activeTurns.filter((turn) => visible(turn));
     return [...history, ...active];
@@ -420,24 +427,27 @@ function ChatSession({
                     />
                   </div>
                 ) : (
-                  <div className="mx-auto flex w-full max-w-[820px] flex-col gap-6 px-4 py-5 sm:px-6">
-                    {turns.map((turn) => (
-                      <TurnItem
-                        key={turn.id}
-                        turn={turn}
-                        botName={bot.name}
-                        botId={bot.id}
-                        onEdit={canReplay ? handleEdit : undefined}
-                        onRegenerate={canReplay ? handleRegenerate : undefined}
-                        onQuote={handleQuote}
-                        onOpenArtifact={handleOpenArtifact}
-                      />
-                    ))}
+                  <div className="flex w-full flex-col gap-6 px-3 py-3 sm:px-4">
+                    {turns.map((turn) => {
+                      const systemInput = isSystemInputTurn(turn);
+                      return (
+                        <TurnItem
+                          key={turn.id}
+                          turn={turn}
+                          botName={bot.name}
+                          botId={bot.id}
+                          onEdit={canReplay && !systemInput ? handleEdit : undefined}
+                          onRegenerate={canReplay && !systemInput ? handleRegenerate : undefined}
+                          onQuote={handleQuote}
+                          onOpenArtifact={handleOpenArtifact}
+                        />
+                      );
+                    })}
                   </div>
                 )}
               </div>
-              <div className="composer-dock shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-6">
-                <div className="mx-auto w-full max-w-[820px] space-y-2.5">
+              <div className="composer-dock shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-4">
+                <div className="w-full space-y-2.5">
                   {approvals.length > 0 ? (
                     <div className="thin-scroll max-h-[38dvh] space-y-2 overflow-y-auto sm:max-h-64">
                       {approvals.map((approval) => (
@@ -455,7 +465,11 @@ function ChatSession({
                     </div>
                   ) : (
                     <ChatComposer
+                      botId={bot.id}
                       botName={bot.name}
+                      botModel={bot.model}
+                      bots={bots}
+                      contextUsage={snapshot?.contextUsage}
                       composer={composer}
                       sending={sending}
                     />
@@ -623,7 +637,7 @@ export function ChatPage() {
 
   return (
     <SidePanelProvider key={activeBot.id} botId={activeBot.id}>
-      <ChatSession key={activeBot.id} bot={activeBot} deepLinkNonce={deepLinkNonce} />
+      <ChatSession key={activeBot.id} bot={activeBot} bots={bots} deepLinkNonce={deepLinkNonce} />
     </SidePanelProvider>
   );
 }

@@ -245,7 +245,7 @@ export function ScheduledPage() {
       <div className="space-y-4">
         {actionError ? <ErrorState title="操作失败" message={actionError} /> : null}
         <Tabs value={tab} onValueChange={(value) => setTab(value === "runs" ? "runs" : "tasks")}>
-          <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+          <TabsList className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap">
             <TabsTrigger value="tasks" className="shrink-0 whitespace-nowrap">
               定时任务 ({tasks.length})
             </TabsTrigger>

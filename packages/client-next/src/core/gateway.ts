@@ -2,6 +2,7 @@
 import type {
   BotDmMode,
   DmConversationView,
+  DmImageAttachmentView,
   DmMessageView,
   FriendContactView,
   FriendGroupView,
@@ -158,7 +159,8 @@ export const gatewayApi = {
       body: jsonBody(patch),
     }),
 
-  conversations: () => gw<{ conversations: DmConversationView[] }>("/api/dm/conversations"),
+  conversations: () =>
+    gw<{ conversations: DmConversationView[] }>("/api/dm/conversations?includeArchived=1"),
   openConversation: (userId: string) =>
     gw<{ conversation: DmConversationView }>("/api/dm/conversations", {
       method: "POST",
@@ -173,11 +175,37 @@ export const gatewayApi = {
       `/api/dm/conversations/${encodeURIComponent(conversationId)}/messages`,
       { method: "POST", body: jsonBody({ content, ...(clientMessageId ? { clientMessageId } : {}) }) },
     ),
+  uploadDmImage: (conversationId: string, file: File, mime?: string) =>
+    gw<{ image: DmImageAttachmentView }>(
+      `/api/dm/conversations/${encodeURIComponent(conversationId)}/images`,
+      {
+        method: "POST",
+        body: file,
+        headers: {
+          "Content-Type": mime || file.type || "application/octet-stream",
+          "x-file-name": encodeURIComponent(file.name || "image"),
+        },
+      },
+    ),
+  dmImageUrl: (imageId: string): string =>
+    `${BASE}/api/dm/images/${encodeURIComponent(imageId)}`,
   markRead: (conversationId: string, messageId?: string) =>
     gw<{ conversation: DmConversationView }>(
       `/api/dm/conversations/${encodeURIComponent(conversationId)}/read`,
       { method: "POST", body: jsonBody(messageId ? { messageId } : {}) },
     ),
+  updateConversationPrefs: (
+    conversationId: string,
+    input: { muted?: boolean; archived?: boolean },
+  ) =>
+    gw<{ conversation: DmConversationView }>(
+      `/api/dm/conversations/${encodeURIComponent(conversationId)}/prefs`,
+      { method: "PATCH", body: jsonBody(input) },
+    ),
+  deleteConversation: (conversationId: string) =>
+    gw<{ ok: true }>(`/api/dm/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "DELETE",
+    }),
   updateBotPolicy: (
     conversationId: string,
     input: { mode?: BotDmMode; allowBotReplies?: boolean },

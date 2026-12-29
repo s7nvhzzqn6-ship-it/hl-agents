@@ -265,7 +265,7 @@ export function SkillsPage() {
 
             <Tabs value={env} onValueChange={(value) => setEnv(value as EnvKey)}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+                <TabsList className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap">
                   {envs.map((key) => (
                     <TabsTrigger key={key} value={key} className="shrink-0 whitespace-nowrap">
                       {ENV_LABEL[key]} · {libraries[key]?.skills.length ?? 0}

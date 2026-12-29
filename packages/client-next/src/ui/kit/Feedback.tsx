@@ -46,7 +46,7 @@ export function EmptyState({
   );
   if (!fill) return card;
   return (
-    <div className="flex min-h-[calc(100dvh-300px)] w-full items-center justify-center py-4">
+    <div className="flex min-h-[240px] w-full flex-1 items-center justify-center py-4">
       {card}
     </div>
   );

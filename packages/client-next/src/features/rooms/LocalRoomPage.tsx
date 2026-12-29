@@ -450,7 +450,7 @@ export function LocalRoomPage() {
           if (nearBottom && viewRef.current) markRead(viewRef.current.lastSeq);
         }}
       >
-        <div className="mx-auto w-full min-w-0 max-w-[940px] px-3 pb-8 pt-5 sm:px-6">
+        <div className="w-full min-w-0 px-3 pb-8 pt-3 sm:px-4">
           {loading && !view ? (
             <LoadingState label="正在加载群聊…" />
           ) : error && !view ? (
@@ -498,8 +498,8 @@ export function LocalRoomPage() {
       </div>
 
       {room && view ? (
-        <div className="min-w-0 shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:px-6">
-          <div className="mx-auto w-full min-w-0 max-w-[940px]">
+        <div className="min-w-0 shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:px-4">
+          <div className="w-full min-w-0">
             {error ? (
               <div className="mb-2 flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-1.5 text-[12px] text-rose-700">
                 <span className="min-w-0 flex-1 break-words">{error}</span>

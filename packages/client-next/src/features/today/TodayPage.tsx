@@ -200,7 +200,7 @@ export function TodayPage() {
             />
 
             <Tabs value={tab} onValueChange={(value) => setTab(value as TodayTabKey)}>
-              <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+              <TabsList className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap">
                 {sections.map((section) => (
                   <TabsTrigger
                     key={section.key}

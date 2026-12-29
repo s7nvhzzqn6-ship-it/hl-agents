@@ -145,6 +145,37 @@ export function useChatComposer({
       toast.error("附件还在上传中，请稍候");
       return false;
     }
+    const command = /^\/([^\s/]{1,24})$/.exec(text);
+    if (command && ready.length === 0) {
+      const name = command[1]!.toLowerCase();
+      const serverCommands = [
+        "compact",
+        "压缩",
+        "openui",
+        "openui-demo",
+        "ui-demo",
+        "界面演示",
+      ];
+      if (!serverCommands.includes(name)) {
+        if (name === "computer" || name === "电脑操作" || name === "电脑") {
+          try {
+            const result = await api.computerCommand(botId);
+            toast.success(result.message);
+            setDraftState("");
+            setHistoryIndex(-1);
+            historyDraftRef.current = "";
+            return true;
+          } catch (caught) {
+            toast.error(errorMessage(caught));
+            return false;
+          }
+        }
+        toast.error(
+          `未知命令 /${command[1]}；可用命令：/compact、/压缩、/openui、/computer`,
+        );
+        return false;
+      }
+    }
     const sent: AttachmentView[] = ready.map(({ uploading: _uploading, previewUrl: _preview, ...item }) => item);
     const previousDraft = draft;
     const previousAttachments = attachments;
