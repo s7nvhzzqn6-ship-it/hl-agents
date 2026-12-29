@@ -44,6 +44,10 @@ export async function buildMain() {
   await copyFile(path.join(PACKAGE_DIR, "static/connect.html"), path.join(DIST_DIR, "connect.html"));
   await copyFile(path.join(PACKAGE_DIR, "static/setup.html"), path.join(DIST_DIR, "setup.html"));
   await copyFile(path.join(PACKAGE_DIR, "static/remote.html"), path.join(DIST_DIR, "remote.html"));
+  await copyFile(
+    path.join(PACKAGE_DIR, "static/webrtc-peer.html"),
+    path.join(DIST_DIR, "webrtc-peer.html"),
+  );
 
   await build({
     ...common,
@@ -96,6 +100,14 @@ export async function buildMain() {
     outfile: "dist/remote-preload.cjs",
     format: "cjs",
   });
+
+  // 隐藏 WebRTC peer 窗口的最小安全桥（只暴露请求/命令/事件转发）
+  await build({
+    ...common,
+    entryPoints: ["src/webrtc-peer-preload.ts"],
+    outfile: "dist/webrtc-peer-preload.cjs",
+    format: "cjs",
+  });
 }
 
 const invokedDirectly =
@@ -103,5 +115,7 @@ const invokedDirectly =
 
 if (invokedDirectly) {
   await buildMain();
-  process.stdout.write("[desktop] built dist/main.mjs + dist/preload.cjs\n");
+  process.stdout.write(
+    "[desktop] built dist/main.mjs + dist/preload.cjs + dist/webrtc-peer-preload.cjs\n",
+  );
 }

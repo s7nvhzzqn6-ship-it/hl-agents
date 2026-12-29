@@ -12,7 +12,7 @@
  * existing native `fetch` behavior.
  */
 import { isClientTransportEligiblePath, setClientTransport } from "@hl/client/core";
-import type { ClientTransportBridge } from "@hl/client/core";
+import type { ClientTransportBody, ClientTransportBridge } from "@hl/client/core";
 import { TransportManager } from "./transport/manager.ts";
 import type { TransportAdapterFactories } from "./transport/manager.ts";
 import { createRelayTransport } from "./transport/relay-adapter.ts";
@@ -23,6 +23,10 @@ import type {
   SseRequest,
   SseStream,
   TransportKind,
+  WsCloseEventLike,
+  WsErrorEventLike,
+  WsLike,
+  WsMessageEventLike,
 } from "./transport/types.ts";
 
 export interface ClientTransportMeta {
@@ -263,5 +267,405 @@ export function disposeClientTransport(): void {
     } catch {
       // ignore close errors during teardown
     }
+  }
+}
+
+/** Whether the feature-flagged client transport bridge is currently installed. */
+export function isClientTransportActive(): boolean {
+  return activeManager !== null;
+}
+
+/** Return the active transport manager (or `null` when the flag is off). */
+export function getClientTransportManager(): TransportManager | null {
+  return activeManager;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Host WebSocket / fetch helpers with native fallback                        */
+/* -------------------------------------------------------------------------- */
+
+const WS_CONNECTING = 0;
+const WS_OPEN = 1;
+const WS_CLOSING = 2;
+const WS_CLOSED = 3;
+
+interface WsTarget {
+  transportPath: string | null;
+  nativeUrl: string;
+}
+
+function resolveWsTarget(pathOrUrl: string): WsTarget {
+  const loc = bootstrapGlobals.location;
+  const locProtocol = loc?.protocol;
+  const locHost = loc?.host;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(pathOrUrl)) {
+    let url: URL | null = null;
+    try { url = new URL(pathOrUrl); } catch { url = null; }
+    if (!url) return { transportPath: null, nativeUrl: pathOrUrl };
+    const isWs = url.protocol === "ws:" || url.protocol === "wss:";
+    const isHttp = url.protocol === "http:" || url.protocol === "https:";
+    if (!isWs && !isHttp) return { transportPath: null, nativeUrl: pathOrUrl };
+    const wsProtocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
+    const nativeUrl = `${wsProtocol}//${url.host}${url.pathname}${url.search}${url.hash}`;
+    let sameOrigin = false;
+    if (locHost) {
+      if (locProtocol === "https:") sameOrigin = wsProtocol === "wss:" && url.host === locHost;
+      else if (locProtocol === "http:") sameOrigin = wsProtocol === "ws:" && url.host === locHost;
+      else sameOrigin = url.host === locHost;
+    }
+    const path = `${url.pathname || "/"}${url.search}${url.hash}`;
+    return {
+      transportPath: sameOrigin && isClientTransportEligiblePath(path) ? path : null,
+      nativeUrl,
+    };
+  }
+  const normalizedPath = pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`;
+  const nativeUrl =
+    locHost && (locProtocol === "http:" || locProtocol === "https:")
+      ? `${locProtocol === "https:" ? "wss:" : "ws:"}//${locHost}${normalizedPath}`
+      : normalizedPath;
+  return {
+    transportPath: isClientTransportEligiblePath(normalizedPath) ? normalizedPath : null,
+    nativeUrl,
+  };
+}
+
+function createNativeWebSocket(url: string, protocols?: string | string[]): WebSocket {
+  return protocols !== undefined ? new WebSocket(url, protocols) : new WebSocket(url);
+}
+
+function dataToArrayBuffer(data: unknown): ArrayBuffer | null {
+  if (data instanceof ArrayBuffer) return data;
+  if (ArrayBuffer.isView(data)) {
+    const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    return view.slice().buffer;
+  }
+  if (Object.prototype.toString.call(data) === "[object ArrayBuffer]") {
+    try { return (data as ArrayBuffer).slice(0); } catch { return null; }
+  }
+  return null;
+}
+
+function normalizeMessageData(data: unknown, binaryType: string): unknown {
+  if (typeof data === "string") return data;
+  if (typeof Blob !== "undefined" && data instanceof Blob) return data;
+  const buffer = dataToArrayBuffer(data);
+  if (!buffer) return data;
+  return binaryType === "blob" && typeof Blob !== "undefined" ? new Blob([buffer]) : buffer;
+}
+
+class HostWebSocketFacade {
+  readonly url: string;
+  readonly CONNECTING = WS_CONNECTING;
+  readonly OPEN = WS_OPEN;
+  readonly CLOSING = WS_CLOSING;
+  readonly CLOSED = WS_CLOSED;
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  private readonly transportPath: string;
+  private readonly nativeUrl: string;
+  private readonly manager: TransportManager;
+  private readonly protocols: string | string[] | undefined;
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+  private transportSocket: WsLike | null = null;
+  private nativeSocket: WebSocket | null = null;
+  private binaryTypeValue = "arraybuffer";
+  private internalReadyState: number = WS_CONNECTING;
+  private openDispatched = false;
+  private closeDispatched = false;
+  private closeRequested = false;
+  private closeCode: number | undefined;
+  private closeReason: string | undefined;
+  private fallbackAttempted = false;
+
+  constructor(
+    target: WsTarget & { transportPath: string },
+    manager: TransportManager,
+    protocols?: string | string[],
+  ) {
+    this.transportPath = target.transportPath;
+    this.nativeUrl = target.nativeUrl;
+    this.url = target.nativeUrl;
+    this.manager = manager;
+    this.protocols = protocols;
+    this.begin();
+  }
+
+  get readyState(): number {
+    if (this.nativeSocket) return this.nativeSocket.readyState;
+    if (this.transportSocket && typeof this.transportSocket.readyState === "number") {
+      return this.transportSocket.readyState;
+    }
+    return this.internalReadyState;
+  }
+
+  get binaryType(): string {
+    return this.nativeSocket ? this.nativeSocket.binaryType : this.binaryTypeValue;
+  }
+
+  set binaryType(value: string) {
+    this.binaryTypeValue = value;
+    try { if (this.nativeSocket) this.nativeSocket.binaryType = value as BinaryType; } catch { /* ignore */ }
+    try { if (this.transportSocket) this.transportSocket.binaryType = value; } catch { /* ignore */ }
+  }
+
+  get bufferedAmount(): number { return this.nativeSocket ? this.nativeSocket.bufferedAmount : 0; }
+  get protocol(): string { return ""; }
+  get extensions(): string { return ""; }
+
+  send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
+    if (this.nativeSocket) {
+      this.nativeSocket.send(data as string);
+      return;
+    }
+    const socket = this.transportSocket;
+    if (!socket || this.readyState !== WS_OPEN) throw new Error("WebSocket is not open");
+    if (typeof data === "string") { socket.send(data); return; }
+    if (ArrayBuffer.isView(data)) {
+      socket.send(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      return;
+    }
+    const buffer = dataToArrayBuffer(data);
+    if (!buffer) throw new Error("Unsupported WebSocket payload");
+    socket.send(buffer);
+  }
+
+  close(code?: number, reason?: string): void {
+    this.closeRequested = true;
+    this.closeCode = code;
+    this.closeReason = reason;
+    if (this.nativeSocket) {
+      try { this.nativeSocket.close(code, reason); } catch { /* ignore */ }
+      return;
+    }
+    if (this.transportSocket) {
+      this.internalReadyState = WS_CLOSING;
+      try { this.transportSocket.close(code, reason); } catch { /* ignore */ }
+      return;
+    }
+    if (this.internalReadyState !== WS_CLOSED && this.internalReadyState !== WS_CLOSING) {
+      this.internalReadyState = WS_CLOSING;
+    }
+  }
+
+  addEventListener(type: string, listener: ((event: unknown) => void) | null, options?: { once?: boolean }): void {
+    if (!listener) return;
+    let set = this.listeners.get(type);
+    if (!set) { set = new Set(); this.listeners.set(type, set); }
+    if (options?.once) {
+      const onceListener = (event: unknown): void => { set?.delete(onceListener); listener(event); };
+      set.add(onceListener);
+      return;
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: ((event: unknown) => void) | null): void {
+    if (listener) this.listeners.get(type)?.delete(listener);
+  }
+
+  private begin(): void {
+    void (async () => {
+      try {
+        if (this.manager.state === "closed") { this.fallbackToNative(); return; }
+        if (this.manager.state !== "connected") {
+          ensureConnecting(this.manager);
+          await this.manager.connect();
+        }
+        if (this.closeRequested) { this.finishSyntheticClose(); return; }
+        const socket = await this.manager.openWs({
+          path: this.transportPath,
+          ...(this.protocols !== undefined ? { protocols: this.protocols } : {}),
+        });
+        if (this.closeRequested) {
+          try { socket.close(this.closeCode, this.closeReason); } catch { /* ignore */ }
+          this.finishSyntheticClose();
+          return;
+        }
+        this.attachTransport(socket);
+      } catch (error) {
+        debugWarn("[transport] websocket open failed; falling back to native", error);
+        if (this.closeRequested) { this.finishSyntheticClose(); return; }
+        this.fallbackToNative();
+      }
+    })();
+  }
+
+  private attachTransport(socket: WsLike): void {
+    this.transportSocket = socket;
+    try { socket.binaryType = this.binaryTypeValue; } catch { /* ignore */ }
+    socket.onopen = () => this.handleOpen();
+    socket.onmessage = (event: WsMessageEventLike) => this.handleMessage(event);
+    socket.onerror = (event: WsErrorEventLike) => this.handleError(event);
+    socket.onclose = (event: WsCloseEventLike) => this.handleClose(event);
+    if (!this.openDispatched && (socket.readyState === undefined || socket.readyState === WS_OPEN)) {
+      this.handleOpen();
+    }
+  }
+
+  private fallbackToNative(): void {
+    if (this.fallbackAttempted) {
+      this.handleError({ type: "error", message: "WebSocket fallback already attempted" });
+      this.finishSyntheticClose();
+      return;
+    }
+    this.fallbackAttempted = true;
+    if (this.closeRequested) { this.finishSyntheticClose(); return; }
+    let socket: WebSocket;
+    try {
+      socket = createNativeWebSocket(this.nativeUrl, this.protocols);
+    } catch (error) {
+      this.handleError({ type: "error", error });
+      this.finishSyntheticClose();
+      return;
+    }
+    this.nativeSocket = socket;
+    try { socket.binaryType = this.binaryTypeValue as BinaryType; } catch { /* ignore */ }
+    socket.onopen = (event) => this.handleOpen(event);
+    socket.onmessage = (event) => this.handleMessage(event);
+    socket.onerror = (event) => this.handleError(event);
+    socket.onclose = (event) => this.handleClose(event);
+    if (!this.openDispatched && socket.readyState === WS_OPEN) this.handleOpen();
+  }
+
+  private handleOpen(event?: unknown): void {
+    if (this.closeRequested) return;
+    this.internalReadyState = WS_OPEN;
+    if (this.openDispatched) return;
+    this.openDispatched = true;
+    this.dispatch("open", event ?? ({ type: "open" } as unknown as Event));
+  }
+
+  private handleMessage(event: { data?: unknown } | WsMessageEventLike): void {
+    const data = normalizeMessageData((event as { data?: unknown }).data, this.binaryTypeValue);
+    this.dispatch("message", {
+      type: "message", data, target: this, currentTarget: this,
+    } as unknown as MessageEvent);
+  }
+
+  private handleError(event: unknown): void {
+    const errorEvent = event && typeof event === "object"
+      ? (event as unknown as Event)
+      : ({ type: "error" } as unknown as Event);
+    this.dispatch("error", errorEvent);
+  }
+
+  private handleClose(event: unknown): void {
+    if (this.closeDispatched) return;
+    this.closeDispatched = true;
+    this.internalReadyState = WS_CLOSED;
+    const raw = event as Partial<WsCloseEventLike> | null | undefined;
+    this.dispatch("close", {
+      type: "close",
+      code: typeof raw?.code === "number" ? raw.code : 1000,
+      reason: typeof raw?.reason === "string" ? raw.reason : "",
+      wasClean: typeof raw?.wasClean === "boolean" ? raw.wasClean : false,
+      target: this,
+      currentTarget: this,
+    } as unknown as CloseEvent);
+  }
+
+  private finishSyntheticClose(): void {
+    this.internalReadyState = WS_CLOSED;
+    if (this.closeDispatched) return;
+    this.closeDispatched = true;
+    this.dispatch("close", {
+      type: "close",
+      code: this.closeCode ?? 1000,
+      reason: this.closeReason ?? "",
+      wasClean: false,
+      target: this,
+      currentTarget: this,
+    } as unknown as CloseEvent);
+  }
+
+  private dispatch(type: string, event: Event | unknown): void {
+    try {
+      if (type === "open") this.onopen?.(event as Event);
+      else if (type === "message") this.onmessage?.(event as MessageEvent);
+      else if (type === "close") this.onclose?.(event as CloseEvent);
+      else if (type === "error") this.onerror?.(event as Event);
+    } catch { /* ignore */ }
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const listener of Array.from(set)) {
+      try { listener(event); } catch { /* ignore */ }
+    }
+  }
+}
+
+/**
+ * Open a Host WebSocket through the active client transport when enabled and
+ * `pathOrUrl` is host-eligible; otherwise return a native `WebSocket` exactly
+ * as before. If the transport fails before the channel opens, falls back to a
+ * single native WebSocket connection. The returned object is WebSocket-shaped
+ * for the subset used by client features.
+ */
+export function openHostWebSocket(pathOrUrl: string, protocols?: string | string[]): WebSocket {
+  const target = resolveWsTarget(pathOrUrl);
+  const manager = activeManager;
+  if (!manager || !target.transportPath || manager.state === "closed") {
+    return createNativeWebSocket(target.nativeUrl, protocols);
+  }
+  const facade = new HostWebSocketFacade(
+    { transportPath: target.transportPath, nativeUrl: target.nativeUrl },
+    manager,
+    protocols,
+  );
+  return facade as unknown as WebSocket;
+}
+
+const UNSUPPORTED_HOST_FETCH_BODY = Symbol("unsupported-host-fetch-body");
+
+function toHostFetchBody(body: RequestInit["body"]): ClientTransportBody | undefined | typeof UNSUPPORTED_HOST_FETCH_BODY {
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return body;
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) return body;
+  if (typeof Blob !== "undefined" && body instanceof Blob) return body;
+  if (body instanceof ArrayBuffer) return body;
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) {
+    return body as ReadableStream<Uint8Array>;
+  }
+  return UNSUPPORTED_HOST_FETCH_BODY;
+}
+
+function headersToRecord(headers: Headers): Record<string, string> {
+  const record: Record<string, string> = {};
+  headers.forEach((value, key) => { record[key] = value; });
+  return record;
+}
+
+function isSafeHostFetchFallback(error: unknown, method: string): boolean {
+  if (method === "GET" || method === "HEAD") return true;
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "not-connected" || code === "no-adapter" || code === "unsupported";
+}
+
+/** Raw Host API fetch preferring the active TransportManager when eligible; falls back to native fetch. */
+export async function hostFetch(path: string, init?: RequestInit): Promise<Response> {
+  const nativeFetch = (): Promise<Response> => fetch(path, { credentials: "same-origin", ...init });
+  const manager = activeManager;
+  if (!manager || manager.state === "closed" || !isClientTransportEligiblePath(path)) return nativeFetch();
+  const method = (init?.method ?? "GET").toUpperCase();
+  const body = toHostFetchBody(init?.body);
+  if (body === UNSUPPORTED_HOST_FETCH_BODY) return nativeFetch();
+  const headers = new Headers(init?.headers);
+  try {
+    ensureConnecting(manager);
+    const response = await manager.request({
+      method,
+      path,
+      headers: headersToRecord(headers),
+      ...(body !== undefined ? { body } : {}),
+      ...(init?.signal ? { signal: init.signal } : {}),
+    });
+    return toResponse(response);
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    if (isSafeHostFetchFallback(error, method)) return nativeFetch();
+    throw error;
   }
 }

@@ -9,6 +9,7 @@ import { createProvider } from "@hl/ai";
 import { createFileLogger, ensureWorkspace, loadConfig, type BrowserControl } from "@hl/harness";
 import { startWebServer, type RunningWebServer, type WebServerOptions } from "@hl/host";
 import { providerSupportsImages } from "@hl/contracts";
+import type { HostPeerFactory } from "../../../packages/host/src/transport/p2p-peer.ts";
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(PACKAGE_DIR, "../..");
@@ -84,6 +85,8 @@ export async function startEmbeddedHost(options: {
   computerInputControl?: WebServerOptions["computerInputControl"];
   updater?: WebServerOptions["updater"];
   relaunch?: () => void;
+  /** Host 侧 WebRTC peer factory（Electron 隐藏窗口桥）；仅在 HL_HOST_P2P_ENABLED 开启时生效 */
+  p2pPeerFactory?: HostPeerFactory;
 }): Promise<RunningWebServer> {
   // 桌面壳不依赖启动目录：默认以 <HL_HOME|~/.hl>/workspace 为配置/工作区基准
   // （host 禁止把 / 或 $HOME 当工作区，从安装目录启动也不能落到程序目录）
@@ -127,6 +130,7 @@ export async function startEmbeddedHost(options: {
     autoStartBridge: process.platform === "win32",
     version: options.version,
     updater: options.updater,
+    ...(options.p2pPeerFactory ? { p2pPeerFactory: options.p2pPeerFactory } : {}),
     // 重启必须回到主进程执行；utilityProcess 启动时总会传入该回调
     relaunch: options.relaunch ?? (() => undefined),
     home: {

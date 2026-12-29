@@ -9,7 +9,7 @@ import {
   Search,
   ShieldCheck,
 } from "lucide-react";
-import { api } from "../../../core/index.ts";
+import { api, hostFetch } from "../../../core/index.ts";
 import {
   Badge,
   Button,
@@ -37,7 +37,7 @@ const STATUS_TONE: Record<BrowserSpaceStatus, "neutral" | "success" | "warning" 
 };
 
 async function fetchSpaces(botId: string): Promise<BrowserSpaceView[]> {
-  const response = await fetch("/api/browser/spaces?botId=" + encodeURIComponent(botId), {
+  const response = await hostFetch("/api/browser/spaces?botId=" + encodeURIComponent(botId), {
     credentials: "same-origin",
   });
   if (!response.ok) {

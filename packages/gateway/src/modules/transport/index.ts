@@ -3,3 +3,4 @@ export * from "./tickets.ts";
 export * from "./ice.ts";
 export * from "./signaling.ts";
 export * from "./relay-hub.ts";
+export * from "./routes.ts";

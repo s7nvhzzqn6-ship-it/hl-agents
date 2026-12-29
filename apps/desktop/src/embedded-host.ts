@@ -2,6 +2,8 @@ import type { RunningWebServer } from "@hl/host";
 import type { HostEvent, UpdateStatusView } from "@hl/contracts";
 import type { PsResult } from "@hl/harness";
 import { startEmbeddedHost } from "./host.ts";
+import { createP2pPeerFactory } from "./p2p-peer-factory.ts";
+import type { P2pMainEvent } from "./p2p-rpc.ts";
 
 /**
  * 内嵌 host 的 utilityProcess 入口。
@@ -11,9 +13,13 @@ import { startEmbeddedHost } from "./host.ts";
 
 type RpcRequest = { type: "rpcRequest"; id: string; method: string; args?: unknown[] };
 type RpcResult = { type: "rpcResult"; id: string; ok: boolean; value?: unknown; error?: string };
+type NotifyMessage = { type: "notify"; method: string; args?: unknown[] };
+type P2pEventMessage = { type: "p2pEvent"; event: P2pMainEvent };
 type HostMessage =
   | RpcRequest
   | RpcResult
+  | NotifyMessage
+  | P2pEventMessage
   | { type: "event"; event: HostEvent }
   | { type: "ready"; port: number }
   | { type: "error"; message: string };
@@ -39,6 +45,13 @@ function reply(id: string, ok: boolean, value?: unknown, error?: string): void {
   parent!.postMessage({ type: "rpcResult", id, ok, value, error } satisfies RpcResult);
 }
 
+function notifyMain(method: string, ...args: unknown[]): void {
+  parent!.postMessage({ type: "notify", method, args } satisfies NotifyMessage);
+}
+
+/** Desktop P2P peer factory：控制调用走 RPC，数据帧走单向通知，主进程事件回灌到 handle。 */
+const p2pRpc = createP2pPeerFactory({ callMain, notifyMain });
+
 let server: RunningWebServer | null = null;
 
 parent.on("message", (received) => {
@@ -51,6 +64,10 @@ parent.on("message", (received) => {
     pending.delete(message.id);
     if (message.ok) waiter.resolve(message.value);
     else waiter.reject(new Error(message.error ?? "主进程调用失败"));
+    return;
+  }
+  if (message.type === "p2pEvent") {
+    p2pRpc.handleMainEvent(message.event);
     return;
   }
   if (message.type !== "rpcRequest") return;
@@ -88,6 +105,11 @@ parent.on("message", (received) => {
   })();
 });
 
+const hostP2pEnv = (process.env.HL_HOST_P2P_ENABLED ?? process.env.HL_HOST_P2P ?? "")
+  .trim()
+  .toLowerCase();
+const hostP2pEnabled = ["1", "true", "yes", "on"].includes(hostP2pEnv);
+
 void (async () => {
   try {
     server = await startEmbeddedHost({
@@ -106,6 +128,8 @@ void (async () => {
         check: () => callMain<UpdateStatusView>("updater.check"),
         download: () => callMain<{ started: boolean; message?: string }>("updater.download"),
       },
+      // Host server 同样检查该开关；这里仅在开关开启时注入真实 WebRTC peer factory。
+      ...(hostP2pEnabled ? { p2pPeerFactory: p2pRpc.factory } : {}),
     });
     server.manager.subscribeHostEvents((event) => {
       parent!.postMessage({ type: "event", event });

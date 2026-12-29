@@ -14,7 +14,7 @@ import type {
   ComputerLiveClientMessage,
   ComputerLiveServerMessage,
 } from "@hl/contracts";
-import { api } from "../../../core/index.ts";
+import { api, openHostWebSocket } from "../../../core/index.ts";
 import { errorMessage } from "../types.ts";
 import { decodeLiveBinary } from "./computer-input.ts";
 
@@ -269,7 +269,7 @@ export function useRemoteDesktop(botId: string): RemoteDesktopController {
       }
       let ws: WebSocket;
       try {
-        ws = new WebSocket(url);
+        ws = openHostWebSocket(url);
       } catch {
         attempt += 1;
         if (attempt >= 2) {

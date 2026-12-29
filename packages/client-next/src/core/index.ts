@@ -18,6 +18,10 @@ export type {
 export {
   initClientTransport,
   disposeClientTransport,
+  isClientTransportActive,
+  getClientTransportManager,
+  openHostWebSocket,
+  hostFetch,
   type ClientTransportMeta,
 } from "./transport-bootstrap.ts";
 export { gatewayApi, GatewayApiError } from "./gateway.ts";

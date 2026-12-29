@@ -5,6 +5,7 @@ import type {
   VoiceSettingsView,
 } from "@hl/contracts";
 import voiceWorkletUrl from "./voice-worklet.js?url";
+import { openHostWebSocket } from "../../core/index.ts";
 import { voiceWsUrl } from "./voice-runtime.ts";
 import type { VoiceCallPhase } from "./voice-types.ts";
 
@@ -123,7 +124,7 @@ export async function connectVoiceSession(ctx: ConnectVoiceSessionContext): Prom
     source.connect(node);
     node.connect(audioCtx.destination);
 
-    const ws = new WebSocket(voiceWsUrl(botId));
+    const ws = openHostWebSocket(voiceWsUrl(botId));
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
     readyTimerRef.current = window.setTimeout(() => {
