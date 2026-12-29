@@ -1,14 +1,12 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import type { PlanView, ToolDataView, ToolView, TurnView } from "@hl/contracts";
+import type { PlanView, TurnView } from "@hl/contracts";
 import {
   AlertCircle,
-  Check,
   ChevronDown,
   ListChecks,
   Pencil,
   Quote,
   RotateCcw,
-  Wrench,
 } from "lucide-react";
 import { Avatar, Badge, Button, Spinner, cn } from "../../ui/kit/index.ts";
 import { CopyButton } from "./components.tsx";
@@ -16,128 +14,8 @@ import { ArtifactCard } from "./content/artifact-card.tsx";
 import { AttachmentChip } from "./content/attachment-chip.tsx";
 import { botIdFromArtifactUrl, cleanAssistantMarkdown, type ArtifactRef } from "./content/artifacts.ts";
 import { RichMarkdown } from "./content/markdown.tsx";
+import { ExecutionTrace } from "./execution-trace.tsx";
 import { errorLabel, formatClock, turnUserText } from "./helpers.ts";
-
-function toolIcon(state: ToolView["state"]) {
-  if (state === "running") return <Spinner size={12} />;
-  if (state === "error") return <AlertCircle size={13} className="text-[var(--danger)]" />;
-  return <Check size={13} className="text-[var(--success)]" />;
-}
-
-function ToolDataTable({ data }: { data: ToolDataView }) {
-  if (data.columns.length === 0) return null;
-  return (
-    <div className="ml-5 overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-      <div className="thin-scroll max-h-48 overflow-auto">
-        <table className="w-full border-collapse text-left text-[11px]">
-          <thead className="sticky top-0 bg-[var(--surface-2)] text-[var(--text-3)]">
-            <tr>
-              {data.columns.map((column, index) => (
-                <th key={index} className="whitespace-nowrap px-2 py-1 font-medium">
-                  {column}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {data.rows.map((row, rowIndex) => (
-              <tr key={rowIndex} className="border-t border-[var(--hairline)]">
-                {row.map((cell, cellIndex) => (
-                  <td key={cellIndex} className="max-w-[240px] truncate px-2 py-1 text-[var(--text-2)]" title={cell}>
-                    {cell}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {data.truncated || data.total > data.rows.length ? (
-        <div className="border-t border-[var(--hairline)] px-2 py-1 text-[10.5px] text-[var(--text-3)]">
-          显示 {data.rows.length} / {data.total} 条
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function ToolSteps({ tools, active }: { tools: ToolView[]; active: boolean }) {
-  const running = tools.filter((tool) => tool.state === "running");
-  const errorCount = tools.filter((tool) => tool.state === "error").length;
-  const [open, setOpen] = useState(active);
-  const current = running[running.length - 1];
-
-  return (
-    <details
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="group rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)]"
-    >
-      <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-2.5 py-1.5 text-[11.5px] text-[var(--text-3)] hover:text-[var(--text-2)]">
-        {active && current ? <Spinner size={12} /> : <Wrench size={12} className="shrink-0" />}
-        <span className="shrink-0 text-[var(--text-2)]">
-          {active && current ? "正在执行" : `${tools.length} 个工具步骤`}
-        </span>
-        {active && current ? (
-          <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
-            {current.name}
-            {current.summary ? ` · ${current.summary}` : ""}
-          </span>
-        ) : (
-          <span className="min-w-0 flex-1" />
-        )}
-        {errorCount > 0 ? <Badge tone="danger">{errorCount} 个失败</Badge> : null}
-        <ChevronDown size={12} className="shrink-0 transition group-open:rotate-180" />
-      </summary>
-      {open ? (
-        <div className="thin-scroll max-h-72 space-y-2 overflow-y-auto border-t border-[var(--hairline)] px-2.5 py-2">
-          {tools.map((tool) => (
-            <div key={tool.callId} className="space-y-1 text-[11.5px]">
-              <div className="flex items-center gap-1.5">
-                <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                  {toolIcon(tool.state)}
-                </span>
-                <span className="shrink-0 font-mono text-[var(--text-1)]">{tool.name}</span>
-                {tool.skill ? <Badge tone="outline">{tool.skill}</Badge> : null}
-                {tool.summary ? (
-                  <span className="min-w-0 truncate text-[var(--text-3)]">{tool.summary}</span>
-                ) : null}
-                {tool.state === "error" && tool.errorCode ? (
-                  <Badge tone="danger" className="ml-auto">
-                    {tool.errorCode}
-                  </Badge>
-                ) : null}
-              </div>
-              {tool.data ? <ToolDataTable data={tool.data} /> : null}
-              {tool.steps && tool.steps.length > 0 ? (
-                <div className="ml-5 space-y-1 border-l border-[var(--hairline)] pl-2">
-                  {tool.steps.map((step, index) => (
-                    <div key={index} className="text-[11px] text-[var(--text-3)]">
-                      <span className={step.state === "error" ? "text-[var(--danger)]" : "text-[var(--text-2)]"}>
-                        {step.name}
-                      </span>
-                      {step.summary ? ` · ${step.summary}` : ""}
-                      {step.preview ? (
-                        <pre className="mt-0.5 max-h-20 overflow-auto whitespace-pre-wrap break-words rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10.5px]">
-                          {step.preview}
-                        </pre>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-              {tool.preview ? (
-                <pre className="ml-5 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--surface-2)] px-2 py-1 font-mono text-[11px] leading-4 text-[var(--text-2)]">
-                  {tool.preview}
-                </pre>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </details>
-  );
-}
 
 function PlanBlock({ plan }: { plan: PlanView }) {
   const done = plan.steps.filter((step) => step.status === "done").length;
@@ -381,7 +259,7 @@ export const TurnItem = memo(function TurnItem({
               ) : null}
             </details>
           ) : null}
-          {tools.length > 0 && !queued ? <ToolSteps tools={tools} active={running} /> : null}
+          {tools.length > 0 && !queued ? <ExecutionTrace turn={turn} /> : null}
           {replyText ? (
             <RichMarkdown
               text={replyText}

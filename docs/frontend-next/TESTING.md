@@ -26,6 +26,7 @@
 - `tests/next/frontend-next-interact.test.ts`：逐页模拟人工点击：对话/今天/助理（新建 Bot、完整配置 Tab）/连接/Gateway/能力/资源库/例行任务/设置/UI Kit/本地群聊。
 - `tests/next/frontend-next-gateway-interact.test.ts`：Gateway 模式点击交互：好友分组、连接页三 Tab、邀请中心、共享群聊进入/发送/关闭返回。
 - `tests/next/frontend-next-right-sidebar.test.ts`：右侧多标签侧边栏点击 E2E：打开/新建文件·终端·浏览器·产物·远程桌面标签、切换与关闭标签、拖拽宽度持久化、最大化/还原、Esc 收起与焦点归还、仅在对话页显示、移动端弹窗无横向溢出。
+- `tests/next/frontend-next-execution-trace.test.ts`：对话执行过程显示 E2E：折叠态轮数/步数/用时/异常与首次调用摘要、展开轮次分组、展开步骤参数输出详情、展开全部/折叠、旧记录按顺序平铺与分页、移动端无横向溢出。
 - 旧 UI 回归已适配新界面：`tests/e2e/today-ui.test.ts`（新事项弹窗标题/详情）、`tests/e2e/local-anonymous-ui.test.ts`（侧栏「连接」入口与本地匿名不请求 Gateway）、`tests/e2e/memory-ui.test.ts`。
 - `pnpm ios:smoke`：iOS PWA 视口/键盘避让（`.app-shell`/`keyboard-open`/`.composer-dock`）、触屏输入 ≥16px、多行自增高、`?turn=` 深链与 SW postMessage 高亮、新版本提示。
 
