@@ -1266,6 +1266,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
+      if (method === "POST" && pathname === "/api/transport/session") {
+        assertSameOrigin(req);
+        accounts.requireUser(req.headers.cookie);
+        const session = accounts.transportSession(req.headers.cookie);
+        if (!session) throw new HttpError(401, "UNAUTHENTICATED", "请先登录");
+        sendJson(res, 200, session);
+        return;
+      }
+
       if (await handleGatewayAccountsRequest(accountsRouteContext, req, res, url, method, "main")) return;
 
       // ---- 好友/社交（用户搜索、邀请、好友、分组、拉黑） ----
@@ -1812,6 +1821,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         }
         if (pathname.startsWith("/portal-api/")) {
           throw new HttpError(404, "NOT_FOUND", "接口不存在");
+        }
+        if (method === "POST" && pathname === "/api/transport/session") {
+          assertSameOrigin(req);
+          accounts.requireUser(req.headers.cookie);
+          const session = accounts.transportSession(req.headers.cookie);
+          if (!session) throw new HttpError(401, "UNAUTHENTICATED", "请先登录");
+          sendJson(res, 200, session);
+          return;
         }
         if (await handleGatewayAccountsRequest(accountsRouteContext, req, res, url, method, "entry")) return;
 

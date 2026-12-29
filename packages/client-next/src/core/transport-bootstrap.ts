@@ -179,15 +179,50 @@ function ensureConnecting(manager: TransportManager): void {
   }
 }
 
+/**
+ * Transport v2/P2P requests travel outside the browser HTTP stack, so the
+ * browser never attaches the HttpOnly Gateway session cookie automatically.
+ * Fetch the current session token once (same-origin authenticated endpoint)
+ * and inject it as a Cookie header in transport channel metadata so Host's
+ * existing Gateway cookie validation keeps working unchanged.
+ */
+async function ensureTransportSessionCookie(): Promise<string | null> {
+  if (transportSessionCookie) return transportSessionCookie;
+  if (transportSessionInflight) return transportSessionInflight;
+  const job = (async () => {
+    try {
+      const res = await fetch("/api/transport/session", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (!res.ok) return null;
+      const payload = (await res.json().catch(() => null)) as { token?: unknown } | null;
+      const token = typeof payload?.token === "string" ? payload.token.trim() : "";
+      if (!token) return null;
+      transportSessionCookie = "hl_gw_session=" + token;
+      return transportSessionCookie;
+    } catch {
+      return null;
+    } finally {
+      transportSessionInflight = null;
+    }
+  })();
+  transportSessionInflight = job;
+  return job;
+}
+
 function createClientTransportBridge(manager: TransportManager): ClientTransportBridge {
   return {
     isEligible: isClientTransportEligiblePath,
     request: async (input) => {
       ensureConnecting(manager);
+      const cookie = await ensureTransportSessionCookie();
       const response = await manager.request({
         method: input.method,
         path: input.path,
-        headers: input.headers,
+        headers: { ...(cookie ? { cookie } : {}), ...(input.headers ?? {}) },
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
       });
@@ -195,10 +230,15 @@ function createClientTransportBridge(manager: TransportManager): ClientTransport
     },
     openSse: async (input): Promise<SseStream> => {
       ensureConnecting(manager);
+      const cookie = await ensureTransportSessionCookie();
       const request: SseRequest = {
         path: input.path,
         method: input.method ?? "GET",
-        headers: { Accept: "text/event-stream", ...(input.headers ?? {}) },
+        headers: {
+          Accept: "text/event-stream",
+          ...(cookie ? { cookie } : {}),
+          ...(input.headers ?? {}),
+        },
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
         ...(input.lastEventId !== undefined ? { lastEventId: input.lastEventId } : {}),
         ...(input.withCredentials !== undefined ? { withCredentials: input.withCredentials } : {}),
@@ -210,6 +250,8 @@ function createClientTransportBridge(manager: TransportManager): ClientTransport
 
 let initialized = false;
 let activeManager: TransportManager | null = null;
+let transportSessionCookie: string | null = null;
+let transportSessionInflight: Promise<string | null> | null = null;
 let unloadHandler: (() => void) | null = null;
 const transportStatusListeners = new Set<(snapshot: TransportManagerSnapshot | null) => void>();
 
@@ -314,6 +356,8 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
 export function disposeClientTransport(): void {
   const manager = activeManager;
   activeManager = null;
+  transportSessionCookie = null;
+  transportSessionInflight = null;
   notifyTransportStatus();
   setClientTransport(null);
   if (bootstrapGlobals.__hlTransportManager === manager) {
@@ -538,8 +582,10 @@ class HostWebSocketFacade {
           await this.manager.connect();
         }
         if (this.closeRequested) { this.finishSyntheticClose(); return; }
+        const cookie = await ensureTransportSessionCookie();
         const socket = await this.manager.openWs({
           path: this.transportPath,
+          ...(cookie ? { headers: { cookie } } : {}),
           ...(this.protocols !== undefined ? { protocols: this.protocols } : {}),
         });
         if (this.closeRequested) {
@@ -718,6 +764,8 @@ export async function hostFetch(path: string, init?: RequestInit): Promise<Respo
   const headers = new Headers(init?.headers);
   try {
     ensureConnecting(manager);
+    const cookie = await ensureTransportSessionCookie();
+    if (cookie && !headers.has("cookie")) headers.set("cookie", cookie);
     const response = await manager.request({
       method,
       path,

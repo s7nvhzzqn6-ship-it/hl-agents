@@ -192,6 +192,15 @@ export class GatewayAccounts {
     return { kind: "user", userId: user.id, role: user.role };
   }
 
+  /** 传输层鉴权：返回当前 Gateway 会话 token（与 cookie 同值，仅注入 P2P/Relay 请求的 cookie 头）。 */
+  transportSession(cookieHeader: string | undefined): { token: string; expiresAt: number } | null {
+    const token = this.sessionToken(cookieHeader);
+    if (!token) return null;
+    const session = this.sessions.resolve(token);
+    if (!session) return null;
+    return { token, expiresAt: session.expiresAt };
+  }
+
   /**
    * 滑动续期 Gateway 会话：常用设备在活跃时自动顺延 30 天，只有真正续期才返回新的 Set-Cookie。
    * 每 12 小时最多续期一次，避免每个请求都写盘。
