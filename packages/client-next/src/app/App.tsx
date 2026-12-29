@@ -18,6 +18,7 @@ import {
   desktopBridge,
 } from "../features/platform/index.ts";
 import { AppRoutes } from "./routes.tsx";
+import { useMobileViewportKeyboard } from "./mobile-viewport.ts";
 
 function BootScreen({ label = "正在连接工作台…" }: { label?: string }) {
   return (
@@ -46,6 +47,7 @@ function closeWindow(): void {
 }
 
 function AppInner() {
+  useMobileViewportKeyboard();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();

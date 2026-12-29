@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { LogIn, WifiOff } from "lucide-react";
 import type {
@@ -7,7 +8,7 @@ import type {
   FriendRequestView,
   User,
 } from "@hl/contracts";
-import { gatewayApi, useGatewayConnection, useGatewayEvent } from "../../core/index.ts";
+import { api, gatewayApi, useGatewayConnection, useGatewayEvent } from "../../core/index.ts";
 import {
   Badge,
   Button,
@@ -74,8 +75,30 @@ export function ConnectionsPage() {
   statusRef.current = status;
   const requestIdRef = useRef(0);
   const connection = useGatewayConnection();
+  const metaQuery = useQuery({
+    queryKey: ["meta"],
+    queryFn: () => api.meta(),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const localModeRef = useRef(metaQuery.data?.gatewayMode === false);
+  localModeRef.current = metaQuery.data?.gatewayMode === false;
 
   const refresh = useCallback(async () => {
+    if (localModeRef.current) {
+      setUser(null);
+      setFriends([]);
+      setIncoming([]);
+      setOutgoing([]);
+      setConversations([]);
+      setBlocks([]);
+      setError(null);
+      setStatusMessage(
+        "本地聊天仍可正常使用；配置并登录 Gateway 后即可添加好友、私聊与查看共享群聊邀请。",
+      );
+      setStatus("unconfigured");
+      return;
+    }
     const requestId = ++requestIdRef.current;
     try {
       const [me, friendData, requestData, conversationData, blockData] = await Promise.all([
@@ -124,8 +147,9 @@ export function ConnectionsPage() {
   }, []);
 
   useEffect(() => {
+    if (metaQuery.isPending) return;
     void refresh();
-  }, [refresh]);
+  }, [metaQuery.isPending, metaQuery.data?.gatewayMode, refresh]);
 
   const refreshFriends = useCallback(() => {
     void refresh();

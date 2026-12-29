@@ -39,7 +39,9 @@ button,
 input,
 textarea,
 select {
-  font: inherit;
+  font-family: inherit;
+  font-weight: inherit;
+  line-height: inherit;
 }
 
 .thin-scroll {
@@ -193,4 +195,50 @@ select {
   margin: 0.8em 0;
   border: none;
   border-top: 1px solid var(--hairline);
+}
+
+/* iOS 软键盘弹起：壳层锁定到 visualViewport，输入区底部收紧 */
+html,
+body {
+  touch-action: manipulation;
+}
+
+/* 触屏输入控件 ≥16px，避免 iOS 聚焦时自动放大页面 */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+html.keyboard-open,
+html.keyboard-open body,
+html.keyboard-open #root {
+  height: var(--app-vv-height, 100dvh);
+  overflow: hidden;
+}
+html.keyboard-open .app-shell {
+  height: var(--app-vv-height, 100dvh);
+  margin-top: var(--app-vv-top, 0px);
+}
+html.keyboard-open .composer-dock {
+  padding-bottom: 8px;
+}
+
+/* 通知深链定位回合的短暂高亮 */
+.deep-link-highlight {
+  border-radius: var(--radius-lg);
+  animation: hl-deep-link-highlight 2.6s ease-out;
+}
+@keyframes hl-deep-link-highlight {
+  0%,
+  30% {
+    background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
 }

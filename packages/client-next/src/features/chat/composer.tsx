@@ -173,10 +173,11 @@ export function ChatComposer({
             }}
             rows={1}
             enterKeyHint="send"
+            data-testid="composer-input"
             disabled={disabled}
             placeholder={`给 ${botName} 发消息…`}
             aria-label="输入消息"
-            className="thin-scroll min-h-[40px] max-h-[200px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[16px] leading-6 shadow-none focus:border-transparent focus:ring-0 sm:text-[13.5px]"
+            className="thin-scroll min-h-[40px] max-h-[200px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[16px] leading-6 shadow-none focus:border-transparent focus:ring-0 sm:pointer-fine:text-[13.5px]"
           />
           <Button
             type="submit"

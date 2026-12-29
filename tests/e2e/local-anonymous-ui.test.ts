@@ -50,17 +50,22 @@ test("本地匿名模式 UI：不登录、不显示 Gateway/好友入口，也�
     await page.goto(server.url + "/", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("textarea", { timeout: 15_000 });
     const text = await page.locator("body").innerText();
-    assert.doesNotMatch(text, /Gateway|登录后继续|好友与私聊|好友管理|未配置 Gateway/);
+    assert.doesNotMatch(text, /需要登录 Gateway|登录后继续|好友管理|尚未连接 Gateway/);
+    assert.equal(await page.locator("#login-form").count(), 0);
+    // 首页加载不探测 Gateway 接口
+    assert.deepEqual(gatewayRequests, [], "本地匿名模式首页不应请求 Gateway 接口：" + gatewayRequests.join(", "));
 
-    const connections = page.locator('[data-destination="connections"]');
-    if (await connections.count()) {
-      await connections.click();
-      await page.waitForTimeout(300);
-      const pageText = await page.locator("body").innerText();
-      assert.match(pageText, /远端主机|远端 Bot|连接/);
-      assert.doesNotMatch(pageText, /Gateway 账号|好友与私聊|手机端与通知/);
-    }
-
+    // 新界面把好友/私聊统一放在「连接」：本地匿名模式显示未配置提示，不要求登录
+    await page
+      .getByRole("navigation", { name: "主导航" })
+      .getByRole("button", { name: "连接", exact: true })
+      .click();
+    await page.waitForURL(/\/connections/, { timeout: 10_000 });
+    await page.getByRole("heading", { name: "好友与私聊", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByText("尚未连接 Gateway").waitFor({ timeout: 15_000 });
+    const pageText = await page.locator("body").innerText();
+    assert.match(pageText, /前往 Gateway 账号/);
+    assert.doesNotMatch(pageText, /需要登录 Gateway 账号|登录后继续/);
     assert.deepEqual(gatewayRequests, [], "本地匿名模式不应请求 Gateway 接口：" + gatewayRequests.join(", "));
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();
