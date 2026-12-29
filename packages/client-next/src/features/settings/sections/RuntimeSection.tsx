@@ -78,6 +78,7 @@ export function RuntimeSection({ view, saving, onSave }: SectionProps) {
       embeddingBaseUrl: draft.embeddingBaseUrl.trim(),
       embeddingModel: draft.embeddingModel.trim(),
       selfImprovementEnabled: draft.selfImprovementEnabled,
+      p2pEnabled: draft.p2pEnabled,
       selfImprovementIntervalMs: Math.max(
         5_000,
         Math.min(86_400_000, Math.round(parsed.data.intervalMinutes * 60_000)),
@@ -273,6 +274,26 @@ export function RuntimeSection({ view, saving, onSave }: SectionProps) {
               disabled={saving}
             />
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>远程连接</CardTitle>
+            <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+              P2P 直连让手机/浏览器与这台电脑直接传输数据，节省 Gateway 中转流量；不可用时自动回退中继。
+            </p>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <ToggleRow
+            label="启用 P2P 直连"
+            description="默认开启；关闭后仅通过 Gateway 中继访问本机，重启宿主后生效。"
+            checked={draft.p2pEnabled}
+            disabled={saving}
+            onCheckedChange={(checked) => update("p2pEnabled", checked)}
+          />
         </CardContent>
       </Card>
 

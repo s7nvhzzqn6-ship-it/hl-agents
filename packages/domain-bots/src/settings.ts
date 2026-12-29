@@ -93,6 +93,8 @@ export function defaultRuntimeSettings(env: NodeJS.ProcessEnv = process.env): Ru
   }
   const headlessRaw = (env.HL_HEADLESS_BROWSER ?? "").trim().toLowerCase();
   const embeddingApiKey = env.HL_EMBEDDING_API_KEY?.trim();
+  const p2pRaw = (env.HL_HOST_P2P_ENABLED ?? env.HL_HOST_P2P ?? "").trim().toLowerCase();
+  const p2pDisabledByEnv = ["0", "false", "off", "no"].includes(p2pRaw);
   return {
     bashEnabled: env.HL_DESKTOP_BASH !== "0",
     wslDistro: env.HL_WSL_DISTRO?.trim() ?? "",
@@ -111,6 +113,7 @@ export function defaultRuntimeSettings(env: NodeJS.ProcessEnv = process.env): Ru
     embeddingModel: env.HL_EMBEDDING_MODEL?.trim() ?? "",
     ...(embeddingApiKey ? { embeddingApiKey } : {}),
     selfImprovementEnabled,
+    p2pEnabled: !p2pDisabledByEnv,
     selfImprovementIntervalMs,
     turnRetention,
   };
@@ -162,6 +165,7 @@ export function normalizeRuntimeSettings(
     embeddingBaseUrl: url("embeddingBaseUrl", fallback.embeddingBaseUrl),
     embeddingModel: text("embeddingModel", fallback.embeddingModel, 120),
     selfImprovementEnabled: bool("selfImprovementEnabled", fallback.selfImprovementEnabled),
+    p2pEnabled: bool("p2pEnabled", fallback.p2pEnabled),
     selfImprovementIntervalMs: numberIn(
       "selfImprovementIntervalMs",
       fallback.selfImprovementIntervalMs,

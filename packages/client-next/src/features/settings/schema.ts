@@ -159,6 +159,7 @@ export type RuntimeDraft = {
   embeddingBaseUrl: string;
   embeddingModel: string;
   selfImprovementEnabled: boolean;
+  p2pEnabled: boolean;
   intervalMinutes: string;
   turnRetention: string;
 };
@@ -191,6 +192,7 @@ export function runtimeDraftFrom(runtime: RuntimeSettingsView): RuntimeDraft {
     embeddingBaseUrl: runtime.embeddingBaseUrl,
     embeddingModel: runtime.embeddingModel,
     selfImprovementEnabled: runtime.selfImprovementEnabled,
+    p2pEnabled: runtime.p2pEnabled,
     intervalMinutes: minutesFromMs(runtime.selfImprovementIntervalMs),
     turnRetention: String(runtime.turnRetention),
   };

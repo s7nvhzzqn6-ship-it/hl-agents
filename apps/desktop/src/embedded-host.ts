@@ -105,11 +105,6 @@ parent.on("message", (received) => {
   })();
 });
 
-const hostP2pEnv = (process.env.HL_HOST_P2P_ENABLED ?? process.env.HL_HOST_P2P ?? "")
-  .trim()
-  .toLowerCase();
-const hostP2pEnabled = ["1", "true", "yes", "on"].includes(hostP2pEnv);
-
 void (async () => {
   try {
     server = await startEmbeddedHost({
@@ -128,8 +123,8 @@ void (async () => {
         check: () => callMain<UpdateStatusView>("updater.check"),
         download: () => callMain<{ started: boolean; message?: string }>("updater.download"),
       },
-      // Host server 同样检查该开关；这里仅在开关开启时注入真实 WebRTC peer factory。
-      ...(hostP2pEnabled ? { p2pPeerFactory: p2pRpc.factory } : {}),
+      // Host server 默认开启 P2P，并由全局设置 runtime.p2pEnabled 控制；这里始终注入真实 WebRTC peer factory。
+      p2pPeerFactory: p2pRpc.factory,
     });
     server.manager.subscribeHostEvents((event) => {
       parent!.postMessage({ type: "event", event });

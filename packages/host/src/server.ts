@@ -206,13 +206,15 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     undefined;
   const gatewayAuthEnabled = Boolean(gatewayBaseUrl);
   const transportV2Env = (process.env.HL_HOST_TRANSPORT_V2 ?? "").trim().toLowerCase();
+  // 默认开启 transport v2；仅显式关闭（环境变量 0/false/off/v1 或 gateway.transportVersion=1）时停用。
   const hostTransportV2Enabled =
-    options.gateway?.transportVersion === 2 ||
-    ["1", "2", "true", "yes", "on", "v2"].includes(transportV2Env);
+    options.gateway?.transportVersion !== 1 &&
+    !["0", "false", "off", "no", "v1"].includes(transportV2Env);
   const hostP2pEnv = (process.env.HL_HOST_P2P_ENABLED ?? process.env.HL_HOST_P2P ?? "")
     .trim()
     .toLowerCase();
-  const hostP2PEnabled = ["1", "true", "yes", "on"].includes(hostP2pEnv);
+  // 默认开启 P2P；最终是否生效还受全局设置 runtime.p2pEnabled 控制。
+  const hostP2PEnabled = !["0", "false", "off", "no"].includes(hostP2pEnv);
   let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string; memberUserIds?: string[] } | null = null;
   const auth = new AccountAuthService({
     ...(gatewayBaseUrl ? { gatewayUrl: gatewayBaseUrl } : {}),
@@ -910,7 +912,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       dataDir,
       logger: options.gateway?.logger ?? options.logger,
     });
-    if (hostP2PEnabled && options.p2pPeerFactory) {
+    if (options.p2pPeerFactory && hostP2PEnabled && manager.runtimeSettings.p2pEnabled !== false) {
       activeP2PCoordinator = new HostP2PCoordinator({
         gatewayUrl: runtimeUrl,
         hostId: hostIdentity.id,

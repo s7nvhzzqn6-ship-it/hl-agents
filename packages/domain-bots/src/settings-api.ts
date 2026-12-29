@@ -126,6 +126,7 @@ const RUNTIME_BOOL_FIELDS = [
   "searchAllowPrivate",
   "embeddingEnabled",
   "selfImprovementEnabled",
+  "p2pEnabled",
 ] as const;
 
 const RUNTIME_TEXT_FIELDS: ReadonlyArray<readonly [string, number]> = [

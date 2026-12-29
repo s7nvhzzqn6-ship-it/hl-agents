@@ -36,6 +36,8 @@ export interface RuntimeSettings {
   embeddingApiKey?: string;
   /** 后台自进化 Worker 开关 */
   selfImprovementEnabled: boolean;
+  /** 远程直连（P2P）开关；默认开启，重启宿主后生效 */
+  p2pEnabled: boolean;
   /** 后台自进化扫描周期（毫秒）；最小值 5000，最大值 24 小时 */
   selfImprovementIntervalMs: number;
   /** conversation.json 保留的完整 Turn 数（20–500） */
