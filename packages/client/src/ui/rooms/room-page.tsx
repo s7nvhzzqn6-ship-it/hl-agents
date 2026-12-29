@@ -7,12 +7,15 @@ import type {
   RoomRootView,
   RoomTimelineView,
   RoomTurnView,
+  SharedRoomImportItem,
 } from "@hl/contracts";
 import { api } from "../../core/index.ts";
+import { gatewayApi } from "../../core/gateway-api.ts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  ArrowUpRightIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
@@ -222,13 +225,17 @@ export function RoomPage({
   onClose,
   onDeleted,
   onOpenSidebar,
+  onPromoted,
 }: {
   roomId: string;
   onClose: () => void;
   onDeleted: (roomId: string) => void;
   onOpenSidebar?: () => void;
+  /** 本地群聊升级为共享群聊成功后回调（切换到新共享群） */
+  onPromoted?: (sharedRoomId: string) => void;
 }) {
   const [view, setView] = useState<RoomTimelineView | null>(null);
+  const [promoting, setPromoting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -776,6 +783,87 @@ export function RoomPage({
     }
   };
 
+  const promoteToShared = async (): Promise<void> => {
+    if (!view || !room || promoting || !onPromoted) return;
+    if (hasActiveWork) {
+      setMoreOpen(false);
+      setError("请等待群内 Bot 回合结束后再升级为共享群聊");
+      return;
+    }
+    setPromoting(true);
+    setError(null);
+    try {
+      // 先把本地时间线全部加载出来，避免只迁移当前页
+      const allItems = [...view.items];
+      const seen = new Set(allItems.map((item) => `${item.kind}:${item.seq}`));
+      let hasMore = view.hasMore;
+      let oldest = view.oldestSeq;
+      let guard = 0;
+      while (hasMore && oldest !== undefined && guard < 40) {
+        guard += 1;
+        const older = await api.roomTimeline(roomId, oldest, 60);
+        const fresh = older.items.filter((item) => !seen.has(`${item.kind}:${item.seq}`));
+        for (const item of fresh) seen.add(`${item.kind}:${item.seq}`);
+        allItems.unshift(...fresh);
+        hasMore = older.hasMore;
+        oldest = older.oldestSeq;
+        if (allItems.length > 1000) break;
+      }
+
+      const myBots = await gatewayApi.sharedRoomMyBots();
+      const localBotIds = new Set(room.members.filter((member) => member.state === "active").map((member) => member.botId));
+      const onlineBotIds = myBots.bots
+        .filter((bot) => localBotIds.has(bot.botId) && bot.online && !bot.alreadyInRoom)
+        .map((bot) => bot.botId);
+      const onlineSet = new Set(onlineBotIds);
+      const mappedReply: "mentions" | "bot" | "all" =
+        room.replyMode.kind === "all" && onlineBotIds.length > 0
+          ? "all"
+          : room.replyMode.kind === "bot" && onlineSet.has(room.replyMode.botId)
+            ? "bot"
+            : "mentions";
+      const created = await gatewayApi.createSharedRoom({
+        name: room.name,
+        ...(onlineBotIds.length > 0 ? { botIds: onlineBotIds } : {}),
+        replyMode: mappedReply,
+        ...(mappedReply === "bot" && room.replyMode.kind === "bot"
+          ? { defaultBotId: room.replyMode.botId }
+          : {}),
+      });
+      const importItems: SharedRoomImportItem[] = [];
+      for (const item of allItems) {
+        if (item.kind === "notice" && item.notice) {
+          importItems.push({ kind: "notice", text: item.notice.text, createdAt: item.notice.createdAt });
+          continue;
+        }
+        if (item.kind !== "root" || !item.root) continue;
+        const root = item.root.root;
+        const replies = root.turns
+          .filter((turn) => turn.status === "done" && turn.text.trim() && onlineSet.has(turn.botId))
+          .map((turn) => ({
+            botId: turn.botId,
+            text: turn.text,
+            createdAt: turn.endedAt ?? turn.queuedAt,
+          }));
+        importItems.push({
+          kind: "post",
+          text: root.text,
+          createdAt: root.createdAt,
+          ...(replies.length > 0 ? { replies } : {}),
+        });
+      }
+      if (importItems.length > 0) {
+        await gatewayApi.importSharedRoomTimeline(created.room.id, { items: importItems });
+      }
+      setMoreOpen(false);
+      onPromoted(created.room.id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setPromoting(false);
+    }
+  };
+
   const copyText = async (key: string, value: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(value);
@@ -939,9 +1027,10 @@ export function RoomPage({
               type="button"
               onClick={() => onClose()}
               title="返回私聊（也可在侧栏选择 Bot）"
-              className="desktop-no-drag block max-w-full truncate text-left text-[14.5px] font-semibold tracking-tight text-zinc-900 hover:text-zinc-600"
+              className="desktop-no-drag flex max-w-full items-center gap-1.5 text-left text-[14.5px] font-semibold tracking-tight text-zinc-900 hover:text-zinc-600"
             >
-              {room?.name ?? "群聊"}
+              <span className="truncate">{room?.name ?? "群聊"}</span>
+              <span className="shrink-0 rounded-full bg-black/[0.05] px-1.5 py-px text-[10px] font-medium text-zinc-500">本地</span>
             </button>
             <div className="truncate text-[11.5px] leading-4 text-zinc-500">{room ? headerSummary : "正在加载…"}</div>
           </div>
@@ -1028,7 +1117,19 @@ export function RoomPage({
               ) : null}
 
               {moreOpen ? (
-                <div className="menu-popover absolute right-0 top-full z-50 mt-1 w-40 py-1" role="menu">
+                <div className="menu-popover absolute right-0 top-full z-50 mt-1 w-48 py-1" role="menu">
+                  {onPromoted ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={promoting}
+                      onClick={() => void promoteToShared()}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-zinc-700 hover:bg-black/[0.05] disabled:opacity-50"
+                    >
+                      <ArrowUpRightIcon size={12} />
+                      {promoting ? "升级中…" : "升级为共享群聊"}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     role="menuitem"

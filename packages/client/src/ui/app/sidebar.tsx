@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { BotSummary, FriendContactView, RoomSummary } from "@hl/contracts";
+import type { BotSummary, FriendContactView, RoomSummary, SharedRoomSummary } from "@hl/contracts";
 import type { GatewaySocialController } from "./use-gateway-social.ts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import { BrandMark } from "../brand.tsx";
@@ -15,6 +15,7 @@ import {
 import { OtherBotRow, UnreadBadge } from "./components.tsx";
 import { NavStrip } from "./shell/nav-rail.tsx";
 import { SidebarRoomsSection } from "../rooms/sidebar-rooms.tsx";
+import { SidebarSharedRoomsSection } from "../rooms/shared-rooms-sidebar.tsx";
 import type { NavDestination } from "./navigation.ts";
 import {
   botPresence,
@@ -66,11 +67,23 @@ export function Sidebar({
   activeRoomId = null,
   onOpenRoom,
   onCreateRoom,
+  sharedRooms = [],
+  activeSharedRoomId = null,
+  sharedInviteCount = 0,
+  onOpenSharedRoom,
+  onCreateSharedRoom,
+  onOpenSharedInviteCenter,
 }: {
   rooms?: RoomSummary[];
   activeRoomId?: string | null;
   onOpenRoom?: (roomId: string) => void;
   onCreateRoom?: () => void;
+  sharedRooms?: SharedRoomSummary[];
+  activeSharedRoomId?: string | null;
+  sharedInviteCount?: number;
+  onOpenSharedRoom?: (roomId: string) => void;
+  onCreateSharedRoom?: () => void;
+  onOpenSharedInviteCenter?: () => void;
   mode?: "workspace" | "classic";
   destination?: NavDestination;
   onNavigate?: (destination: NavDestination) => void;
@@ -390,6 +403,28 @@ export function Sidebar({
                 </button>
               ) : null}
             </div>
+          ) : null}
+
+          {gatewayEnabled && onOpenSharedRoom && onCreateSharedRoom && onOpenSharedInviteCenter ? (
+            <SidebarSharedRoomsSection
+              rooms={sharedRooms}
+              activeRoomId={activeSharedRoomId}
+              search={botSearch}
+              rail={rail}
+              inviteCount={sharedInviteCount}
+              onOpenRoom={(roomId) => {
+                closeDrawer();
+                onOpenSharedRoom(roomId);
+              }}
+              onCreateRoom={() => {
+                closeDrawer();
+                onCreateSharedRoom();
+              }}
+              onOpenInviteCenter={() => {
+                closeDrawer();
+                onOpenSharedInviteCenter();
+              }}
+            />
           ) : null}
 
           {onOpenRoom && onCreateRoom ? (

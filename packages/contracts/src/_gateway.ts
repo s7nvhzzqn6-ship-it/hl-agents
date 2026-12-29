@@ -3,6 +3,13 @@
  * 这些类型只描述 Gateway API，不改变现有单机 Host 的数据契约。
  */
 import type { User } from "./identity.ts";
+import type {
+  SharedRoomApprovalView,
+  SharedRoomInviteView,
+  SharedRoomSummary,
+  SharedRoomTurnJob,
+  SharedRoomTurnView,
+} from "./_shared-room.ts";
 
 export type HostMemberRole = "owner" | "admin" | "member" | "viewer";
 
@@ -198,7 +205,13 @@ export type GatewayEvent =
   | { type: "dm.read"; conversationId: string; userId: string; readAt: number }
   | { type: "host.invited"; hostId: string; role: HostMemberRole }
   | { type: "host.member.changed"; hostId: string }
-  | { type: "dm.bot_draft"; conversationId: string; message: DmMessageView; ownerUserId: string };
+  | { type: "dm.bot_draft"; conversationId: string; message: DmMessageView; ownerUserId: string }
+  | { type: "room.invite"; invite: SharedRoomInviteView }
+  | { type: "room.changed"; roomId: string; room?: SharedRoomSummary; removed?: boolean }
+  | { type: "room.timeline"; roomId: string; seq: number }
+  | { type: "room.turn"; roomId: string; postId: string; turn: SharedRoomTurnView }
+  | { type: "room.turn.delta"; roomId: string; turnId: string; delta: string }
+  | { type: "room.approval"; roomId: string; approval?: SharedRoomApprovalView; approvalId?: string; resolved?: boolean; approved?: boolean };
 
 /** Gateway → 主电脑 Host 的事件（Host 通过 /api/host/events SSE 订阅） */
 export type GatewayHostEvent =
@@ -213,4 +226,7 @@ export type GatewayHostEvent =
       /** 最近最多 20 条会话消息，供主 Bot 私聊助手理解上下文 */
       recentMessages?: DmMessageView[];
     }
-  | { type: "host.member.changed"; hostId: string };
+  | { type: "host.member.changed"; hostId: string }
+  | { type: "room.turn.requested"; job: SharedRoomTurnJob }
+  | { type: "room.turn.stop"; roomId: string; turnId: string; botMemberId: string; reason?: string }
+  | { type: "room.membership.changed"; roomId: string; botMemberId: string; sessionId: string; action: "removed" | "room_removed" };

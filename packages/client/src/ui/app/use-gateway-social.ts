@@ -177,6 +177,13 @@ export function useGatewaySocial(enabled = true): GatewaySocialController {
       "dm.bot_draft",
       "host.invited",
       "host.member.changed",
+      "room.invite",
+      "room.changed",
+      "room.timeline",
+      "room.turn",
+      "room.turn.delta",
+      "room.approval",
+      "gateway.resync",
     ];
     for (const name of names) source.addEventListener(name, onEvent);
     source.onerror = () => {
