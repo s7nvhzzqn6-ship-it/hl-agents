@@ -18,11 +18,14 @@ export function PageHeader({
   onClose,
   closeLabel,
   maxWidth = "max-w-6xl",
+  hideSubtitleOnMobile = false,
   children,
 }: {
   icon?: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
+  /** 移动端标题栏空间紧张时隐藏副标题，避免被截成半句 */
+  hideSubtitleOnMobile?: boolean;
   badges?: ReactNode;
   tabs?: Array<{
     key: string;
@@ -57,7 +60,14 @@ export function PageHeader({
               {badges}
             </div>
             {subtitle ? (
-              <p className="mt-0.5 truncate text-[11.5px] text-[var(--text-3)] sm:text-[12px]">{subtitle}</p>
+              <p
+                className={
+                  "mt-0.5 truncate text-[11.5px] text-[var(--text-3)] sm:text-[12px]" +
+                  (hideSubtitleOnMobile ? " max-sm:hidden" : "")
+                }
+              >
+                {subtitle}
+              </p>
             ) : null}
           </div>
           <div className="flex shrink-0 items-center justify-end gap-1">

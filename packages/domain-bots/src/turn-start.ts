@@ -127,6 +127,7 @@ interface Ctx {
       matterId?: string;
       matterTitle?: string;
       matterKind?: "answer" | "wake" | "synthesis";
+      displayInput?: string;
       channel?: "voice";
       voiceCallId?: string;
     },
@@ -199,6 +200,8 @@ interface Ctx {
       matterId?: string;
       matterTitle?: string;
       matterKind?: "answer" | "wake" | "synthesis";
+      /** 给用户看的输入摘要（内部指令回合用，不改变实际模型输入） */
+      displayInput?: string;
       /** 静默任务：结果只进运行记录，不在对话界面显示 */
       silent?: boolean;
       /** 显式新开一个任务：占用独立任务块，排队等前一轮结束后执行 */
@@ -519,6 +522,7 @@ export const turnStart = {
       matterId?: string;
       matterTitle?: string;
       matterKind?: "answer" | "wake" | "synthesis";
+      displayInput?: string;
       channel?: "voice";
       voiceCallId?: string;
     } = {},
@@ -569,6 +573,7 @@ export const turnStart = {
       matterKind?: "answer" | "wake" | "synthesis";
       /** 静默任务：结果只进运行记录，不在对话界面显示 */
       silent?: boolean;
+      displayInput?: string;
       forceNew?: boolean;
       steerTurnId?: string;
       resumeQueuedTurnId?: string;
@@ -606,6 +611,7 @@ export const turnStart = {
       options.matterId = resumeEntry.turn.matterId ?? resumeEntry.matterId;
       options.matterTitle = resumeEntry.turn.matterTitle ?? resumeEntry.matterTitle;
       options.matterKind = resumeEntry.turn.matterKind ?? resumeEntry.matterKind;
+      options.displayInput = resumeEntry.turn.displayInput ?? options.displayInput;
     }
     if ((!text && attachments.length === 0) || text.length > MAX_INPUT) {
       throw new HttpError(422, "INVALID_INPUT", "input must be 1.." + MAX_INPUT + " characters");
@@ -724,6 +730,7 @@ export const turnStart = {
         ...(options.matterId ? { matterId: options.matterId } : {}),
         ...(options.matterTitle ? { matterTitle: options.matterTitle } : {}),
         ...(options.matterKind ? { matterKind: options.matterKind } : {}),
+        ...(options.displayInput ? { displayInput: options.displayInput } : {}),
         ...(options.silent ? { silent: true } : {}),
         ...(options.kind ? { kind: options.kind } : {}),
         ...(options.taskName ? { taskName: options.taskName } : {}),
@@ -772,6 +779,7 @@ export const turnStart = {
         turnId,
         clientTurnId,
         userContent: text,
+        ...(options.displayInput ? { displayInput: options.displayInput } : {}),
         userAttachments: attachments.length ? attachments : undefined,
         queued: true,
         ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),
@@ -924,6 +932,7 @@ export const turnStart = {
           ...(options.matterId ? { matterId: options.matterId } : {}),
           ...(options.matterTitle ? { matterTitle: options.matterTitle } : {}),
           ...(options.matterKind ? { matterKind: options.matterKind } : {}),
+          ...(options.displayInput ? { displayInput: options.displayInput } : {}),
           ...(options.channel ? { channel: options.channel } : {}),
           ...(options.voiceCallId ? { voiceCallId: options.voiceCallId } : {}),
           startedAt: now,
@@ -1006,6 +1015,7 @@ export const turnStart = {
           turnId,
           clientTurnId,
           userContent: text,
+          ...(options.displayInput ? { displayInput: options.displayInput } : {}),
           userAttachments: attachments.length ? attachments : undefined,
           queued: false,
           ...(options.forwardedBy ? { forwardedBy: options.forwardedBy } : {}),

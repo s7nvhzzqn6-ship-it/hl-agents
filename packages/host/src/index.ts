@@ -16,6 +16,7 @@ export * from "./gateway-host-identity.ts";
 export * from "./dm-assistant.ts";
 export * from "./matters.ts";
 export * from "./action-requests.ts";
+export * from "./action-summary.ts";
 export * from "./bot-proposals.ts";
 export * from "./digest-settings.ts";
 export * from "./profiles.ts";

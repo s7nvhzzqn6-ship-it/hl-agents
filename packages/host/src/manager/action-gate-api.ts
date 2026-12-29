@@ -24,7 +24,13 @@ interface ActionGateCtx {
     botId: string,
     input: string,
     clientTurnId: string,
-    options?: { forceNew?: boolean; matterId?: string; matterTitle?: string; matterKind?: "answer" | "wake" | "synthesis" },
+    options?: {
+      forceNew?: boolean;
+      matterId?: string;
+      matterTitle?: string;
+      matterKind?: "answer" | "wake" | "synthesis";
+      displayInput?: string;
+    },
   ): Promise<{ turnId: string }>;
   matterActionEvent?(
     matterId: string,
@@ -45,6 +51,8 @@ function toView(ctx: ActionGateCtx, record: ReturnType<ActionGateStore["get"]> &
     riskClass: record.riskClass,
     riskLabel: record.riskLabel,
     preview: record.preview,
+    ...(record.displayTitle ? { displayTitle: record.displayTitle } : {}),
+    ...(record.displayDetail ? { displayDetail: record.displayDetail } : {}),
     status: record.status,
     createdAt: record.createdAt,
     expiresAt: record.expiresAt,
@@ -148,9 +156,11 @@ export const actionGateApi = {
         const matterTitle = record.matterId
           ? (await this.states.get(record.botId)?.record.turns.find((turn) => turn.matterId === record.matterId))?.matterTitle
           : undefined;
+        const params = JSON.stringify(record.input ?? {}).slice(0, 2_000);
+        const actionTitle = record.displayTitle ?? record.toolName;
         const lines = [
           `[动作确认] 用户已确认执行动作 ${record.id}（工具：${record.toolName}，${record.riskLabel}）。`,
-          `确认时的参数：${record.preview}`,
+          `确认时的参数：${params}`,
           `请重新调用 ${record.toolName} 并保持参数与确认时一致；一次性授权只能使用一次。`,
           "如果情况已经变化、需要改参数，请先向用户说明并重新请求确认；不要把这个授权用于别的动作。",
           record.matterId ? "完成后把结果简要告诉用户，并更新对应事项。" : "完成后把结果简要告诉用户。",
@@ -160,6 +170,7 @@ export const actionGateApi = {
             forceNew: true,
             ...(record.matterId ? { matterId: record.matterId, matterKind: "wake" as const } : {}),
             ...(matterTitle ? { matterTitle } : {}),
+            displayInput: `已确认执行：${actionTitle}`,
           });
           if (record.matterId) await this.matterAttachTurn?.(record.matterId, record.botId, started.turnId).catch(() => undefined);
         } catch {

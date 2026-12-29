@@ -8,6 +8,7 @@ import type { RunningWebServer } from "@hl/host";
 import {
   BOT,
   authCookie,
+  lastRealUser,
   start,
   waitForFile,
   waitForTurns,
@@ -51,6 +52,12 @@ class TeamProvider implements Provider {
     const system = systemOf(request);
     if (system.includes("fact proposals")) {
       yield { type: "text", delta: '{"facts":[]}' };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    // 事项委派结果会自动触发一条内部汇总回合；模拟模型给出简短汇总，不消耗脚本里的用户任务。
+    if (String(lastRealUser(request.messages)?.content ?? "").includes("[事项更新]")) {
+      yield { type: "text", delta: "主助手收到。" };
       yield { type: "done", stopReason: "end" };
       return;
     }

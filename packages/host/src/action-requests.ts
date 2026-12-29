@@ -10,6 +10,7 @@ import path from "node:path";
 import { atomicWriteJson, loadJsonState } from "@hl/harness";
 import { HttpError } from "@hl/contracts";
 import type { BotAutonomyLevel, ToolRiskClass } from "@hl/contracts";
+import { describeToolAction } from "./action-summary.ts";
 
 export type ActionGateMode = "open" | "standard";
 
@@ -24,6 +25,8 @@ export interface ActionRequestRecord {
   riskClass: ToolRiskClass;
   riskLabel: string;
   preview: string;
+  displayTitle?: string;
+  displayDetail?: string;
   status: "pending" | "approved" | "denied" | "expired" | "executed" | "failed";
   createdAt: number;
   expiresAt: number;
@@ -100,16 +103,15 @@ function requiresConfirm(riskClass: ToolRiskClass, autonomy: BotAutonomyLevel): 
   return riskClass === "L2" || riskClass === "L3";
 }
 
-function summarizeInput(input: unknown): string {
-  const text = stableStringify(input ?? {});
-  return text.length > 2_000 ? text.slice(0, 2_000) + "…" : text;
-}
-
 function normalizeRecord(raw: unknown): ActionRequestRecord | null {
   if (!raw || typeof raw !== "object") return null;
   const entry = raw as Partial<ActionRequestRecord>;
   if (typeof entry.id !== "string" || typeof entry.botId !== "string" || typeof entry.toolName !== "string") return null;
   const status = entry.status;
+  const described = describeToolAction(entry.toolName, entry.input);
+  const displayTitle = typeof entry.displayTitle === "string" && entry.displayTitle ? entry.displayTitle : described.title;
+  const displayDetail =
+    typeof entry.displayDetail === "string" && entry.displayDetail ? entry.displayDetail : described.detail;
   return {
     id: entry.id,
     botId: entry.botId,
@@ -120,7 +122,9 @@ function normalizeRecord(raw: unknown): ActionRequestRecord | null {
     argsHash: typeof entry.argsHash === "string" ? entry.argsHash : actionArgsHash(entry.toolName, entry.input),
     riskClass: entry.riskClass === "L0" || entry.riskClass === "L1" || entry.riskClass === "L2" || entry.riskClass === "L3" ? entry.riskClass : "L2",
     riskLabel: typeof entry.riskLabel === "string" ? entry.riskLabel : "未声明动作",
-    preview: typeof entry.preview === "string" ? entry.preview : summarizeInput(entry.input),
+    preview: displayDetail ?? displayTitle,
+    displayTitle,
+    ...(displayDetail ? { displayDetail } : {}),
     status: status === "pending" || status === "approved" || status === "denied" || status === "expired" || status === "executed" || status === "failed" ? status : "pending",
     createdAt: typeof entry.createdAt === "number" ? entry.createdAt : Date.now(),
     expiresAt: typeof entry.expiresAt === "number" ? entry.expiresAt : Date.now() + DEFAULT_TTL_MS,
@@ -138,13 +142,11 @@ export interface ActionGateDecision {
 
 export class ActionGateStore {
   private readonly file: string;
-  private readonly dataDir: string;
   private state: ActionGateState = { mode: "open", requests: [], updatedAt: Date.now() };
   private loaded = false;
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(dataDir: string) {
-    this.dataDir = dataDir;
     this.file = path.join(dataDir, "action-gate.json");
   }
 
@@ -273,6 +275,7 @@ export class ActionGateStore {
           (request.matterId ?? "") === (input.matterId ?? ""),
       );
       if (existing) return { decision: "pending", request: { ...existing } };
+      const described = describeToolAction(input.toolName, input.args);
       const request: ActionRequestRecord = {
         id: "action-" + randomUUID(),
         botId: input.botId,
@@ -283,7 +286,9 @@ export class ActionGateStore {
         argsHash,
         riskClass,
         riskLabel,
-        preview: summarizeInput(input.args),
+        preview: described.detail ?? described.title,
+        displayTitle: described.title,
+        ...(described.detail ? { displayDetail: described.detail } : {}),
         status: "pending",
         createdAt: now,
         expiresAt: now + DEFAULT_TTL_MS,

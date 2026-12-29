@@ -20,7 +20,8 @@ function formatTime(value: number): string {
 
 function titleOf(entry: ConversationHistoryEntry): string {
   const task = entry.turn?.forwardedTask?.trim();
-  const line = (task || (entry.user.content.split(/\r?\n/)[0] ?? "")).trim() || "（无文字）";
+  const display = entry.turn?.displayInput?.trim();
+  const line = (display || task || (entry.user.content.split(/\r?\n/)[0] ?? "")).trim() || "（无文字）";
   return line.length > 60 ? line.slice(0, 60) + "…" : line;
 }
 

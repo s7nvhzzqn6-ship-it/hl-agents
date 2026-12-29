@@ -4212,6 +4212,7 @@ export class BotManager {
         matterId,
         matterTitle: matter.title,
         matterKind: "synthesis",
+        displayInput: `汇总「${matter.title}」的最新进展`,
       });
       this.matterSynthesisWatermark.set(key, latest.id);
       await this.matterAttachTurn(matterId, sourceBotId, started.turnId);

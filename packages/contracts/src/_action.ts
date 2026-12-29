@@ -12,7 +12,12 @@ export interface ActionRequestView {
   toolName: string;
   riskClass: ToolRiskClass;
   riskLabel: string;
+  /** 人类可读摘要（旧字段，保留兼容） */
   preview: string;
+  /** 人类可读的动作标题，例如“发送邮件《周末行程》给 friend@example.com” */
+  displayTitle?: string;
+  /** 人类可读的补充说明（正文、命令、文件等） */
+  displayDetail?: string;
   status: ActionRequestStatus;
   createdAt: number;
   expiresAt: number;

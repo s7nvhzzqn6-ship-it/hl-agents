@@ -93,13 +93,15 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 - REST：`GET /api/today`、`GET/POST /api/matters`、`GET/PATCH /api/matters/:id`、`POST /api/matters/:id/answer|comment|wake|ask`。
 - 数据：`<dataDir>/web/matters/<ownerScope>/items.json`（原子写）+ `events.jsonl`（追加时间线）+ `meta.json`（编号）；写操作带乐观版本，事件来自其他 Bot 的内容标 `untrusted`。
 - “今天”页聚合事项提问、待审批（工具/工作流）、fact/vault 提案、主动建议、收件箱未读问题/失败与确定性简报；`GET /api/today` 按当前主体可见 Bot 过滤。待办页签分为「等你决定 / 在跟进 / 建议 / 通知」。
-- 侧栏与「我的助理」卡片展示 `needsYou / following / currentMatter`（由宿主事项计数缓存派生，与 `unread` 通知数分开）。
+- 侧栏、「我的助理」卡片与对话输入框提示条统一使用 `GET /api/today` 的 `needsYou` 计数（按 Bot 分组，包含事项提问、待确认动作、审批、提案与收件箱；与“今天”总数一致），`following / currentMatter` 来自事项状态；与 `unread` 通知数分开。
+- 事项回答/唤醒、委派汇总、动作确认等内部指令回合带 `displayInput`：模型仍收到完整内部指令，但对话页、事项抽屉“相关对话记录”、历史与任务标题只展示可读摘要，不暴露内部提示词、工具名或授权参数。
 
 产品约束：一个 Bot 始终只有一条持续会话，不做多会话/话题会话分裂；事项与 Today 都只是对这条会话及事项数据的视图与聚合。
 
 ## 持久化审批
 
-- 工具类确认统一走「动作门禁 + ActionRequest」：`standard` 模式（或宿主显式 `requireToolApproval` 对危险工具）下生成持久化待确认动作，用户确认后启动新回合用一次性授权执行；runtime 不再向 harness 注入阻塞式 `approveTool`（仅在无 toolGate 时保留兼容）。
+- 工具类确认统一走「动作门禁 + ActionRequest」：`standard` 模式（或宿主显式 `requireToolApproval` 对危险工具）下生成持久化待确认动作，用户确认后启动新回合用一次性授权执行；私聊 runtime 不再向 harness 注入阻塞式 `approveTool`（仅在无 toolGate 时保留兼容）；Bot 群聊回合保留独立的房间审批作用域，仍走 `requestToolApproval` 的阻塞审批，不进入私聊动作门禁。
+- 待确认动作与工作流审批在 Today/弹窗中把工具名与参数转成中文动作摘要（如“发送邮件《周末行程》给 a@b.com”），空运行上下文不展示，原始 JSON 仅折叠在“技术详情”；弹窗“稍后处理”按审批 id 持久化忽略，刷新后不再反复弹出，仍可在 Today 处理，审批结束后清理忽略记录。
 - 工作流人工卡点落盘到 `approvals.json`（`ApprovalCenterStore`），工作流步骤只写 `waiting_approval + pendingApprovalId` 后退出执行循环，不再在内存里 await 用户点击。
 - 用户裁决写入 `run.context.approvals[approvalId]` 后调用 `continueWorkflowRun` 从该步骤继续；`/api/approvals` 与 Today 复用同一持久化列表。
 - 重启恢复：`recoverWorkflowRuns` 重新进入审批步骤，`ensureWorkflowApproval` 复用原审批 id；已裁决但未推进的运行会按落盘决定继续，未决的重新挂剩余时间超时定时器，过期按拒绝处理走 `onReject/abort`。同一步骤的裁决幂等，不重复执行已完成步骤。

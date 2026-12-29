@@ -342,7 +342,7 @@ export const workflowApi = {
               id: approvalId,
               runId,
               stepId: step.id,
-              botId: "automation",
+              botId: workflowOwnerId(run.definitionSnapshot) ?? "automation",
               title: step.title,
               context: JSON.stringify(run.context).slice(0, 4_000),
               timeoutMs: step.timeoutMs ?? 24 * 60 * 60 * 1000,

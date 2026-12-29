@@ -18,6 +18,7 @@ import {
   displayPhaseOf,
   presenceLabel,
   statusLabel,
+  turnUserText,
   type Connection,
 } from "../helpers.ts";
 
@@ -44,7 +45,7 @@ function turnPreview(turn: TurnView): { role: string; text: string; time: string
   }
   return {
     role: turn.forwardedBy ? "委托" : "你",
-    text: delegationBriefOf(turn)?.task ?? turn.user.content.trim(),
+    text: (delegationBriefOf(turn)?.task ?? turnUserText(turn)).trim(),
     time: formatTime(turn.startedAt),
   };
 }

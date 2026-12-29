@@ -127,7 +127,13 @@ function BotCard({
       <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline)] pt-3 text-[11.5px] text-[var(--text-3)]">
         <span className="inline-flex items-center gap-1.5">
           <span className={"status-dot " + presenceDotClass(presence)} />
-          {statusLabel(phase)}
+          {bot.needsYou
+            ? "等你决定"
+            : bot.currentMatter
+              ? bot.currentMatter.status === "waiting"
+                ? "在等结果"
+                : "在跟进"
+              : statusLabel(phase)}
         </span>
         <span>·</span>
         <span>{formatLastActive(bot.lastActiveAt)}</span>

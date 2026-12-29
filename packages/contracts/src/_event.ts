@@ -49,6 +49,8 @@ export type ServerEvent =
       turnId: string;
       clientTurnId: string;
       userContent: string;
+      /** 给用户看的输入摘要（内部唤醒/审批回执等回合使用） */
+      displayInput?: string;
       userAttachments?: AttachmentView[];
       /** 已接收但尚未开始执行；界面显示独立的排队任务块 */
       queued?: boolean;

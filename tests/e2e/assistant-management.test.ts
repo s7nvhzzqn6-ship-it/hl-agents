@@ -141,10 +141,12 @@ test("action gate：standard 模式拦截工具调用生成待确认动作，确
   });
   assert.equal(turn.status, 202);
 
-  let pending: { id: string; toolName: string; riskClass: string; status: string } | undefined;
+  let pending:
+    | { id: string; toolName: string; riskClass: string; status: string; displayTitle?: string; displayDetail?: string }
+    | undefined;
   for (let i = 0; i < 80; i += 1) {
     const listed = (await (await fetch(base + "/api/action-requests")).json()) as {
-      requests: Array<{ id: string; toolName: string; riskClass: string; status: string }>;
+      requests: Array<{ id: string; toolName: string; riskClass: string; status: string; displayTitle?: string; displayDetail?: string }>;
     };
     pending = listed.requests.find((entry) => entry.toolName === "write" && entry.status === "pending");
     if (pending) break;
@@ -152,9 +154,16 @@ test("action gate：standard 模式拦截工具调用生成待确认动作，确
   }
   assert.ok(pending, "cautious Bot 的 write 调用应生成待确认动作");
   assert.equal(pending!.riskClass, "L1");
+  assert.equal(pending!.displayTitle, "写入文件 note.txt");
+  assert.match(pending!.displayDetail ?? "", /hello/);
 
-  const today = (await (await fetch(base + "/api/today")).json()) as { needsYou: Array<{ source: string; sourceId: string }> };
-  assert.ok(today.needsYou.some((entry) => entry.source === "action" && entry.sourceId === pending!.id));
+  const today = (await (await fetch(base + "/api/today")).json()) as {
+    needsYou: Array<{ source: string; sourceId: string; title: string; summary?: string }>;
+  };
+  const todayAction = today.needsYou.find((entry) => entry.source === "action" && entry.sourceId === pending!.id);
+  assert.ok(todayAction);
+  assert.equal(todayAction!.title, "确认执行：写入文件 note.txt");
+  assert.doesNotMatch(`${todayAction!.title} ${todayAction!.summary ?? ""}`, /\{"path"/);
   // 未确认前文件不应被写入
   const deniedBefore = await fetch(base + "/api/bots/main/workspace/file?path=note.txt");
   assert.notEqual(deniedBefore.status, 200);
@@ -175,9 +184,12 @@ test("action gate：standard 模式拦截工具调用生成待确认动作，确
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const snap = (await (await fetch(base + "/api/bots/main/conversation?limit=10")).json()) as {
-    turns?: Array<{ user?: { content?: string }; assistant?: { content?: string } }>;
+    turns?: Array<{ displayInput?: string; user?: { content?: string }; assistant?: { content?: string } }>;
   };
-  assert.ok(snap.turns?.some((entry) => (entry.user?.content ?? "").includes("[动作确认]")));
+  const confirmed = snap.turns?.find((entry) => (entry.user?.content ?? "").includes("[动作确认]"));
+  assert.ok(confirmed);
+  assert.equal(confirmed!.displayInput, "已确认执行：写入文件 note.txt");
+  assert.doesNotMatch(confirmed!.displayInput ?? "", /一次性授权|\[动作确认\]/);
 });
 
 test("action gate API：模式切换与待确认动作列表", async (t) => {

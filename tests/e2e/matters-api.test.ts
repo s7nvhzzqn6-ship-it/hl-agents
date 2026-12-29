@@ -130,6 +130,14 @@ test("matters API：创建 → 提问进入今天 → 回答唤醒助理 → 完
     if (turn && turn.status !== "running") break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  const wakeSnap = (await (await fetch(base + "/api/bots/main/conversation?limit=5")).json()) as {
+    turns?: Array<{ id: string; status: string; displayInput?: string; user?: { content?: string } }>;
+  };
+  const wakeTurn = wakeSnap.turns?.find((entry) => entry.id === answered.wakeTurnId);
+  assert.ok(wakeTurn);
+  assert.match(wakeTurn!.displayInput ?? "", /^你回答了「/);
+  assert.doesNotMatch(wakeTurn!.displayInput ?? "", /matter_ask|用户回答了你之前的问题/);
+  assert.match(wakeTurn!.user?.content ?? "", /matter_ask/, "原始提示词仍传给模型，只做界面展示分离");
 
   // 标记完成
   const detail = (await (await fetch(base + "/api/matters/" + matter.id)).json()) as { matter: MatterView };

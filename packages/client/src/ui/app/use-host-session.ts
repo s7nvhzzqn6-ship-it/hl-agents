@@ -11,6 +11,7 @@ import {
 } from "./conversation-cache.ts";
 import { fetchConversationSnapshot } from "./conversation-sync.ts";
 import { emitRoomHostEvent } from "../rooms/room-events.ts";
+import { approvalDetailText, forgetDismissedApproval, loadDismissedApprovalIds, markApprovalDismissed } from "./approval-format.ts";
 
 /** 桌面端逐字输出按约 30fps 合并；手机端放宽到约 12fps，避免整篇 Markdown 反复解析拖慢渲染 */
 const RUN_FLUSH_MS = 32;
@@ -100,8 +101,9 @@ export function useHostSession({
   const active =
     [...runningTurns].reverse().find((turn) => !turn.queued) ?? runningTurns[0] ?? null;
   const approval = approvalQueue[0] ?? null;
-  /** 仅本地隐藏弹窗，不拒绝审批；可在待审批列表/下次重连中继续处理。 */
+  /** 仅本地隐藏弹窗，不拒绝审批；持久化忽略状态，刷新后不再反复弹窗，仍可在“今天”处理。 */
   const dismissApproval = useCallback((id: string) => {
+    markApprovalDismissed(id);
     setApprovalQueue((current) => current.filter((item) => item.id !== id));
   }, []);
   const [approvalBusy, setApprovalBusy] = useState(false);
@@ -397,6 +399,7 @@ export function useHostSession({
             );
           } else if (event.type === "vault.changed") {
             setVaultVersion((value) => value + 1);
+            setMatterVersion((value) => value + 1);
           } else if (event.type === "mcp.changed") {
             // MCP 连接/工具变化：刷新 Bot 快照，打开中的设置页下次读取即为最新
             refreshBotsSoon();
@@ -421,11 +424,13 @@ export function useHostSession({
               notifiedRemoteApprovalsRef.current.add(event.id);
               void showWebNotification(
                 "需要确认的操作",
-                event.title || event.context || "Bot 请求确认：" + event.tool,
+                event.title ||
+                  approvalDetailText(event.context ?? event.input) ||
+                  "Bot 请求确认",
               );
             }
             setApprovalQueue((current) =>
-              current.some((entry) => entry.id === event.id)
+              current.some((entry) => entry.id === event.id) || loadDismissedApprovalIds().has(event.id)
                 ? current
                 : [
                     ...current,
@@ -445,6 +450,7 @@ export function useHostSession({
             );
           } else if (event.type === "approval.resolved") {
             notifiedRemoteApprovalsRef.current.delete(event.id);
+            forgetDismissedApproval(event.id);
             setMatterVersion((value) => value + 1);
             setApprovalQueue((current) => current.filter((entry) => entry.id !== event.id));
           } else if (event.type === "connector.notify") {
@@ -469,9 +475,10 @@ export function useHostSession({
         // 审批是瞬时事件：重连/刷新后主动补齐待处理项，避免漏事件导致永久卡住。
         void api.pendingApprovals().then(({ approvals }) => {
           if (cancelled) return;
+          const dismissed = loadDismissedApprovalIds();
           setApprovalQueue((current) => {
             const seen = new Set(current.map((item) => item.id));
-            return [...current, ...approvals.filter((item) => !seen.has(item.id))];
+            return [...current, ...approvals.filter((item) => !seen.has(item.id) && !dismissed.has(item.id))];
           });
         }).catch(() => undefined);
         refreshBotsSoon();
@@ -592,6 +599,7 @@ export function useHostSession({
             ...(event.forwardedBy ? { forwardedBy: event.forwardedBy } : {}),
             ...(event.forwardedTask ? { forwardedTask: event.forwardedTask } : {}),
             ...(event.forwardedContext ? { forwardedContext: event.forwardedContext } : {}),
+            ...(event.displayInput ? { displayInput: event.displayInput } : {}),
             user: {
               id: "user-" + event.turnId,
               role: "user",

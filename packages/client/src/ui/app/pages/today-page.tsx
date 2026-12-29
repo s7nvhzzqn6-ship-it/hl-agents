@@ -93,7 +93,7 @@ function eventText(event: MatterEvent): string {
         ? `问了你：${data.prompts.join(" / ")}`
         : "有一个问题等你决定";
     case "answered":
-      return data.completed ? "你已回答，负责助理继续跟进" : "你回答了一部分问题";
+      return data.completed ? "已回答，负责助理继续跟进" : "回答了一部分问题";
     case "closed":
       return data.to === "done" ? "标记为已完成" : "先放下了";
     case "reopened":
@@ -109,7 +109,7 @@ function eventText(event: MatterEvent): string {
     case "action_requested":
       return typeof data.toolName === "string" ? `请求你确认：${data.toolName}` : "有一个动作等你确认";
     case "action_resolved":
-      return data.approved === true ? "你确认了该动作" : "你暂未同意该动作";
+      return data.approved === true ? "确认了该动作" : "暂未同意该动作";
     case "follow_up_due":
       return "到了约定跟进的时间";
     case "linked":
@@ -123,6 +123,14 @@ function actorLabel(event: MatterEvent, bots: BotSummary[]): string {
   if (event.actor.kind === "owner") return "你";
   if (event.actor.kind === "system") return "系统";
   return botLabel(bots, event.actor.botId);
+}
+
+function eventDisplayText(event: MatterEvent): string {
+  const text = eventText(event);
+  if (event.actor.kind !== "bot") {
+    if (event.type === "question_asked" && text.startsWith("问了你：")) return "发起了提问：" + text.slice(4);
+  }
+  return text;
 }
 
 function DigestSettingsEditor({
@@ -343,7 +351,7 @@ function AnswerForm({
                         (picked
                           ? "border-[var(--accent)] bg-[color-mix(in_srgb,var(--accent)_14%,transparent)] text-[var(--text-1)]"
                           : option.recommended
-                            ? "border-[color-mix(in_srgb,var(--accent)_45%,var(--hairline))] bg-[var(--surface-1)] text-[var(--text-1)] hover:border-[var(--accent)]"
+                            ? "border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--text-1)] hover:border-[var(--accent)]"
                             : "border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--text-2)] hover:border-[var(--hairline-strong)]")
                       }
                     >
@@ -577,7 +585,7 @@ function MatterDrawer({
             .slice(-8)
             .map((turn) => ({
               id: turn.id,
-              user: (turn.user?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 180),
+              user: (turn.displayInput ?? turn.user?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 180),
               reply: (turn.assistant?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 360),
               at: turn.startedAt,
             })),
@@ -772,7 +780,7 @@ function MatterDrawer({
                         {event.untrusted ? <Badge tone="neutral">外部内容</Badge> : null}
                       </div>
                       <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">
-                        {eventText(event)}
+                        {eventDisplayText(event)}
                       </p>
                     </div>
                   ))}
@@ -791,7 +799,7 @@ function MatterDrawer({
                         <div className="flex items-center gap-2 text-[11px] text-[var(--text-3)]">
                           <span>{formatDateTime(turn.at)}</span>
                         </div>
-                        {turn.user ? <p className="mt-1 text-[11.5px] leading-4 text-[var(--text-3)]">你/系统：{turn.user}</p> : null}
+                        {turn.user ? <p className="mt-1 text-[11.5px] leading-4 text-[var(--text-3)]">{turn.user}</p> : null}
                         {turn.reply ? <p className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--text-2)]">{turn.reply}</p> : null}
                       </div>
                     ))}
@@ -981,6 +989,7 @@ export function TodayPage({
       <PageHeader
         icon={<InboxIcon size={16} />}
         title="今天"
+        hideSubtitleOnMobile
         subtitle={view ? `${view.digest.summary ?? ""}` : "等你决定、在跟进和助理的新消息"}
         actions={
           <>
@@ -1137,7 +1146,14 @@ export function TodayPage({
                                       ? api.decideActionRequest(entry.sourceId, true)
                                       : api.resolveApproval(entry.sourceId, true);
                                     void action
-                                      .then(() => refresh())
+                                      .then(() => {
+                                        setNotice(
+                                          entry.source === "action"
+                                            ? "已确认执行，助理正在继续处理，结果会出现在对话里。"
+                                            : "已同意，工作流继续执行。",
+                                        );
+                                        return refresh();
+                                      })
                                       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
                                       .finally(() => setBusyKey(null));
                                   }}
@@ -1154,7 +1170,14 @@ export function TodayPage({
                                       ? api.decideActionRequest(entry.sourceId, false)
                                       : api.resolveApproval(entry.sourceId, false);
                                     void action
-                                      .then(() => refresh())
+                                      .then(() => {
+                                        setNotice(
+                                          entry.source === "action"
+                                            ? "已取消，本次动作不会执行。"
+                                            : "已拒绝，工作流按设置继续或结束。",
+                                        );
+                                        return refresh();
+                                      })
                                       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
                                       .finally(() => setBusyKey(null));
                                   }}
@@ -1190,7 +1213,7 @@ export function TodayPage({
                                   onClick={() => {
                                     setBusyKey(entry.id);
                                     void api.decideProfileProposal(entry.sourceId, false)
-                                      .then(() => refresh())
+                                      .then(() => { setNotice("已忽略这条档案建议。"); return refresh(); })
                                       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
                                       .finally(() => setBusyKey(null));
                                   }}

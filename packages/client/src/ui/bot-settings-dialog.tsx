@@ -886,7 +886,7 @@ export function BotSettingsDialog({
   return (
     <DialogShell
       title="Bot 配置"
-      subtitle="这个名字 Bot 的专属设置"
+      subtitle="这个 Bot 的专属设置"
       onClose={onClose}
       tabs={visibleSettingsTabs(view?.ui).map((t) => ({ key: t.key, label: t.label }))}
       activeTab={tab}

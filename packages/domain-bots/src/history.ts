@@ -70,7 +70,7 @@ export function rankHistory(
     const turn = entry.turn;
     const at = new Date(turn.user.createdAt ?? entry.at).toISOString();
     if (!inRange(at, from, to)) continue;
-    const text = [turn.user.content, turn.assistant?.content]
+    const text = [turn.displayInput ?? turn.user.content, turn.assistant?.content]
       .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
       .join("\n");
     const match = scoreText(text, terms.terms, terms.whole);

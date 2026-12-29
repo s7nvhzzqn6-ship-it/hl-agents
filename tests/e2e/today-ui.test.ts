@@ -89,7 +89,11 @@ test("今天页 UI：待你决定卡片可一键回答，随后进入在跟进�
     await page.getByRole("dialog", { name: "事项详情" }).waitFor({ timeout: 10_000 });
     await page.getByText("要办成什么样").waitFor({ timeout: 10_000 });
     await page.getByText("拿到新护照并确认信息无误").waitFor({ timeout: 10_000 });
-    await page.getByText("你已回答，负责助理继续跟进").waitFor({ timeout: 10_000 });
+    await page.getByText("已回答，负责助理继续跟进").waitFor({ timeout: 10_000 });
+    // 相关对话记录展示可读摘要，不泄露内部提示词
+    const drawer = page.getByRole("dialog", { name: "事项详情" });
+    await drawer.getByText("你回答了「换护照」的问题").waitFor({ timeout: 10_000 });
+    assert.doesNotMatch(await drawer.innerText(), /matter_ask|用户回答了你之前的问题/);
 
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();

@@ -126,11 +126,14 @@ export function normalizeSpecialties(value: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+export const DEFAULT_BOT_PURPOSE = "你的个人主助理";
+const LEGACY_DEFAULT_PURPOSE = "Personal assistant";
+
 function defaultSoul(bot: { name: string; purpose?: string }): string {
   return [
     "# " + bot.name,
     "",
-    bot.purpose ?? "Personal assistant",
+    bot.purpose ?? DEFAULT_BOT_PURPOSE,
     "",
     "## 表达",
     "- 默认极简：先说结论，1–3 句话能说清就不展开",
@@ -196,7 +199,7 @@ function normalizeDefinition(raw: unknown, id: string): BotDefinition | null {
     alias: typeof bot.alias === "string" ? bot.alias.slice(0, 64) : undefined,
     purpose:
       typeof bot.purpose === "string" && bot.purpose.trim()
-        ? bot.purpose.trim().slice(0, MAX_PURPOSE)
+        ? (bot.purpose.trim() === LEGACY_DEFAULT_PURPOSE ? DEFAULT_BOT_PURPOSE : bot.purpose.trim().slice(0, MAX_PURPOSE))
         : undefined,
     specialties: (() => {
       try {
@@ -302,7 +305,7 @@ export class BotRegistry {
       const main = await this.upsert({
         id: DEFAULT_BOT_ID,
         name: "hl",
-        purpose: "Personal assistant",
+        purpose: DEFAULT_BOT_PURPOSE,
       });
       bots.push(main);
     }
@@ -339,7 +342,7 @@ export class BotRegistry {
     const purpose =
       input.purpose?.trim().slice(0, MAX_PURPOSE) ??
       existing?.purpose ??
-      "Personal assistant";
+      DEFAULT_BOT_PURPOSE;
     const specialties = normalizeSpecialties(
       "specialties" in input ? input.specialties : existing?.specialties,
     );

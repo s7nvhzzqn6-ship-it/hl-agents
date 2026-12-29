@@ -313,6 +313,7 @@ export const botViews = {
               kind: "turn",
               id: active.id,
               title:
+                active.displayInput ||
                 active.forwardedTask ||
                 active.user.content.slice(0, 80) ||
                 active.user.attachments?.[0]?.name,
@@ -367,6 +368,7 @@ export const botViews = {
         ...(active
           ? {
               currentActivity:
+                active.displayInput ||
                 active.forwardedTask ||
                 active.user.content.slice(0, 80) ||
                 active.user.attachments?.[0]?.name,
@@ -418,8 +420,9 @@ export const botViews = {
             kind: "turn",
             id: active.id,
             title:
-              active.forwardedTask ||
-              active.user.content.slice(0, 80) ||
+              active.displayInput ||
+                active.forwardedTask ||
+                active.user.content.slice(0, 80) ||
               active.user.attachments?.[0]?.name,
           }
         : undefined,

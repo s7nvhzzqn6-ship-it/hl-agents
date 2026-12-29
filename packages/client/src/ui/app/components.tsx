@@ -45,6 +45,7 @@ import {
   presenceLabel,
   shouldAnimateSidebarAvatar,
   statusLabel,
+  turnUserText,
   type BotPresence,
   type PendingAttachment,
 } from "./helpers.ts";
@@ -1202,11 +1203,12 @@ function TurnBlockView({
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [editDraft, setEditDraft] = useState(turn.user.content);
+  const userText = turnUserText(turn);
+  const [editDraft, setEditDraft] = useState(userText);
   useEffect(() => {
-    setEditDraft(turn.user.content);
+    setEditDraft(userText);
     setEditing(false);
-  }, [turn.id, turn.user.content]);
+  }, [turn.id, userText]);
   const assistant = turn.assistant;
   const rawReply = assistant?.content ?? "";
   // 只有正文变化时才重新清洗；流式帧里历史轮次直接复用上次结果
@@ -1335,18 +1337,18 @@ function TurnBlockView({
       ) : (
         <>
           <div className="flex flex-col items-end gap-1.5">
-            {turn.user.content ? (
+            {userText ? (
               turn.forwardedTo && delegatedTask ? (
                 <DelegatedTaskCard target={delegatedTask.target} task={delegatedTask.task} />
               ) : (
                 <div className="flex max-w-[85%] items-end gap-1">
                   <CopyButton
-                    text={turn.user.content}
+                    text={userText}
                     label="复制消息"
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.045] hover:text-zinc-700"
                   />
                   <div className="user-bubble min-w-0 px-4 py-2.5 text-[16px] leading-7">
-                    {turn.user.content}
+                    {userText}
                   </div>
                 </div>
               )
@@ -2082,7 +2084,11 @@ export function EmptyState({
   onOpenHistory?: () => void;
   children: React.ReactNode;
 }) {
-  const prompts = ["看看当前目录有什么", "总结一下这个项目", "帮我写一个待办清单"];
+  const capabilityPrompts = (bot.capability?.examples ?? []).map((entry) => entry.trim()).filter(Boolean);
+  const prompts = (capabilityPrompts.length > 0
+    ? capabilityPrompts
+    : ["帮我规划今天要做的事", "帮我记一件要跟进的事", "整理一下最近的进展"]
+  ).slice(0, 3);
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-4 pb-8 pt-4 text-center sm:pb-12 sm:pt-6">
       <div className="flex flex-col items-center">

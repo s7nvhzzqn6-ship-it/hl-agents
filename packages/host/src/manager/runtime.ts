@@ -954,7 +954,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       webSearchBaseUrl: ctx.runtimeSettings.searchBaseUrl || undefined,
       webSearchAllowPrivate: ctx.runtimeSettings.searchAllowPrivate,
       imageGenerate,
-      ...(ctx.requireToolApproval && !ctx.toolGateForBot
+      // 群聊回合有独立的房间审批作用域，必须继续走 requestToolApproval 的阻塞审批；
+      // 私聊在存在 toolGate 时改为持久化 ActionRequest，不再注入旧的 approveTool。
+      ...(ctx.requireToolApproval && (roomMode || !ctx.toolGateForBot)
         ? {
             approveTool: (request: {
               tool: { name: string; risk: string };
@@ -972,7 +974,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       memory: { content: "", path: memory.path },
       knowledgeSummary: "",
       vaultTools: allowedTool("vault_list") || allowedTool("vault_propose"),
-      ...(ctx.toolGateForBot ? { toolGate: ctx.toolGateForBot(botId) } : {}),
+      ...(ctx.toolGateForBot && !roomMode ? { toolGate: ctx.toolGateForBot(botId) } : {}),
       rolePrompt,
       uiPrompt,
       workspaceInstructions,

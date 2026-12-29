@@ -43,6 +43,7 @@ import {
   matterCounts,
   matterScopeKey,
 } from "../matters.ts";
+import { describeToolAction, summarizeWorkflowContext } from "../action-summary.ts";
 
 export interface MatterPulse {
   needsYou: number;
@@ -88,6 +89,7 @@ interface MatterCtx {
       matterId?: string;
       matterTitle?: string;
       matterKind?: "answer" | "wake" | "synthesis";
+      displayInput?: string;
     },
   ): Promise<{ turnId: string }>;
   inboxView(allowedBotIds?: string[]): Promise<InboxView>;
@@ -212,6 +214,17 @@ function buildWakeInput(matter: Matter): string {
     "请基于用户回答继续推进这件事；如果还需要新的决定，用 matter_ask 提问；完成后更新事项状态并简要汇报。",
   ];
   return lines.join("\n");
+}
+
+function buildWakeDisplay(matter: Matter): string {
+  const summary = answerSummary(matter)
+    .split("\n")
+    .map((line) => line.replace(/^-\s*/, "").replace(/\s*→\s*/g, " → ").trim())
+    .filter(Boolean)
+    .join("；");
+  return summary
+    ? `你回答了「${matter.title}」的问题：${summary}`
+    : `你回答了「${matter.title}」的问题`;
 }
 
 function defaultPulse(): MatterPulse {
@@ -635,11 +648,13 @@ export const mattersApi = {
       "",
       "请基于事项当前进展继续处理；需要用户决定时用 matter_ask；完成后更新事项状态并简要汇报。",
     ].filter(Boolean);
+    const note = options.note?.trim();
     const started = await this.startTurn(assignee.botId, lines.join("\n"), "matter-wake-" + randomUUID(), {
       forceNew: true,
       matterId: matter.id,
       matterTitle: matter.title,
       matterKind: "wake",
+      displayInput: `让「${matter.title}」继续跟进${note ? `：${note.slice(0, 200)}` : ""}`,
     });
     if (matter.status === "planned") {
       await store.update(id, { status: "working", expectedVersion: matter.version, reason: "user-wake" }, { kind: "owner" }).catch(() => undefined);
@@ -680,6 +695,7 @@ export const mattersApi = {
             matterId: result.matter.id,
             matterTitle: result.matter.title,
             matterKind: "answer",
+            displayInput: buildWakeDisplay(result.matter),
           });
           wakeTurnId = started.turnId;
           await store.link(id, { turnId: started.turnId }, { kind: "system", reason: "matter-answer" });
@@ -850,8 +866,8 @@ export const mattersApi = {
         botId: request.botId,
         ...(botName(request.botId) ? { botName: botName(request.botId) } : {}),
         ...(request.matterId ? { matterId: request.matterId } : {}),
-        title: `确认执行：${request.toolName}`,
-        summary: `${request.riskLabel} · ${request.preview}`,
+        title: `确认执行：${request.displayTitle ?? request.preview ?? request.toolName}`,
+        summary: `${request.riskLabel}${request.displayDetail ? ` · ${request.displayDetail}` : ""}`,
         risk: request.riskClass,
         createdAt: request.createdAt,
         expiresAt: request.expiresAt,
@@ -865,14 +881,32 @@ export const mattersApi = {
     const approvals = this.pendingApprovalViews().filter((approval) => !allowed || allowed.has(approval.botId));
     for (const approval of approvals) {
       const isWorkflow = approval.source === "workflow";
+      let humanSummary: string | undefined;
+      if (isWorkflow) {
+        humanSummary =
+          summarizeWorkflowContext(approval.context ?? approval.input) ??
+          "工作流已到人工确认步骤，确认后继续执行下一步。";
+      } else {
+        let parsedInput: unknown;
+        try {
+          parsedInput = approval.input ? JSON.parse(approval.input) : undefined;
+        } catch {
+          parsedInput = undefined;
+        }
+        const described = parsedInput !== undefined ? describeToolAction(approval.tool, parsedInput) : undefined;
+        humanSummary =
+          summarizeWorkflowContext(approval.context ?? approval.input) ??
+          [described?.title, described?.detail].filter(Boolean).join(" · ") ??
+          "确认后继续执行。";
+      }
       needsYou.push({
         id: "approval:" + approval.id,
         source: isWorkflow ? "workflow_approval" : "approval",
         sourceId: approval.id,
         botId: approval.botId,
         ...(botName(approval.botId) ? { botName: botName(approval.botId) } : {}),
-        title: approval.title || (isWorkflow ? "工作流等待你确认" : `需要确认执行：${approval.tool}`),
-        summary: (approval.context ?? approval.input ?? "").slice(0, 400),
+        title: approval.title || (isWorkflow ? "工作流等待你确认" : `需要确认执行：${describeToolAction(approval.tool, undefined).title}`),
+        summary: humanSummary,
         risk: approval.risk,
         createdAt: approval.createdAt,
         ...(isWorkflow ? {} : { expiresAt: approval.createdAt + 120_000 }),
