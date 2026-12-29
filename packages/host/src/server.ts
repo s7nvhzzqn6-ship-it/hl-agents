@@ -580,6 +580,92 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     }
   });
 
+  // 每日简报调度：按 owner 的本地简报时间与安静时段，一天一次幂等；有内容才发送/缓存。
+  const parseHm = (value: string, fallback: [number, number]): [number, number] => {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value ?? "");
+    return match ? [Number(match[1]), Number(match[2])] : fallback;
+  };
+  const localDateKeyOf = (date: Date): string =>
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const digestDueAt = (settings: { digestTime: string; quietStart: string; quietEnd: string }, now: Date): Date => {
+    const [dh, dm] = parseHm(settings.digestTime, [9, 0]);
+    const due = new Date(now);
+    due.setHours(dh, dm, 0, 0);
+    const [sh, sm] = parseHm(settings.quietStart, [22, 0]);
+    const [eh, em] = parseHm(settings.quietEnd, [8, 0]);
+    const quietStart = sh * 60 + sm;
+    const quietEnd = eh * 60 + em;
+    const inQuiet = (time: Date): boolean => {
+      const minutes = time.getHours() * 60 + time.getMinutes();
+      if (quietStart === quietEnd) return false;
+      return quietStart < quietEnd
+        ? minutes >= quietStart && minutes < quietEnd
+        : minutes >= quietStart || minutes < quietEnd;
+    };
+    if (inQuiet(due)) {
+      const shifted = new Date(due);
+      shifted.setHours(eh, em, 0, 0);
+      if (shifted.getTime() <= due.getTime()) shifted.setDate(shifted.getDate() + 1);
+      due.setTime(shifted.getTime());
+    }
+    return due;
+  };
+  const digestSending = new Set<string>();
+  const runDigestSchedulerTick = async (): Promise<void> => {
+    try {
+      const owners = await manager.digestOwners();
+      const now = new Date();
+      const today = localDateKeyOf(now);
+      for (const { ownerKey, botIds } of owners) {
+        if (digestSending.has(ownerKey)) continue;
+        if (botIds.length === 0) continue;
+        const state = manager.digestState(ownerKey);
+        if (state.lastSentDate === today) continue;
+        const due = digestDueAt(state, now);
+        if (now.getTime() < due.getTime()) continue;
+        digestSending.add(ownerKey);
+        try {
+          const view = await manager.todayView(botIds, ownerKey);
+          const hasContent =
+            view.counts.needsYou + view.counts.following + view.counts.suggestions + view.counts.unreadNotices > 0 ||
+            view.digest.completedToday > 0;
+          // 没有内容时不发送、不缓存、不标记已发送；当天稍后出现事项时再补发一次简报。
+          if (!hasContent) continue;
+          let summary = view.digest.summary?.trim() || "今日没有新的待处理事项。";
+          let narrativeUsed = false;
+          if (state.narrative) {
+            const narrative = await manager.generateDigestNarrative(view).catch(() => undefined);
+            if (narrative) {
+              summary = narrative;
+              narrativeUsed = true;
+            }
+          }
+          await manager.markDigestSent(ownerKey, today, summary, narrativeUsed);
+          const recipients = ownerKey === "owner" ? ["owner"] : [ownerKey];
+          await notifyPushUsers(recipients, {
+            title: "今日简报",
+            body: summary.slice(0, 160),
+            url: "/?p=today",
+            tag: "digest-" + today,
+          });
+          options.logger?.({ event: "digest.sent", ownerKey, narrative: narrativeUsed });
+        } finally {
+          digestSending.delete(ownerKey);
+        }
+      }
+    } catch (error) {
+      options.logger?.({
+        event: "digest.tick_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  let digestTimer: NodeJS.Timeout | null = setInterval(() => {
+    void runDigestSchedulerTick();
+  }, 60_000);
+  digestTimer.unref?.();
+  void runDigestSchedulerTick();
+
   const staticDir =
     options.staticDir ??
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../apps/web/dist");
@@ -989,6 +1075,10 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     close: async () => {
       activeGatewayLink?.stop();
       activeTunnel?.stop();
+      if (digestTimer) {
+        clearInterval(digestTimer);
+        digestTimer = null;
+      }
       connectors.stopBridgeHelper();
       unsubscribePushEvents();
       for (const client of shellWss.clients) client.terminate();
@@ -3554,7 +3644,7 @@ if (segments[1] === "approvals" && segments[2] && method === "POST") {
     throw new HttpError(403, "FORBIDDEN", "approval not visible");
   }
   const body = await readJson(req);
-  ctx.manager.resolveApproval(id, body.approved === true);
+  await ctx.manager.resolveApproval(id, body.approved === true);
   sendJson(res, 200, { ok: true });
   return true;
 }
@@ -4956,6 +5046,7 @@ async function routeHandler_assistant_62(
     return false;
   }
   const principal = requirePrincipal(ctx, req);
+  const digestOwnerKey = principal.kind === "user" && principal.userId ? principal.userId : "owner";
   const parseTime = (value: unknown): number | null | undefined => {
     if (value === null || value === "") return null;
     if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -4982,7 +5073,7 @@ async function routeHandler_assistant_62(
 
   if (pathname === "/api/today" && method === "GET") {
     const allowed = await scopedBotIds(ctx, principal);
-    sendJson(res, 200, await ctx.manager.todayView(allowed));
+    sendJson(res, 200, await ctx.manager.todayView(allowed, digestOwnerKey));
     return true;
   }
 
@@ -5021,7 +5112,7 @@ async function routeHandler_assistant_62(
     return true;
   }
   if (pathname === "/api/digest-settings" && method === "GET") {
-    sendJson(res, 200, ctx.manager.digestSettingsView());
+    sendJson(res, 200, ctx.manager.digestSettingsView(digestOwnerKey));
     return true;
   }
   if (pathname === "/api/digest-settings" && method === "PATCH") {
@@ -5032,13 +5123,13 @@ async function routeHandler_assistant_62(
       quietEnd: typeof body.quietEnd === "string" ? body.quietEnd : "",
       narrative: body.narrative === true,
     };
-    const current = ctx.manager.digestSettingsView();
+    const current = ctx.manager.digestSettingsView(digestOwnerKey);
     sendJson(res, 200, await ctx.manager.updateDigestSettings({
       digestTime: patch.digestTime || current.digestTime,
       quietStart: patch.quietStart || current.quietStart,
       quietEnd: patch.quietEnd || current.quietEnd,
       narrative: body.narrative !== undefined ? body.narrative === true : current.narrative,
-    }));
+    }, digestOwnerKey));
     return true;
   }
   if (pathname === "/api/bot-proposals" && method === "GET") {

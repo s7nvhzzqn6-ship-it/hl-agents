@@ -10,6 +10,7 @@ export * from "@hl/domain-automation";
 export * from "./tasks-api.ts";
 export * from "./matters-api.ts";
 export * from "./action-gate-api.ts";
+export * from "./approval-center-api.ts";
 export * from "./bot-proposals-api.ts";
 export * from "./profile-api.ts";
 export * from "./web-jobs-api.ts";

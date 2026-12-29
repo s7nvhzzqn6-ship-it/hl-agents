@@ -119,6 +119,8 @@ import { tasksApi, type TasksApi } from "./manager/index.ts";
 import { mattersApi, type MattersApi, type MatterPulse } from "./manager/index.ts";
 import { actionGateApi, type ActionGateApi } from "./manager/index.ts";
 import { botProposalsApi, type BotProposalsApi } from "./manager/index.ts";
+import { approvalCenterApi, type ApprovalCenterApi } from "./manager/index.ts";
+import { ApprovalCenterStore } from "./approval-center.ts";
 import { profileApi, type ProfileApi } from "./manager/index.ts";
 import { ProfileStore } from "./profiles.ts";
 import { MatterStore } from "./matters.ts";
@@ -478,6 +480,9 @@ export class BotManager {
   private readonly digestSettingsStore: DigestSettingsStore;
   /** 共享个人档案与档案建议 */
   private readonly profileStore: ProfileStore;
+  /** 持久化工作流审批与重启恢复定时器 */
+  private readonly approvalCenter: ApprovalCenterStore;
+  private readonly approvalTimers = new Map<string, NodeJS.Timeout>();
   /** SOUL/MEMORY 内容缓存（runtime 创建时注入 system prompt） */
   private readonly soulCache = new Map<string, string>();
   private readonly memoryCache = new Map<string, string>();
@@ -645,6 +650,7 @@ export class BotManager {
     this.botProposals = new BotProposalStore(this.store.root);
     this.digestSettingsStore = new DigestSettingsStore(this.store.root);
     this.profileStore = new ProfileStore(this.store.root);
+    this.approvalCenter = new ApprovalCenterStore(this.store.root);
     this.contextStore = new ContextStore(this.store.root);
     this.diagnosis = options.diagnosis ?? new DiagnosisStore(this.registry.root);
     this.learningRules = new LearningRuleStore(this.registry.root);
@@ -893,6 +899,8 @@ export class BotManager {
     await this.botProposals.load().catch(() => undefined);
     await this.digestSettingsStore.load().catch(() => undefined);
     await this.profileStore.load().catch(() => undefined);
+    await this.approvalCenter.load().catch(() => undefined);
+    this.resumeApprovalTimers?.();
     this.botContextReloader.start();
     await this.startScheduler();
     await this.bindExistingBotAutomations();
@@ -5188,6 +5196,55 @@ export class BotManager {
   /** 记忆面板：事实（含已撤销）+ 待整合数量 */
 
 
+  /** 每日简报的主助理文字摘要：一天最多一次快模型调用；失败时返回 undefined（调用方回退确定性摘要）。 */
+  async generateDigestNarrative(view: {
+    digest: { date: string; summary?: string; needsYou: number; dueFollowUps: number; following: number; completedToday: number };
+    needsYou: Array<{ title: string; summary?: string }>;
+    following: Array<{ title: string; status: string }>;
+  }): Promise<string | undefined> {
+    const notable = view.needsYou.length + view.following.length + view.digest.completedToday;
+    if (notable === 0) return undefined;
+    const lines = [
+      `日期：${view.digest.date}`,
+      `统计：等你决定 ${view.digest.needsYou}；在跟进 ${view.digest.following}；今天到期跟进 ${view.digest.dueFollowUps}；已完成 ${view.digest.completedToday}。`,
+      ...(view.needsYou.length > 0
+        ? ["等你决定：", ...view.needsYou.slice(0, 5).map((entry) => `- ${entry.title}${entry.summary ? `：${entry.summary.slice(0, 80)}` : ""}`)]
+        : []),
+      ...(view.following.length > 0
+        ? ["在跟进：", ...view.following.slice(0, 6).map((entry) => `- ${entry.title}（${entry.status}）`)]
+        : []),
+    ];
+    try {
+      const target = this.fastFor(this.model, "digest-narrative");
+      let text = "";
+      for await (const event of target.provider.complete({
+        model: target.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是用户的个人主助理。请用 2–4 句自然、克制的中文写今天的简报摘要：先说要用户决定的事，再说在跟进/到期的重点，最后给一句轻量建议。不要编造未提供的信息，不要使用 Markdown 标题或列表。",
+          },
+          { role: "user", content: lines.join("\n") },
+        ],
+        tools: [],
+        maxTokens: 320,
+        signal: AbortSignal.timeout(20_000),
+      })) {
+        if (event.type === "text") text += event.delta;
+        if (event.type === "done") break;
+      }
+      const cleaned = text.replace(/\s+/g, " ").trim();
+      return cleaned ? cleaned.slice(0, 600) : undefined;
+    } catch (error) {
+      this.logger?.({
+        event: "web.digest.narrative_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
   isClosing(): boolean {
     return this.closing;
   }
@@ -5198,6 +5255,8 @@ export class BotManager {
     for (const timer of this.matterSynthesisTimers.values()) clearTimeout(timer);
     this.matterSynthesisTimers.clear();
     this.matterSynthesisWatermark.clear();
+    for (const timer of this.approvalTimers.values()) clearTimeout(timer);
+    this.approvalTimers.clear();
     this.botContextReloader.stop();
     for (const [id, pending] of this.pendingApprovals) {
       clearTimeout(pending.timer);
@@ -5705,6 +5764,7 @@ export interface BotManager
     ActionGateApi,
     BotProposalsApi,
     ProfileApi,
+    ApprovalCenterApi,
     WebJobsApi,
     DocumentsApi,
     ConnectorApi,
@@ -5748,7 +5808,7 @@ const MANAGER_FACADES = [
   inboxApi, proactiveApi, usageApi, approvals, workflowGlue, turnRunner,
   botAdmin, botLifecycle, turnStart, collaborationTools, diagnosticsTools,
   contextTools, memoryTools, knowledgeTools, vaultTools, adminTools, gatewayTools, mcpTools,
-  automationTools, scheduledApi, workflowApi, tasksApi, mattersApi, actionGateApi, botProposalsApi, profileApi, webJobsApi, documentsApi, connectorApi, codeAgentApi,
+  automationTools, scheduledApi, workflowApi, tasksApi, mattersApi, actionGateApi, botProposalsApi, profileApi, approvalCenterApi, webJobsApi, documentsApi, connectorApi, codeAgentApi,
   shellApi, memoryApi, uploadsApi, settingsApi, computerApi, historyApi,
   directoryApi, workspaceApi, pluginApi,
 ] as const;

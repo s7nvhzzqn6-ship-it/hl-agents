@@ -18,6 +18,7 @@ interface ActionGateCtx {
   registry: BotRegistry;
   states: Map<string, ConversationState>;
   botProfileOf?(botId: string): { capability?: BotCapabilityPack } | undefined;
+  requireToolApproval?: boolean;
   broadcastHost(event: HostEvent): void;
   startTurn(
     botId: string,
@@ -72,6 +73,7 @@ export const actionGateApi = {
         toolRisk: tool.risk,
         args: input,
         autonomy,
+        forceConfirm: this.requireToolApproval === true && tool.risk === "destructive",
       });
       if (decision.decision === "allow") {
         if (decision.request) {

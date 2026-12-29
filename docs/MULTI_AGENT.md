@@ -75,7 +75,8 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 ## 通知与简报
 
 - `bot_notify_main` / 收件箱通知只写入收件箱与「今天 → 通知」，不再伪装成对话消息进入主 Bot 上下文或记忆。
-- 简报与安静时段设置保存在 `digest-settings.json`（`GET/PATCH /api/digest-settings`）：`digestTime`、`quietStart`、`quietEnd`、`narrative`；Today 页“简报设置”可编辑。当前简报为确定性聚合摘要，安静时段用于通知策略展示与后续推送调度；模型 narrative 与服务器定时推送尚未接入。
+- 简报与安静时段设置按 owner 保存在 `digest-settings.json`（`GET/PATCH /api/digest-settings` 自动取当前主体）：`digestTime`、`quietStart`、`quietEnd`、`narrative`、`lastSentDate` 与当天 `digestCache`；Today 页“简报设置”可编辑。
+- 宿主每分钟检查一次：到本地简报时间、当天未发送且有内容时构建 `TodayView`；`narrative=true` 时用快模型生成 2–4 句主助理摘要（失败回退确定性摘要），通过现有 PushService / Gateway 推送 `今日简报`（深链 `/?p=today`，tag `digest-YYYY-MM-DD`），并缓存摘要供 Today 复用。无内容不发送、不标记；重启后在当天简报时间之后且有内容会补发一次；触发点落在安静时段时顺延到安静时段结束。
 
 ## 事项 / 待跟进与“今天”
 
@@ -92,4 +93,9 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 
 产品约束：一个 Bot 始终只有一条持续会话，不做多会话/话题会话分裂；事项与 Today 都只是对这条会话及事项数据的视图与聚合。
 
-仍待后续：跨重启的持久化工具审批（现有 `approval.requested` 仍为内存态 120 秒）、简报模型 narrative 与定时推送调度。
+## 持久化审批
+
+- 工具类确认统一走「动作门禁 + ActionRequest」：`standard` 模式（或宿主显式 `requireToolApproval` 对危险工具）下生成持久化待确认动作，用户确认后启动新回合用一次性授权执行；runtime 不再向 harness 注入阻塞式 `approveTool`（仅在无 toolGate 时保留兼容）。
+- 工作流人工卡点落盘到 `approvals.json`（`ApprovalCenterStore`），工作流步骤只写 `waiting_approval + pendingApprovalId` 后退出执行循环，不再在内存里 await 用户点击。
+- 用户裁决写入 `run.context.approvals[approvalId]` 后调用 `continueWorkflowRun` 从该步骤继续；`/api/approvals` 与 Today 复用同一持久化列表。
+- 重启恢复：`recoverWorkflowRuns` 重新进入审批步骤，`ensureWorkflowApproval` 复用原审批 id；已裁决但未推进的运行会按落盘决定继续，未决的重新挂剩余时间超时定时器，过期按拒绝处理走 `onReject/abort`。同一步骤的裁决幂等，不重复执行已完成步骤。

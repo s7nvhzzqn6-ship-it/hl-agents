@@ -19,3 +19,4 @@ export * from "./action-requests.ts";
 export * from "./bot-proposals.ts";
 export * from "./digest-settings.ts";
 export * from "./profiles.ts";
+export * from "./approval-center.ts";

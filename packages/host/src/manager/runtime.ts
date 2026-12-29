@@ -931,7 +931,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       webSearchBaseUrl: ctx.runtimeSettings.searchBaseUrl || undefined,
       webSearchAllowPrivate: ctx.runtimeSettings.searchAllowPrivate,
       imageGenerate,
-      ...(ctx.requireToolApproval
+      ...(ctx.requireToolApproval && !ctx.toolGateForBot
         ? {
             approveTool: (request: {
               tool: { name: string; risk: string };

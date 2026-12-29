@@ -32,7 +32,8 @@ interface Ctx {
     patch: Partial<ScheduledTaskRunView>,
   ): Promise<ScheduledTaskRunView | null>;
   runWorkflowAgent(botId: string, prompt: string, stepId: string): Promise<AgentResult>;
-  requestWorkflowApproval(input: {
+  /** 持久化人工卡点：首次创建/恢复待审批记录；返回当前状态（pending 表示等待用户）。 */
+  ensureWorkflowApproval(input: {
     id: string;
     runId: string;
     stepId: string;
@@ -40,7 +41,7 @@ interface Ctx {
     title: string;
     context: string;
     timeoutMs: number;
-  }): Promise<boolean>;
+  }): Promise<"pending" | "approved" | "rejected" | "expired">;
   dispatchWorkflowNotification(
     event: {
       kind: "workflow.finished" | "approval.requested";
@@ -224,8 +225,8 @@ export const workflowApi = {
       if (!isLegalWorkflowTransition(run.status, "RECOVERED") && run.status !== "running") {
         this.logger?.({ event: "workflow.fsm.illegal_entry", runId, status: run.status });
       }
-      // 重启后从等待审批恢复：沿用原审批 id，重新注册待决 Promise。
-      if (run.status === "waiting_approval" && run.pendingApprovalId) {
+      // 重启/确认后从等待审批恢复：沿用原审批 id；审批步骤会读取已落盘的裁决或重新挂起等待。
+      if (run.status === "waiting_approval") {
         run = (await this.workflows.patchRun(runId, { status: "running" }))!;
       }
       const steps = run.definitionSnapshot.steps;
@@ -313,35 +314,50 @@ export const workflowApi = {
           }))!;
           next = branch;
         } else if (step.type === "approval") {
-          const approvalId = run.pendingApprovalId ?? "wfa-" + randomUUID();
-          run = (await this.workflows.patchRun(runId, {
-            status: "waiting_approval",
-            pendingApprovalId: approvalId,
-            stepRecords: withRecord(run, step, {
-              status: "waiting_approval",
-              approvalId,
-              summary: step.title,
-            }),
-          }))!;
-          this.broadcastHost({
-            type: "workflow.changed",
-            id: run.workflowId,
-            runId,
-            action: "approval.requested",
-          });
-          const approved = await this.requestWorkflowApproval({
-            id: approvalId,
-            runId,
-            stepId: step.id,
-            botId: "automation",
-            title: step.title,
-            context: JSON.stringify(run.context).slice(0, 4_000),
-            timeoutMs: step.timeoutMs ?? 24 * 60 * 60 * 1000,
-          });
-          const refreshed = await this.workflows.getRun(runId);
-          if (!refreshed || refreshed.status === "cancelled") return refreshed;
-          run = refreshed;
-          if (approved) {
+          const existingRecord = run.stepRecords.find((entry) => entry.stepId === step.id);
+          const approvalId = run.pendingApprovalId ?? existingRecord?.approvalId ?? "wfa-" + randomUUID();
+          const persistedDecisions = (run.context.approvals as Record<string, { decision?: string; expired?: boolean }> | undefined) ?? {};
+          const persisted = persistedDecisions[approvalId]?.decision;
+          let decision: "approved" | "rejected" | "pending" = persisted === "approved" ? "approved" : persisted === "rejected" ? "rejected" : "pending";
+          if (decision === "pending") {
+            // 先落盘 waiting_approval + 审批记录，再退出执行循环：不再在内存里 await 用户点击。
+            if (run.status !== "waiting_approval" || run.pendingApprovalId !== approvalId) {
+              run = (await this.workflows.patchRun(runId, {
+                status: "waiting_approval",
+                pendingApprovalId: approvalId,
+                stepRecords: withRecord(run, step, {
+                  status: "waiting_approval",
+                  approvalId,
+                  summary: step.title,
+                }),
+              }))!;
+              this.broadcastHost({
+                type: "workflow.changed",
+                id: run.workflowId,
+                runId,
+                action: "approval.requested",
+              });
+            }
+            const status = await this.ensureWorkflowApproval({
+              id: approvalId,
+              runId,
+              stepId: step.id,
+              botId: "automation",
+              title: step.title,
+              context: JSON.stringify(run.context).slice(0, 4_000),
+              timeoutMs: step.timeoutMs ?? 24 * 60 * 60 * 1000,
+            });
+            if (status === "pending") {
+              // 等用户确认：释放 workflowActiveRuns，确认/超时后由审批中心调用 continueWorkflowRun 恢复。
+              return run;
+            }
+            decision = status === "approved" ? "approved" : "rejected";
+            // 审批中心可能刚把裁决写入运行上下文（重启恢复/竞态）：重新读取 run 再继续。
+            const refreshedRun = await this.workflows.getRun(runId);
+            if (!refreshedRun || refreshedRun.status === "cancelled") return refreshedRun;
+            run = refreshedRun;
+          }
+          if (decision === "approved") {
             run = (await this.workflows.patchRun(runId, {
               status: "running",
               pendingApprovalId: undefined,
@@ -476,7 +492,7 @@ export const workflowApi = {
     return await this.continueWorkflowRun(runId);
   },
 
-  /** 重启后重新注册待审批 Promise，并继续已到期的等待步骤。 */
+  /** 重启后恢复：待审批运行重新挂起或按已落盘裁决继续；已到期的等待步骤继续推进。 */
   async recoverWorkflowRuns(this: Ctx): Promise<void> {
     const runs = await this.workflows.listRuns();
     for (const run of runs) {

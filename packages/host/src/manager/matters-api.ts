@@ -96,10 +96,17 @@ interface MatterCtx {
   vaultProposals(): Promise<{ proposals: VaultProposalView[] }>;
   pendingApprovalViews(): PendingApprovalLike[];
   digestSettingsStore: {
-    get(): DigestSettingsView;
-    update(patch: Partial<DigestSettingsView>): Promise<DigestSettingsView>;
+    get(ownerKey?: string): DigestSettingsView;
+    getState(ownerKey?: string): DigestSettingsView & {
+      lastSentDate?: string;
+      digestCache?: { date: string; summary: string; generatedAt: number; narrative?: boolean };
+    };
+    update(ownerKey: string, patch: Partial<DigestSettingsView>): Promise<DigestSettingsView>;
+    ownerKeys(): string[];
+    markSent(ownerKey: string, date: string, summary: string, narrative?: boolean): Promise<void>;
+    cacheSummary(ownerKey: string, date: string, summary: string, narrative: boolean): Promise<void>;
   };
-  digestSettingsView(): DigestSettingsView;
+  digestSettingsView(ownerKey?: string): DigestSettingsView;
   actionRequestViews?(botIds?: string[]): ActionRequestView[];
   profileProposalViews?(botIds?: string[]): Promise<ProfileProposalView[]>;
   matterStoreForOwner(ownerUserId?: string): Promise<MatterStore>;
@@ -747,15 +754,54 @@ export const mattersApi = {
     return this.matterPulse.get(botId) ?? defaultPulse();
   },
 
-  digestSettingsView(this: MatterCtx): DigestSettingsView {
-    return this.digestSettingsStore.get();
+  digestSettingsView(this: MatterCtx, ownerKey = "owner"): DigestSettingsView {
+    return this.digestSettingsStore.get(ownerKey);
   },
 
-  async updateDigestSettings(this: MatterCtx, patch: Partial<DigestSettingsView>): Promise<DigestSettingsView> {
-    return await this.digestSettingsStore.update(patch);
+  async updateDigestSettings(
+    this: MatterCtx,
+    patch: Partial<DigestSettingsView>,
+    ownerKey = "owner",
+  ): Promise<DigestSettingsView> {
+    return await this.digestSettingsStore.update(ownerKey, patch);
   },
 
-  async todayView(this: MatterCtx, allowedBotIds?: string[]): Promise<TodayView> {
+  /** 简报调度用：所有有设置或有 Bot 的 owner 及其可见 Bot。 */
+  async digestOwners(this: MatterCtx): Promise<Array<{ ownerKey: string; botIds: string[] }>> {
+    const defs = await this.registry.list();
+    const keys = new Set<string>(this.digestSettingsStore.ownerKeys());
+    keys.add("owner");
+    const byOwner = new Map<string, string[]>();
+    for (const def of defs) {
+      const ownerKey = def.ownerUserId?.trim() || "owner";
+      keys.add(ownerKey);
+      if (def.status === "active") {
+        const list = byOwner.get(ownerKey) ?? [];
+        list.push(def.id);
+        byOwner.set(ownerKey, list);
+      }
+    }
+    return [...keys].map((ownerKey) => ({ ownerKey, botIds: byOwner.get(ownerKey) ?? [] }));
+  },
+
+  digestState(this: MatterCtx, ownerKey = "owner"): DigestSettingsView & {
+    lastSentDate?: string;
+    digestCache?: { date: string; summary: string; generatedAt: number; narrative?: boolean };
+  } {
+    return this.digestSettingsStore.getState(ownerKey);
+  },
+
+  async markDigestSent(
+    this: MatterCtx,
+    ownerKey: string,
+    date: string,
+    summary: string,
+    narrative = false,
+  ): Promise<void> {
+    await this.digestSettingsStore.markSent(ownerKey, date, summary, narrative);
+  },
+
+  async todayView(this: MatterCtx, allowedBotIds?: string[], ownerKey = "owner"): Promise<TodayView> {
     const now = Date.now();
     const allowed = allowedBotIds ? new Set(allowedBotIds) : undefined;
     const stores = await this.matterStoresAll();
@@ -966,22 +1012,27 @@ export const mattersApi = {
     const completedToday = allMatters.filter((item) => item.closedAt !== undefined && item.closedAt >= dayStart && item.status === "done").length;
     const dueFollowUps = following.filter((item) => item.followUpAt !== undefined && item.followUpAt <= now).length;
     const waiting = following.filter((item) => item.status === "waiting").length;
+    const todayDate = localDateKey(now);
+    const baseSummary =
+      `今天有 ${needsYou.length} 件事等你决定，${following.length} 件在跟进` +
+      (dueFollowUps > 0 ? `，其中 ${dueFollowUps} 件该跟进了` : "") +
+      (completedToday > 0 ? `；已完成 ${completedToday} 件` : "") + "。";
+    const ownerDigestState = this.digestSettingsStore.getState(ownerKey);
+    const cachedSummary =
+      ownerDigestState.digestCache?.date === todayDate ? ownerDigestState.digestCache.summary : undefined;
     const digest: TodayDigest = {
-      date: localDateKey(now),
+      date: todayDate,
       generatedAt: now,
       needsYou: needsYou.length,
       dueFollowUps,
       following: following.length,
       completedToday,
-      summary:
-        `今天有 ${needsYou.length} 件事等你决定，${following.length} 件在跟进` +
-        (dueFollowUps > 0 ? `，其中 ${dueFollowUps} 件该跟进了` : "") +
-        (completedToday > 0 ? `；已完成 ${completedToday} 件` : "") + "。",
+      summary: cachedSummary || baseSummary,
     };
 
     return {
       generatedAt: now,
-      digestSettings: this.digestSettingsView(),
+      digestSettings: this.digestSettingsView(ownerKey),
       counts: {
         needsYou: needsYou.length,
         following: following.length,

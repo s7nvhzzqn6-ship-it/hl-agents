@@ -229,6 +229,8 @@ export class ActionGateStore {
     toolRisk?: string;
     args: unknown;
     autonomy: BotAutonomyLevel;
+    /** 宿主显式开启的危险操作审批（历史 requireToolApproval）：即使 open 模式也必须确认。 */
+    forceConfirm?: boolean;
     now?: number;
   }): Promise<ActionGateDecision> {
     await this.load();
@@ -238,9 +240,10 @@ export class ActionGateStore {
       const { riskClass, riskLabel } = classifyToolAction(input.toolName, input.toolRisk);
       const argsHash = actionArgsHash(input.toolName, input.args);
       const mode = this.state.mode;
-      // open 模式全部放开；standard 模式按动作分级与 Bot 自主级别判断。
-      if (mode === "open") return { decision: "allow" };
-      if (!requiresConfirm(riskClass, input.autonomy)) return { decision: "allow" };
+      // open 模式全部放开；standard 模式按动作分级与 Bot 自主级别判断；
+      // 宿主显式开启的 requireToolApproval 对危险工具始终确认（不依赖内存态阻塞审批）。
+      if (mode === "open" && !input.forceConfirm) return { decision: "allow" };
+      if (!input.forceConfirm && !requiresConfirm(riskClass, input.autonomy)) return { decision: "allow" };
 
       // 匹配一次性授权（工具 + 参数 + Bot + 事项一致且未过期/未消费）
       const grant = this.state.requests.find(
