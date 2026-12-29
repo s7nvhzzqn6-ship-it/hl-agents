@@ -109,11 +109,11 @@ export function NeedsTab({
       }
     }
     if (entry.source === "fact_proposal") {
-      navigate("/memory");
+      void navigate("/memory");
       return;
     }
     if (entry.source === "vault_proposal") {
-      navigate("/vault");
+      void navigate("/vault");
       return;
     }
     if (entry.source === "profile_proposal") {

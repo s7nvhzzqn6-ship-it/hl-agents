@@ -220,7 +220,7 @@ export function AppSidebar({
   const activeBotId = bots.some((bot) => bot.id === activeBotFromUrl) ? activeBotFromUrl : (bots[0]?.id ?? null);
 
   const go = (to: string): void => {
-    navigate(to);
+    void navigate(to);
     onNavigate?.();
   };
 

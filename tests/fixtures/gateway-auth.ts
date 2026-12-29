@@ -28,6 +28,36 @@ export async function gatewayLogin(base: string, username: string, password: str
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
 }
 
+/** 账号模式下非 owner 需要先被邀请为这台 Host 的成员才能登录本机 Host */
+export async function inviteGatewayUserToHost(
+  gwBase: string,
+  adminCookie: string,
+  memberCookie: string,
+  options: { hostId?: string; role?: "admin" | "member" | "viewer" } = {},
+): Promise<string> {
+  let hostId = options.hostId;
+  if (!hostId) {
+    const hostsRes = await fetch(gwBase + "/api/hosts", { headers: { cookie: adminCookie } });
+    if (!hostsRes.ok) throw new Error("list hosts failed: " + hostsRes.status + " " + (await hostsRes.text()));
+    const data = (await hostsRes.json()) as { hosts: Array<{ id: string }> };
+    hostId = data.hosts[0]?.id;
+    if (!hostId) throw new Error("inviteGatewayUserToHost: no host bound");
+  }
+  const inviteRes = await fetch(gwBase + `/api/hosts/${encodeURIComponent(hostId)}/invites`, {
+    method: "POST",
+    headers: { cookie: adminCookie, "content-type": "application/json" },
+    body: JSON.stringify({ role: options.role ?? "member" }),
+  });
+  if (!inviteRes.ok) throw new Error("host invite failed: " + inviteRes.status + " " + (await inviteRes.text()));
+  const invite = (await inviteRes.json()) as { invite: { token: string } };
+  const acceptRes = await fetch(gwBase + `/api/host-invites/${encodeURIComponent(invite.invite.token)}/accept`, {
+    method: "POST",
+    headers: { cookie: memberCookie },
+  });
+  if (!acceptRes.ok) throw new Error("host invite accept failed: " + acceptRes.status + " " + (await acceptRes.text()));
+  return hostId;
+}
+
 export async function createGatewayUser(
   base: string,
   adminCookie: string,

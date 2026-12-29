@@ -151,10 +151,10 @@ function AppInner() {
       return;
     }
     if (location.key !== "default" && window.history.length > 1) {
-      navigate(-1);
+      void navigate(-1);
       return;
     }
-    navigate("/chats");
+    void navigate("/chats");
   };
 
   const hasDesktopWindow = Boolean(desktopBridge()?.windowControls);
@@ -193,7 +193,7 @@ function AppInner() {
         onOpenChange={setCreateLocalRoomOpen}
         onCreated={(roomId) => {
           void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
-          navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
+          void navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
         }}
       />
       {gatewayMode ? (
@@ -202,7 +202,7 @@ function AppInner() {
           onOpenChange={setCreateSharedRoomOpen}
           onCreated={(roomId) => {
             void queryClient.invalidateQueries({ queryKey: ["shared-rooms"] });
-            navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
+            void navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
           }}
         />
       ) : null}

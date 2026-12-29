@@ -7,7 +7,7 @@ import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 import type { NodeDeployer } from "../../packages/host/src/node-deployer.ts";
-import { createGatewayUser, gatewayLogin, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
+import { createGatewayUser, gatewayLogin, inviteGatewayUserToHost, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
 async function start(dir: string, deployer: NodeDeployer, gatewayUrl: string) {
   return startWebServer({
@@ -148,7 +148,9 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     assert.equal(afterView.deployment.ownerNodeId, undefined);
     assert.equal(afterView.deployment.workspace, undefined);
     assert.equal(afterView.nodeOnline, false);
-    // 普通 member 无 node:manage 权限
+    // 普通 member 无 node:manage 权限（需先成为这台 Host 的成员才能登录 Host）
+    const memberGatewayCookie = await gatewayLogin(gwBase, "member1", "member1-pass");
+    await inviteGatewayUserToHost(gwBase, adminGatewayCookie, memberGatewayCookie);
     const memberCookie = await login("member1", "member1-pass");
     const memberNodes = await fetch(base + "/api/nodes", { headers: { cookie: memberCookie } });
     assert.equal(memberNodes.status, 403);
@@ -267,6 +269,8 @@ test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败�
     const list2Data = await list2.json() as { instances: Array<{ instanceId: string }> };
     assert.ok(!list2Data.instances.some((i) => i.instanceId === "node-failed"));
 
+    const memberGatewayCookie = await gatewayLogin(gwBase, "member2", "member2-pass");
+    await inviteGatewayUserToHost(gwBase, adminGatewayCookie, memberGatewayCookie);
     const memberCookie = await login("member2", "member2-pass");
     const memberDeploy = await fetch(base + "/api/nodes/deploy", {
       method: "POST", headers: { cookie: memberCookie, "content-type": "application/json" },

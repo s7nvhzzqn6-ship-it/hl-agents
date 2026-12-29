@@ -116,7 +116,7 @@ export function LibraryPage() {
 
   const openPage = (path: string) => {
     const query = activeBotId ? `?bot=${encodeURIComponent(activeBotId)}` : "";
-    navigate(path + query);
+    void navigate(path + query);
   };
 
   const header = (

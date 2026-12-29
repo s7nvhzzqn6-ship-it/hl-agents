@@ -542,7 +542,7 @@ function ChatSession({
           onClose={() => setVoiceOpen(false)}
           onOpenVoiceSettings={() => {
             setVoiceOpen(false);
-            navigate("/settings");
+            void navigate("/settings");
           }}
         />
       ) : null}
@@ -576,7 +576,7 @@ export function ChatPage() {
       if (url.origin !== window.location.origin) return;
       const dm = url.searchParams.get("dm")?.trim();
       if (dm) {
-        navigate(`/connections?dm=${encodeURIComponent(dm)}`);
+        void navigate(`/connections?dm=${encodeURIComponent(dm)}`);
         return;
       }
       const next = new URLSearchParams();
@@ -585,7 +585,7 @@ export function ChatPage() {
       if (targetBot) next.set("bot", targetBot);
       if (targetTurn) next.set("turn", targetTurn);
       setDeepLinkNonce(Date.now());
-      navigate("/chats" + (next.toString() ? `?${next.toString()}` : ""));
+      void navigate("/chats" + (next.toString() ? `?${next.toString()}` : ""));
     };
     navigator.serviceWorker.addEventListener("message", onMessage);
     return () => navigator.serviceWorker.removeEventListener("message", onMessage);

@@ -252,7 +252,10 @@ export function inferCapabilityRequirements(input: string): CapabilityRequiremen
       raw,
     );
   if ((!emailMatched || explicitMessage) && /(?:消息|私聊|聊天记录|通知|短信|微信|message|chat|dm)/i.test(raw)) {
-    const sending = /(?:发|发送|发给|回复|转发).{0,10}(?:消息|私聊|短信|微信)|(?:send|reply|forward).{0,20}(?:message|chat|dm|sms)/i.test(raw);
+    const sending =
+      /(?:发|发送|发给|回复|转发|弹|推送).{0,10}(?:消息|私聊|短信|微信|通知)|(?:send|reply|forward|push|notify).{0,20}(?:message|chat|dm|sms|notification)/i.test(
+        raw,
+      );
     add(
       sending
         ? {

@@ -6,7 +6,7 @@ import path from "node:path";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
-import { createGatewayUser, gatewayLogin, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
+import { createGatewayUser, gatewayLogin, inviteGatewayUserToHost, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
 async function start(dir: string, gatewayUrl: string) {
   return startWebServer({
@@ -85,7 +85,9 @@ test("两类模板：CRUD / 隔离 / 创建 Bot 套用 / 导入导出闭环", as
     const fromTpl = await createdWithTpl.json() as { id: string; botTemplateId?: string };
     assert.equal(fromTpl.botTemplateId, saved.template.id);
 
-    // 用户隔离：member 看不到 owner 的 Bot 模板
+    // 用户隔离：member 看不到 owner 的 Bot 模板（需先成为这台 Host 的成员才能登录 Host）
+    const memberGatewayCookie = await gatewayLogin(gwBase, "member1", "member1-pass");
+    await inviteGatewayUserToHost(gwBase, adminGatewayCookie, memberGatewayCookie);
     const memberCookie = await login("member1", "member1-pass");
     const memberList = await fetch(base + "/api/bot-templates", { headers: { cookie: memberCookie } });
     const memberData = await memberList.json() as { templates: Array<{ id: string }> };

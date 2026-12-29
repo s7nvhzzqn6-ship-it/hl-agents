@@ -6,6 +6,7 @@ import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
 import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { inviteGatewayUserToHost } from "../fixtures/gateway-auth.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -92,6 +93,11 @@ test("桌面控制权限：仅 desktopControlUserId 可使用电脑能力，切�
     });
     assert.equal(adminLogin.status, 200);
     const adminCookie = cookieOf(adminLogin.res);
+    // 账号模式下非 owner 需先被邀请为这台 Host 的成员才能登录 Host
+    const aliceGwLogin = await api(gwBase, "POST", "/api/auth/login", {
+      body: { username: "alice", password: "alice-pass" },
+    });
+    await inviteGatewayUserToHost(gwBase, adminGwCookie, cookieOf(aliceGwLogin.res), { hostId: "admin-pc" });
     const aliceLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-pass" },
     });
@@ -119,16 +125,7 @@ test("桌面控制权限：仅 desktopControlUserId 可使用电脑能力，切�
       assert.equal(res.body.error.code, "DESKTOP_CONTROL_FORBIDDEN");
     }
 
-    // 先把 alice 加入共享 Host 成员，再授予桌面控制
-    const invite = await api(gwBase, "POST", "/api/hosts/admin-pc/invites", {
-      cookie: adminGwCookie,
-      body: { role: "member" },
-    });
-    assert.equal(invite.status, 201);
-    const accepted = await api(gwBase, "POST", `/api/host-invites/${encodeURIComponent(invite.body.invite.token)}/accept`, {
-      cookie: aliceCookie,
-    });
-    assert.equal(accepted.status, 200);
+    // alice 已在上方被邀请为共享 Host 成员；下面验证直接授予桌面控制
     // 共享 Host 的普通成员不能读取整机备份/保管库等 Host 级敏感资源
     const deniedBackup = await api(base, "GET", "/api/backup", { cookie: aliceCookie });
     assert.equal(deniedBackup.status, 403);

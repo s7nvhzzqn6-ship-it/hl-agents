@@ -241,7 +241,11 @@ test("computer runtime: 禁用时不注入工具，启用后只暴露 computer_t
     ]);
     const subAgentSystem = subAgentFirst.messages[0]?.content ?? "";
     assert.match(subAgentSystem, /主助手委派的电脑操作执行子代理/);
-    assert.equal(subAgentFirst.messages.at(-1)?.content, "查看屏幕上的按钮");
+    // 动态上下文以“系统注入”消息追加在末尾；委派目标仍在子代理请求上下文里
+    const subAgentGoal = [...subAgentFirst.messages]
+      .reverse()
+      .find((message) => message.role === "user" && message.content === "查看屏幕上的按钮");
+    assert.ok(subAgentGoal, "子代理上下文应包含委派目标");
     // 子代理第二次请求：截图步骤结果留在子代理上下文里
     const subAgentFollowUp = provider.requests[3];
     assert.ok(subAgentFollowUp);

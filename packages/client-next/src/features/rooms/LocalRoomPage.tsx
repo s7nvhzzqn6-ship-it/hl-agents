@@ -103,7 +103,7 @@ export function LocalRoomPage() {
         const status = (caught as { status?: number } | null)?.status;
         if (status === 404) {
           toast.error("群聊不存在或已被删除");
-          navigate("/chats", { replace: true });
+          void navigate("/chats", { replace: true });
           return;
         }
         const message = errorMessage(caught);
@@ -175,7 +175,7 @@ export function LocalRoomPage() {
     if (event.roomId !== roomId && event.roomId !== "__resync__") return;
     if (event.action === "deleted" && event.roomId === roomId) {
       toast.info("群聊已删除");
-      navigate("/chats", { replace: true });
+      void navigate("/chats", { replace: true });
       return;
     }
     if (event.action !== "read") scheduleRefresh();
@@ -193,7 +193,7 @@ export function LocalRoomPage() {
     if (event.roomId !== roomId) return;
     if (event.action === "deleted") {
       toast.info("群聊已删除");
-      navigate("/chats", { replace: true });
+      void navigate("/chats", { replace: true });
       return;
     }
     if (event.action === "updated") scheduleRefresh();
@@ -575,7 +575,7 @@ export function LocalRoomPage() {
           }}
           onDeleted={() => {
             setSettingsOpen(false);
-            navigate("/chats", { replace: true });
+            void navigate("/chats", { replace: true });
           }}
         />
       ) : null}

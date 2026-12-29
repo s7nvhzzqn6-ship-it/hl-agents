@@ -6,7 +6,7 @@ import path from "node:path";
 import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
-import { createGatewayUser, gatewayLogin, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
+import { createGatewayUser, gatewayLogin, inviteGatewayUserToHost, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
 async function start(dir: string, gatewayUrl: string): Promise<RunningWebServer> {
   return startWebServer({
@@ -47,6 +47,8 @@ test("SSE 隔离：viewer 访问 owner 的 bot 事件端点返回 403", async ()
     });
     assert.equal(cr.status, 201);
     const bot = await cr.json() as { id: string };
+    const viewerGatewayCookie = await gatewayLogin(gwBase, "viewer1", "viewer1-pass");
+    await inviteGatewayUserToHost(gwBase, adminGatewayCookie, viewerGatewayCookie, { role: "viewer" });
     const viewer = await login("viewer1", "viewer1-pass");
     const sse = await fetch(base + "/api/bots/" + bot.id + "/events", {
       headers: { cookie: viewer, Accept: "text/event-stream" },

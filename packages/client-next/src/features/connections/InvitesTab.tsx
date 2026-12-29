@@ -133,7 +133,7 @@ export function InvitesTab({
             : "已加入共享群聊",
       );
       const roomId = result.room?.id ?? invite.roomId;
-      navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
+      void navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
     } catch (caught) {
       if (classifyGatewayError(caught)) await load();
       else toast.error(errorMessage(caught, "接受邀请失败"));

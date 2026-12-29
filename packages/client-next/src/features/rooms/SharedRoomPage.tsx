@@ -74,7 +74,7 @@ export function SharedRoomPage() {
   const leaveToChats = useCallback(
     (message?: string, replace = true) => {
       if (message) toast.info(message);
-      navigate("/chats", { replace });
+      void navigate("/chats", { replace });
     },
     [navigate],
   );
@@ -347,7 +347,7 @@ export function SharedRoomPage() {
       await gatewayApi.leaveSharedRoom(roomId);
       toast.success("已退出群聊");
       setLeaveOpen(false);
-      navigate("/chats", { replace: true });
+      void navigate("/chats", { replace: true });
     } catch (caught) {
       toast.error(errorMessage(caught));
       setLeaving(false);
@@ -439,7 +439,7 @@ export function SharedRoomPage() {
                       }}
                       onOpenInviteCenter={() => {
                         setMembersOpen(false);
-                        navigate("/connections?tab=invites");
+                        void navigate("/connections?tab=invites");
                       }}
                       onRequestBot={(userId, name) => void requestBot(userId, name)}
                       onRemoveBot={(botMemberId, nickname) => void removeBot(botMemberId, nickname)}

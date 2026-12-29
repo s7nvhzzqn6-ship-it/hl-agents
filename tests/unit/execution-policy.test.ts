@@ -76,6 +76,20 @@ test("execution policy: 查邮箱是单步外部任务并要求真实邮箱能�
   assert.ok(mixed.includes("email.read"));
   assert.ok(mixed.includes("messages.send"));
   assert.equal(inferCapabilityRequirements("帮我发邮件给张三").some((req) => req.id === "email.send"), true);
+
+  // “弹一条消息/通知”是发送动作，不能误判成读取消息；连接器的 notify/send 工具应命中
+  const notifyReqs = inferCapabilityRequirements("帮我弹一条消息，说我的任务完成了");
+  assert.deepEqual(notifyReqs.map((req) => req.id), ["messages.send"]);
+  assert.deepEqual(
+    matchCapabilityTools(
+      [
+        { name: "read", description: "Read a file" },
+        { name: "connector_windows_notify_send", description: "弹 Windows 通知" },
+      ],
+      notifyReqs,
+    ),
+    ["connector_windows_notify_send"],
+  );
 });
 
 test("execution policy: 目标 Bot 缺少所需能力时在委派前拦截", () => {

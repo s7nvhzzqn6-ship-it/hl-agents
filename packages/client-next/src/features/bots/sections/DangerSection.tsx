@@ -33,7 +33,7 @@ export function DangerSection({ bot }: { bot: BotDetail }) {
         queryClient.removeQueries({ queryKey: ["bot", bot.id] });
         queryClient.removeQueries({ queryKey: ["bot-settings", bot.id] });
         toast.success(`已永久删除 ${bot.name}`);
-        navigate("/agents");
+        void navigate("/agents");
         return;
       }
       if (kind === "resetConversation") {

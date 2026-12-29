@@ -41,7 +41,7 @@ export function useActiveBot(): ActiveBotState {
     (id: string) => {
       const params = new URLSearchParams(location.search);
       params.set("bot", id);
-      navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: true });
+      void navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: true });
     },
     [location.pathname, location.search, navigate],
   );

@@ -89,7 +89,7 @@ export function InboxPage() {
       ]);
       if (variables.action === "accept") {
         toast.success("已采纳建议并交给 Bot 运行");
-        navigate(`/chats?bot=${encodeURIComponent(variables.botId)}`);
+        await navigate(`/chats?bot=${encodeURIComponent(variables.botId)}`);
       } else {
         toast.success("已忽略主动建议");
       }

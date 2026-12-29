@@ -4408,20 +4408,24 @@ export class BotManager {
       gate = { activeHolder: null, waiters: [] };
       this.executionGates.set(botId, gate);
     }
-    let released = false;
-    const makeRelease = (): (() => void) => () => {
-      if (released) return;
-      released = true;
-      const current = this.executionGates.get(botId);
-      if (!current) return;
-      const next = current.waiters.shift();
-      if (next) {
-        current.activeHolder = next.holder;
-        next.resolve(makeRelease());
-      } else {
-        current.activeHolder = null;
-        this.executionGates.delete(botId);
-      }
+    // 每个 release 闭包必须有各自的幂等标记：交接给下一个等待者时不能共用
+    // 上一个持有者已置位的标记，否则新持有者调用 release 会成为空操作，执行权永久卡死。
+    const makeRelease = (): (() => void) => {
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const current = this.executionGates.get(botId);
+        if (!current) return;
+        const next = current.waiters.shift();
+        if (next) {
+          current.activeHolder = next.holder;
+          next.resolve(makeRelease());
+        } else {
+          current.activeHolder = null;
+          this.executionGates.delete(botId);
+        }
+      };
     };
     if (gate.activeHolder === null) {
       gate.activeHolder = holder;
