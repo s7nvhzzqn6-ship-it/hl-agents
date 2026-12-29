@@ -39,3 +39,13 @@ export {
   type UserRecord,
   type UserRepository,
 } from "./repositories.ts";
+export {
+  authRuntimeColumnsMigration,
+  gatewayMigrations,
+  importLegacyAuthJsonIfNeeded,
+  SqliteAuthSessionStore,
+  SqliteAuthUserStore,
+  type LegacyAuthImportResult,
+  type SqliteAuthSessionStoreOptions,
+  type SqliteAuthUserStoreOptions,
+} from "./sqlite-auth.ts";

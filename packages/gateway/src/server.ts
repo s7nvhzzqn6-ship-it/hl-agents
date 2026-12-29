@@ -23,8 +23,15 @@ import {
   DEFAULT_GATEWAY_CA_CERT,
   DEFAULT_GATEWAY_STUN_URLS,
   type GatewayConfig,
+  type GatewayStorageMode,
 } from "./kernel/config.ts";
 import { createAccessLogger, createRequestId } from "./kernel/observability.ts";
+import {
+  gatewayMigrations,
+  importLegacyAuthJsonIfNeeded,
+  MigrationRunner,
+  SqliteDatabase,
+} from "./storage/index.ts";
 import {
   DEFAULT_TURN_TTL_SECONDS,
   P2PSignalingService,
@@ -132,6 +139,12 @@ export interface GatewayOptions {
   dataDir?: string;
   /** 集中配置（来自 kernel/loadGatewayConfig）；作为各选项的缺省值，直接选项优先 */
   config?: GatewayConfig;
+  /** 存储模式；缺省取 config.storage.mode 或 HL_GATEWAY_STORAGE，默认 json */
+  storageMode?: GatewayStorageMode;
+  /** SQLite 数据库文件路径（仅 storageMode=sqlite 时使用）；默认 <dataDir>/gateway.sqlite */
+  sqlitePath?: string;
+  /** 直接传入已打开的 SQLite 数据库；提供时不再打开新连接（仍由 Gateway 在 close 时关闭） */
+  database?: SqliteDatabase;
   /** Gateway 网页控制台静态目录，默认 packages/gateway/public */
   publicDir?: string;
   host?: string;
@@ -208,6 +221,10 @@ export interface RunningGateway {
   entryUrl?: string;
   /** 启动时使用的集中配置（若调用方传入） */
   config?: GatewayConfig;
+  /** 实际使用的存储模式（默认 json） */
+  storageMode?: GatewayStorageMode;
+  /** SQLite 数据库（仅 sqlite 存储模式存在；close 后关闭） */
+  database?: SqliteDatabase;
   /** 实际运行版本号（健康检查/就绪检查） */
   version?: string;
   /** 服务是否已初始化且未进入关闭流程 */
@@ -292,6 +309,19 @@ function parseEnvUrlList(name: string, fallback: readonly string[]): readonly st
     .filter((item) => item.length > 0);
 }
 
+function resolveStorageMode(options: GatewayOptions, config: GatewayConfig | undefined): GatewayStorageMode {
+  if (options.database) return "sqlite";
+  if (options.storageMode !== undefined) {
+    if (options.storageMode === "json" || options.storageMode === "sqlite") return options.storageMode;
+    throw new Error(`Invalid storageMode: ${String(options.storageMode)}`);
+  }
+  if (config) return config.storage.mode;
+  const raw = process.env.HL_GATEWAY_STORAGE?.trim().toLowerCase();
+  if (!raw) return "json";
+  if (raw === "json" || raw === "sqlite") return raw;
+  throw new Error(`Invalid HL_GATEWAY_STORAGE: ${process.env.HL_GATEWAY_STORAGE}, expected one of json, sqlite`);
+}
+
 function rejectUpgrade(socket: import("node:stream").Duplex, status: number, reason: string): void {
   try {
     socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -358,6 +388,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const config = options.config;
   const dataDir = options.dataDir ?? config?.dataDir;
   if (!dataDir) throw new Error("GatewayOptions requires dataDir or config.dataDir");
+  const storageMode = resolveStorageMode(options, config);
   const version = options.version ?? config?.version ?? process.env.HL_VERSION ?? "0.0.0";
   const port = options.port ?? config?.server.port ?? 0;
   const host = options.host ?? config?.server.host ?? "127.0.0.1";
@@ -401,8 +432,28 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   let initialized = false;
   let closing = false;
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  let database: SqliteDatabase | undefined;
+  if (storageMode === "sqlite") {
+    database = options.database ?? new SqliteDatabase(options.sqlitePath ?? path.join(dataDir, "gateway.sqlite"));
+    try {
+      new MigrationRunner(database, gatewayMigrations).migrate();
+      const imported = importLegacyAuthJsonIfNeeded({ dataDir, db: database });
+      if (imported && (imported.users > 0 || imported.sessions > 0 || imported.skipped > 0)) {
+        options.logger?.({
+          event: "gateway.storage.legacy_auth_imported",
+          users: imported.users,
+          sessions: imported.sessions,
+          skipped: imported.skipped,
+        });
+      }
+    } catch (error) {
+      if (!options.database) database.close();
+      throw error;
+    }
+  }
   const accounts = new GatewayAccounts({
     dataDir,
+    ...(database ? { database } : {}),
     secure: options.secure ?? publicUrl?.startsWith("https://") ?? false,
     ...(options.sessionTtlMs !== undefined ? { sessionTtlMs: options.sessionTtlMs } : {}),
     ...(options.sessionRenewMinIntervalMs !== undefined ? { renewMinIntervalMs: options.sessionRenewMinIntervalMs } : {}),
@@ -813,13 +864,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
 
       if (method === "GET" && pathname === "/api/ready") {
-        const ready = initialized && !closing;
+        const storageOk = database ? database.healthCheck().ok : true;
+        const ready = initialized && !closing && storageOk;
         sendJson(res, ready ? 200 : 503, {
           ok: ready,
           version,
           uptimeMs: Math.max(0, Date.now() - startedAtMs),
           checks: {
-            storage: "ok",
+            storage: storageOk ? "ok" : "error",
             transport: { v2: transportV2 },
             p2p: p2pEnabled,
           },
@@ -2686,8 +2738,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       ? { entryPort: entryActualPort, entryUrl: `http://${entryHostForUrl}:${entryActualPort}` }
       : {}),
     ...(config ? { config } : {}),
+    storageMode,
+    ...(database ? { database } : {}),
     version,
-    isReady: () => initialized && !closing,
+    isReady: () => initialized && !closing && (!database || database.healthCheck().ok),
     close: async () => {
       closing = true;
       rooms.shutdown();
@@ -2725,6 +2779,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         hosts.flush(),
         push.flush(),
       ]);
+      database?.close();
     },
   };
 }
