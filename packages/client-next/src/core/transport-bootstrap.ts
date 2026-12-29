@@ -14,7 +14,7 @@
 import { isClientTransportEligiblePath, setClientTransport } from "@hl/client/core";
 import type { ClientTransportBody, ClientTransportBridge } from "@hl/client/core";
 import { TransportManager } from "./transport/manager.ts";
-import type { TransportAdapterFactories } from "./transport/manager.ts";
+import type { TransportAdapterFactories, TransportManagerSnapshot } from "./transport/manager.ts";
 import { createRelayTransport } from "./transport/relay-adapter.ts";
 import { createP2PTransport } from "./transport/p2p-adapter.ts";
 import { readableToStream } from "./transport/streams.ts";
@@ -199,6 +199,38 @@ function createClientTransportBridge(manager: TransportManager): ClientTransport
 let initialized = false;
 let activeManager: TransportManager | null = null;
 let unloadHandler: (() => void) | null = null;
+const transportStatusListeners = new Set<(snapshot: TransportManagerSnapshot | null) => void>();
+
+function notifyTransportStatus(): void {
+  const snapshot = activeManager?.snapshot() ?? null;
+  for (const listener of [...transportStatusListeners]) {
+    try {
+      listener(snapshot);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+/** Snapshot of the active client transport (or null when native/local mode). */
+export function getClientTransportSnapshot(): TransportManagerSnapshot | null {
+  return activeManager?.snapshot() ?? null;
+}
+
+/** Subscribe to transport connection mode changes for UI indicators. */
+export function subscribeClientTransport(
+  listener: (snapshot: TransportManagerSnapshot | null) => void,
+): () => void {
+  transportStatusListeners.add(listener);
+  try {
+    listener(activeManager?.snapshot() ?? null);
+  } catch {
+    // ignore listener errors
+  }
+  return () => {
+    transportStatusListeners.delete(listener);
+  };
+}
 
 /**
  * Initialize the feature-flagged client transport once. Safe to call
@@ -233,9 +265,11 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
           (change.activeKind ? ` (${change.activeKind})` : ""),
         change.error ?? "",
       );
+      notifyTransportStatus();
     },
   });
   activeManager = manager;
+  notifyTransportStatus();
 
   setClientTransport(createClientTransportBridge(manager));
   bootstrapGlobals.__hlTransportManager = manager;
@@ -247,11 +281,15 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
 
   try {
     const attempt = manager.connect();
-    attempt.catch((error: unknown) => {
-      debugWarn("[transport] initial connect failed", error);
-    });
+    attempt
+      .then(() => notifyTransportStatus())
+      .catch((error: unknown) => {
+        debugWarn("[transport] initial connect failed", error);
+        notifyTransportStatus();
+      });
   } catch (error) {
     debugWarn("[transport] initial connect failed", error);
+    notifyTransportStatus();
   }
   debugWarn("[transport] initialized", { relayUrl, priority });
   return true;
@@ -261,6 +299,7 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
 export function disposeClientTransport(): void {
   const manager = activeManager;
   activeManager = null;
+  notifyTransportStatus();
   setClientTransport(null);
   if (bootstrapGlobals.__hlTransportManager === manager) {
     bootstrapGlobals.__hlTransportManager = undefined;

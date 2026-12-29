@@ -20,6 +20,8 @@ export {
   disposeClientTransport,
   isClientTransportActive,
   getClientTransportManager,
+  getClientTransportSnapshot,
+  subscribeClientTransport,
   openHostWebSocket,
   hostFetch,
   type ClientTransportMeta,

@@ -21,6 +21,7 @@ import { api, gatewayApi, useGatewayEvent, useGatewayEventVersion, useHostEvent 
 import { SidebarRow, SidebarSection } from "../ui/layout/index.ts";
 import { Avatar, Badge, Spinner } from "../ui/kit/index.ts";
 import { ThemeToggle } from "../ui/theme.tsx";
+import { TransportStatusBadge } from "./TransportStatusBadge.tsx";
 
 const NAV_ITEMS = [
   { path: "/chats", label: "对话", icon: MessageCircle, match: (p: string) => p === "/chats" || p.startsWith("/rooms/") },
@@ -901,6 +902,9 @@ export function AppSidebar({
         ) : null}
         </div>
       )}
+      <div className="shrink-0 px-2 pb-2 pt-1">
+        <TransportStatusBadge />
+      </div>
     </div>
   );
 }
