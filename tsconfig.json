@@ -19,6 +19,7 @@
       "@hl/host": ["./packages/host/src/index.ts"],
       "@hl/gateway": ["./packages/gateway/src/index.ts"],
       "@hl/contracts": ["./packages/contracts/src/index.ts"],
+      "@hl/transport": ["./packages/transport/src/index.ts"],
       "@hl/domain-bots": ["./packages/domain-bots/src/index.ts"],
       "@hl/domain-memory": ["./packages/domain-memory/src/index.ts"],
       "@hl/domain-intelligence": ["./packages/domain-intelligence/src/index.ts"],

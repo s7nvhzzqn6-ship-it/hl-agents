@@ -6,3 +6,4 @@ export { queryClient, createQueryClient } from "./query.ts";
 export { GatewayEventsProvider, useGatewayConnection } from "./GatewayEventsProvider.tsx";
 export { useGatewayEvent, useGatewayEventVersion, emitGatewayEvent } from "./gateway-events.ts";
 export { useHostEvents, useHostEvent } from "./use-host-events.ts";
+export * from "./transport/index.ts";
