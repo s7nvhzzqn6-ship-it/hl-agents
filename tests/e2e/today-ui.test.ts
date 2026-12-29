@@ -86,12 +86,12 @@ test("今天页 UI：待你决定卡片可一键回答，随后进入在跟进�
     // 切到“在跟进”，打开详情抽屉
     await page.getByRole("tab", { name: /在跟进/ }).click();
     await page.getByTestId("today-page").getByRole("button", { name: "换护照" }).click();
-    await page.getByRole("dialog", { name: "事项详情" }).waitFor({ timeout: 10_000 });
-    await page.getByText("要办成什么样").waitFor({ timeout: 10_000 });
-    await page.getByText("拿到新护照并确认信息无误").waitFor({ timeout: 10_000 });
-    await page.getByText("已回答，负责助理继续跟进").waitFor({ timeout: 10_000 });
+    const drawer = page.getByRole("dialog", { name: "换护照" });
+    await drawer.waitFor({ timeout: 10_000 });
+    await drawer.getByText("要办成什么样").waitFor({ timeout: 10_000 });
+    await drawer.getByText("拿到新护照并确认信息无误").waitFor({ timeout: 10_000 });
+    await drawer.getByText("已回答，负责助理继续跟进").waitFor({ timeout: 10_000 });
     // 相关对话记录展示可读摘要，不泄露内部提示词
-    const drawer = page.getByRole("dialog", { name: "事项详情" });
     await drawer.getByText("你回答了「换护照」的问题").waitFor({ timeout: 10_000 });
     assert.doesNotMatch(await drawer.innerText(), /matter_ask|用户回答了你之前的问题/);
 

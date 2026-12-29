@@ -31,7 +31,7 @@ export function AppShell({
 
   return (
     <ShellContext.Provider value={value}>
-      <div className="flex h-dvh w-full overflow-hidden bg-[var(--canvas)] text-[var(--text-1)]">
+      <div className="app-shell flex h-dvh w-full overflow-hidden bg-[var(--canvas)] text-[var(--text-1)]">
         {!value.sidebarCollapsed ? (
           <aside className="hidden h-full w-[268px] shrink-0 flex-col border-r border-[var(--hairline)] bg-[var(--sidebar)] md:flex">
             {sidebar}

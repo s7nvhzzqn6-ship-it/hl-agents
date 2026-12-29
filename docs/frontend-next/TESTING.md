@@ -25,6 +25,8 @@
 - `tests/next/frontend-next-ux.test.ts`：分组侧栏、搜索与折叠持久化、头部固定（滚到底不消失）、根页面/子页面关闭语义、Windows 风格窗口控制（mock 桌面 bridge）、登录页窗口控制、移动端无横向溢出与抽屉 Esc/角色。
 - `tests/next/frontend-next-interact.test.ts`：逐页模拟人工点击：对话/今天/助理（新建 Bot、完整配置 Tab）/连接/Gateway/能力/资源库/例行任务/设置/UI Kit/本地群聊。
 - `tests/next/frontend-next-gateway-interact.test.ts`：Gateway 模式点击交互：好友分组、连接页三 Tab、邀请中心、共享群聊进入/发送/关闭返回。
+- 旧 UI 回归已适配新界面：`tests/e2e/today-ui.test.ts`（新事项弹窗标题/详情）、`tests/e2e/local-anonymous-ui.test.ts`（侧栏「连接」入口与本地匿名不请求 Gateway）、`tests/e2e/memory-ui.test.ts`。
+- `pnpm ios:smoke`：iOS PWA 视口/键盘避让（`.app-shell`/`keyboard-open`/`.composer-dock`）、触屏输入 ≥16px、多行自增高、`?turn=` 深链与 SW postMessage 高亮、新版本提示。
 
 ## 性能关注
 

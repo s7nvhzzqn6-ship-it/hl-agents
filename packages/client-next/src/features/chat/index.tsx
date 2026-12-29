@@ -72,7 +72,13 @@ const ArtifactViewer = lazy(() =>
   import("./content/artifact-viewer.tsx").then((module) => ({ default: module.ArtifactViewer })),
 );
 
-function ChatSession({ bot }: { bot: BotSummary }) {
+function ChatSession({
+  bot,
+  deepLinkNonce,
+}: {
+  bot: BotSummary;
+  deepLinkNonce: number;
+}) {
   const {
     snapshot,
     turns: historyTurns,
@@ -93,10 +99,11 @@ function ChatSession({ bot }: { bot: BotSummary }) {
     resolveApproval,
   } = useChatSession(bot.id);
 
-  const [, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
+  const handledDeepLinkRef = useRef("");
 
   const handleSend = useCallback(
     async (text: string, attachments: AttachmentView[]) => {
@@ -142,6 +149,21 @@ function ChatSession({ bot }: { bot: BotSummary }) {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [turns, approvals.length]);
+
+  // 通知深链：定位到指定的回合并短暂高亮（支持 ?turn=<id> 与 SW postMessage 再次触发）。
+  const deepLinkTurnId = searchParams.get("turn")?.trim() ?? "";
+  useEffect(() => {
+    if (!deepLinkTurnId) return;
+    const key = `${deepLinkTurnId}:${deepLinkNonce}`;
+    if (handledDeepLinkRef.current === key) return;
+    const element = document.getElementById(`turn-${deepLinkTurnId}`);
+    if (!element) return;
+    handledDeepLinkRef.current = key;
+    stickRef.current = false;
+    element.scrollIntoView({ block: "center" });
+    element.classList.add("deep-link-highlight");
+    window.setTimeout(() => element.classList.remove("deep-link-highlight"), 2600);
+  }, [deepLinkTurnId, deepLinkNonce, turns]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -395,7 +417,7 @@ function ChatSession({ bot }: { bot: BotSummary }) {
                   </div>
                 )}
               </div>
-              <div className="shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-6">
+              <div className="composer-dock shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-6">
                 <div className="mx-auto w-full max-w-[820px] space-y-2.5">
                   {approvals.length > 0 ? (
                     <div className="thin-scroll max-h-[38dvh] space-y-2 overflow-y-auto sm:max-h-64">
@@ -503,12 +525,43 @@ function ChatSession({ bot }: { bot: BotSummary }) {
 export function ChatPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const [deepLinkNonce, setDeepLinkNonce] = useState(0);
   const botsQuery = useQuery({
     queryKey: ["bots"],
     queryFn: () => api.bots(),
     staleTime: 10_000,
     retry: false,
   });
+
+  // Service Worker 通知点击：已打开的页面直接路由，不整页刷新。
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent): void => {
+      const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (!data || data.type !== "hl:navigate" || typeof data.url !== "string") return;
+      let url: URL;
+      try {
+        url = new URL(data.url, window.location.origin);
+      } catch {
+        return;
+      }
+      if (url.origin !== window.location.origin) return;
+      const dm = url.searchParams.get("dm")?.trim();
+      if (dm) {
+        navigate(`/connections?dm=${encodeURIComponent(dm)}`);
+        return;
+      }
+      const next = new URLSearchParams();
+      const targetBot = url.searchParams.get("bot")?.trim();
+      const targetTurn = url.searchParams.get("turn")?.trim();
+      if (targetBot) next.set("bot", targetBot);
+      if (targetTurn) next.set("turn", targetTurn);
+      setDeepLinkNonce(Date.now());
+      navigate("/chats" + (next.toString() ? `?${next.toString()}` : ""));
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, [navigate]);
   const bots = useMemo(() => botsQuery.data ?? [], [botsQuery.data]);
   const requestedBotId = searchParams.get("bot");
   const activeBot = useMemo(() => {
@@ -556,7 +609,7 @@ export function ChatPage() {
 
   return (
     <SidePanelProvider botId={activeBot.id}>
-      <ChatSession key={activeBot.id} bot={activeBot} />
+      <ChatSession key={activeBot.id} bot={activeBot} deepLinkNonce={deepLinkNonce} />
     </SidePanelProvider>
   );
 }

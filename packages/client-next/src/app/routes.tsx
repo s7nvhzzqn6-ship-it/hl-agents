@@ -92,6 +92,11 @@ function legacyTarget(location: { pathname: string; search: string }): string | 
   return null;
 }
 
+function RootRedirect() {
+  const location = useLocation();
+  return <Navigate to={"/chats" + location.search} replace />;
+}
+
 function RouteFallback() {
   return (
     <div className="flex h-full items-center justify-center gap-2 text-[12.5px] text-[var(--text-3)]">
@@ -108,7 +113,7 @@ export function AppRoutes() {
   return (
     <Suspense fallback={<RouteFallback />}>
       <Routes>
-          <Route path="/" element={<Navigate to="/chats" replace />} />
+          <Route path="/" element={<RootRedirect />} />
           <Route path="/chats" element={<ChatPage />} />
           <Route path="/today" element={<TodayPage />} />
           <Route path="/agents" element={<AgentsPage />} />
