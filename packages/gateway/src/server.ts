@@ -27,8 +27,9 @@ import {
 } from "./kernel/config.ts";
 import { createAccessLogger, createRequestId } from "./kernel/observability.ts";
 import {
-  gatewayMigrations,
+  gatewayHostMigrations,
   importLegacyAuthJsonIfNeeded,
+  importLegacyHostsJsonIfNeeded,
   MigrationRunner,
   SqliteDatabase,
 } from "./storage/index.ts";
@@ -46,6 +47,10 @@ import {
   shouldSkipAccountsSessionRenew,
   type GatewayAccountsRouteContext,
 } from "./modules/accounts/routes.ts";
+import {
+  handleGatewayDmRequest,
+  type GatewayDmRouteContext,
+} from "./modules/dm/routes.ts";
 import { TransportRelayHub } from "./modules/transport/relay-hub.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
@@ -425,6 +430,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const userTrafficLimitBytes =
     options.userTrafficLimitBytes ??
     (config ? config.limits.userDailyTrafficLimitMb * 1024 * 1024 : undefined);
+  const parsedMaxHosts = Number(process.env.HL_GATEWAY_MAX_HOSTS_PER_USER || 5);
+  const maxHostsPerUser =
+    config?.limits.maxHostsPerUser ??
+    (Number.isFinite(parsedMaxHosts) && parsedMaxHosts > 0 ? Math.floor(parsedMaxHosts) : 5);
   const accessLog = createAccessLogger(options.logger);
   const startedAtMs = Date.now();
   let initialized = false;
@@ -434,7 +443,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   if (storageMode === "sqlite") {
     database = options.database ?? new SqliteDatabase(options.sqlitePath ?? path.join(dataDir, "gateway.sqlite"));
     try {
-      new MigrationRunner(database, gatewayMigrations).migrate();
+      new MigrationRunner(database, gatewayHostMigrations).migrate();
       const imported = importLegacyAuthJsonIfNeeded({ dataDir, db: database });
       if (imported && (imported.users > 0 || imported.sessions > 0 || imported.skipped > 0)) {
         options.logger?.({
@@ -458,13 +467,38 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     ...(admin ? { admin } : {}),
   });
   await accounts.init();
+  if (database) {
+    try {
+      const importedHosts = importLegacyHostsJsonIfNeeded({ dataDir, db: database });
+      if (
+        importedHosts &&
+        (importedHosts.hosts > 0 ||
+          importedHosts.members > 0 ||
+          importedHosts.invites > 0 ||
+          importedHosts.homes > 0 ||
+          importedHosts.skipped > 0)
+      ) {
+        options.logger?.({
+          event: "gateway.storage.legacy_hosts_imported",
+          ...importedHosts,
+        });
+      }
+    } catch (error) {
+      options.logger?.({
+        event: "gateway.storage.legacy_hosts_import_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   const audit = new GatewayAuditLog(dataDir, options.logger);
   await audit.load();
   const social = new SocialStore(dataDir, accounts, options.logger);
   await social.load();
   const dm = new DmStore(dataDir, accounts, social, options.logger);
   await dm.load();
-  const hosts = new HostStore(dataDir, accounts, options.logger);
+  const hosts = database
+    ? new HostStore(dataDir, accounts, options.logger, { database, maxHostsPerUser })
+    : new HostStore(dataDir, accounts, options.logger);
   await hosts.load();
   // 在线状态层在事件总线之后装配：连接数变化回调里延迟引用（绑定后生效）
   let presence: GatewayPresence | undefined;
@@ -624,10 +658,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const dmSendLimiter = new RateLimiter(120, 60_000, "DM_RATE_LIMITED", "消息发送过于频繁，请稍后再试");
   const hostNotifyLimiter = new RateLimiter(60, 60_000, "HOST_NOTIFY_RATE_LIMITED", "通知发送过于频繁，请稍后再试");
   const hostRegisterLimiter = new RateLimiter(20, 60 * 60_000, "HOST_CREATE_RATE_LIMITED", "创建电脑次数过多，请稍后再试");
-  const parsedMaxHosts = Number(process.env.HL_GATEWAY_MAX_HOSTS_PER_USER || 5);
-  const maxHostsPerUser =
-    config?.limits.maxHostsPerUser ??
-    (Number.isFinite(parsedMaxHosts) && parsedMaxHosts > 0 ? Math.floor(parsedMaxHosts) : 5);
   const allowedOriginHosts = new Set<string>();
   if (publicUrl) {
     try { allowedOriginHosts.add(new URL(publicUrl).host); } catch { /* ignore */ }
@@ -814,14 +844,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     return hosts.verifyHostSecret(hostId, secret);
   };
 
-  /** 只有该用户的主电脑（home host）可以代表其主 Bot 读取社交数据或代发私聊 */
-  const requireHomeHostOwner = (hostId: string, ownerUserId: string): User => {
-    if (!hosts.isHomeHost(ownerUserId, hostId)) {
-      throw new HttpError(403, "NOT_HOME_HOST", "只有用户的主电脑可以操作主 Bot 社交能力");
-    }
-    return accounts.requireUserById(ownerUserId);
-  };
-
   /** 主 Bot 消息发送后的统一分发：用户事件、离线推送、对端主电脑转发（供多个 Host 接口复用） */
   const deliverBotMessage = async (
     ownerUserId: string,
@@ -865,6 +887,31 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       }
     }
     return { message: result.message, conversation };
+  };
+
+  const dmRouteContext: GatewayDmRouteContext = {
+    accounts: {
+      requireUser: (cookieHeader) => accounts.requireUser(cookieHeader),
+      requireUserById: (userId) => accounts.requireUserById(userId),
+    },
+    social: {
+      listGroups: (userId) => social.listGroups(userId),
+      listFriends: (userId) => social.listFriends(userId),
+    },
+    dm,
+    events,
+    push,
+    hosts,
+    hostEvents,
+    dmSendRateLimit: {
+      consume: (userId) => dmSendLimiter.consume(userId),
+    },
+    deliverBotMessage,
+    recordAudit,
+    assertSameOrigin,
+    sendJson,
+    readJson,
+    requireString,
   };
 
   const handleP2PRequest = createTransportP2PRoutes({
@@ -1191,123 +1238,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         }
       }
 
-      // ---- 私聊 ----
-      if (method === "POST" && pathname === "/api/dm/conversations") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const conversation = await dm.openConversation(user.id, requireString(body.userId, "userId", 128));
-        sendJson(res, 200, { conversation });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/dm/conversations") {
-        const user = requireUser(req);
-        const includeArchived = url.searchParams.get("includeArchived") === "1" || url.searchParams.get("includeArchived") === "true";
-        sendJson(res, 200, { conversations: dm.listConversations(user.id, { includeArchived }) });
-        return;
-      }
-      const dmPrefs = /^\/api\/dm\/conversations\/([^/]+)\/prefs$/.exec(pathname);
-      if (method === "PATCH" && dmPrefs) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmPrefs[1]!);
-        const body = await readJson(req);
-        const conversation = await dm.updateConversationPrefs(user.id, conversationId, {
-          ...(typeof body.muted === "boolean" ? { muted: body.muted } : {}),
-          ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
-        });
-        sendJson(res, 200, { conversation });
-        return;
-      }
-      const dmConversationMatch = /^\/api\/dm\/conversations\/([^/]+)$/.exec(pathname);
-      if (method === "DELETE" && dmConversationMatch) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmConversationMatch[1]!);
-        await dm.deleteConversationForUser(user.id, conversationId);
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      const dmMessages = /^\/api\/dm\/conversations\/([^/]+)\/messages$/.exec(pathname);
-      if (dmMessages) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmMessages[1]!);
-        if (method === "GET") {
-          const limit = Number(url.searchParams.get("limit") ?? 50);
-          const beforeRaw = url.searchParams.get("before");
-          const before = beforeRaw && Number.isFinite(Number(beforeRaw)) ? Number(beforeRaw) : undefined;
-          const result = dm.listMessages(user.id, conversationId, {
-            limit: Number.isFinite(limit) ? limit : 50,
-            ...(before !== undefined ? { before } : {}),
-          });
-          sendJson(res, 200, result);
-          return;
-        }
-        if (method === "POST") {
-          dmSendLimiter.consume(user.id);
-          const body = await readJson(req);
-          const result = await dm.sendMessage(user.id, conversationId, {
-            content: requireString(body.content, "content", 4000),
-            ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
-          });
-          const conversation = dm.getConversation(user.id, conversationId);
-          const recipientId = conversation.participants.find((p) => p.id !== user.id)?.id;
-          if (recipientId) {
-            events.publish(recipientId, {
-              type: "dm.message",
-              conversationId,
-              message: result.message,
-            });
-            if (events.subscriberCount(recipientId) === 0 && !dm.isMuted(recipientId, conversationId)) {
-              void push.notifyUsers([recipientId], {
-                title: "hl · 新消息",
-                body: `${user.name}: ${String(result.message.content).slice(0, 120)}`,
-                url: `/?dm=${encodeURIComponent(user.id)}`,
-                tag: `dm-${conversationId}`,
-              }).catch(() => undefined);
-            }
-            // 主 Bot 监听通道：只投递到接收方的主电脑，且仅当该会话已授予非 off 权限
-            const policy = dm.getBotPolicy(recipientId, conversationId);
-            const homeHostId = hosts.homeHostId(recipientId);
-            if (policy.mode !== "off" && homeHostId) {
-              hostEvents.publish(homeHostId, {
-                type: "dm.message",
-                conversationId,
-                ownerUserId: recipientId,
-                peerUserId: user.id,
-                botMode: policy.mode,
-                message: result.message,
-                conversation: dm.getConversation(recipientId, conversationId),
-                recentMessages: dm.listMessages(recipientId, conversationId, { limit: 20 }).messages,
-              });
-            }
-          }
-          events.publish(user.id, {
-            type: "dm.message",
-            conversationId,
-            message: result.message,
-          });
-          sendJson(res, 201, result);
-          return;
-        }
-      }
-      const dmRead = /^\/api\/dm\/conversations\/([^/]+)\/read$/.exec(pathname);
-      if (method === "POST" && dmRead) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmRead[1]!);
-        const body = await readJson(req);
-        const conversation = await dm.markRead(user.id, conversationId, {
-          ...(typeof body.messageId === "string" ? { messageId: body.messageId } : {}),
-        });
-        const otherId = conversation.participants.find((p) => p.id !== user.id)?.id;
-        if (otherId) {
-          events.publish(otherId, {
-            type: "dm.read",
-            conversationId,
-            userId: user.id,
-            readAt: Date.now(),
-          });
-        }
-        sendJson(res, 200, { conversation });
-        return;
-      }
+      // ---- 私聊（用户侧 DM 与主电脑 Host 出站接口） ----
+      if (await handleGatewayDmRequest(dmRouteContext, req, res, url, method)) return;
 
       // ---- 主机与成员 ----
       if (method === "GET" && pathname === "/api/admin/hosts") {
@@ -1682,23 +1614,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
-      const dmBotPolicy = /^\/api\/dm\/conversations\/([^/]+)\/bot-policy$/.exec(pathname);
-      if (method === "PATCH" && dmBotPolicy) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmBotPolicy[1]!);
-        const body = await readJson(req);
-        const conversation = await dm.updateBotPolicy(user.id, conversationId, {
-          ...(typeof body.mode === "string" ? { mode: body.mode as never } : {}),
-          ...(typeof body.allowBotReplies === "boolean"
-            ? { allowBotReplies: body.allowBotReplies }
-            : {}),
-          ...(typeof body.botCooldownMs === "number" ? { botCooldownMs: body.botCooldownMs } : {}),
-          ...(typeof body.botDailyLimit === "number" ? { botDailyLimit: body.botDailyLimit } : {}),
-        });
-        sendJson(res, 200, { conversation });
-        return;
-      }
-
       // ---- 共享群聊（多人 + 主人邀请自己的 Bot） ----
       if (pathname === "/api/rooms" && method === "GET") {
         const user = requireUser(req);
@@ -1922,117 +1837,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { approved });
         return;
       }
-      if (method === "POST" && pathname === "/api/host/dm/messages") {
-        const host = verifyHostRequest(req);
-        const body = await readJson(req);
-        const ownerUserId = requireString(body.ownerUserId, "ownerUserId", 128);
-        requireHomeHostOwner(host.id, ownerUserId);
-        const result = await deliverBotMessage(ownerUserId, {
-          botId: requireString(body.botId, "botId", 128),
-          conversationId: requireString(body.conversationId, "conversationId", 128),
-          content: requireString(body.content, "content", 4000),
-          ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
-        });
-        sendJson(res, 201, result);
-        return;
-      }
-
-      // ---- 主 Bot 社交能力（主电脑 Host 凭证调用：好友在线状态 / 以主 Bot 身份发私聊） ----
-      if (method === "GET" && pathname === "/api/host/social/overview") {
-        const host = verifyHostRequest(req);
-        const rawOwner = url.searchParams.get("ownerUserId")?.trim();
-        const ownerUserId = rawOwner || host.ownerUserId;
-        if (ownerUserId.length > 128) throw new HttpError(422, "INVALID_INPUT", "ownerUserId 过长");
-        const owner = requireHomeHostOwner(host.id, ownerUserId);
-        const groups = social.listGroups(owner.id);
-        const groupNames = new Map(groups.map((group) => [group.id, group.name]));
-        const friends = social.listFriends(owner.id).map((friend) => {
-          const conversation = dm.findConversationBetween(owner.id, friend.user.id);
-          const policy = conversation?.botPolicy;
-          const groupName = friend.groupId ? groupNames.get(friend.groupId) : undefined;
-          return {
-            ...friend,
-            ...(groupName ? { groupName } : {}),
-            ...(conversation ? { conversationId: conversation.id } : {}),
-            ...(policy ? { botMode: policy.mode, peerAllowsBotReplies: policy.peerAllowsBotReplies } : {}),
-            canBotMessage: Boolean(policy && policy.mode === "reply" && policy.peerAllowsBotReplies),
-          };
-        });
-        sendJson(res, 200, { self: owner, friends, groups });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/host/social/dm") {
-        const host = verifyHostRequest(req);
-        const body = await readJson(req);
-        const ownerUserId =
-          typeof body.ownerUserId === "string" && body.ownerUserId.trim()
-            ? requireString(body.ownerUserId, "ownerUserId", 128)
-            : host.ownerUserId;
-        const owner = requireHomeHostOwner(host.id, ownerUserId);
-        const friendUserId = requireString(body.friendUserId, "friendUserId", 128);
-        const friend = social.listFriends(owner.id).find((entry) => entry.user.id === friendUserId);
-        if (!friend) throw new HttpError(403, "NOT_FRIENDS", "对方不是你的好友，无法发送私聊");
-        const conversation = dm.findConversationBetween(owner.id, friendUserId);
-        if (!conversation) {
-          throw new HttpError(
-            403,
-            "BOT_REPLY_NOT_AUTHORIZED",
-            "该会话尚未授权主 Bot 发送消息，请先在私聊界面把该好友的主 Bot 权限设为自动回复",
-          );
-        }
-        const result = await deliverBotMessage(owner.id, {
-          botId: requireString(body.botId, "botId", 128),
-          conversationId: conversation.id,
-          content: requireString(body.content, "content", 4000),
-          ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
-        });
-        sendJson(res, 201, { ...result, friend });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/host/dm/drafts") {
-        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
-        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
-        const host = hosts.verifyHostSecret(hostId, secret);
-        const body = await readJson(req);
-        const ownerUserId = requireString(body.ownerUserId, "ownerUserId", 128);
-        if (!hosts.isHomeHost(ownerUserId, host.id)) {
-          throw new HttpError(403, "NOT_HOME_HOST", "只有用户的主电脑可以生成主 Bot 私聊草稿");
-        }
-        const conversationId = requireString(body.conversationId, "conversationId", 128);
-        const policy = dm.getBotPolicy(ownerUserId, conversationId);
-        if (policy.mode !== "draft") {
-          throw new HttpError(403, "BOT_DRAFT_NOT_AUTHORIZED", "当前会话未开启主 Bot 草稿模式");
-        }
-        const content = requireString(body.content, "content", 4000);
-        const botId = requireString(body.botId, "botId", 128);
-        events.publish(ownerUserId, {
-          type: "dm.bot_draft",
-          conversationId,
-          ownerUserId,
-          message: {
-            id: "draft-" + Math.random().toString(36).slice(2) + Date.now().toString(36),
-            conversationId,
-            senderType: "bot",
-            senderBotId: botId,
-            onBehalfOfUserId: ownerUserId,
-            content,
-            createdAt: Date.now(),
-          },
-        });
-        const draftConversation = dm.getConversation(ownerUserId, conversationId);
-        const draftPeer = draftConversation.participants.find((participant) => participant.id !== ownerUserId);
-        if (events.subscriberCount(ownerUserId) === 0 && !dm.isMuted(ownerUserId, conversationId)) {
-          void push.notifyUsers([ownerUserId], {
-            title: "hl · 主 Bot 草稿",
-            body: content.slice(0, 120),
-            url: draftPeer ? `/?dm=${encodeURIComponent(draftPeer.id)}` : "/",
-            tag: `draft-${conversationId}`,
-          }).catch(() => undefined);
-        }
-        sendJson(res, 201, { ok: true });
-        return;
-      }
-
       // ---- 用户事件 SSE ----
       if (method === "GET" && pathname === "/api/events") {
         const user = requireUser(req);

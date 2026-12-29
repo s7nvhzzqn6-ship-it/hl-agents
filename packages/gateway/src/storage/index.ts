@@ -60,3 +60,14 @@ export {
   type LegacyHostImportResult,
   type SqliteHostStoreOptions,
 } from "./sqlite-hosts.ts";
+export {
+  dmRuntimeMigration,
+  gatewayDmMigrations,
+} from "./dm-migrations.ts";
+export {
+  importLegacyDmJsonIfNeeded,
+  SqliteDmStore,
+  type DmUserPrefs,
+  type LegacyDmImportResult,
+  type SqliteDmStoreOptions,
+} from "./sqlite-dm.ts";

@@ -9,6 +9,19 @@ import { HttpError } from "@hl/contracts";
 import type { GatewayAccounts } from "./accounts.ts";
 import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 import type { SocialStore } from "./social.ts";
+import { SqliteDatabase } from "./storage/database.ts";
+import { SqliteDmStore } from "./storage/sqlite-dm.ts";
+
+export interface DmStoreOptions {
+  database?: SqliteDatabase;
+  logger?: GatewayLogger;
+  /** 单会话消息保留上限；默认读取 HL_GATEWAY_DM_MAX_MESSAGES 或 2000 */
+  maxMessagesPerConversation?: number;
+  /** 主 Bot 回复默认冷却毫秒；默认读取 HL_GATEWAY_BOT_REPLY_COOLDOWN_MS 或 0 */
+  defaultBotCooldownMs?: number;
+  /** 主 Bot 每日默认回复上限；默认读取 HL_GATEWAY_BOT_REPLY_DAILY_LIMIT 或 0 */
+  defaultBotDailyLimit?: number;
+}
 
 interface DmUserPrefs {
   botMode?: BotDmMode;
@@ -77,27 +90,74 @@ export class DmStore {
   private readonly social: SocialStore;
   private readonly writer: JsonPersistQueue;
   private readonly logger?: GatewayLogger;
+  private readonly sqlite?: SqliteDmStore;
   private state: DmState = { conversations: [], messages: [], reads: {} };
   private lastTimestamp = 0;
   private readonly maxMessagesPerConversation: number;
   private readonly defaultBotCooldownMs: number;
   private readonly defaultBotDailyLimit: number;
 
-  constructor(dataDir: string, accounts: GatewayAccounts, social: SocialStore, logger?: GatewayLogger) {
+  constructor(
+    dataDir: string,
+    accounts: GatewayAccounts,
+    social: SocialStore,
+    loggerOrOptions?: GatewayLogger | DmStoreOptions | SqliteDatabase,
+    options?: DmStoreOptions | SqliteDatabase | GatewayLogger,
+  ) {
+    let logger: GatewayLogger | undefined;
+    let storeOptions: DmStoreOptions = {};
+    const consume = (
+      value: GatewayLogger | DmStoreOptions | SqliteDatabase | undefined,
+    ): void => {
+      if (!value) return;
+      if (typeof value === "function") {
+        logger = value;
+        return;
+      }
+      if (value instanceof SqliteDatabase) {
+        storeOptions = { ...storeOptions, database: value };
+        return;
+      }
+      if (typeof value === "object") {
+        const { logger: optionLogger, ...rest } = value as DmStoreOptions;
+        if (typeof optionLogger === "function") logger = optionLogger;
+        storeOptions = { ...storeOptions, ...rest };
+      }
+    };
+    consume(loggerOrOptions);
+    consume(options);
+
     this.file = path.join(dataDir, "gateway-dm.json");
     this.accounts = accounts;
     this.social = social;
     this.logger = logger;
     this.writer = new JsonPersistQueue(this.file, logger);
-    const rawMax = Number(process.env.HL_GATEWAY_DM_MAX_MESSAGES || 2000);
+    const rawMax =
+      storeOptions.maxMessagesPerConversation ??
+      Number(process.env.HL_GATEWAY_DM_MAX_MESSAGES || 2000);
     this.maxMessagesPerConversation = Number.isFinite(rawMax) && rawMax > 0 ? Math.floor(rawMax) : 2000;
-    const rawCooldown = Number(process.env.HL_GATEWAY_BOT_REPLY_COOLDOWN_MS || 0);
+    const rawCooldown =
+      storeOptions.defaultBotCooldownMs ??
+      Number(process.env.HL_GATEWAY_BOT_REPLY_COOLDOWN_MS || 0);
     this.defaultBotCooldownMs = Number.isFinite(rawCooldown) && rawCooldown > 0 ? Math.floor(rawCooldown) : 0;
-    const rawDaily = Number(process.env.HL_GATEWAY_BOT_REPLY_DAILY_LIMIT || 0);
+    const rawDaily =
+      storeOptions.defaultBotDailyLimit ??
+      Number(process.env.HL_GATEWAY_BOT_REPLY_DAILY_LIMIT || 0);
     this.defaultBotDailyLimit = Number.isFinite(rawDaily) && rawDaily > 0 ? Math.floor(rawDaily) : 0;
+    if (storeOptions.database) {
+      this.sqlite = new SqliteDmStore(storeOptions.database, accounts, social, {
+        maxMessagesPerConversation: this.maxMessagesPerConversation,
+        defaultBotCooldownMs: this.defaultBotCooldownMs,
+        defaultBotDailyLimit: this.defaultBotDailyLimit,
+      });
+    }
   }
 
   async load(): Promise<void> {
+    if (this.sqlite) {
+      await this.sqlite.load();
+      return;
+    }
     const loaded = await loadJsonState<Partial<DmState>>(
       this.file,
       (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<DmState>) : null),
@@ -141,6 +201,7 @@ export class DmStore {
   }
 
   flush(): Promise<void> {
+    if (this.sqlite) return this.sqlite.flush();
     return this.writer.flush();
   }
 
@@ -224,6 +285,7 @@ export class DmStore {
   }
 
   getBotPolicy(userId: string, conversationId: string): DmBotPolicyView {
+    if (this.sqlite) return this.sqlite.getBotPolicy(userId, conversationId);
     const conversation = this.requireParticipant(userId, conversationId);
     return this.policyView(conversation, userId);
   }
@@ -233,6 +295,7 @@ export class DmStore {
     conversationId: string,
     input: { mode?: BotDmMode; allowBotReplies?: boolean; botCooldownMs?: number; botDailyLimit?: number },
   ): Promise<DmConversationView> {
+    if (this.sqlite) return this.sqlite.updateBotPolicy(userId, conversationId, input);
     const conversation = this.requireParticipant(userId, conversationId);
     const current = this.prefsOf(conversation, userId);
     const nextMode = input.mode ?? current.botMode;
@@ -275,6 +338,7 @@ export class DmStore {
     conversationId: string,
     input: { muted?: boolean; archived?: boolean },
   ): Promise<DmConversationView> {
+    if (this.sqlite) return this.sqlite.updateConversationPrefs(userId, conversationId, input);
     const conversation = this.requireParticipant(userId, conversationId);
     conversation.prefs = conversation.prefs ?? {};
     const next: DmUserPrefs = { ...(conversation.prefs[userId] ?? {}) };
@@ -287,6 +351,7 @@ export class DmStore {
 
   /** 从当前用户的会话列表隐藏（软删除）；对方发来新消息或再次打开会话时恢复显示 */
   async deleteConversationForUser(userId: string, conversationId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.deleteConversationForUser(userId, conversationId);
     const conversation = this.requireParticipant(userId, conversationId);
     conversation.prefs = conversation.prefs ?? {};
     conversation.prefs[userId] = { ...(conversation.prefs[userId] ?? {}), hidden: true };
@@ -294,6 +359,7 @@ export class DmStore {
   }
 
   isMuted(userId: string, conversationId: string): boolean {
+    if (this.sqlite) return this.sqlite.isMuted(userId, conversationId);
     const conversation = this.findConversation(conversationId);
     if (conversation.userA !== userId && conversation.userB !== userId) return false;
     return this.prefsOf(conversation, userId).muted === true;
@@ -301,6 +367,7 @@ export class DmStore {
 
   /** 获取或创建与好友的一对一会话；非好友或已拉黑拒绝 */
   async openConversation(userId: string, peerUserId: string): Promise<DmConversationView> {
+    if (this.sqlite) return this.sqlite.openConversation(userId, peerUserId);
     if (userId === peerUserId) throw new HttpError(422, "SELF_DM", "不能和自己私聊");
     const peer = this.accounts.requireUserById(peerUserId);
     if (this.social.isBlockedBetween(userId, peerUserId)) {
@@ -327,6 +394,7 @@ export class DmStore {
 
   /** 查找已存在的一对一会话（不创建）；不存在或已不是好友/被拉黑时返回 null */
   findConversationBetween(userId: string, peerUserId: string): DmConversationView | null {
+    if (this.sqlite) return this.sqlite.findConversationBetween(userId, peerUserId);
     if (userId === peerUserId) return null;
     const [userA, userB] = pair(userId, peerUserId);
     const conversation = this.state.conversations.find(
@@ -336,6 +404,7 @@ export class DmStore {
   }
 
   listConversations(userId: string, options: { includeArchived?: boolean } = {}): DmConversationView[] {
+    if (this.sqlite) return this.sqlite.listConversations(userId, options);
     return this.state.conversations
       .filter((conversation) => conversation.userA === userId || conversation.userB === userId)
       .filter((conversation) => {
@@ -349,6 +418,7 @@ export class DmStore {
   }
 
   getConversation(userId: string, conversationId: string): DmConversationView {
+    if (this.sqlite) return this.sqlite.getConversation(userId, conversationId);
     const conversation = this.requireParticipant(userId, conversationId);
     return this.view(conversation, userId);
   }
@@ -358,6 +428,7 @@ export class DmStore {
     conversationId: string,
     options: { limit?: number; before?: number } = {},
   ): { messages: DmMessageView[]; hasMore: boolean } {
+    if (this.sqlite) return this.sqlite.listMessages(userId, conversationId, options);
     const conversation = this.requireParticipant(userId, conversationId);
     const all = this.conversationMessages(conversation.id);
     const before = options.before;
@@ -376,6 +447,7 @@ export class DmStore {
     conversationId: string,
     input: { content: string; clientMessageId?: string },
   ): Promise<{ message: DmMessageView; conversation: DmConversationView }> {
+    if (this.sqlite) return this.sqlite.sendMessage(userId, conversationId, input);
     const conversation = this.requireParticipant(userId, conversationId);
     const otherId = conversation.userA === userId ? conversation.userB : conversation.userA;
     if (this.social.isBlockedBetween(userId, otherId)) {
@@ -435,6 +507,7 @@ export class DmStore {
     ownerUserId: string,
     input: { botId: string; conversationId: string; content: string; clientMessageId?: string },
   ): Promise<{ message: DmMessageView; conversation: DmConversationView }> {
+    if (this.sqlite) return this.sqlite.sendBotMessage(ownerUserId, input);
     const conversation = this.requireParticipant(ownerUserId, input.conversationId);
     const otherId = conversation.userA === ownerUserId ? conversation.userB : conversation.userA;
     if (this.social.isBlockedBetween(ownerUserId, otherId)) {
@@ -535,6 +608,7 @@ export class DmStore {
     conversationId: string,
     input: { messageId?: string } = {},
   ): Promise<DmConversationView> {
+    if (this.sqlite) return this.sqlite.markRead(userId, conversationId, input);
     const conversation = this.requireParticipant(userId, conversationId);
     const messages = this.conversationMessages(conversationId);
     let targetId = input.messageId;
@@ -555,6 +629,7 @@ export class DmStore {
   }
 
   async cleanupUser(userId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.cleanupUser(userId);
     // 账号删除：该用户参与的私聊会话一并移除，避免另一方会话列表因找不到参与者而报错
     const removedIds = new Set(
       this.state.conversations
