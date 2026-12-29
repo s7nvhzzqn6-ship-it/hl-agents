@@ -782,8 +782,8 @@ function MatterDrawer({
               {relatedTurns.length > 0 ? (
                 <div className="mt-5">
                   <div className="mb-2 flex items-center justify-between">
-                    <h3 className="text-[12px] font-semibold text-[var(--text-2)]">这个话题下的对话</h3>
-                    <span className="text-[11px] text-[var(--text-3)]">{relatedTurns.length} 个回合</span>
+                    <h3 className="text-[12px] font-semibold text-[var(--text-2)]">相关对话记录</h3>
+                    <span className="text-[11px] text-[var(--text-3)]">仍是该助理唯一会话中的 {relatedTurns.length} 个回合</span>
                   </div>
                   <div className="space-y-2">
                     {relatedTurns.map((turn) => (
