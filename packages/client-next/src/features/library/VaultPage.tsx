@@ -7,6 +7,7 @@ import {
   EyeOff,
   KeyRound,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -23,72 +24,23 @@ import {
   Card,
   CardContent,
   CardHeader,
-  Checkbox,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
-  FieldLabel,
-  IconButton,
   Input,
   LoadingState,
-  Select,
-} from "../../ui/kit/index.ts";
-import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
-import { errorMessage, formatDateTime, splitTags } from "./shared.tsx";
-
-const KINDS: VaultKind[] = ["login", "contact", "note", "secret"];
-const KIND_LABEL: Record<VaultKind, string> = {
-  login: "登录",
-  contact: "联系人",
-  note: "笔记",
-  secret: "密钥",
-};
-const KIND_TONE: Record<VaultKind, "info" | "success" | "brand" | "warning"> = {
-  login: "info",
-  contact: "success",
-  note: "brand",
-  secret: "warning",
-};
-
-const KIND_FIELDS: Record<VaultKind, Array<{ key: string; label: string; secret: boolean }>> = {
-  login: [
-    { key: "username", label: "用户名", secret: false },
-    { key: "password", label: "密码", secret: true },
-  ],
-  contact: [
-    { key: "phone", label: "电话", secret: true },
-    { key: "email", label: "邮箱", secret: true },
-    { key: "address", label: "地址", secret: true },
-  ],
-  note: [{ key: "note", label: "内容", secret: true }],
-  secret: [{ key: "secret", label: "密钥", secret: true }],
-};
-
-interface FieldDraft {
-  key: string;
-  label: string;
-  value: string;
-  secret: boolean;
-}
-
-function defaultFields(kind: VaultKind): FieldDraft[] {
-  return KIND_FIELDS[kind].map((field) => ({
-    key: field.key,
-    label: field.label,
-    value: "",
-    secret: field.secret,
-  }));
-}
-
-function normalizeHost(raw: string): string {
-  let host = raw.trim().toLowerCase();
-  host = host.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
-  host = host.split("/")[0] ?? host;
-  host = host.split("@").pop() ?? host;
-  host = host.split(":")[0] ?? host;
-  return host;
-}
-
-const MASK = "••••••••";
+  toast,
+} from "../../ui/index.ts";
+import { errorMessage, formatDateTime } from "./shared.tsx";
+import {
+  KINDS,
+  KIND_LABEL,
+  KIND_TONE,
+  MASK,
+  type VaultFormPayload,
+} from "./vault/helpers.ts";
+import { VaultFormModal } from "./vault/VaultFormModal.tsx";
+import { VaultProposals } from "./vault/VaultProposals.tsx";
 
 export function VaultPage() {
   const queryClient = useQueryClient();
@@ -97,13 +49,12 @@ export function VaultPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [formModal, setFormModal] = useState<{
+    mode: "new" | "edit";
+    kind: VaultKind;
+    item?: VaultItemView;
+  } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [fKind, setFKind] = useState<VaultKind>("login");
-  const [fTitle, setFTitle] = useState("");
-  const [fTags, setFTags] = useState("");
-  const [fHosts, setFHosts] = useState("");
-  const [fFields, setFFields] = useState<FieldDraft[]>(() => defaultFields("login"));
   const [deleteTarget, setDeleteTarget] = useState<VaultItemView | null>(null);
 
   const vaultQuery = useQuery({
@@ -123,17 +74,29 @@ export function VaultPage() {
     void queryClient.invalidateQueries({ queryKey: ["library-count", "vault"] });
   };
 
-  const createMutation = useMutation({
-    mutationFn: (input: {
-      kind: VaultKind;
-      title: string;
-      fields: Array<{ key: string; label?: string; value: string; secret?: boolean }>;
-      tags: string[];
-      allowedHosts: string[];
-    }) => api.vaultCreate(input),
-    onSuccess: (item) => {
-      toast.success("保管库条目已创建");
-      setCreating(false);
+  const saveMutation = useMutation({
+    mutationFn: (payload: VaultFormPayload) => {
+      if (payload.mode === "edit" && payload.id) {
+        return api.vaultUpdate(payload.id, {
+          title: payload.title,
+          fields: payload.fields,
+          removeFields: payload.removeFields,
+          tags: payload.tags,
+          allowedHosts: payload.allowedHosts,
+        });
+      }
+      return api.vaultCreate({
+        kind: payload.kind,
+        title: payload.title,
+        fields: payload.fields,
+        tags: payload.tags,
+        allowedHosts: payload.allowedHosts,
+      });
+    },
+    onSuccess: (item, payload) => {
+      toast.success(payload.mode === "edit" ? "保管库条目已更新" : "保管库条目已创建");
+      setFormModal(null);
+      setFormError(null);
       setSelectedId(item.id);
       setRevealed({});
       invalidateVault();
@@ -201,7 +164,9 @@ export function VaultPage() {
         .filter((field) => !field.secret)
         .map((field) => field.value ?? "")
         .join(" ");
-      return `${item.title} ${(item.tags ?? []).join(" ")} ${visible}`.toLowerCase().includes(term);
+      return `${item.title} ${(item.tags ?? []).join(" ")} ${visible}`
+        .toLowerCase()
+        .includes(term);
     });
   }, [items, kindFilter, queryText]);
 
@@ -214,73 +179,13 @@ export function VaultPage() {
   const selected = items.find((item) => item.id === selectedId) ?? null;
 
   const openCreate = (kind: VaultKind = "login") => {
-    setFKind(kind);
-    setFTitle("");
-    setFTags("");
-    setFHosts("");
-    setFFields(defaultFields(kind));
     setFormError(null);
-    setCreating(true);
+    setFormModal({ mode: "new", kind });
   };
 
-  const changeFormKind = (kind: VaultKind) => {
-    setFKind(kind);
-    setFFields(defaultFields(kind));
-  };
-
-  const addField = () => {
-    setFFields((current) => {
-      const used = new Set(current.map((field) => field.key));
-      let index = current.length + 1;
-      let key = `field_${index}`;
-      while (used.has(key)) {
-        index += 1;
-        key = `field_${index}`;
-      }
-      return [...current, { key, label: "", value: "", secret: true }];
-    });
-  };
-
-  const removeField = (index: number) => {
-    setFFields((current) => current.filter((_, position) => position !== index));
-  };
-
-  const submitCreate = () => {
-    if (createMutation.isPending) return;
-    const title = fTitle.trim();
-    if (!title) {
-      setFormError("标题不能为空");
-      return;
-    }
-    const fields = fFields
-      .filter((field) => field.value !== "")
-      .map((field, index) => ({
-        key: field.key || `field_${index + 1}`,
-        label: field.label.trim() || field.key || `字段 ${index + 1}`,
-        value: field.value,
-        secret: field.secret,
-      }));
-    if (fields.length === 0) {
-      setFormError("至少填写一个字段");
-      return;
-    }
-    const hosts: string[] = [];
-    for (const raw of splitTags(fHosts)) {
-      const host = normalizeHost(raw);
-      if (!host) continue;
-      if (!/^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host)) {
-        setFormError("可用目标域只填域名，例如 github.com 或 *.example.com：" + raw);
-        return;
-      }
-      if (!hosts.includes(host)) hosts.push(host);
-    }
-    const tags = splitTags(fTags).map((tag) => tag.toLowerCase());
-    if (tags.length > 10) {
-      setFormError("最多 10 个标签");
-      return;
-    }
+  const openEdit = (item: VaultItemView) => {
     setFormError(null);
-    createMutation.mutate({ kind: fKind, title, fields, tags, allowedHosts: hosts });
+    setFormModal({ mode: "edit", kind: item.kind, item });
   };
 
   const copyText = async (key: string, text: string) => {
@@ -395,77 +300,13 @@ export function VaultPage() {
         </span>
       </div>
 
-      {proposals.length > 0 ? (
-        <Card className="mb-3 border-[color-mix(in_srgb,var(--warning)_45%,var(--hairline))] bg-[color-mix(in_srgb,var(--warning)_7%,var(--surface-1))]">
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <Sparkles size={13} className="text-[var(--warning)]" />
-              <span className="text-[13px] font-semibold text-[var(--text-1)]">
-                Bot 待你确认 {proposals.length} 条
-              </span>
-            </div>
-            <span className="text-[11.5px] text-[var(--text-3)]">
-              确认后才会写入保管库
-            </span>
-          </CardHeader>
-          <CardContent className="grid gap-2 sm:grid-cols-2">
-            {proposals.map((proposal) => (
-              <div
-                key={proposal.id}
-                className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-3"
-              >
-                <div className="flex items-center gap-1.5">
-                  <KeyRound size={12} className="shrink-0 text-[var(--warning)]" />
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-[var(--text-1)]">
-                    {proposal.title}
-                  </span>
-                  <Badge tone={KIND_TONE[proposal.kind]}>{KIND_LABEL[proposal.kind]}</Badge>
-                </div>
-                <div className="mt-1.5 space-y-0.5">
-                  {proposal.fields.map((field) => (
-                    <div key={field.key} className="flex gap-2 text-[11.5px]">
-                      <span className="w-16 shrink-0 truncate text-[var(--text-3)]">
-                        {field.label}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[var(--text-2)]">
-                        {field.secret ? MASK : field.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-2 flex items-center gap-1.5">
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    className="flex-1"
-                    onClick={() => acceptProposalMutation.mutate(proposal.id)}
-                    loading={
-                      acceptProposalMutation.isPending &&
-                      acceptProposalMutation.variables === proposal.id
-                    }
-                    disabled={acceptProposalMutation.isPending || rejectProposalMutation.isPending}
-                    icon={<Check size={11} />}
-                  >
-                    确认保存
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => rejectProposalMutation.mutate(proposal.id)}
-                    loading={
-                      rejectProposalMutation.isPending &&
-                      rejectProposalMutation.variables === proposal.id
-                    }
-                    disabled={acceptProposalMutation.isPending || rejectProposalMutation.isPending}
-                  >
-                    忽略
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      ) : null}
+      <VaultProposals
+        proposals={proposals}
+        acceptingId={acceptProposalMutation.isPending ? acceptProposalMutation.variables ?? null : null}
+        rejectingId={rejectProposalMutation.isPending ? rejectProposalMutation.variables ?? null : null}
+        onAccept={(id) => acceptProposalMutation.mutate(id)}
+        onReject={(id) => rejectProposalMutation.mutate(id)}
+      />
 
       {vaultQuery.isLoading && !vaultQuery.data ? (
         <LoadingState label="正在加载保管库…" />
@@ -609,6 +450,14 @@ export function VaultPage() {
                     <Button
                       variant="secondary"
                       size="sm"
+                      onClick={() => openEdit(selected)}
+                      icon={<Pencil size={12} />}
+                    >
+                      编辑
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void copyText("ref", selected.ref)}
                       icon={copiedKey === "ref" ? <Check size={12} /> : <Copy size={12} />}
                     >
@@ -709,158 +558,21 @@ export function VaultPage() {
         </div>
       )}
 
-      <Modal
-        open={creating}
-        onOpenChange={(open) => {
-          if (!createMutation.isPending) setCreating(open);
+      <VaultFormModal
+        open={formModal !== null}
+        mode={formModal?.mode ?? "new"}
+        item={formModal?.item}
+        initialKind={formModal?.kind ?? "login"}
+        busy={saveMutation.isPending}
+        error={formError}
+        onClose={() => {
+          if (!saveMutation.isPending) {
+            setFormModal(null);
+            setFormError(null);
+          }
         }}
-        title="新增保管库条目"
-        description="敏感字段会加密存储；标题和普通字段不要填写密码。"
-        size="lg"
-        footer={
-          <>
-            <Button
-              variant="ghost"
-              onClick={() => setCreating(false)}
-              disabled={createMutation.isPending}
-            >
-              取消
-            </Button>
-            <Button variant="primary" onClick={submitCreate} loading={createMutation.isPending}>
-              保存
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          {formError ? (
-            <div
-              role="alert"
-              className="rounded-lg border border-[var(--danger)] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2 text-[12px] text-[var(--danger)]"
-            >
-              {formError}
-            </div>
-          ) : null}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <FieldLabel htmlFor="vault-title">标题</FieldLabel>
-              <Input
-                id="vault-title"
-                value={fTitle}
-                onChange={(event) => setFTitle(event.target.value)}
-                placeholder="例如 GitHub 账号"
-                autoFocus
-              />
-            </div>
-            <div>
-              <FieldLabel htmlFor="vault-kind">类型</FieldLabel>
-              <Select
-                id="vault-kind"
-                value={fKind}
-                onChange={(event) => changeFormKind(event.target.value as VaultKind)}
-              >
-                {KINDS.map((kind) => (
-                  <option key={kind} value={kind}>
-                    {KIND_LABEL[kind]}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <FieldLabel htmlFor="vault-tags">标签（逗号分隔，可选）</FieldLabel>
-              <Input
-                id="vault-tags"
-                value={fTags}
-                onChange={(event) => setFTags(event.target.value)}
-                placeholder="例如 work, github"
-              />
-            </div>
-            <div>
-              <FieldLabel htmlFor="vault-hosts">可用目标域（可选）</FieldLabel>
-              <Input
-                id="vault-hosts"
-                value={fHosts}
-                onChange={(event) => setFHosts(event.target.value)}
-                placeholder="github.com, *.example.com"
-                className="font-mono text-[12px]"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[var(--text-2)]">字段</span>
-              <Button variant="secondary" size="xs" onClick={addField} icon={<Plus size={11} />}>
-                添加字段
-              </Button>
-            </div>
-            {fFields.map((field, index) => (
-              <div
-                key={field.key}
-                className="grid gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] p-2.5 sm:grid-cols-[minmax(0,150px)_minmax(0,1fr)_auto_auto] sm:items-end"
-              >
-                <div>
-                  <FieldLabel htmlFor={`vault-field-label-${field.key}`}>字段名</FieldLabel>
-                  <Input
-                    id={`vault-field-label-${field.key}`}
-                    value={field.label}
-                    onChange={(event) =>
-                      setFFields((current) =>
-                        current.map((entry, position) =>
-                          position === index ? { ...entry, label: event.target.value } : entry,
-                        ),
-                      )
-                    }
-                    placeholder="字段名"
-                    className="h-8 text-[12px]"
-                  />
-                </div>
-                <div>
-                  <FieldLabel htmlFor={`vault-field-value-${field.key}`}>内容</FieldLabel>
-                  <Input
-                    id={`vault-field-value-${field.key}`}
-                    type={field.secret ? "password" : "text"}
-                    value={field.value}
-                    onChange={(event) =>
-                      setFFields((current) =>
-                        current.map((entry, position) =>
-                          position === index ? { ...entry, value: event.target.value } : entry,
-                        ),
-                      )
-                    }
-                    placeholder="字段内容"
-                    autoComplete="off"
-                    className="h-8 text-[12px]"
-                  />
-                </div>
-                <label className="flex h-8 items-center gap-1.5 text-[11.5px] text-[var(--text-2)]">
-                  <Checkbox
-                    checked={field.secret}
-                    onCheckedChange={(checked) =>
-                      setFFields((current) =>
-                        current.map((entry, position) =>
-                          position === index ? { ...entry, secret: checked === true } : entry,
-                        ),
-                      )
-                    }
-                    aria-label="加密字段"
-                  />
-                  加密
-                </label>
-                <IconButton
-                  label="移除字段"
-                  variant="danger"
-                  size="sm"
-                  onClick={() => removeField(index)}
-                  disabled={fFields.length <= 1}
-                >
-                  <Trash2 size={12} />
-                </IconButton>
-              </div>
-            ))}
-          </div>
-        </div>
-      </Modal>
+        onSubmit={(payload) => saveMutation.mutate(payload)}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

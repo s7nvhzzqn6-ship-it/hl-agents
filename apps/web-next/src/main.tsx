@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "@hl/client-next";
+import { App, DesktopOverlay, installDebugCapture } from "@hl/client-next";
 import "../../../packages/client-next/src/ui/design/tokens.css";
 import "./styles.css";
 
@@ -35,8 +35,8 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
   }
 }
 
+installDebugCapture();
+const isOverlay = new URLSearchParams(window.location.search).get("overlay") === "desktop";
 createRoot(document.getElementById("root")!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>,
+  <AppErrorBoundary>{isOverlay ? <DesktopOverlay /> : <App />}</AppErrorBoundary>,
 );

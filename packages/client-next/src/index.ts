@@ -1,3 +1,10 @@
 export { App } from "./app/App.tsx";
 export * from "./ui/index.ts";
 export * from "./core/index.ts";
+export {
+  DesktopOverlay,
+  PwaBridge,
+  PwaInstallBanner,
+  installDebugCapture,
+  DebugOverlay,
+} from "./features/platform/index.ts";

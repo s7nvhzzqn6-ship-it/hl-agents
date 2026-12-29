@@ -25,10 +25,9 @@ import {
   FieldLabel,
   Input,
   LoadingState,
-  Select,
   Textarea,
 } from "../../ui/kit/index.ts";
-import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
+import { ConfirmDialog, toast } from "../../ui/overlays/index.ts";
 import {
   BotSwitcher,
   errorMessage,
@@ -37,17 +36,10 @@ import {
   splitTags,
 } from "./shared.tsx";
 import { useActiveBot } from "./useActiveBot.ts";
-
-type CreateFormat = "md" | "txt" | "csv" | "json" | "docx" | "xlsx";
-
-const FORMAT_OPTIONS: Array<{ value: CreateFormat; label: string }> = [
-  { value: "md", label: "Markdown (.md)" },
-  { value: "txt", label: "纯文本 (.txt)" },
-  { value: "csv", label: "表格 (.csv)" },
-  { value: "json", label: "JSON (.json)" },
-  { value: "docx", label: "Word 文档 (.docx)" },
-  { value: "xlsx", label: "Excel 表格 (.xlsx)" },
-];
+import {
+  DocumentCreateModal,
+  type CreateDocumentInput,
+} from "./documents/DocumentCreateModal.tsx";
 
 const TEXT_EXTENSIONS = [".md", ".txt", ".csv", ".json", ".html", ".htm"];
 
@@ -76,11 +68,6 @@ export function DocumentsPage() {
   const [tagsDraft, setTagsDraft] = useState("");
   const [textDraft, setTextDraft] = useState("");
   const [creating, setCreating] = useState(false);
-  const [newName, setNewName] = useState("report.md");
-  const [newTitle, setNewTitle] = useState("");
-  const [newFormat, setNewFormat] = useState<CreateFormat>("md");
-  const [newTags, setNewTags] = useState("");
-  const [newText, setNewText] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentView | null>(null);
 
@@ -115,23 +102,18 @@ export function DocumentsPage() {
   }, [documentTextQuery.data]);
 
   const createMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (input: CreateDocumentInput) =>
       api.saveDocument({
-        name: newName.trim(),
-        ...(newTitle.trim() ? { title: newTitle.trim() } : {}),
-        tags: splitTags(newTags),
-        format: newFormat,
-        text: newText,
+        name: input.name,
+        ...(input.title ? { title: input.title } : {}),
+        tags: input.tags,
+        format: input.format,
+        text: input.text,
       }),
     onSuccess: (result) => {
       toast.success("文档已创建");
       setCreating(false);
       setCreateError(null);
-      setNewName("report.md");
-      setNewTitle("");
-      setNewFormat("md");
-      setNewTags("");
-      setNewText("");
       setSelectedId(result.document.id);
       void queryClient.invalidateQueries({ queryKey: ["documents"] });
       void queryClient.invalidateQueries({ queryKey: ["library-count", "documents"] });
@@ -221,17 +203,8 @@ export function DocumentsPage() {
       tagsDraft !== (textData?.document.tags ?? []).join(", "));
   const textDirty = Boolean(textData) && textDraft !== textData?.text;
 
-  const resetCreateForm = () => {
-    setNewName("report.md");
-    setNewTitle("");
-    setNewFormat("md");
-    setNewTags("");
-    setNewText("");
-    setCreateError(null);
-  };
-
   const openCreate = () => {
-    resetCreateForm();
+    setCreateError(null);
     setCreating(true);
   };
 
@@ -566,113 +539,18 @@ export function DocumentsPage() {
         </Card>
       </div>
 
-      <Modal
+      <DocumentCreateModal
         open={creating}
-        onOpenChange={(open) => {
-          if (!createMutation.isPending) setCreating(open);
+        busy={createMutation.isPending}
+        error={createError}
+        onClose={() => {
+          if (!createMutation.isPending) {
+            setCreating(false);
+            setCreateError(null);
+          }
         }}
-        title="新建文档"
-        description="支持直接生成 Markdown / 文本 / CSV / JSON / Word / Excel；也可以从本地选择文件上传。"
-        size="lg"
-        footer={
-          <>
-            <Button
-              variant="ghost"
-              onClick={() => setCreating(false)}
-              disabled={createMutation.isPending}
-            >
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                if (!newName.trim()) {
-                  setCreateError("文件名不能为空");
-                  return;
-                }
-                setCreateError(null);
-                createMutation.mutate();
-              }}
-              loading={createMutation.isPending}
-              disabled={!newName.trim()}
-            >
-              创建文档
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          {createError ? (
-            <div
-              role="alert"
-              className="rounded-lg border border-[var(--danger)] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2 text-[12px] text-[var(--danger)]"
-            >
-              {createError}
-            </div>
-          ) : null}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <FieldLabel htmlFor="doc-new-name">文件名</FieldLabel>
-              <Input
-                id="doc-new-name"
-                value={newName}
-                onChange={(event) => setNewName(event.target.value)}
-                placeholder="例如 report.docx"
-                autoFocus
-              />
-            </div>
-            <div>
-              <FieldLabel htmlFor="doc-new-title">标题（可选）</FieldLabel>
-              <Input
-                id="doc-new-title"
-                value={newTitle}
-                onChange={(event) => setNewTitle(event.target.value)}
-                placeholder="例如 月度开销表"
-              />
-            </div>
-            <div>
-              <FieldLabel htmlFor="doc-new-format">格式</FieldLabel>
-              <Select
-                id="doc-new-format"
-                value={newFormat}
-                onChange={(event) => {
-                  const format = event.target.value as CreateFormat;
-                  setNewFormat(format);
-                  const base = newName.trim().replace(/\.[^./]+$/, "") || "report";
-                  setNewName(base + "." + format);
-                }}
-              >
-                {FORMAT_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <FieldLabel htmlFor="doc-new-tags">标签（逗号分隔，可选）</FieldLabel>
-              <Input
-                id="doc-new-tags"
-                value={newTags}
-                onChange={(event) => setNewTags(event.target.value)}
-                placeholder="例如 工作, 预算"
-              />
-            </div>
-          </div>
-          <div>
-            <FieldLabel htmlFor="doc-new-text">
-              正文{newFormat === "xlsx" ? "（按行与逗号分列生成表格）" : ""}
-            </FieldLabel>
-            <Textarea
-              id="doc-new-text"
-              value={newText}
-              onChange={(event) => setNewText(event.target.value)}
-              placeholder={newFormat === "xlsx" ? "日期,事项,金额\n2026-12-01,房租,3000" : "文档正文…"}
-              className="thin-scroll min-h-[180px] font-mono text-[12px] leading-5"
-            />
-          </div>
-        </div>
-      </Modal>
+        onSubmit={(input) => createMutation.mutate(input)}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

@@ -11,6 +11,7 @@ import { AppSidebar } from "./Sidebar.tsx";
 import { AuthScreen } from "./AuthScreen.tsx";
 import { CreateLocalRoomModal } from "./CreateLocalRoomModal.tsx";
 import { CreateSharedRoomModal } from "./CreateSharedRoomModal.tsx";
+import { PwaBridge, PwaInstallBanner } from "../features/platform/index.ts";
 import { AppRoutes } from "./routes.tsx";
 
 function BootScreen({ label = "正在连接工作台…" }: { label?: string }) {
@@ -133,6 +134,7 @@ function AppInner() {
       }
     >
       <div className="flex min-h-0 flex-1 flex-col">
+        {gatewayMode ? <PwaInstallBanner /> : null}
         {bots.length === 0 && !botsQuery.isLoading ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <div className="text-[14px] font-semibold text-[var(--text-1)]">还没有 Bot</div>
@@ -166,6 +168,7 @@ function AppInner() {
           }}
         />
       ) : null}
+      <PwaBridge enabled={gatewayMode} />
     </AppShell>
   );
 

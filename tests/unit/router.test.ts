@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseHash, serializeRoute, EMPTY_ROUTE, type RouteView } from "../../packages/client/src/ui/app/router-core.ts";
+import { parseHash, serializeRoute, EMPTY_ROUTE, type RouteView } from "../../packages/client-next/src/core/legacy/router-core.ts";
 
 test("router: 空视图序列化为 #/ 且可往返", () => {
   assert.equal(serializeRoute(EMPTY_ROUTE), "#/");

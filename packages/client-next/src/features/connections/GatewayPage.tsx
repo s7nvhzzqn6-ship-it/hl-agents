@@ -15,6 +15,7 @@ import {
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, toast } from "../../ui/overlays/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
+import { GatewayHostsSection } from "./GatewayHostsSection.tsx";
 import { classifyGatewayError, errorMessage, roleLabel, type GatewayStatus } from "./utils.ts";
 
 function InfoTile({
@@ -269,6 +270,8 @@ export function GatewayPage() {
           </CardContent>
         </Card>
 
+        {account ? <GatewayHostsSection /> : null}
+
         {account ? (
           <Card>
             <CardHeader>
@@ -337,3 +340,4 @@ export function GatewayPage() {
     </PageLayout>
   );
 }
+

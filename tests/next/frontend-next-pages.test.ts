@@ -80,6 +80,7 @@ test("新前端页面基线：所有路由可达、统一 PageHeader、无运行
 
     const routes = [
       "/chats?bot=" + encodeURIComponent(botId),
+      "/today",
       "/agents",
       "/agents/" + encodeURIComponent(botId),
       `/rooms/local/${roomId}`,
@@ -110,7 +111,11 @@ test("新前端页面基线：所有路由可达、统一 PageHeader、无运行
     ];
     for (const route of routes) {
       await page.goto(server.url + route, { waitUntil: "domcontentloaded" });
-      await page.getByRole("button", { name: "关闭页面" }).waitFor({ timeout: 15_000 });
+      try {
+        await page.getByRole("button", { name: "关闭页面" }).waitFor({ timeout: 15_000 });
+      } catch (error) {
+        throw new Error(`route ${route} 未渲染统一 PageHeader: ${error instanceof Error ? error.message : String(error)}; pageErrors=${pageErrors.join(" | ")}; body=${(await page.locator("body").innerText()).slice(0, 500)}`);
+      }
       assert.equal(await page.locator("header").first().isVisible(), true, `header hidden: ${route}`);
     }
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));

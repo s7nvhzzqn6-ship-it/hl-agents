@@ -54,5 +54,6 @@ app → features → ui/patterns → ui/kit / ui/overlays / ui/layout → ui/des
 ## 迁移状态
 
 - 生产入口 `apps/web` 已切换到 `@hl/client-next`。
-- 旧 `packages/client/src/ui` 暂保留为 legacy：新入口不再引用，旧纯函数单元测试与尚未迁移的重型引擎（语音/远程桌面/终端/工作区/产物/Checkpoint/桌面 overlay）仍引用，后续继续迁移并清理。
+- 旧 `packages/client/src/ui` 已删除；`@hl/client` 仅保留 `src/core` 稳定传输层（由 `@hl/client-next` 复用）。
+- 原重型引擎（工作区/产物/浏览器/终端/远程桌面/语音/Checkpoint/桌面 overlay/PWA）已迁入 `features/panels`、`features/voice`、`features/platform`、`features/chat`。
 - `apps/web-next` 继续作为新前端并行预览/开发入口（端口 5174）。

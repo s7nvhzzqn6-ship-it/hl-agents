@@ -6,7 +6,7 @@ import {
   readConversationCache,
   reconcileConversationSnapshot,
   writeConversationCache,
-} from "../../packages/client/src/ui/app/conversation-cache.ts";
+} from "../../packages/client-next/src/core/legacy/conversation-cache.ts";
 
 function turn(id: string, content: string): TurnView {
   return {

@@ -32,14 +32,29 @@ function detectPushSupport(): { ok: boolean; reason?: string } {
   if (navigator.userAgent.includes("Electron")) {
     return { ok: false, reason: "桌面端请使用系统通知" };
   }
+  if (isIosDevice() && !isStandaloneMode()) {
+    if (isIosAlternativeBrowser()) {
+      return { ok: false, reason: "请用 Safari 打开本页面并添加到主屏幕，再从主屏幕打开后开启通知" };
+    }
+    return { ok: false, reason: "请先添加到主屏幕，再从主屏幕图标打开后开启通知" };
+  }
   return { ok: true };
 }
+
+const PUSH_DISABLED_KEY = "hl.push.disabled";
 
 function isIosDevice(): boolean {
   if (typeof navigator === "undefined") return false;
   return (
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+function isIosAlternativeBrowser(): boolean {
+  if (!isIosDevice()) return false;
+  return /CriOS|FxiOS|EdgiOS|OPiOS|MicroMessenger|MQQBrowser|QQ\/|Weibo|DingTalk|AlipayClient|UCBrowser|baiduboxapp|SogouMobile/i.test(
+    navigator.userAgent,
   );
 }
 
@@ -159,6 +174,11 @@ export function PwaPage() {
       const auth = json.keys?.auth;
       if (!endpoint || !p256dh || !auth) throw new Error("推送订阅缺少必要字段");
       const nextStatus = await api.pushSubscribe({ endpoint, keys: { p256dh, auth } });
+      try {
+        localStorage.removeItem(PUSH_DISABLED_KEY);
+      } catch {
+        // 忽略隐私模式写入失败
+      }
       setPushStatus(nextStatus);
       setSubscribed(true);
       setMessage("通知已开启：锁屏或后台时，任务完成/需要审批会通过系统通知提醒。");
@@ -175,6 +195,11 @@ export function PwaPage() {
     setError(null);
     setMessage(null);
     try {
+      try {
+        localStorage.setItem(PUSH_DISABLED_KEY, "1");
+      } catch {
+        // 忽略隐私模式写入失败
+      }
       const subscription = await currentPushSubscription();
       if (subscription) {
         await api.pushUnsubscribe(subscription.endpoint).catch(() => undefined);
@@ -401,6 +426,34 @@ export function PwaPage() {
           </CardContent>
         </Card>
 
+        {ios ? (
+          <Card>
+            <CardHeader>
+              <div>
+                <CardTitle>自签证书（IP 访问）</CardTitle>
+                <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+                  通过纯 IP 自签 HTTPS 访问时需要先信任 Gateway 根证书。
+                </p>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <ol className="space-y-1 text-[12px] leading-5 text-[var(--text-2)]">
+                <li>1. 把桌面端保存的 Gateway 根证书（默认 ~/.hl/gateway-ca.crt）传到 iPhone，或用下方链接下载。</li>
+                <li>2. 设置 → 通用 → VPN 与设备管理 → 安装描述文件。</li>
+                <li>3. 设置 → 通用 → 关于本机 → 证书信任设置 → 打开对该根证书的完全信任。</li>
+                <li>4. 重新用 Safari 打开当前地址，确认无证书警告后再添加到主屏幕。</li>
+              </ol>
+              <a
+                href="/ca.crt"
+                download="gateway-ca.crt"
+                className="inline-flex h-8 items-center rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-1)] px-3 text-[12px] font-medium text-[var(--text-1)] transition hover:bg-[var(--surface-2)]"
+              >
+                下载 Gateway 根证书
+              </a>
+            </CardContent>
+          </Card>
+        ) : null}
+
         {meta ? (
           <Card>
             <CardHeader>
@@ -431,3 +484,4 @@ export function PwaPage() {
     </PageLayout>
   );
 }
+
