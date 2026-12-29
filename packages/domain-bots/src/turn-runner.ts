@@ -135,6 +135,8 @@ interface Ctx {
   activeTurnOf(state: ConversationState): TurnView | null;
   activeTurnsOf(state: ConversationState): TurnView[];
   releaseTurnSlot(turnId: string): void;
+  /** 释放本回合持有的 Bot 级执行权（与群聊回合串行）；未实现时忽略 */
+  releaseTurnExecutionSlot?(turnId: string): void;
   flushPendingRuntime(state: ConversationState): void;
   maybeCompact(
     state: ConversationState,
@@ -1177,6 +1179,8 @@ export const turnRunner = {
       if (state.contextActiveTurnId === turn.id) state.contextActiveTurnId = undefined;
       if (state.activeTurnId === turn.id) state.activeTurnId = null;
       this.releaseTurnSlot(turn.id);
+      // 先归还 Bot 执行权，再启动下一个排队回合（否则排队回合会一直等执行权）。
+      this.releaseTurnExecutionSlot?.(turn.id);
       state.activeController = null;
       state.activeRun = null;
       // 成功/失败路径已经刷过一次；这里兜住中途抛错、挂起重建还没应用的情况。

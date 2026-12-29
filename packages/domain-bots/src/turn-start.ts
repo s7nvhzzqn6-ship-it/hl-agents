@@ -105,8 +105,8 @@ interface Ctx {
   withTurnStartLock<T>(botId: string, fn: () => Promise<T>): Promise<T>;
   /** Bot 级执行权（私聊与群聊共用）：返回释放函数；未实现时退化为原行为 */
   acquireExecutionSlot?(botId: string, holder: string): Promise<() => void>;
-  /** 私聊回合及排队全部结束后释放执行权（不阻塞 startTurn 返回） */
-  holdExecutionSlotUntilPrivateIdle?(botId: string, release: () => void): void;
+  /** 把本次私聊回合持有的执行权登记到 turnId，由 turn-runner 结束时释放 */
+  registerTurnExecutionSlot?(turnId: string, release: () => void): void;
   startTurnUnlocked(
     botId: string,
     input: string,
@@ -527,28 +527,11 @@ export const turnStart = {
       voiceCallId?: string;
     } = {},
   ): Promise<StartTurnResult> {
-    if (!this.acquireExecutionSlot) {
-      return await this.withTurnStartLock(botId, () =>
-        this.startTurnUnlocked(botId, input, clientTurnId, options),
-      );
-    }
-    // 与群聊成员回合共享 Bot 级执行权：等当前群回合结束后再受理/排队，保证单 Bot 串行。
-    const release = await this.acquireExecutionSlot(botId, "private");
-    let handedOff = false;
-    try {
-      const result = await this.withTurnStartLock(botId, () =>
-        this.startTurnUnlocked(botId, input, clientTurnId, options),
-      );
-      const holdsTurn =
-        !result.queued && !result.steered && !result.reused && !result.failed && !result.deliveredTo;
-      if (holdsTurn && this.holdExecutionSlotUntilPrivateIdle) {
-        this.holdExecutionSlotUntilPrivateIdle(botId, release);
-        handedOff = true;
-      }
-      return result;
-    } finally {
-      if (!handedOff) release();
-    }
+    // 准入（幂等检查/排队/插话）不等待 Bot 执行权：忙碌时只入队并立即返回，
+    // 真正要启动执行时才在 startTurnUnlocked 内获取执行权（与群聊回合串行）。
+    return await this.withTurnStartLock(botId, () =>
+      this.startTurnUnlocked(botId, input, clientTurnId, options),
+    );
   },
 
   async startTurnUnlocked(
@@ -850,6 +833,12 @@ export const turnStart = {
       // 工作区指令文件读取失败不阻断当前回合
     }
 
+    // 走到这里说明本回合马上要真正执行（不是排队/插话）：获取 Bot 级执行权，
+    // 与群聊回合串行；回合结束时由 turn-runner 的 finally 释放。
+    let executionRelease: (() => void) | null = null;
+    if (this.acquireExecutionSlot) {
+      executionRelease = await this.acquireExecutionSlot(botId, "private");
+    }
     // 后台委派/内部任务不占前台名额：否则「主 Bot + 工作 Bot」就会把并发打满。
     const foreground = !options.forwardedBy && !options.internal && !options.background;
     if (foreground) await this.admitTurn();
@@ -1071,6 +1060,10 @@ export const turnStart = {
         ];
         this.refreshRuntimeContext(state, recallQuery || text, extra);
       }
+      if (executionRelease) {
+        this.registerTurnExecutionSlot?.(turnId, executionRelease);
+        executionRelease = null;
+      }
       state.activeRun = this.runTurn(
         state,
         turn,
@@ -1088,6 +1081,8 @@ export const turnStart = {
       return { turnId };
     } catch (error) {
       // 名额已拿到但 Turn 没跑起来：必须归还，否则队列会永久卡住。
+      executionRelease?.();
+      executionRelease = null;
       if (slotHeld) this.releaseForegroundSlot();
       if (turn) {
         turn.status = "failed";

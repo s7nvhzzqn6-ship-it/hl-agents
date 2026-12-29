@@ -466,6 +466,8 @@ export class BotManager {
   private readonly turnAdmission: TurnAdmission = createTurnAdmission();
   /** 每 Bot 启动互斥：去重检查到 Turn 落盘之间不能插入另一个请求 */
   private readonly turnStartChains = new Map<string, Promise<void>>();
+  /** 正在执行的私聊回合 -> 其持有的 Bot 级执行权释放函数 */
+  private readonly turnExecutionReleases = new Map<string, () => void>();
   /** Bot 级执行队列（私聊与群聊共用）：同一 Bot 任意时刻只跑一个回合 */
   private readonly executionGates = new Map<
     string,
@@ -4436,24 +4438,17 @@ export class BotManager {
     });
   }
 
-  /** 私聊回合结束后（含其排队任务全部跑完）才释放 Bot 执行权。 */
-  holdExecutionSlotUntilPrivateIdle(botId: string, release: () => void): void {
-    const isIdle = (): boolean => {
-      const state = this.states.get(botId);
-      if (!state) return true;
-      if (state.activeTurnId !== null) return false;
-      if (state.queuedTurns.length > 0) return false;
-      return !state.record.turns.some((turn) => turn.status === "running" && !turn.forwardedTo);
-    };
-    const tick = (): void => {
-      if (this.closing || isIdle()) {
-        release();
-        return;
-      }
-      const timer = setTimeout(tick, 80);
-      timer.unref?.();
-    };
-    tick();
+  /** 登记私聊回合持有的执行权，由 turn-runner 结束时释放。 */
+  registerTurnExecutionSlot(turnId: string, release: () => void): void {
+    this.turnExecutionReleases.set(turnId, release);
+  }
+
+  /** 释放指定回合持有的 Bot 执行权（幂等）。 */
+  releaseTurnExecutionSlot(turnId: string): void {
+    const release = this.turnExecutionReleases.get(turnId);
+    if (!release) return;
+    this.turnExecutionReleases.delete(turnId);
+    release();
   }
 
   /** 群聊回合是否正在占用该 Bot（用于房间排队原因展示）。 */
