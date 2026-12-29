@@ -92,7 +92,10 @@ test("新前端右侧多标签侧边栏：桌面打开/新建/关闭/拖拽持�
     });
     const sidebarBox = await sidebar.boundingBox();
     assert.ok(sidebarBox, "右侧边栏缺少布局盒子");
-    assert.ok(sidebarBox.x > metrics.innerWidth / 2, `右侧边栏应位于右半边：left=${sidebarBox.x}, innerWidth=${metrics.innerWidth}`);
+    assert.ok(
+      sidebarBox.x + sidebarBox.width / 2 > metrics.innerWidth / 2,
+      `右侧边栏应位于右半边：left=${sidebarBox.x}, width=${sidebarBox.width}, innerWidth=${metrics.innerWidth}`,
+    );
     assert.ok(sidebarBox.height >= 800, `右侧边栏应接近全高：height=${sidebarBox.height}`);
 
     await page.getByRole("tablist", { name: "右侧边栏标签" }).waitFor({ timeout: 10_000 });

@@ -235,20 +235,26 @@ export function SidePanelHost({
   closeRef.current = close;
 
   const [width, setWidth] = useState(() => readPanelWidth(effectiveBotId, "workspace"));
-  useEffect(() => {
-    setWidth(readPanelWidth(effectiveBotId, "workspace"));
-  }, [effectiveBotId]);
 
-  const clampWidth = useCallback((value: number) => {
+  const clampWidth = useCallback((value: number, available?: number) => {
     const total =
-      containerRef.current?.clientWidth ||
-      (typeof window !== "undefined" ? window.innerWidth : 1280);
+      available && available > 0
+        ? available
+        : containerRef.current?.clientWidth ||
+          (typeof window !== "undefined" ? window.innerWidth : 1280);
     const max = Math.max(SIDE_PANEL_MIN_WIDTH, Math.min(SIDE_PANEL_MAX_WIDTH, total - 320));
     return Math.max(SIDE_PANEL_MIN_WIDTH, Math.min(value, max));
   }, []);
 
+  // 挂载/切换 Bot 后用真实主区宽度重新计算默认比例与旧版比例键，避免字号缩放或侧栏折叠时偏差。
   useEffect(() => {
-    const onResize = (): void => setWidth((current) => clampWidth(current));
+    const total = containerRef.current?.clientWidth;
+    setWidth(clampWidth(readPanelWidth(effectiveBotId, "workspace", total), total));
+  }, [effectiveBotId, clampWidth]);
+
+  useEffect(() => {
+    const onResize = (): void =>
+      setWidth((current) => clampWidth(current, containerRef.current?.clientWidth));
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [clampWidth]);
