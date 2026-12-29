@@ -135,7 +135,7 @@ export function DigestCard({
               ) : null}
             </div>
           </div>
-          <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-5 text-[var(--text-2)]">
+          <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-5 text-[var(--text-2)]">
             {summary}
           </p>
           <SettingsEditor settings={settings} onSaved={onSaved} />

@@ -49,7 +49,7 @@ try {
   });
 
   await page.goto(`${server.url}/chats?bot=${encodeURIComponent(botId)}`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "关闭页面" }).waitFor({ timeout: 15_000 });
+  await page.getByRole("button", { name: /^(关闭页面|关闭窗口)$/ }).waitFor({ timeout: 15_000 });
   await page.getByRole("button", { name: /侧栏/ }).waitFor();
   const input = page.getByLabel("输入消息");
   await input.waitFor({ timeout: 15_000 });
@@ -63,13 +63,13 @@ try {
   await page.getByRole("heading", { name: "设置" }).waitFor({ timeout: 15_000 });
   await page.goto(`${server.url}/#?p=knowledge`, { waitUntil: "domcontentloaded" });
   await page.waitForURL(/\/knowledge/, { timeout: 10_000 });
-  await page.getByRole("button", { name: "关闭页面" }).waitFor({ timeout: 15_000 });
+  await page.getByRole("button", { name: /^(关闭页面|关闭窗口)$/ }).waitFor({ timeout: 15_000 });
   await context.close();
 
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const mobilePage = await mobile.newPage();
   await mobilePage.goto(`${server.url}/chats?bot=${encodeURIComponent(botId)}`, { waitUntil: "domcontentloaded" });
-  await mobilePage.getByRole("button", { name: "关闭页面" }).waitFor({ timeout: 15_000 });
+  await mobilePage.getByRole("button", { name: /^(关闭页面|关闭窗口)$/ }).waitFor({ timeout: 15_000 });
   await mobilePage.getByRole("button", { name: /侧栏/ }).click();
   await mobilePage.locator("aside").nth(1).waitFor({ timeout: 10_000 });
   await mobile.close();
@@ -85,3 +85,4 @@ try {
   await server.close().catch(() => undefined);
   await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
+

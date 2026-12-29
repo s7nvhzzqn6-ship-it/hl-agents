@@ -208,8 +208,8 @@ export function CodeAgentSection({ botId }: { botId: string }) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div className="min-w-0">
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle>执行手</CardTitle>
             <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
               选择编码任务交给谁；当前 Bot 使用 {workspaceEnvShortLabel(activeEnv, platform)} 环境。
@@ -291,7 +291,7 @@ export function CodeAgentSection({ botId }: { botId: string }) {
                         disabled={isPending || !selectable}
                         onClick={() => selectProvider(windowsView.provider)}
                         title={selectable ? undefined : "先安装并完成登录后才能选用"}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-60"
+                        className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         <span
                           className={
@@ -511,7 +511,7 @@ export function CodeAgentSection({ botId }: { botId: string }) {
                               key={option.name}
                               className="flex items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-[var(--surface-1)]"
                             >
-                              <span className="w-[140px] shrink-0 truncate text-[12px] text-[var(--text-1)]" title={option.name}>
+                              <span className="w-[110px] shrink-0 truncate text-[12px] text-[var(--text-1)] sm:w-[140px]" title={option.name}>
                                 {option.name}
                               </span>
                               <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-3)]" title={option.note}>

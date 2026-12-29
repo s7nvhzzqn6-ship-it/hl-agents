@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 
 export interface ShellContextValue {
   sidebarCollapsed: boolean;
@@ -7,6 +7,12 @@ export interface ShellContextValue {
   openMobileSidebar: () => void;
   closeMobileSidebar: () => void;
   closePage: () => void;
+  /** 当前是否处于应用根页面（根页面关闭按钮用于关闭窗口）。 */
+  isRootPage?: boolean;
+  /** 桌面端窗口控制按钮（最小化/最大化/关闭窗口）。 */
+  windowControls?: ReactNode;
+  /** 双击标题栏切换最大化（桌面端）。 */
+  toggleMaximizeWindow?: () => void;
 }
 
 export const ShellContext = createContext<ShellContextValue | null>(null);

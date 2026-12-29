@@ -192,8 +192,8 @@ function ProfileProposalsCard() {
 
   return (
     <Card>
-      <CardHeader>
-        <div>
+      <CardHeader className="flex-wrap gap-y-2">
+        <div className="min-w-0 flex-1">
           <CardTitle>个人档案建议</CardTitle>
           <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
             主助理在对话中提炼出的长期偏好/目标建议；确认后写入个人档案，忽略后不再展示。
@@ -251,7 +251,7 @@ function ProfileProposalsCard() {
                     理由：{proposal.reason}
                   </p>
                 ) : null}
-                <div className="mt-2 flex flex-wrap items-center gap-2">
+                <div className="mt-2 flex flex-wrap items-center gap-2 [&_button]:min-h-9 sm:[&_button]:min-h-7">
                   <Button
                     type="button"
                     size="xs"

@@ -243,6 +243,8 @@ export function PwaPage() {
           size="sm"
           onClick={() => void refresh()}
           disabled={loading || busy !== null}
+          aria-label="刷新"
+          title="刷新"
         >
           刷新
         </Button>

@@ -105,7 +105,7 @@ export function AnswerForm({
   return (
     <div className="mt-3 space-y-3">
       {question.context ? (
-        <p className="text-[12px] leading-5 text-[var(--text-2)]">{question.context}</p>
+        <p className="whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">{question.context}</p>
       ) : null}
       {questions.map((item, questionIndex) => {
         const draft = draftOf(item.id);

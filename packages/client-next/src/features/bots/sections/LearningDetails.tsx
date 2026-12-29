@@ -30,8 +30,8 @@ function SectionCard({
 }) {
   return (
     <Card>
-      <CardHeader>
-        <div className="min-w-0">
+      <CardHeader className="flex-wrap gap-y-1">
+        <div className="min-w-0 flex-1">
           <CardTitle>{title}</CardTitle>
           {hint ? <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">{hint}</p> : null}
         </div>
@@ -176,10 +176,10 @@ export function LearningDiagnosis({ items }: { items: DiagnosisView[] }) {
                     {formatDateTime(item.at)}
                   </span>
                 </div>
-                <div className="mt-1 text-[11.5px] leading-relaxed text-[var(--text-2)]">
+                <div className="mt-1 break-words text-[11.5px] leading-relaxed text-[var(--text-2)]">
                   {item.reason || "无摘要"}
                 </div>
-                <div className="mt-1 text-[11px] text-[var(--text-3)]">
+                <div className="mt-1 break-words text-[11px] text-[var(--text-3)]">
                   路径 {route || depth} · {item.metrics.length} 项判定 · {item.writes.length} 项写入
                   {item.usage.inputTokens + item.usage.outputTokens > 0
                     ? ` · ${(item.usage.inputTokens + item.usage.outputTokens).toLocaleString("zh-CN")} token`
@@ -212,14 +212,16 @@ export function LearningRules({
           {rules.map((rule) => (
             <div key={rule.id} className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[12px] font-medium text-[var(--text-1)]">{rule.trigger}</div>
+                <div className="min-w-0 break-words text-[12px] font-medium text-[var(--text-1)]">
+                  {rule.trigger}
+                </div>
                 <Badge tone="outline">{rule.status}</Badge>
               </div>
               <div className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-2)]">
                 {rule.action}
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[11.5px] tabular-nums text-[var(--text-3)]">
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 [&_button]:min-h-9 sm:[&_button]:min-h-7">
+                <div className="min-w-0 text-[11.5px] tabular-nums text-[var(--text-3)]">
                   证据 {rule.evidence} · 成功 {rule.successes} · 失败 {rule.failures} · 更新于 {formatDateTime(rule.lastAt)}
                 </div>
                 {rule.status !== "retired" ? (
@@ -269,8 +271,8 @@ export function LearningPreferences({
               <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">
                 {preference.text}
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[11.5px] tabular-nums text-[var(--text-3)]">
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 [&_button]:min-h-9 sm:[&_button]:min-h-7">
+                <div className="min-w-0 text-[11.5px] tabular-nums text-[var(--text-3)]">
                   证据 {preference.evidence} · 成功 {preference.successes} · 失败 {preference.failures} · 更新于{" "}
                   {formatDateTime(preference.lastAt)}
                 </div>
@@ -302,9 +304,9 @@ export function LearningSkillOutcomes({ items }: { items: LearningSkillOutcomeVi
           {items.map((item) => (
             <div
               key={item.skill}
-              className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
+              className="max-w-full min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
             >
-              <span className="font-mono text-[11.5px] text-[var(--text-1)]">{item.skill}</span>
+              <span className="break-all font-mono text-[11.5px] text-[var(--text-1)]">{item.skill}</span>
               <span className="ml-2 text-[11px] tabular-nums text-[var(--text-3)]">
                 成功 {item.successes} · 失败 {item.failures}
               </span>
@@ -340,7 +342,7 @@ export function LearningPromotions({
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
             >
               <span className="min-w-0 truncate text-[12px] text-[var(--text-1)]">{promotion.skill}</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 [&_button]:min-h-9 sm:[&_button]:min-h-7">
                 <span className="text-[11.5px] tabular-nums text-[var(--text-3)]">
                   改写 {promotion.revisions} 次 · {formatDateTime(promotion.at)}
                 </span>
@@ -370,8 +372,8 @@ export function LearningSoul({
   const [confirmOpen, setConfirmOpen] = useState(false);
   return (
     <SectionCard title="人格受管区块" hint="只改 SOUL.md 的系统维护区块，不碰人格正文">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2.5">
-        <div className="text-[11.5px] text-[var(--text-2)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2.5 [&_button]:min-h-9 sm:[&_button]:min-h-7">
+        <div className="min-w-0 text-[11.5px] text-[var(--text-2)]">
           已物化 {soul.managed} 条 · 快照 {soul.snapshots} 份
           {soul.malformed ? <span className="ml-2 text-[var(--warning)]">区块标记异常</span> : null}
         </div>
@@ -443,7 +445,7 @@ export function LearningTraces({
               disabled={busy}
               onClick={() => onSelectTurn(item.turnId)}
               className={
-                "w-full rounded-xl border px-3 py-2 text-left transition disabled:opacity-40 " +
+                "min-h-11 w-full rounded-xl border px-3 py-2 text-left transition disabled:opacity-40 " +
                 (selectedTurnId === item.turnId
                   ? "border-[var(--accent)] bg-[var(--surface-1)]"
                   : "border-[var(--hairline)] bg-[var(--surface-2)] hover:bg-[var(--surface-1)]")
@@ -455,7 +457,7 @@ export function LearningTraces({
                 </span>
                 <span className="text-[11.5px] tabular-nums text-[var(--text-3)]">{formatDateTime(item.at)}</span>
               </div>
-              <div className="mt-0.5 text-[11.5px] text-[var(--text-3)]">
+              <div className="mt-0.5 break-words text-[11.5px] text-[var(--text-3)]">
                 工具 {item.toolCalls} · 召回 {item.recallHits} · 规则 {item.ruleHits} ·{" "}
                 {item.signals.join(" / ") || "无信号"}
               </div>
@@ -467,7 +469,9 @@ export function LearningTraces({
         <div className="mt-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] p-3">
           {trace ? (
             <>
-              <div className="font-mono text-[12px] font-medium text-[var(--text-1)]">{trace.turnId}</div>
+              <div className="break-all font-mono text-[12px] font-medium text-[var(--text-1)]">
+                {trace.turnId}
+              </div>
               <div className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">
                 用户：{trace.user || "（空）"}
               </div>
@@ -479,12 +483,12 @@ export function LearningTraces({
                   用户纠正要求：{trace.correctionInstructionsText.join(" / ")}
                 </div>
               ) : trace.correctionsText.length > 0 ? (
-                <div className="mt-1 text-[12px] leading-5 text-[var(--warning)]">
+                <div className="mt-1 break-words text-[12px] leading-5 text-[var(--warning)]">
                   用户否定：{trace.correctionsText.join(" / ")}
                 </div>
               ) : null}
               {trace.verification ? (
-                <div className="mt-1 text-[12px] leading-5 text-[var(--text-2)]">
+                <div className="mt-1 break-words text-[12px] leading-5 text-[var(--text-2)]">
                   客观验证：
                   {trace.verification.source === "mdrun"
                     ? `mdrun · PASS ${trace.verification.passedSteps ?? 0} / FAIL ${trace.verification.failedSteps ?? 0} / ABORT ${trace.verification.abortedSteps ?? 0}${trace.verification.reportDone ? " · 已生成报告" : ""}`
@@ -495,7 +499,7 @@ export function LearningTraces({
               {trace.tools.length > 0 ? (
                 <div className="mt-2 space-y-1">
                   {trace.tools.map((tool, index) => (
-                    <div key={index} className="text-[11.5px] text-[var(--text-2)]">
+                    <div key={index} className="break-words text-[11.5px] text-[var(--text-2)]">
                       {tool.state} · {tool.name} ·{" "}
                       {tool.errorCode ? errorLabel(tool.errorCode) : (tool.summary ?? "-")}
                     </div>
@@ -525,14 +529,16 @@ export function LearningAudit({ items }: { items: LearningAuditView[] }) {
               className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-[11.5px] text-[var(--text-2)]">{entry.action}</span>
+                <span className="min-w-0 break-all font-mono text-[11.5px] text-[var(--text-2)]">
+                  {entry.action}
+                </span>
                 <span className="text-[11.5px] tabular-nums text-[var(--text-3)]">{formatDateTime(entry.at)}</span>
               </div>
-              <div className="mt-0.5 text-[12px] text-[var(--text-2)]">
+              <div className="mt-0.5 break-words text-[12px] text-[var(--text-2)]">
                 {entry.title ?? entry.target ?? entry.reason ?? entry.turnId}
               </div>
               {entry.reason && (entry.title || entry.target) ? (
-                <div className="mt-0.5 text-[11.5px] text-[var(--text-3)]">{entry.reason}</div>
+                <div className="mt-0.5 break-words text-[11.5px] text-[var(--text-3)]">{entry.reason}</div>
               ) : null}
             </div>
           ))}
@@ -565,7 +571,7 @@ export function LearningDeadLetters({
               className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-[11.5px] text-[var(--text-2)]">
+                <span className="min-w-0 max-w-full break-all font-mono text-[11.5px] text-[var(--text-2)]">
                   {item.type} · {item.detail ?? "-"}
                 </span>
                 <span className="text-[11.5px] tabular-nums text-[var(--text-3)]">
@@ -575,7 +581,7 @@ export function LearningDeadLetters({
               {item.lastError ? (
                 <div className="mt-0.5 break-words text-[11.5px] text-[var(--danger)]">{item.lastError}</div>
               ) : null}
-              <div className="mt-1.5 flex gap-2">
+              <div className="mt-1.5 flex flex-wrap gap-2 [&_button]:min-h-9 sm:[&_button]:min-h-7">
                 <Button size="xs" variant="secondary" disabled={busy} onClick={() => onRetry(item.id)}>
                   重试
                 </Button>

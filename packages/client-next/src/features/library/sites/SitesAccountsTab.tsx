@@ -90,10 +90,12 @@ export function SitesAccountsTab({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-[13px] font-semibold text-[var(--text-1)]">
+                    <span className="min-w-0 max-w-full truncate text-[13px] font-semibold text-[var(--text-1)]">
                       {account.siteName || account.domain}
                     </span>
-                    <Badge tone="neutral">{account.domain}</Badge>
+                    <Badge tone="neutral" className="max-w-full truncate">
+                      {account.domain}
+                    </Badge>
                     <span className="font-mono text-[10.5px] text-[var(--text-3)]">
                       Bot {account.botId}
                     </span>
@@ -124,7 +126,7 @@ export function SitesAccountsTab({
                     ) : null}
                   </div>
                   {account.notes ? (
-                    <p className="mt-1.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+                    <p className="mt-1.5 whitespace-pre-wrap break-words text-[11.5px] leading-4 text-[var(--text-3)]">
                       {account.notes}
                     </p>
                   ) : null}

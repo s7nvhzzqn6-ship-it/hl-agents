@@ -226,8 +226,10 @@ export function SitesPage() {
           onClick={refresh}
           loading={refreshing}
           icon={<RefreshCw size={12} />}
+          aria-label="刷新"
+          title="刷新"
         >
-          刷新
+          <span className="hidden sm:inline">刷新</span>
         </Button>
       }
     />
@@ -268,8 +270,11 @@ export function SitesPage() {
     <PageLayout header={header}>
       <Tabs value={tab} onValueChange={(value) => setTab(value as SitesTab)}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <TabsList aria-label="站点与手册分区">
-            <TabsTrigger value="accounts">
+          <TabsList
+            aria-label="站点与手册分区"
+            className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap"
+          >
+            <TabsTrigger value="accounts" className="shrink-0 whitespace-nowrap">
               站点账号
               {accounts.length > 0 ? (
                 <span className="ml-1 text-[11px] tabular-nums text-[var(--text-3)]">
@@ -277,7 +282,7 @@ export function SitesPage() {
                 </span>
               ) : null}
             </TabsTrigger>
-            <TabsTrigger value="playbooks">
+            <TabsTrigger value="playbooks" className="shrink-0 whitespace-nowrap">
               操作手册
               {playbooks.length > 0 ? (
                 <span className="ml-1 text-[11px] tabular-nums text-[var(--text-3)]">

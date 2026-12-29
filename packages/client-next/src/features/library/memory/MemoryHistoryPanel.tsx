@@ -86,7 +86,7 @@ export function MemoryHistoryPanel({ botId }: { botId: string }) {
             value={actor}
             onChange={(event) => setActor(event.target.value as ActorFilter)}
             aria-label="按操作者筛选变更"
-            className="h-8 w-auto text-[12px]"
+            className="h-8 w-auto max-w-full text-[12px]"
           >
             <option value="all">全部来源</option>
             <option value="tidy">自动整理</option>

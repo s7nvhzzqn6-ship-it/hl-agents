@@ -121,7 +121,7 @@ export function MemoryEpisodesPanel({
             带时间戳的经历与每日记录；记忆整理会在这里沉淀对话内容。
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           <div className="relative w-full sm:w-52">
             <Search
               size={12}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bot, Cpu } from "lucide-react";
+import { Bot, Cpu, Monitor, RefreshCw } from "lucide-react";
 import type { BotSummary, RemoteBotTemplate, RemoteConnectionView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import {
@@ -117,17 +117,27 @@ export function RemoteBotsPage() {
       title="远端 Bot 实例"
       subtitle="部署与绑定 Bot、管理远端节点与凭证、查看执行手状态与运行记录。"
       actions={
-        <div className="flex items-center gap-1.5">
-          <Button variant="secondary" size="sm" onClick={() => navigate("/remote-hosts")}>
-            远端主机
+        <div className="flex items-center gap-1">
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<Monitor size={13} />}
+            aria-label="远端主机"
+            title="远端主机"
+            onClick={() => navigate("/remote-hosts")}
+          >
+            <span className="hidden sm:inline">远端主机</span>
           </Button>
           <Button
             variant="secondary"
             size="sm"
+            icon={<RefreshCw size={13} />}
+            aria-label="刷新"
+            title="刷新"
             onClick={() => void load()}
             loading={loading}
           >
-            刷新
+            <span className="hidden sm:inline">刷新</span>
           </Button>
         </div>
       }
@@ -228,7 +238,7 @@ export function RemoteBotsPage() {
                       className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5"
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <code className="truncate font-mono text-[12.5px] font-medium text-[var(--text-1)]">
+                        <code className="min-w-0 max-w-full truncate font-mono text-[12.5px] font-medium text-[var(--text-1)]">
                           {node.instanceId}
                         </code>
                         <Badge tone={node.online ? "success" : "neutral"}>
@@ -292,7 +302,7 @@ export function RemoteBotsPage() {
                     className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-[12.5px] font-medium text-[var(--text-1)]">
+                      <span className="min-w-0 max-w-full truncate text-[12.5px] font-medium text-[var(--text-1)]">
                         {template.name}
                       </span>
                       {template.builtin ? <Badge tone="info">内置</Badge> : null}

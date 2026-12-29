@@ -35,8 +35,8 @@ export function ConnectorsSection({ botId }: { botId: string }) {
 
   return (
     <Card>
-      <CardHeader>
-        <div className="min-w-0">
+      <CardHeader className="flex-wrap gap-y-2">
+        <div className="min-w-0 flex-1">
           <CardTitle>连接器</CardTitle>
           <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
             选择该 Bot 可用的连接器；关闭后其工具不注入该 Bot 的 runtime。

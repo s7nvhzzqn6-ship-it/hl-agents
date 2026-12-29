@@ -141,7 +141,7 @@ export function MatterDetailModal({
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-3)]">
                     要办成什么样
                   </div>
-                  <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-5 text-[var(--text-1)]">
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-5 text-[var(--text-1)]">
                     {matter.doneMeans}
                   </p>
                 </div>
@@ -151,7 +151,7 @@ export function MatterDetailModal({
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-3)]">
                     说明
                   </div>
-                  <p className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--text-2)]">
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">
                     {matter.description}
                   </p>
                 </div>
@@ -271,7 +271,7 @@ export function MatterDetailModal({
                 type="datetime-local"
                 value={followUpValue}
                 onChange={(event) => setFollowUpValue(event.target.value)}
-                className="h-8 w-[210px] text-[12px]"
+                className="h-8 w-[210px] max-w-full text-[12px]"
               />
               <Button
                 size="sm"
@@ -365,7 +365,7 @@ export function MatterDetailModal({
                       </p>
                     ) : null}
                     {turn.reply ? (
-                      <p className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--text-2)]">
+                      <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">
                         {turn.reply}
                       </p>
                     ) : null}

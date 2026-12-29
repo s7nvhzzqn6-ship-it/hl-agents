@@ -70,10 +70,10 @@ export function SharedMembersPanel({
   const isRoomOwner = room.myRole === "owner";
 
   return (
-    <div className="w-[320px] max-w-[calc(100vw-1.5rem)]">
-      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 px-1">
+    <div className="w-[min(320px,calc(100vw-2.5rem))] min-w-0">
+      <div className="mb-1.5 flex min-w-0 flex-wrap items-center justify-between gap-1 px-1">
         <span className="text-[12px] font-semibold text-[var(--text-1)]">成员 · {room.members.length}</span>
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={onOpenMyBots}
@@ -101,7 +101,7 @@ export function SharedMembersPanel({
         </div>
       </div>
 
-      <div className="thin-scroll max-h-[62dvh] overflow-y-auto pr-0.5">
+      <div className="thin-scroll max-h-[min(62dvh,calc(100dvh-11rem))] overflow-y-auto overflow-x-hidden pr-0.5">
         <div className="px-1 pb-1 pt-1 text-[11px] font-medium text-[var(--text-3)]">用户 · {users.length}</div>
         <div className="space-y-0.5">
           {users.map((user) => {
@@ -117,7 +117,7 @@ export function SharedMembersPanel({
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1 text-[12.5px] text-[var(--text-1)]">
-                    <span className="truncate">{user.nickname}</span>
+                    <span className="min-w-0 truncate">{user.nickname}</span>
                     {user.isMe ? <span className="shrink-0 text-[10.5px] text-[var(--text-3)]">（我）</span> : null}
                     <RoleBadge role={user.role} />
                   </div>
@@ -129,7 +129,7 @@ export function SharedMembersPanel({
                       type="button"
                       onClick={() => onRequestBot(user.userId, user.nickname)}
                       title="请 TA 带一个 Bot 入群"
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--text-2)] hover:bg-[var(--surface-3)] hover:text-[var(--text-1)]"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--text-2)] hover:bg-[var(--surface-3)] hover:text-[var(--text-1)]"
                     >
                       <UserPlus size={11} />
                       请带 Bot
@@ -162,8 +162,8 @@ export function SharedMembersPanel({
             {[...grouped.entries()].map(([ownerUserId, list]) => {
               const owner = users.find((user) => user.userId === ownerUserId);
               return (
-                <div key={ownerUserId} className="rounded-lg border border-[var(--hairline)] p-1.5">
-                  <div className="px-0.5 pb-1 text-[11px] font-medium text-[var(--text-3)]">
+                <div key={ownerUserId} className="min-w-0 rounded-lg border border-[var(--hairline)] p-1.5">
+                  <div className="break-words px-0.5 pb-1 text-[11px] font-medium text-[var(--text-3)]">
                     {list[0]?.ownerName ?? "未知主人"} 的 Bot
                   </div>
                   <div className="space-y-0.5">
@@ -179,7 +179,7 @@ export function SharedMembersPanel({
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex min-w-0 items-center gap-1 text-[12px] text-[var(--text-1)]">
-                              <span className="truncate">{bot.nickname}</span>
+                              <span className="min-w-0 truncate">{bot.nickname}</span>
                               {bot.isMine ? <span className="shrink-0 text-[10px] text-[var(--accent)]">我的</span> : null}
                             </div>
                             <div className="truncate text-[10.5px] text-[var(--text-3)]">
@@ -206,7 +206,7 @@ export function SharedMembersPanel({
                     <button
                       type="button"
                       onClick={() => onRequestBot(owner.userId, owner.nickname)}
-                      className="mt-1 flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-[var(--hairline-strong)] px-2 py-1 text-[11px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
+                      className="mt-1 flex w-full min-w-0 items-center justify-center gap-1 break-words rounded-md border border-dashed border-[var(--hairline-strong)] px-2 py-1 text-center text-[11px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
                     >
                       <UserPlus size={10} />
                       请 {owner.nickname} 再邀请一个 Bot
@@ -338,7 +338,7 @@ export function SharedMyBotsModal({
         </Button>
       }
     >
-      <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/60 px-3 py-2.5 text-[12px] leading-5 text-[var(--text-2)]">
+      <div className="min-w-0 break-words rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/60 px-3 py-2.5 text-[12px] leading-5 text-[var(--text-2)]">
         默认使用<strong className="font-medium text-[var(--text-1)]">安全模式</strong>
         ：不注入私有记忆/知识库，也不能使用工作区、连接器和 MCP 工具。完整能力会启用受限群聊工具，可能读取知识库，请谨慎开启。
       </div>
@@ -352,9 +352,9 @@ export function SharedMyBotsModal({
         ) : (
           <div className="space-y-2">
             {mine.map((bot) => (
-              <div key={bot.id} className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="relative">
+              <div key={bot.id} className="min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="relative shrink-0">
                     <Avatar name={bot.nickname} seed={bot.botId} size={28} />
                     <span className="absolute -bottom-0.5 -right-0.5">
                       <OnlineDot online={bot.online} />
@@ -362,12 +362,12 @@ export function SharedMyBotsModal({
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-[var(--text-1)]">
-                      <span className="truncate">{bot.nickname}</span>
+                      <span className="min-w-0 truncate">{bot.nickname}</span>
                       <Badge tone={bot.capabilityProfile === "full" ? "warning" : "neutral"}>
                         {bot.capabilityProfile === "full" ? "完整能力" : "安全模式"}
                       </Badge>
                     </div>
-                    <div className="text-[11px] text-[var(--text-3)]">
+                    <div className="break-words text-[11px] text-[var(--text-3)]">
                       {bot.respondTo === "room_rules" ? "按群规则回答" : "仅被 @ 时回答"} ·{" "}
                       {bot.allowBotHandoff ? "允许自动接龙" : "不自动接龙"}
                     </div>
@@ -473,12 +473,12 @@ export function SharedMyBotsModal({
             {available.map((bot) => (
               <div
                 key={bot.botId}
-                className="flex items-center gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-2"
+                className="flex min-w-0 items-center gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-2"
               >
                 <Avatar name={bot.name} seed={bot.botId} size={26} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[12.5px] font-medium text-[var(--text-1)]">{bot.name}</div>
-                  <div className="truncate text-[11px] text-[var(--text-3)]">
+                  <div className="break-words text-[11px] text-[var(--text-3)]">
                     {bot.purpose || "群成员"} · {bot.online ? "在线" : "离线（不可邀请）"}
                   </div>
                 </div>
@@ -628,7 +628,7 @@ export function SharedRoomSettingsModal({
           </>
         }
       >
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div>
             <FieldLabel htmlFor="shared-room-name">群聊名称</FieldLabel>
             <Input
@@ -639,7 +639,7 @@ export function SharedRoomSettingsModal({
             />
           </div>
 
-          <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/60 p-3">
+          <div className="min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/60 p-3">
             <div className="text-[12px] font-medium text-[var(--text-2)]">没人被 @ 时谁回答</div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {(
@@ -687,7 +687,7 @@ export function SharedRoomSettingsModal({
               )
             ) : null}
             {mode === "all" ? (
-              <div className="mt-2 text-[11.5px] leading-5 text-[var(--text-3)]">
+              <div className="mt-2 break-words text-[11.5px] leading-5 text-[var(--text-3)]">
                 只会唤醒允许“按群规则回答”的 Bot（当前 {eligibleBots.length} 个）。其他成员的 Bot 默认仅被 @ 时回答。
               </div>
             ) : null}
@@ -719,17 +719,17 @@ export function SharedRoomSettingsModal({
               </Select>
               次（同一 Bot 每帖最多一次）
             </div>
-            <div className="mt-1.5 text-[11.5px] leading-5 text-[var(--text-3)]">
+            <div className="mt-1.5 break-words text-[11.5px] leading-5 text-[var(--text-3)]">
               只有 Bot 主人明确开启“允许自动接龙”且设置为按群规则回答的 Bot 才会参与；被 @ 的 Bot 需在线，离线只记录跳过、不会补发。
             </div>
           </div>
 
-          <div className="rounded-xl border border-[var(--hairline)] p-3">
+          <div className="min-w-0 rounded-xl border border-[var(--hairline)] p-3">
             <div className="text-[12px] font-medium text-[var(--text-1)]">转交群主（需对方接受）</div>
-            <div className="mt-2 flex gap-2">
+            <div className="mt-2 flex min-w-0 flex-col gap-2 sm:flex-row">
               <Select
                 aria-label="选择新群主"
-                className="min-w-0 flex-1"
+                className="min-w-0 w-full flex-1 sm:w-auto"
                 value={transferTo}
                 onChange={(event) => setTransferTo(event.target.value)}
               >
@@ -740,17 +740,23 @@ export function SharedRoomSettingsModal({
                   </option>
                 ))}
               </Select>
-              <Button variant="secondary" size="md" disabled={!transferTo || busy} onClick={() => void transfer()}>
+              <Button
+                variant="secondary"
+                size="md"
+                className="w-full sm:w-auto"
+                disabled={!transferTo || busy}
+                onClick={() => void transfer()}
+              >
                 发送转交请求
               </Button>
             </div>
           </div>
 
-          <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
+          <div className="min-w-0 rounded-xl border border-rose-200 bg-rose-50/50 p-3">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
                 <div className="text-[12px] font-medium text-rose-800">解散群聊</div>
-                <div className="mt-0.5 text-[11.5px] leading-5 text-rose-700">
+                <div className="mt-0.5 break-words text-[11.5px] leading-5 text-rose-700">
                   解散后所有成员将无法再访问此群聊，正在执行的 Bot 任务会被停止。此操作不可撤销。
                 </div>
               </div>

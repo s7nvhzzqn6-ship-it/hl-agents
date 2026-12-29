@@ -226,7 +226,7 @@ export function MemoryFactsPanel({
             {category?.name ?? "未分类"}
           </span>
           <span className="text-[11px] text-[var(--text-3)]">{shortDateTime(fact.updatedAt)}</span>
-          <div className="ml-auto flex items-center gap-0.5">
+          <div className="ml-auto flex flex-wrap items-center gap-0.5">
             <Button
               variant="ghost"
               size="xs"

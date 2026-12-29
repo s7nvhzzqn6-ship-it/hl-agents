@@ -230,7 +230,7 @@ export function CodeAgentsSection({
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex-wrap">
         <div>
           <CardTitle>执行手状态</CardTitle>
           <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">

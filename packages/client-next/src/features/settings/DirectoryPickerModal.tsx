@@ -73,13 +73,14 @@ export function DirectoryPickerModal({
           <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--text-3)]" title={current}>
             {current || "—"}
           </span>
-          <div className="flex shrink-0 gap-2">
-            <Button type="button" variant="ghost" onClick={onClose}>
+          <div className="flex max-w-full flex-wrap justify-end gap-2">
+            <Button type="button" variant="ghost" className="min-h-10 sm:min-h-8" onClick={onClose}>
               取消
             </Button>
             <Button
               type="button"
               variant="primary"
+              className="min-h-10 sm:min-h-8"
               disabled={!current || busy || Boolean(error)}
               onClick={() => {
                 if (current) onPick(current);

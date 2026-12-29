@@ -378,17 +378,20 @@ export function McpPage() {
                 loading={reloadAll.isPending}
                 disabled={servers.length === 0}
                 onClick={() => reloadAll.mutate()}
+                aria-label="全部重启"
+                title="全部重启"
               >
-                全部重启
+                <span className="hidden sm:inline">全部重启</span>
               </Button>
               <Button
                 variant="primary"
                 size="sm"
                 icon={<Plus size={13} />}
                 aria-label="添加 MCP Server"
+                title="添加 MCP Server"
                 onClick={openAdd}
               >
-                添加
+                <span className="hidden sm:inline">添加</span>
               </Button>
             </>
           }
@@ -425,7 +428,7 @@ export function McpPage() {
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[200px] flex-1 sm:max-w-sm">
+              <div className="relative min-w-[200px] max-w-full flex-1 sm:max-w-sm">
                 <Search
                   size={13}
                   className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
@@ -473,7 +476,7 @@ export function McpPage() {
                           className="min-w-0 flex-1 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
                         >
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-[13px] font-medium text-[var(--text-1)]">
+                            <span className="min-w-0 max-w-full truncate text-[13px] font-medium text-[var(--text-1)]">
                               {server.name}
                             </span>
                             <Badge tone="outline">{server.transport}</Badge>

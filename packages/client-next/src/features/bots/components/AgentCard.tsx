@@ -134,7 +134,7 @@ export function AgentCard({
       </div>
 
       <div
-        className="mt-3 flex flex-wrap items-center gap-1.5"
+        className="mt-3 flex flex-wrap items-center gap-1.5 [&_a]:min-h-9 [&_button]:min-h-9 sm:[&_a]:min-h-8 sm:[&_button]:min-h-8"
         onClick={stop}
         onKeyDown={(event) => event.stopPropagation()}
       >

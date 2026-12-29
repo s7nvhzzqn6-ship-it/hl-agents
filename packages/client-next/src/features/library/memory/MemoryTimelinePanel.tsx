@@ -141,7 +141,7 @@ export function MemoryTimelinePanel({
               value={kind}
               onChange={(event) => setKind(event.target.value as TimelineKind)}
               aria-label="类型筛选"
-              className="h-8 w-auto text-[12px]"
+              className="h-8 w-auto max-w-full text-[12px]"
             >
               <option value="all">全部类型</option>
               <option value="fact">事实</option>
@@ -152,7 +152,7 @@ export function MemoryTimelinePanel({
               value={categoryId}
               onChange={(event) => setCategoryId(event.target.value)}
               aria-label="分类筛选"
-              className="h-8 w-auto text-[12px]"
+              className="h-8 w-auto max-w-full text-[12px]"
             >
               <option value="">全部分类</option>
               {categories.map((category) => (

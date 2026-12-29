@@ -141,7 +141,7 @@ export function MemoryDetailModal({
           if (!next && !busy) onClose();
         }}
         title={titleText}
-        description={item.title}
+        description={<span className="break-words">{item.title}</span>}
         size="lg"
         footer={
           <>

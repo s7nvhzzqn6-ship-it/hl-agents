@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { ShellContext, type ShellContextValue } from "./ShellContext.tsx";
 import { IconButton } from "../kit/IconButton.tsx";
 import { cn } from "../kit/utils.ts";
@@ -17,6 +17,18 @@ export function AppShell({
     closeMobileSidebar: () => void;
   };
 }) {
+  useEffect(() => {
+    if (!value.mobileSidebarOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        value.closeMobileSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [value.mobileSidebarOpen, value.closeMobileSidebar]);
+
   return (
     <ShellContext.Provider value={value}>
       <div className="flex h-dvh w-full overflow-hidden bg-[var(--canvas)] text-[var(--text-1)]">
@@ -29,13 +41,18 @@ export function AppShell({
           <div className="fixed inset-0 z-[90] md:hidden">
             <button
               type="button"
-              aria-label="关闭侧栏"
+              aria-label="关闭侧栏遮罩"
               className="absolute inset-0 bg-black/35"
               onClick={value.closeMobileSidebar}
             />
-            <aside className="absolute inset-y-0 left-0 flex w-[min(86vw,300px)] flex-col border-r border-[var(--hairline)] bg-[var(--sidebar)] shadow-[var(--shadow-3)]">
+            <aside
+              role="dialog"
+              aria-modal="true"
+              aria-label="侧栏"
+              className="absolute inset-y-0 left-0 flex w-[min(86vw,300px)] flex-col border-r border-[var(--hairline)] bg-[var(--sidebar)] shadow-[var(--shadow-3)]"
+            >
               <div className="flex items-center justify-end px-2 pt-2">
-                <IconButton label="关闭侧栏" size="sm" onClick={value.closeMobileSidebar}>
+                <IconButton label="关闭侧栏" size="sm" autoFocus onClick={value.closeMobileSidebar}>
                   <X size={15} />
                 </IconButton>
               </div>

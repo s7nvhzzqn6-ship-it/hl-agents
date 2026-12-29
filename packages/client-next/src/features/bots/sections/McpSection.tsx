@@ -57,14 +57,14 @@ export function McpSection({ botId }: { botId: string }) {
 
   return (
     <Card>
-      <CardHeader>
-        <div className="min-w-0">
+      <CardHeader className="flex-wrap gap-y-2">
+        <div className="min-w-0 flex-1">
           <CardTitle>MCP server</CardTitle>
           <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
             选择该 Bot 可用的 MCP server；关闭后其工具不注入 runtime。
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <span className="text-[11.5px] text-[var(--text-3)]">
             已启用 {enabledCount}/{servers.length}
           </span>
@@ -111,7 +111,7 @@ export function McpSection({ botId }: { botId: string }) {
                           className="flex items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-[var(--surface-1)]"
                         >
                           <span
-                            className="w-[170px] shrink-0 truncate font-mono text-[12px] text-[var(--text-1)]"
+                            className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--text-1)] sm:w-[170px] sm:flex-none"
                             title={tool.name}
                           >
                             {tool.name.slice(("mcp." + server.name + ".").length)}

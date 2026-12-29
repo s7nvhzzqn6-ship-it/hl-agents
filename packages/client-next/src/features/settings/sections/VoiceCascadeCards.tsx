@@ -46,8 +46,8 @@ export function SttCard({
 }) {
   return (
     <Card>
-      <CardHeader>
-        <div>
+      <CardHeader className="flex-wrap gap-y-2">
+        <div className="min-w-0 flex-1">
           <CardTitle>级联引擎 · 语音识别（STT）</CardTitle>
           <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
             配置语音转写服务的端点与模型。
@@ -145,7 +145,9 @@ export function SttCard({
                 : "试录转写"}
           </Button>
           {tests.sttResult ? (
-            <span className="text-[12px] text-[var(--text-2)]">识别结果：{tests.sttResult}</span>
+            <span className="min-w-0 break-words text-[12px] text-[var(--text-2)]">
+              识别结果：{tests.sttResult}
+            </span>
           ) : null}
           {dirty ? (
             <span className="text-[11.5px] text-[var(--text-3)]">保存后可测试</span>
@@ -183,8 +185,8 @@ export function TtsCard({
 }) {
   return (
     <Card>
-      <CardHeader>
-        <div>
+      <CardHeader className="flex-wrap gap-y-2">
+        <div className="min-w-0 flex-1">
           <CardTitle>级联引擎 · 语音合成（TTS）</CardTitle>
           <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
             配置语音合成服务的端点、音色与音频输出格式。
@@ -294,7 +296,9 @@ export function TtsCard({
             {tests.ttsBusy ? "正在合成…" : "试听"}
           </Button>
           {tests.ttsResult ? (
-            <span className="text-[12px] text-[var(--text-2)]">{tests.ttsResult}</span>
+            <span className="min-w-0 break-words text-[12px] text-[var(--text-2)]">
+              {tests.ttsResult}
+            </span>
           ) : null}
           {dirty ? (
             <span className="text-[11.5px] text-[var(--text-3)]">保存后可测试</span>

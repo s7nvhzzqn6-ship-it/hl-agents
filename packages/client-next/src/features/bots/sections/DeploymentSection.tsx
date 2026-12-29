@@ -104,8 +104,8 @@ export function DeploymentSection({ bot }: { bot: BotDetail }) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div className="min-w-0">
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle className="flex items-center gap-1.5">
               <Monitor size={14} className="text-[var(--text-3)]" />
               当前部署归属
@@ -157,7 +157,7 @@ export function DeploymentSection({ bot }: { bot: BotDetail }) {
                 </div>
               ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline)] pt-3">
-                <p className="text-[11.5px] leading-4 text-[var(--text-3)]">
+                <p className="min-w-0 flex-1 text-[11.5px] leading-4 text-[var(--text-3)]">
                   撤回后该 Bot 回到本机执行，远端节点上的归属登记会被清除。
                 </p>
                 <Button
@@ -177,8 +177,8 @@ export function DeploymentSection({ bot }: { bot: BotDetail }) {
       </Card>
 
       <Card>
-        <CardHeader>
-          <div className="min-w-0">
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle className="flex items-center gap-1.5">
               <Server size={14} className="text-[var(--text-3)]" />
               绑定远端 Bot 实例
@@ -271,6 +271,7 @@ export function DeploymentSection({ bot }: { bot: BotDetail }) {
                   variant="primary"
                   icon={<Server size={14} />}
                   loading={bindMutation.isPending}
+                  className="min-h-10 sm:min-h-9"
                   disabled={instances.length === 0 || !instanceId || !workspace.trim()}
                   onClick={bind}
                 >

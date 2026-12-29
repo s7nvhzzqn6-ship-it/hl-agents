@@ -218,8 +218,10 @@ export function SkillsPage() {
               icon={<RefreshCw size={13} />}
               loading={refreshMutation.isPending}
               onClick={() => refreshMutation.mutate()}
+              aria-label="刷新扫描"
+              title="刷新扫描"
             >
-              刷新扫描
+              <span className="hidden sm:inline">刷新扫描</span>
             </Button>
           }
         />
@@ -263,14 +265,14 @@ export function SkillsPage() {
 
             <Tabs value={env} onValueChange={(value) => setEnv(value as EnvKey)}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <TabsList>
+                <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
                   {envs.map((key) => (
-                    <TabsTrigger key={key} value={key}>
+                    <TabsTrigger key={key} value={key} className="shrink-0 whitespace-nowrap">
                       {ENV_LABEL[key]} · {libraries[key]?.skills.length ?? 0}
                     </TabsTrigger>
                   ))}
                 </TabsList>
-                <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+                <div className="relative min-w-[200px] flex-1 max-w-full sm:max-w-xs">
                   <Search
                     size={13}
                     className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]"
@@ -339,7 +341,7 @@ export function SkillsPage() {
                                   className="min-w-0 flex-1 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
                                 >
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="truncate text-[13px] font-medium text-[var(--text-1)]">
+                                    <span className="min-w-0 max-w-full truncate text-[13px] font-medium text-[var(--text-1)]">
                                       {skill.name}
                                     </span>
                                     <Badge tone={meta.tone}>{meta.label}</Badge>

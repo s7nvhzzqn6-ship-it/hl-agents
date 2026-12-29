@@ -279,16 +279,23 @@ export function CodeAgentConfigModal({
             <>
               <Button
                 variant="ghost"
+                className="min-h-10 sm:min-h-8"
                 disabled={saveMutation.isPending}
                 onClick={() => setResetOpen(true)}
               >
                 恢复默认
               </Button>
-              <Button variant="secondary" disabled={saveMutation.isPending} onClick={requestClose}>
+              <Button
+                variant="secondary"
+                className="min-h-10 sm:min-h-8"
+                disabled={saveMutation.isPending}
+                onClick={requestClose}
+              >
                 取消
               </Button>
               <Button
                 variant="primary"
+                className="min-h-10 sm:min-h-8"
                 loading={saveMutation.isPending}
                 disabled={!dirty || saveMutation.isPending || problems.length > 0}
                 onClick={() => void submit()}

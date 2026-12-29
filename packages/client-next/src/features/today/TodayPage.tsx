@@ -200,9 +200,13 @@ export function TodayPage() {
             />
 
             <Tabs value={tab} onValueChange={(value) => setTab(value as TodayTabKey)}>
-              <TabsList className="max-w-full overflow-x-auto">
+              <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
                 {sections.map((section) => (
-                  <TabsTrigger key={section.key} value={section.key} className="shrink-0 gap-1.5">
+                  <TabsTrigger
+                    key={section.key}
+                    value={section.key}
+                    className="shrink-0 gap-1.5 whitespace-nowrap"
+                  >
                     {section.label}
                     {section.count > 0 ? (
                       <Badge tone={tab === section.key ? "brand" : "neutral"} className="px-1.5">

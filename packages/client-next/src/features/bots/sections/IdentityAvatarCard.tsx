@@ -35,8 +35,8 @@ export function IdentityAvatarCard({
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>头像与身份色</CardTitle>
+      <CardHeader className="flex-wrap gap-y-1">
+        <CardTitle className="min-w-0">头像与身份色</CardTitle>
         {settings.avatar ? <Badge tone="outline">自定义头像</Badge> : <Badge tone="neutral">默认头像</Badge>}
       </CardHeader>
       <CardContent className="space-y-4">
@@ -105,7 +105,7 @@ export function IdentityAvatarCard({
                   disabled={saving}
                   onClick={() => setColor(item)}
                   className={
-                    "h-6 w-6 rounded-full ring-2 ring-offset-2 ring-offset-[var(--surface-1)] transition disabled:opacity-50 " +
+                    "h-8 w-8 rounded-full ring-2 ring-offset-2 ring-offset-[var(--surface-1)] transition disabled:opacity-50 sm:h-6 sm:w-6 " +
                     (color === item ? "ring-[var(--accent)]" : "ring-transparent hover:ring-[var(--hairline-strong)]")
                   }
                   style={{ backgroundColor: item }}
@@ -132,7 +132,7 @@ export function IdentityAvatarCard({
                   )
                 }
                 className={
-                  "h-6 w-6 rounded-full ring-2 ring-offset-2 ring-offset-[var(--surface-1)] transition disabled:opacity-50 " +
+                  "h-8 w-8 rounded-full ring-2 ring-offset-2 ring-offset-[var(--surface-1)] transition disabled:opacity-50 sm:h-6 sm:w-6 " +
                   (uiColor === item ? "ring-[var(--accent)]" : "ring-transparent hover:ring-[var(--hairline-strong)]")
                 }
                 style={{ backgroundColor: item }}

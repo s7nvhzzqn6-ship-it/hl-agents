@@ -134,14 +134,14 @@ export function ProfileModal({
                   className="rounded-lg border border-[color-mix(in_srgb,var(--accent)_35%,var(--hairline))] bg-[color-mix(in_srgb,var(--accent)_5%,var(--surface-1))] p-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[12.5px] font-semibold text-[var(--text-1)]">
+                    <span className="min-w-0 break-words text-[12.5px] font-semibold text-[var(--text-1)]">
                       {proposal.title}
                     </span>
                     <Badge tone={proposal.sensitivity === "sensitive" ? "warning" : "neutral"}>
                       {proposal.sensitivity === "sensitive" ? "敏感" : "基础"} · {proposal.category}
                     </Badge>
                   </div>
-                  <p className="mt-1 whitespace-pre-wrap text-[12px] leading-5 text-[var(--text-2)]">
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">
                     {proposal.content}
                   </p>
                   {proposal.reason ? (
@@ -188,7 +188,7 @@ export function ProfileModal({
                   className="rounded-lg border border-[var(--hairline)] p-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[12.5px] font-semibold text-[var(--text-1)]">
+                    <span className="min-w-0 break-words text-[12.5px] font-semibold text-[var(--text-1)]">
                       {section.title}
                     </span>
                     <Badge tone={section.sensitivity === "sensitive" ? "warning" : "neutral"}>

@@ -171,7 +171,7 @@ export function RemoteBotInstancesSection({
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex-wrap">
         <div>
           <CardTitle>已登记实例</CardTitle>
           <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">

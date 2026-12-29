@@ -234,14 +234,16 @@ export function ConnectionsPage() {
   } else {
     content = (
       <Tabs value={tab} onValueChange={(value) => changeTab(value as ConnectionsTab)}>
-        <TabsList className="flex w-full justify-start overflow-x-auto sm:inline-flex sm:w-auto">
-          <TabsTrigger value="friends">
+        <TabsList className="thin-scroll flex w-full max-w-full justify-start overflow-x-auto whitespace-nowrap sm:inline-flex sm:w-auto">
+          <TabsTrigger value="friends" className="shrink-0 whitespace-nowrap">
             好友{friends.length > 0 ? ` (${friends.length})` : ""}
           </TabsTrigger>
-          <TabsTrigger value="dm">
+          <TabsTrigger value="dm" className="shrink-0 whitespace-nowrap">
             私聊{totalUnread > 0 ? ` (${totalUnread})` : ""}
           </TabsTrigger>
-          <TabsTrigger value="invites">邀请中心</TabsTrigger>
+          <TabsTrigger value="invites" className="shrink-0 whitespace-nowrap">
+            邀请中心
+          </TabsTrigger>
         </TabsList>
         {error ? (
           <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-3 py-2 text-[12px] text-[var(--danger)]">

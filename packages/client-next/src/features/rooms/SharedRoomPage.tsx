@@ -374,6 +374,7 @@ export function SharedRoomPage() {
   return (
     <PageLayout
       variant="chat"
+      className="min-w-0"
       header={
         <PageHeader
           title={room?.name ?? "共享群聊"}
@@ -398,7 +399,7 @@ export function SharedRoomPage() {
                     停止全部
                   </Button>
                 ) : null}
-                <IconButton label="我的 Bot 在群里" onClick={() => setMyBotsOpen(true)}>
+                <IconButton label="我的 Bot 在群里" className="hidden sm:inline-flex" onClick={() => setMyBotsOpen(true)}>
                   <span className="relative inline-flex">
                     <Bot size={15} />
                     {myBotsCount > 0 ? (
@@ -413,14 +414,19 @@ export function SharedRoomPage() {
                     <button
                       type="button"
                       aria-label="群成员"
-                      className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[11.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[11.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
                     >
                       <Users size={13} />
                       <span>{room.members.length}</span>
-                      <ChevronDown size={11} />
+                      <ChevronDown size={11} className="hidden sm:inline" />
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent align="end" className="p-2.5">
+                  <PopoverContent
+                    align="end"
+                    sideOffset={6}
+                    collisionPadding={12}
+                    className="thin-scroll max-w-[calc(100vw-1rem)] overflow-y-auto overflow-x-hidden p-2.5"
+                  >
                     <SharedMembersPanel
                       room={room}
                       onOpenMyBots={() => {
@@ -442,7 +448,7 @@ export function SharedRoomPage() {
                   </PopoverContent>
                 </Popover>
                 {room.myRole === "owner" ? (
-                  <IconButton label="群设置" onClick={() => setSettingsOpen(true)}>
+                  <IconButton label="群设置" className="hidden sm:inline-flex" onClick={() => setSettingsOpen(true)}>
                     <Settings size={15} />
                   </IconButton>
                 ) : (
@@ -458,7 +464,7 @@ export function SharedRoomPage() {
     >
       <div
         ref={scrollRef}
-        className="thin-scroll min-h-0 flex-1 overflow-y-auto"
+        className="thin-scroll min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
         onScroll={(event) => {
           const el = event.currentTarget;
           const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -469,7 +475,7 @@ export function SharedRoomPage() {
           }
         }}
       >
-        <div className="mx-auto w-full max-w-[1000px] px-3 py-4 sm:px-5">
+        <div className="mx-auto w-full min-w-0 max-w-[1000px] px-3 py-4 sm:px-5">
           {loading && !view ? (
             <LoadingState label="正在加载群聊…" />
           ) : error && !view ? (
@@ -485,13 +491,13 @@ export function SharedRoomPage() {
               ) : null}
 
               {room.myJoinedSeq > 0 ? (
-                <div className="mb-3 flex items-center justify-center gap-2 text-[11px] text-[var(--text-3)]">
-                  <span className="h-px flex-1 bg-[var(--hairline)]" />
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1">
-                    <Lock size={10} />
+                <div className="mb-3 flex min-w-0 items-center justify-center gap-2 text-[11px] text-[var(--text-3)]">
+                  <span className="h-px min-w-2 flex-1 bg-[var(--hairline)]" />
+                  <span className="inline-flex min-w-0 max-w-full items-center gap-1 break-words rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-center">
+                    <Lock size={10} className="shrink-0" />
                     仅显示你加入群聊（#{room.myJoinedSeq}）之后的消息
                   </span>
-                  <span className="h-px flex-1 bg-[var(--hairline)]" />
+                  <span className="h-px min-w-2 flex-1 bg-[var(--hairline)]" />
                 </div>
               ) : null}
 
@@ -502,12 +508,12 @@ export function SharedRoomPage() {
                 />
               ) : null}
 
-              <div className="space-y-3">
+              <div className="min-w-0 space-y-3">
                 {view.items.map((item) => {
                   if (item.kind === "notice") {
                     return (
-                      <div key={`notice:${item.notice.id}`} className="flex items-center justify-center">
-                        <span className="rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-[11px] text-[var(--text-3)]">
+                      <div key={`notice:${item.notice.id}`} className="flex min-w-0 items-center justify-center">
+                        <span className="max-w-full break-words rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-center text-[11px] text-[var(--text-3)]">
                           {item.notice.text}
                         </span>
                       </div>
@@ -531,7 +537,7 @@ export function SharedRoomPage() {
 
               {error ? (
                 <div className="mt-3 flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-[12px] text-rose-700">
-                  <span className="min-w-0 flex-1 truncate">{error}</span>
+                  <span className="min-w-0 flex-1 break-words">{error}</span>
                   <button type="button" onClick={() => setError(null)} aria-label="关闭错误提示" className="shrink-0 opacity-70 hover:opacity-100">
                     ×
                   </button>
@@ -543,12 +549,12 @@ export function SharedRoomPage() {
       </div>
 
       {room && view ? (
-        <div className="shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-5">
-          <div className="mx-auto w-full max-w-[1000px]">
+        <div className="min-w-0 shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-5">
+          <div className="mx-auto w-full min-w-0 max-w-[1000px]">
             {view.approvalsForMe && view.approvalsForMe.length > 0 ? (
               <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
                 <Lock size={12} />
-                <span className="min-w-0 flex-1 truncate">
+                <span className="min-w-0 flex-1 break-words">
                   你的 Bot 等待你批准（{view.approvalsForMe.length} 项）
                 </span>
               </div>
@@ -588,7 +594,7 @@ export function SharedRoomPage() {
                 </button>
               </div>
             </div>
-            {composerError ? <div className="mt-1.5 px-1 text-[11.5px] text-[var(--danger)]">{composerError}</div> : null}
+            {composerError ? <div className="mt-1.5 break-words px-1 text-[11.5px] text-[var(--danger)]">{composerError}</div> : null}
           </div>
         </div>
       ) : null}
@@ -649,18 +655,18 @@ function SharedPostCard({
   const authorName = author.kind === "user" ? author.name : author.botName;
   const authorSeed = author.kind === "user" ? author.userId : author.botId;
   return (
-    <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5 shadow-[var(--shadow-1)]">
-      <div className="flex items-center gap-2">
+    <div className="min-w-0 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5 shadow-[var(--shadow-1)]">
+      <div className="flex min-w-0 items-center gap-2">
         <Avatar name={authorName} seed={authorSeed} size={26} />
-        <span className="truncate text-[12.5px] font-semibold text-[var(--text-1)]">{authorName}</span>
+        <span className="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-1)]">{authorName}</span>
         {author.kind === "user" && author.isOwner ? <Badge tone="warning">群主</Badge> : null}
-        {author.kind === "user" && author.isMe ? <span className="text-[11px] text-[var(--text-3)]">我</span> : null}
+        {author.kind === "user" && author.isMe ? <span className="shrink-0 text-[11px] text-[var(--text-3)]">我</span> : null}
         {author.kind === "bot" ? (
-          <span className="truncate text-[11px] text-[var(--text-3)]">{author.ownerName} 的 Bot</span>
+          <span className="min-w-0 truncate text-[11px] text-[var(--text-3)]">{author.ownerName} 的 Bot</span>
         ) : null}
         <span className="ml-auto shrink-0 text-[11px] text-[var(--text-3)]">{hhmm(post.createdAt)}</span>
       </div>
-      <div className="mt-1.5 sm:pl-9">
+      <div className="mt-1.5 min-w-0 sm:pl-9">
         <MarkdownBody text={post.text} className="text-[14px] leading-7" />
         {post.turns.map((turn) => {
           const approval = approvals?.find((entry) => entry.turnId === turn.id);
@@ -727,19 +733,19 @@ function SharedTurnItem({
   return (
     <div
       className={
-        "mt-2 rounded-xl border px-3 py-2 " +
+        "mt-2 min-w-0 rounded-xl border px-3 py-2 " +
         (turn.isMine
           ? "border-[var(--hairline)] bg-[var(--surface-2)]/60"
           : "border-transparent bg-[var(--surface-2)]/35")
       }
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Avatar name={turn.nickname} seed={turn.botId} size={20} />
-        <span className="text-[12.5px] font-semibold text-[var(--text-1)]">{turn.nickname}</span>
+        <span className="min-w-0 break-words text-[12.5px] font-semibold text-[var(--text-1)]">{turn.nickname}</span>
         {turn.isMine ? (
           <Badge tone="brand">我的 Bot</Badge>
         ) : (
-          <span className="text-[11px] text-[var(--text-3)]">{ownerName} 的 Bot</span>
+          <span className="min-w-0 break-words text-[11px] text-[var(--text-3)]">{ownerName} 的 Bot</span>
         )}
         {turn.status === "running" || turn.status === "queued" ? (
           <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-3)]">
@@ -774,7 +780,7 @@ function SharedTurnItem({
       {statusLine ? (
         <div
           className={
-            "mt-1 text-[11.5px] " +
+            "mt-1 break-words text-[11.5px] " +
             (pendingApproval && !turn.isMine
               ? "text-amber-700"
               : pendingApproval
@@ -811,7 +817,7 @@ function SharedTurnItem({
       ) : null}
 
       {showBody ? (
-        <div className="mt-1.5">
+        <div className="mt-1.5 min-w-0">
           <MarkdownBody
             text={liveText}
             streaming={Boolean(delta && !turn.text && turn.status === "running")}
@@ -843,9 +849,9 @@ function SharedApprovalCard({
   const left = Math.max(0, Math.ceil((approval.expiresAt - now) / 1000));
   return (
     <div className="mt-2 rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-[12.5px] text-amber-900">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold">等待你批准</span>
-        <span className="min-w-0 flex-1 truncate font-medium">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="shrink-0 rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold">等待你批准</span>
+        <span className="min-w-0 flex-1 break-words font-medium">
           {approval.botName} 请求执行：{approval.tool}
         </span>
         <span className="inline-flex items-center gap-1 text-[11px] text-amber-700">
@@ -856,7 +862,7 @@ function SharedApprovalCard({
       <pre className="thin-scroll mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-amber-200 bg-white/80 p-2 text-[11.5px] leading-5 text-[var(--text-2)]">
         {approval.input}
       </pre>
-      <div className="mt-2 flex items-center justify-end gap-2">
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         <Button
           size="xs"
           variant="secondary"

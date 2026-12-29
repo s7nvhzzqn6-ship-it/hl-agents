@@ -109,7 +109,7 @@ export function LocalRoomSettingsModal({
           </>
         }
       >
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div>
             <FieldLabel htmlFor="local-room-name">群聊名称</FieldLabel>
             <Input
@@ -159,7 +159,7 @@ export function LocalRoomSettingsModal({
               </label>
               <Select
                 aria-label="自动接龙次数上限"
-                className="ml-auto h-8 w-auto"
+                className="ml-auto h-8 w-auto max-w-full"
                 value={maxAuto}
                 disabled={!handoffEnabled}
                 onChange={(event) => setMaxAuto(event.target.value)}
@@ -174,9 +174,9 @@ export function LocalRoomSettingsModal({
 
           <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <div className="text-[12.5px] font-medium text-rose-700">删除群聊</div>
-                <div className="mt-0.5 text-[11.5px] text-rose-600/80">
+                <div className="mt-0.5 break-words text-[11.5px] text-rose-600/80">
                   删除群聊与聊天记录，不会删除 Bot、私聊或它们的记忆。
                 </div>
               </div>

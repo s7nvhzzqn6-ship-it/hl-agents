@@ -301,6 +301,7 @@ export function ModelEditorModal({
         <>
           <Button
             variant="ghost"
+            className="min-h-10 sm:min-h-8"
             onClick={() => onOpenChange(false)}
             disabled={busy || saving}
           >
@@ -308,13 +309,20 @@ export function ModelEditorModal({
           </Button>
           <Button
             variant="secondary"
+            className="min-h-10 sm:min-h-8"
             loading={testBusy}
             disabled={busyNow}
             onClick={() => void testConnection()}
           >
             测试连接
           </Button>
-          <Button variant="primary" loading={busy || saving} disabled={busyNow} onClick={() => void submit()}>
+          <Button
+            variant="primary"
+            className="min-h-10 sm:min-h-8"
+            loading={busy || saving}
+            disabled={busyNow}
+            onClick={() => void submit()}
+          >
             {existing ? "保存修改" : "添加模型"}
           </Button>
         </>

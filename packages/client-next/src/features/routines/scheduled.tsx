@@ -244,9 +244,15 @@ export function ScheduledPage() {
       <div className="space-y-4">
         {actionError ? <ErrorState title="操作失败" message={actionError} /> : null}
         <Tabs value={tab} onValueChange={(value) => setTab(value === "runs" ? "runs" : "tasks")}>
-          <TabsList>
-            <TabsTrigger value="tasks">定时任务 ({tasks.length})</TabsTrigger>
-            <TabsTrigger value="runs" data-testid="scheduled-task-runs-tab">
+          <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+            <TabsTrigger value="tasks" className="shrink-0 whitespace-nowrap">
+              定时任务 ({tasks.length})
+            </TabsTrigger>
+            <TabsTrigger
+              value="runs"
+              data-testid="scheduled-task-runs-tab"
+              className="shrink-0 whitespace-nowrap"
+            >
               运行记录 ({runs.length})
             </TabsTrigger>
           </TabsList>
@@ -311,7 +317,7 @@ export function ScheduledPage() {
                           <div className="flex flex-wrap items-start gap-3">
                             <div className="min-w-0 flex-1 space-y-1.5">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <h2 className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                                <h2 className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
                                   {task.name}
                                 </h2>
                                 <Badge tone="outline">
@@ -440,8 +446,10 @@ export function ScheduledPage() {
                 disabled={!activeBotId}
                 loading={viewQuery.isFetching && !viewQuery.isLoading}
                 onClick={() => void viewQuery.refetch()}
+                aria-label="刷新"
+                title="刷新"
               >
-                刷新
+                <span className="hidden sm:inline">刷新</span>
               </Button>
               <Button
                 variant="primary"
@@ -450,8 +458,10 @@ export function ScheduledPage() {
                 disabled={!activeBotId || busy}
                 onClick={() => setEditing("new")}
                 data-testid="scheduled-task-create"
+                aria-label="新建任务"
+                title="新建任务"
               >
-                新建任务
+                <span className="hidden sm:inline">新建任务</span>
               </Button>
             </>
           }

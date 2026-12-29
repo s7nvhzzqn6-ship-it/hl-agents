@@ -34,7 +34,7 @@ export function ArtifactCard({
           onError={() => setVideoBroken(true)}
           className="block max-h-[360px] max-w-full rounded-lg bg-black"
         />
-        <div className="flex items-center gap-2 px-1 pb-0.5">
+        <div className="flex flex-wrap items-center gap-2 px-1 pb-0.5">
           <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-2)]" title={file.path}>
             {file.name}
             {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
@@ -71,7 +71,7 @@ export function ArtifactCard({
             onError={() => setImageBroken(true)}
           />
         </button>
-        <div className="flex items-center gap-2 px-1 pb-0.5">
+        <div className="flex flex-wrap items-center gap-2 px-1 pb-0.5">
           <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-2)]" title={file.path}>
             {file.name}
             {file.size !== undefined ? " · " + formatBytes(file.size) : ""}
@@ -92,7 +92,7 @@ export function ArtifactCard({
   }
 
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2.5">
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2.5">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-1)] text-[var(--text-3)] shadow-[var(--shadow-1)]">
         {kind === "video" ? <Play size={16} /> : <FileText size={16} />}
       </div>

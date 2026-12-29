@@ -1,31 +1,54 @@
 import { useEffect, useState } from "react";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BrowserRouter, useNavigate } from "react-router-dom";
+import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
 import { ApiError, GatewayEventsProvider, api, queryClient } from "../core/index.ts";
 import { AppShell } from "../ui/layout/index.ts";
-import { Button, ErrorState, TooltipProvider } from "../ui/kit/index.ts";
-import { Spinner } from "../ui/kit/Feedback.tsx";
-import { Toaster } from "../ui/overlays/index.ts";
+import { ErrorState, TooltipProvider } from "../ui/kit/index.ts";import { Spinner } from "../ui/kit/Feedback.tsx";
+import { Toaster, toast } from "../ui/overlays/index.ts";
 import { ThemeEffect } from "../ui/theme.tsx";
 import { AppSidebar } from "./Sidebar.tsx";
 import { AuthScreen } from "./AuthScreen.tsx";
 import { CreateLocalRoomModal } from "./CreateLocalRoomModal.tsx";
 import { CreateSharedRoomModal } from "./CreateSharedRoomModal.tsx";
-import { PwaBridge, PwaInstallBanner } from "../features/platform/index.ts";
+import {
+  DesktopWindowChrome,
+  PwaBridge,
+  PwaInstallBanner,
+  WindowControls,
+  desktopBridge,
+} from "../features/platform/index.ts";
 import { AppRoutes } from "./routes.tsx";
 
 function BootScreen({ label = "正在连接工作台…" }: { label?: string }) {
   return (
-    <div className="flex min-h-dvh items-center justify-center gap-2 bg-[var(--canvas)] text-[12.5px] text-[var(--text-3)]">
-      <Spinner size={16} />
-      {label}
-    </div>
+    <>
+      <DesktopWindowChrome />
+      <div className="flex min-h-dvh items-center justify-center gap-2 bg-[var(--canvas)] text-[12.5px] text-[var(--text-3)]">
+        <Spinner size={16} />
+        {label}
+      </div>
+    </>
   );
+}
+
+function closeWindow(): void {
+  const controls = desktopBridge()?.windowControls;
+  if (controls?.close) {
+    controls.close();
+    return;
+  }
+  try {
+    window.close();
+  } catch {
+    // 浏览器可能禁止脚本关闭
+  }
+  toast.info("浏览器不允许脚本关闭当前标签页，请使用标签页上的关闭按钮");
 }
 
 function AppInner() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const location = useLocation();
   const [authRequired, setAuthRequired] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try {
@@ -96,13 +119,16 @@ function AppInner() {
   if (metaQuery.error && !metaQuery.data) {
     const message = metaQuery.error instanceof Error ? metaQuery.error.message : String(metaQuery.error);
     return (
-      <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] p-6">
-        <ErrorState
-          title="无法连接工作台"
-          message={message}
-          onRetry={() => void metaQuery.refetch()}
-        />
-      </div>
+      <>
+        <DesktopWindowChrome />
+        <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] p-6">
+          <ErrorState
+            title="无法连接工作台"
+            message={message}
+            onRetry={() => void metaQuery.refetch()}
+          />
+        </div>
+      </>
     );
   }
 
@@ -110,14 +136,31 @@ function AppInner() {
   if (!meta) return <BootScreen />;
   const bots = botsQuery.data ?? [];
   const gatewayMode = meta.gatewayMode !== false;
+  const isRootPage = location.pathname === "/" || location.pathname === "/chats";
 
+  const closeCurrentPage = (): void => {
+    if (isRootPage) {
+      closeWindow();
+      return;
+    }
+    if (location.key !== "default" && window.history.length > 1) {
+      navigate(-1);
+      return;
+    }
+    navigate("/chats");
+  };
+
+  const hasDesktopWindow = Boolean(desktopBridge()?.windowControls);
   const shellValue = {
     sidebarCollapsed,
     mobileSidebarOpen,
     toggleSidebar,
     openMobileSidebar: () => setMobileSidebarOpen(true),
     closeMobileSidebar: () => setMobileSidebarOpen(false),
-    closePage: () => navigate("/chats"),
+    closePage: closeCurrentPage,
+    isRootPage,
+    windowControls: hasDesktopWindow ? <WindowControls /> : undefined,
+    toggleMaximizeWindow: () => desktopBridge()?.windowControls?.maximize?.(),
   };
 
   const shell = (
@@ -133,21 +176,9 @@ function AppInner() {
         />
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {gatewayMode ? <PwaInstallBanner /> : null}
-        {bots.length === 0 && !botsQuery.isLoading ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-            <div className="text-[14px] font-semibold text-[var(--text-1)]">还没有 Bot</div>
-            <div className="max-w-sm text-[12.5px] leading-5 text-[var(--text-3)]">
-              当前账号下还没有可用的 Bot。请到「助理团队」创建第一个 Bot，或等待主电脑完成初始化。
-            </div>
-            <Button variant="primary" onClick={() => navigate("/agents")}>
-              前往助理团队
-            </Button>
-          </div>
-        ) : (
-          <AppRoutes />
-        )}
+        <AppRoutes />
       </div>
       <CreateLocalRoomModal
         open={createLocalRoomOpen}

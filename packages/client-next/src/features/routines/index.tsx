@@ -136,7 +136,7 @@ export function RoutinesPage() {
             <Avatar name={activeBot.name} seed={activeBot.id} size={36} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="truncate text-[13px] font-semibold text-[var(--text-1)]">
+                <span className="min-w-0 max-w-full truncate text-[13px] font-semibold text-[var(--text-1)]">
                   {activeBot.name}
                 </span>
                 <Badge tone={activeBot.status === "active" ? "success" : "neutral"}>

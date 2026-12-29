@@ -47,7 +47,11 @@ export function KnowledgeHistoryModal({
         if (!next) onClose();
       }}
       title="版本历史"
-      description={docTitle ? `「${docTitle}」的 Git 提交记录与差异` : undefined}
+      description={
+        docTitle ? (
+          <span className="break-words">「{docTitle}」的 Git 提交记录与差异</span>
+        ) : undefined
+      }
       size="xl"
       footer={
         <Button variant="secondary" onClick={onClose}>

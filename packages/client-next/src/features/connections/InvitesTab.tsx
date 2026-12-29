@@ -229,11 +229,11 @@ export function InvitesTab({ refreshNonce }: { refreshNonce: number }) {
                           {kindLabel}
                         </Badge>
                       </div>
-                      <div className="mt-0.5 text-[11.5px] leading-5 text-[var(--text-2)]">
+                      <div className="mt-0.5 break-words text-[11.5px] leading-5 text-[var(--text-2)]">
                         {description}
                       </div>
                       {invite.note ? (
-                        <div className="mt-1 rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11.5px] text-[var(--text-2)]">
+                        <div className="mt-1 break-words rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11.5px] text-[var(--text-2)]">
                           “{invite.note}”
                         </div>
                       ) : null}

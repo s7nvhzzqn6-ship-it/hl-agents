@@ -340,9 +340,15 @@ export function KnowledgePage() {
         <>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="secondary" size="sm" icon={<Download size={12} />}>
-                导出
-                <ChevronDown size={11} />
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<Download size={12} />}
+                aria-label="导出"
+                title="导出"
+              >
+                <span className="hidden sm:inline">导出</span>
+                <ChevronDown size={11} className="hidden sm:inline" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
@@ -383,11 +389,20 @@ export function KnowledgePage() {
             onClick={() => void viewQuery.refetch()}
             loading={viewQuery.isFetching}
             icon={<RefreshCw size={12} />}
+            aria-label="刷新"
+            title="刷新"
           >
-            刷新
+            <span className="hidden sm:inline">刷新</span>
           </Button>
-          <Button variant="primary" size="sm" onClick={openNew} icon={<Plus size={12} />}>
-            新建
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={openNew}
+            icon={<Plus size={12} />}
+            aria-label="新建"
+            title="新建"
+          >
+            <span className="hidden sm:inline">新建</span>
           </Button>
         </>
       }
@@ -425,11 +440,24 @@ export function KnowledgePage() {
   return (
     <PageLayout header={header}>
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
-        <Tabs value={tab} onValueChange={(value) => setTab(value as KnowledgeTab)}>
-          <TabsList aria-label="知识库分区">
-            <TabsTrigger value="docs">知识文档</TabsTrigger>
-            <TabsTrigger value="index">注入索引</TabsTrigger>
-            <TabsTrigger value="maintenance">整理建议</TabsTrigger>
+        <Tabs
+          value={tab}
+          onValueChange={(value) => setTab(value as KnowledgeTab)}
+          className="min-w-0 max-w-full"
+        >
+          <TabsList
+            aria-label="知识库分区"
+            className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap"
+          >
+            <TabsTrigger value="docs" className="shrink-0 whitespace-nowrap">
+              知识文档
+            </TabsTrigger>
+            <TabsTrigger value="index" className="shrink-0 whitespace-nowrap">
+              注入索引
+            </TabsTrigger>
+            <TabsTrigger value="maintenance" className="shrink-0 whitespace-nowrap">
+              整理建议
+            </TabsTrigger>
           </TabsList>
         </Tabs>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">

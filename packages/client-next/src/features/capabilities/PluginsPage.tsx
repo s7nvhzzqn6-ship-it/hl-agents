@@ -152,8 +152,10 @@ export function PluginsPage() {
                   setInstallError(null);
                   setInstallOpen(true);
                 }}
+                aria-label="安装"
+                title="安装"
               >
-                安装
+                <span className="hidden sm:inline">安装</span>
               </Button>
             </>
           }
@@ -205,7 +207,7 @@ export function PluginsPage() {
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                        <span className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
                           {plugin.id}
                         </span>
                         <Badge tone="neutral">v{plugin.version}</Badge>

@@ -67,7 +67,7 @@ export function BotProposalsSection() {
                 {proposal.proactive.followUps ? " · 到期跟进" : ""}
               </p>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div className="flex w-full flex-wrap items-center gap-2 [&_button]:min-h-9 sm:w-auto sm:shrink-0 sm:[&_button]:min-h-8">
               <Button
                 size="sm"
                 variant="primary"

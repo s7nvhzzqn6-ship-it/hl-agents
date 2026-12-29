@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../core/index.ts";
 import { Button, Input, FieldLabel } from "../ui/kit/index.ts";
+import { DesktopWindowChrome } from "../features/platform/index.ts";
 
 async function tryPortalLogin(username: string, password: string): Promise<"ok" | "unsupported" | string> {
   try {
@@ -54,8 +55,10 @@ export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
   };
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] px-4 py-10">
-      <form
+    <>
+      <DesktopWindowChrome />
+      <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] px-4 py-10">
+        <form
         onSubmit={(event) => void submit(event)}
         className="w-full max-w-sm rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-6 shadow-[var(--shadow-2)]"
       >
@@ -101,6 +104,7 @@ export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
           </Button>
         </div>
       </form>
-    </div>
+      </div>
+    </>
   );
 }

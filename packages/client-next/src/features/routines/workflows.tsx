@@ -277,10 +277,16 @@ export function WorkflowsPage() {
             setTab(value === "runs" ? "runs" : value === "approvals" ? "approvals" : "definitions")
           }
         >
-          <TabsList>
-            <TabsTrigger value="definitions">流程定义 ({workflows.length})</TabsTrigger>
-            <TabsTrigger value="runs">运行记录 ({runs.length})</TabsTrigger>
-            <TabsTrigger value="approvals">待我审批 ({approvals.length})</TabsTrigger>
+          <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+            <TabsTrigger value="definitions" className="shrink-0 whitespace-nowrap">
+              流程定义 ({workflows.length})
+            </TabsTrigger>
+            <TabsTrigger value="runs" className="shrink-0 whitespace-nowrap">
+              运行记录 ({runs.length})
+            </TabsTrigger>
+            <TabsTrigger value="approvals" className="shrink-0 whitespace-nowrap">
+              待我审批 ({approvals.length})
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="definitions" className="mt-4 space-y-3">
@@ -316,7 +322,7 @@ export function WorkflowsPage() {
                   <div className="flex flex-wrap items-start gap-3">
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <h2 className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                        <h2 className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
                           {workflow.name}
                         </h2>
                         <Badge tone={workflow.enabled ? "success" : "neutral"}>
@@ -429,8 +435,10 @@ export function WorkflowsPage() {
                 disabled={!activeBotId}
                 loading={viewQuery.isFetching && !viewQuery.isLoading}
                 onClick={() => void viewQuery.refetch()}
+                aria-label="刷新"
+                title="刷新"
               >
-                刷新
+                <span className="hidden sm:inline">刷新</span>
               </Button>
               <Button
                 variant="primary"
@@ -439,8 +447,10 @@ export function WorkflowsPage() {
                 disabled={!activeBotId || busy}
                 onClick={() => setEditing("new")}
                 data-testid="workflow-create"
+                aria-label="新建工作流"
+                title="新建工作流"
               >
-                新建工作流
+                <span className="hidden sm:inline">新建工作流</span>
               </Button>
             </>
           }

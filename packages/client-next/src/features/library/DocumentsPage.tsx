@@ -222,8 +222,10 @@ export function DocumentsPage() {
             onClick={() => void documentsQuery.refetch()}
             loading={documentsQuery.isFetching}
             icon={<RefreshCw size={12} />}
+            aria-label="刷新"
+            title="刷新"
           >
-            刷新
+            <span className="hidden sm:inline">刷新</span>
           </Button>
           <Button
             variant="secondary"
@@ -231,11 +233,20 @@ export function DocumentsPage() {
             onClick={() => fileInputRef.current?.click()}
             loading={uploadMutation.isPending}
             icon={<Upload size={12} />}
+            aria-label="上传"
+            title="上传"
           >
-            上传
+            <span className="hidden sm:inline">上传</span>
           </Button>
-          <Button variant="primary" size="sm" onClick={openCreate} icon={<Plus size={12} />}>
-            新建
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={openCreate}
+            icon={<Plus size={12} />}
+            aria-label="新建"
+            title="新建"
+          >
+            <span className="hidden sm:inline">新建</span>
           </Button>
           <input
             ref={fileInputRef}

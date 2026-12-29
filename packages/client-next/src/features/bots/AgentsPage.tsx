@@ -187,8 +187,15 @@ export function AgentsPage() {
           title="助理团队"
           subtitle="主助理是你的总入口；其他助理按专长分工。需要你决定的事会集中到「今天」。"
           actions={
-            <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>
-              新建 Bot
+            <Button
+              variant="primary"
+              icon={<Plus size={14} />}
+              onClick={openCreate}
+              aria-label="新建 Bot"
+              title="新建 Bot"
+              className="min-h-9 sm:min-h-0"
+            >
+              <span className="hidden sm:inline">新建 Bot</span>
             </Button>
           }
         />
@@ -221,7 +228,7 @@ export function AgentsPage() {
             </button>
           ) : null}
         </div>
-        <span className="text-[12px] text-[var(--text-3)]">{bots.length} 位助理</span>
+        <span className="shrink-0 text-[12px] text-[var(--text-3)]">{bots.length} 位助理</span>
       </div>
 
       {botsQuery.isLoading ? (
@@ -310,13 +317,19 @@ export function AgentsPage() {
         description="填写基本信息，创建后可继续在配置中调整模型、工具与工作区。"
         footer={
           <>
-            <Button variant="ghost" onClick={() => closeCreate(false)} disabled={createMutation.isPending}>
+            <Button
+              variant="ghost"
+              className="min-h-10 sm:min-h-8"
+              onClick={() => closeCreate(false)}
+              disabled={createMutation.isPending}
+            >
               取消
             </Button>
             <Button
               type="submit"
               form="create-bot-form"
               variant="primary"
+              className="min-h-10 sm:min-h-8"
               loading={createMutation.isPending}
             >
               创建

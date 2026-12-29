@@ -140,9 +140,11 @@ export function IdentitySection({ botId }: { botId: string }) {
 
       <form onSubmit={submit} className="space-y-4">
         <Card>
-          <CardHeader>
-            <CardTitle>身份与工作区</CardTitle>
-            <span className="font-mono text-[11px] text-[var(--text-3)]">{botId}</span>
+          <CardHeader className="flex-wrap gap-y-1">
+            <CardTitle className="min-w-0">身份与工作区</CardTitle>
+            <span className="min-w-0 max-w-full break-all font-mono text-[11px] text-[var(--text-3)]">
+              {botId}
+            </span>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -204,7 +206,7 @@ export function IdentitySection({ botId }: { botId: string }) {
                       onClick={() => switchEnv(option.env)}
                       disabled={isPending}
                       className={
-                        "h-7 rounded-lg px-2.5 text-[11.5px] font-medium transition disabled:opacity-50 " +
+                        "min-h-9 rounded-lg px-2.5 text-[11.5px] font-medium transition disabled:opacity-50 sm:min-h-7 " +
                         (workspaceEnv === option.env
                           ? "bg-[var(--accent)] text-[var(--accent-text)]"
                           : "bg-[var(--surface-2)] text-[var(--text-2)] hover:bg-[var(--surface-3)]")
@@ -267,7 +269,7 @@ export function IdentitySection({ botId }: { botId: string }) {
           </CardContent>
         </Card>
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 [&_button]:min-h-10 sm:[&_button]:min-h-9">
           <Button variant="ghost" disabled={!isDirty || isPending} onClick={() => reset(toFormValues(settings))}>
             重置
           </Button>

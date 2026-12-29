@@ -25,10 +25,10 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <div className={className}>
+    <div className={cn("min-w-0", className)}>
       <FieldLabel>{label}</FieldLabel>
       {children}
-      {hint ? <p className="mt-1 text-[11.5px] leading-4 text-[var(--text-3)]">{hint}</p> : null}
+      {hint ? <p className="mt-1 break-words text-[11.5px] leading-4 text-[var(--text-3)]">{hint}</p> : null}
     </div>
   );
 }
@@ -64,7 +64,13 @@ export function Notice({
       "border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] text-[var(--danger)]",
   }[tone];
   return (
-    <div className={cn("rounded-xl border px-3 py-2 text-[11.5px] leading-5", toneClass, className)}>
+    <div
+      className={cn(
+        "min-w-0 break-words rounded-xl border px-3 py-2 text-[11.5px] leading-5",
+        toneClass,
+        className,
+      )}
+    >
       {children}
     </div>
   );
@@ -82,7 +88,7 @@ export function FormActions({
   submitLabel: string;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--hairline)] pt-4">
+    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--hairline)] pt-4 [&_button]:min-h-10 sm:[&_button]:min-h-8">
       <Button type="submit" variant="primary" size="sm" loading={saving} disabled={!dirty || saving}>
         {submitLabel}
       </Button>
@@ -90,9 +96,9 @@ export function FormActions({
         重置更改
       </Button>
       {dirty ? (
-        <span className="text-[11.5px] text-[var(--warning)]">有未保存的修改</span>
+        <span className="w-full text-[11.5px] text-[var(--warning)] sm:w-auto">有未保存的修改</span>
       ) : (
-        <span className="text-[11.5px] text-[var(--text-3)]">已与服务器同步</span>
+        <span className="w-full text-[11.5px] text-[var(--text-3)] sm:w-auto">已与服务器同步</span>
       )}
     </div>
   );
@@ -113,10 +119,10 @@ export function ToggleRow({
 }) {
   return (
     <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2.5">
-      <div className="min-w-0">
-        <div className="text-[12.5px] font-medium text-[var(--text-1)]">{label}</div>
+      <div className="min-w-0 flex-1">
+        <div className="break-words text-[12.5px] font-medium text-[var(--text-1)]">{label}</div>
         {description ? (
-          <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">{description}</p>
+          <p className="mt-0.5 break-words text-[11.5px] leading-4 text-[var(--text-3)]">{description}</p>
         ) : null}
       </div>
       <Switch
@@ -161,7 +167,7 @@ export function ApiKeyField({
         disabled={disabled}
       />
       {hasSaved ? (
-        <div className="mt-1.5 flex items-center gap-2 text-[11.5px] text-[var(--text-2)]">
+        <div className="mt-1.5 flex items-start gap-2 text-[11.5px] text-[var(--text-2)]">
           <Checkbox
             checked={clear}
             disabled={disabled || Boolean(value.trim())}
@@ -171,7 +177,7 @@ export function ApiKeyField({
               if (next) onChange("");
             }}
           />
-          <span>保存时清除已保存的 Key</span>
+          <span className="min-w-0 break-words">保存时清除已保存的 Key</span>
         </div>
       ) : null}
     </Field>

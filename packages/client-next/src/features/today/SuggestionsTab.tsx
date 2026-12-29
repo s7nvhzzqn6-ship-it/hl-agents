@@ -71,7 +71,7 @@ export function SuggestionsTab({
                   {proposal.purpose}
                 </p>
                 {proposal.reason ? (
-                  <p className="mt-1 text-[11.5px] leading-5 text-[var(--text-3)]">
+                  <p className="mt-1 break-words text-[11.5px] leading-5 text-[var(--text-3)]">
                     理由：{proposal.reason}
                   </p>
                 ) : null}
@@ -155,7 +155,7 @@ export function SuggestionsTab({
                   {suggestion.detail}
                 </p>
                 {suggestion.reason ? (
-                  <p className="mt-1 text-[11.5px] leading-5 text-[var(--text-3)]">
+                  <p className="mt-1 break-words text-[11.5px] leading-5 text-[var(--text-3)]">
                     理由：{suggestion.reason}
                   </p>
                 ) : null}

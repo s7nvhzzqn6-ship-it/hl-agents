@@ -133,8 +133,8 @@ export function SkillsSection({ botId }: { botId: string }) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div className="min-w-0">
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle>启用技能</CardTitle>
             <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
               启用后「名称 + 触发条件」进入 system prompt，正文由 Bot 用 skill_load 按需读取。
@@ -171,7 +171,7 @@ export function SkillsSection({ botId }: { botId: string }) {
                       setDirDraft("");
                     }}
                     className={
-                      "h-7 flex-1 rounded-lg px-2 text-[12px] transition " +
+                      "min-h-9 flex-1 rounded-lg px-2 text-[12px] transition sm:min-h-7 " +
                       (active
                         ? "bg-[var(--surface-1)] font-medium text-[var(--text-1)] shadow-[var(--shadow-1)]"
                         : "text-[var(--text-3)] hover:text-[var(--text-1)]")

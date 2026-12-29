@@ -27,10 +27,10 @@ export function PageLayout({
   }[variant];
   const shouldScroll = scroll && variant !== "chat" && variant !== "split" && variant !== "fullscreen";
   return (
-    <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", className)}>
+    <div className={cn("flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden", className)}>
       {header}
       {shouldScroll ? (
-        <div className={cn("thin-scroll min-h-0 flex-1 overflow-y-auto", bodyClassName)}>
+        <div data-page-scroll className={cn("thin-scroll min-h-0 flex-1 overflow-y-auto", bodyClassName)}>
           <div className={container}>{children}</div>
         </div>
       ) : (

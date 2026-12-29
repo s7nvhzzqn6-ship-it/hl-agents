@@ -247,16 +247,20 @@ export function VaultPage() {
             onClick={() => void vaultQuery.refetch()}
             loading={vaultQuery.isFetching}
             icon={<RefreshCw size={12} />}
+            aria-label="刷新"
+            title="刷新"
           >
-            刷新
+            <span className="hidden sm:inline">刷新</span>
           </Button>
           <Button
             variant="primary"
             size="sm"
             onClick={() => openCreate(kindFilter === "all" ? "login" : kindFilter)}
             icon={<Plus size={12} />}
+            aria-label="新增"
+            title="新增"
           >
-            新增
+            <span className="hidden sm:inline">新增</span>
           </Button>
         </>
       }
@@ -446,7 +450,7 @@ export function VaultPage() {
                       <span>{selected.createdBy === "bot" ? "Bot 创建" : "我创建"}</span>
                     </div>
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0">
                     <Button
                       variant="secondary"
                       size="sm"

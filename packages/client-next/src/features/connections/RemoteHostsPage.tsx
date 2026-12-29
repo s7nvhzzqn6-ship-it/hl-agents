@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Terminal } from "lucide-react";
+import { Plus, RefreshCw, Terminal } from "lucide-react";
 import type { RemoteConnection, RemoteConnectionView, VaultItemView } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from "../../ui/kit/index.ts";
@@ -100,22 +100,28 @@ export function RemoteHostsPage() {
       title="远端主机"
       subtitle="管理用于远程执行与远端 Bot 部署的 SSH 主机连接。"
       actions={
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <Button
             variant="secondary"
             size="sm"
+            icon={<RefreshCw size={13} />}
+            aria-label="刷新"
+            title="刷新"
             onClick={() => void load()}
             disabled={loading || busy !== null}
           >
-            刷新
+            <span className="hidden sm:inline">刷新</span>
           </Button>
           <Button
             variant="primary"
             size="sm"
+            icon={<Plus size={13} />}
+            aria-label="新增远端"
+            title="新增远端"
             onClick={() => setModalTarget("new")}
             disabled={busy !== null}
           >
-            新增远端
+            <span className="hidden sm:inline">新增远端</span>
           </Button>
         </div>
       }
