@@ -48,11 +48,12 @@ export interface HostTransportCapabilitySummary {
 /** 构造 Host 心跳里上报的传输能力摘要（不破坏既有心跳字段）。 */
 export function buildHostTransportCapability(
   transportV2Enabled: boolean,
+  p2pEnabled = false,
 ): HostTransportCapabilitySummary {
   return {
     transport: {
       versions: transportV2Enabled ? [1, 2] : [1],
-      p2p: false,
+      p2p: Boolean(p2pEnabled),
     },
     ...(transportV2Enabled ? { channels: ["http", "sse", "ws", "agent"] } : {}),
   };

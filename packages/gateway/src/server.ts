@@ -2,7 +2,6 @@
  * Gateway HTTP 服务：全局账号、好友/分组、纯文字私聊与主机注册。
  * 纯 Node http + JSON；不依赖 host 进程或任何外部数据库。
  */
-import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -20,7 +19,12 @@ import { SocialStore } from "./social.ts";
 import { HostTunnelHub, type HostTunnelOptions } from "./tunnel.ts";
 import { GatewayPushHub } from "./push.ts";
 import { clientAddress, GatewayBackupManager, LoginRateLimiter, RateLimiter } from "./maintenance.ts";
-import { DEFAULT_GATEWAY_STUN_URLS } from "./kernel/config.ts";
+import {
+  DEFAULT_GATEWAY_CA_CERT,
+  DEFAULT_GATEWAY_STUN_URLS,
+  type GatewayConfig,
+} from "./kernel/config.ts";
+import { createAccessLogger, createRequestId } from "./kernel/observability.ts";
 import {
   DEFAULT_TURN_TTL_SECONDS,
   IceConfigError,
@@ -129,7 +133,10 @@ async function serveGatewayAsset(
 }
 
 export interface GatewayOptions {
-  dataDir: string;
+  /** 数据目录；也可通过 config.dataDir 提供 */
+  dataDir?: string;
+  /** 集中配置（来自 kernel/loadGatewayConfig）；作为各选项的缺省值，直接选项优先 */
+  config?: GatewayConfig;
   /** Gateway 网页控制台静态目录，默认 packages/gateway/public */
   publicDir?: string;
   host?: string;
@@ -174,11 +181,6 @@ export interface GatewayOptions {
   logger?: (event: Record<string, unknown>) => void;
 }
 
-/** 访问日志脱敏：邀请接受接口的路径段就是邀请 token，不能明文写入日志 */
-function redactAccessPath(pathname: string): string {
-  return pathname.replace(/^(\/api\/(?:friend|host)-invites\/)[^/]+(\/accept)$/, "$1:token$2");
-}
-
 export interface RunningGateway {
   port: number;
   url: string;
@@ -209,6 +211,12 @@ export interface RunningGateway {
   /** 用户入口（2026）实际监听端口/本地地址；未启用时不存在 */
   entryPort?: number;
   entryUrl?: string;
+  /** 启动时使用的集中配置（若调用方传入） */
+  config?: GatewayConfig;
+  /** 实际运行版本号（健康检查/就绪检查） */
+  version?: string;
+  /** 服务是否已初始化且未进入关闭流程 */
+  isReady?: () => boolean;
   close: () => Promise<void>;
 }
 
@@ -398,13 +406,29 @@ function signalingHttpError(error: P2PSignalingError): HttpError {
 }
 
 export async function startGateway(options: GatewayOptions): Promise<RunningGateway> {
-  await mkdir(options.dataDir, { recursive: true, mode: 0o700 });
-  const version = options.version ?? process.env.HL_VERSION ?? "0.0.0";
-  const transportV2 = options.transportV2 ?? envFlag("HL_GATEWAY_TRANSPORT_V2", false);
-  const p2pEnabled = options.p2pEnabled ?? envFlag("HL_GATEWAY_P2P_ENABLED", false);
-  const stunUrls = options.stunUrls ?? parseEnvUrlList("HL_GATEWAY_STUN_URLS", DEFAULT_GATEWAY_STUN_URLS);
-  const turnUrls = options.turnUrls ?? parseEnvUrlList("HL_GATEWAY_TURN_URLS", []);
-  const turnSecret = options.turnSecret ?? (process.env.HL_GATEWAY_TURN_SECRET || undefined);
+  const config = options.config;
+  const dataDir = options.dataDir ?? config?.dataDir;
+  if (!dataDir) throw new Error("GatewayOptions requires dataDir or config.dataDir");
+  const version = options.version ?? config?.version ?? process.env.HL_VERSION ?? "0.0.0";
+  const port = options.port ?? config?.server.port ?? 0;
+  const host = options.host ?? config?.server.host ?? "127.0.0.1";
+  const publicUrl = options.publicUrl ?? config?.server.publicUrl;
+  const entryPort =
+    options.entryPort ?? (config?.server.entry.enabled ? config.server.entry.port : undefined);
+  const entryHost = options.entryHost ?? config?.server.entry.host ?? "127.0.0.1";
+  const entryPublicUrl = options.entryPublicUrl ?? config?.server.entry.publicUrl;
+  const caCert = config?.server.caCert ?? process.env.HL_GATEWAY_CA_CERT ?? DEFAULT_GATEWAY_CA_CERT;
+  const admin =
+    options.admin ??
+    (config?.auth.adminUsername && config.auth.adminPassword
+      ? { username: config.auth.adminUsername, password: config.auth.adminPassword }
+      : undefined);
+  const transportV2 = options.transportV2 ?? config?.transport.v2 ?? envFlag("HL_GATEWAY_TRANSPORT_V2", false);
+  const p2pEnabled = options.p2pEnabled ?? config?.p2p.enabled ?? envFlag("HL_GATEWAY_P2P_ENABLED", false);
+  const stunUrls =
+    options.stunUrls ?? config?.p2p.stunUrls ?? parseEnvUrlList("HL_GATEWAY_STUN_URLS", DEFAULT_GATEWAY_STUN_URLS);
+  const turnUrls = options.turnUrls ?? config?.p2p.turnUrls ?? parseEnvUrlList("HL_GATEWAY_TURN_URLS", []);
+  const turnSecret = options.turnSecret ?? config?.p2p.turnSecret ?? (process.env.HL_GATEWAY_TURN_SECRET || undefined);
   const p2pTurnTtlSeconds = Math.min(
     86_400,
     Math.max(1, options.p2pTurnTtlSeconds ?? envPositiveInt("HL_GATEWAY_TURN_TTL_SECONDS", DEFAULT_TURN_TTL_SECONDS)),
@@ -414,24 +438,35 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     1,
     options.p2pTicketTtlSeconds ?? envPositiveInt("HL_GATEWAY_P2P_TICKET_TTL_SECONDS", 60),
   );
-  const p2pConnectTimeoutMs = envPositiveInt("HL_GATEWAY_P2P_CONNECT_TIMEOUT_MS", 4_000);
+  const p2pConnectTimeoutMs = config ? config.p2p.connectTimeoutMs : envPositiveInt("HL_GATEWAY_P2P_CONNECT_TIMEOUT_MS", 4_000);
   const p2pSweepMs = Math.max(100, options.p2pSweepMs ?? 5_000);
   const p2pTurnOnly = envFlag("HL_GATEWAY_P2P_TURN_ONLY", false);
+  const trafficLimitBytes =
+    options.trafficLimitBytes ??
+    (config ? config.limits.dailyTrafficLimitMb * 1024 * 1024 : undefined);
+  const userTrafficLimitBytes =
+    options.userTrafficLimitBytes ??
+    (config ? config.limits.userDailyTrafficLimitMb * 1024 * 1024 : undefined);
+  const accessLog = createAccessLogger(options.logger);
+  const startedAtMs = Date.now();
+  let initialized = false;
+  let closing = false;
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const accounts = new GatewayAccounts({
-    dataDir: options.dataDir,
-    secure: options.secure ?? options.publicUrl?.startsWith("https://") ?? false,
+    dataDir,
+    secure: options.secure ?? publicUrl?.startsWith("https://") ?? false,
     ...(options.sessionTtlMs !== undefined ? { sessionTtlMs: options.sessionTtlMs } : {}),
     ...(options.sessionRenewMinIntervalMs !== undefined ? { renewMinIntervalMs: options.sessionRenewMinIntervalMs } : {}),
-    ...(options.admin ? { admin: options.admin } : {}),
+    ...(admin ? { admin } : {}),
   });
   await accounts.init();
-  const audit = new GatewayAuditLog(options.dataDir, options.logger);
+  const audit = new GatewayAuditLog(dataDir, options.logger);
   await audit.load();
-  const social = new SocialStore(options.dataDir, accounts, options.logger);
+  const social = new SocialStore(dataDir, accounts, options.logger);
   await social.load();
-  const dm = new DmStore(options.dataDir, accounts, social, options.logger);
+  const dm = new DmStore(dataDir, accounts, social, options.logger);
   await dm.load();
-  const hosts = new HostStore(options.dataDir, accounts, options.logger);
+  const hosts = new HostStore(dataDir, accounts, options.logger);
   await hosts.load();
   // 在线状态层在事件总线之后装配：连接数变化回调里延迟引用（绑定后生效）
   let presence: GatewayPresence | undefined;
@@ -442,8 +477,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     options.logger,
     {
       ...options.tunnelLimits,
-      ...(options.trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: options.trafficLimitBytes } : {}),
-      ...(options.userTrafficLimitBytes !== undefined ? { userDailyTrafficLimitBytes: options.userTrafficLimitBytes } : {}),
+      ...(trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: trafficLimitBytes } : {}),
+      ...(userTrafficLimitBytes !== undefined ? { userDailyTrafficLimitBytes: userTrafficLimitBytes } : {}),
     },
   );
   const transportHub = new TransportRelayHub({
@@ -484,7 +519,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }));
   };
   const rooms = new SharedRoomStore({
-    dataDir: options.dataDir,
+    dataDir,
     accounts,
     social,
     hosts,
@@ -522,7 +557,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   }, hostHeartbeatSweepMs);
   heartbeatSweep.unref?.();
   if (p2pEnabled) {
-    transportTickets = await loadTicketService(options.dataDir);
+    transportTickets = await loadTicketService(dataDir);
     transportSignaling = new P2PSignalingService({
       tickets: transportTickets,
       sessionTtlMs: p2pSessionTtlMs,
@@ -576,9 +611,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }, p2pSweepMs);
     p2pSweepTimer.unref?.();
   }
-  const push = new GatewayPushHub(options.dataDir, options.logger);
+  const push = new GatewayPushHub(dataDir, options.logger);
   await push.init();
-  const backups = new GatewayBackupManager(options.dataDir, { logger: options.logger });
+  const backups = new GatewayBackupManager(dataDir, {
+    logger: options.logger,
+    ...(config
+      ? { keep: config.backup.keep, intervalMs: config.backup.intervalHours * 60 * 60 * 1000 }
+      : {}),
+  });
   await backups.init();
   const loginLimiter = new LoginRateLimiter();
   const friendRequestLimiter = new RateLimiter(30, 60 * 60_000, "FRIEND_REQUEST_RATE_LIMITED", "好友请求发送过于频繁，请稍后再试");
@@ -587,10 +627,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const hostNotifyLimiter = new RateLimiter(60, 60_000, "HOST_NOTIFY_RATE_LIMITED", "通知发送过于频繁，请稍后再试");
   const hostRegisterLimiter = new RateLimiter(20, 60 * 60_000, "HOST_CREATE_RATE_LIMITED", "创建电脑次数过多，请稍后再试");
   const parsedMaxHosts = Number(process.env.HL_GATEWAY_MAX_HOSTS_PER_USER || 5);
-  const maxHostsPerUser = Number.isFinite(parsedMaxHosts) && parsedMaxHosts > 0 ? Math.floor(parsedMaxHosts) : 5;
+  const maxHostsPerUser =
+    config?.limits.maxHostsPerUser ??
+    (Number.isFinite(parsedMaxHosts) && parsedMaxHosts > 0 ? Math.floor(parsedMaxHosts) : 5);
   const allowedOriginHosts = new Set<string>();
-  if (options.publicUrl) {
-    try { allowedOriginHosts.add(new URL(options.publicUrl).host); } catch { /* ignore */ }
+  if (publicUrl) {
+    try { allowedOriginHosts.add(new URL(publicUrl).host); } catch { /* ignore */ }
   }
   const assertSameOrigin = (req: IncomingMessage): void => {
     const origin = req.headers.origin;
@@ -620,10 +662,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const clearEntryHostCookie = (req: IncomingMessage): string =>
     `hl_entry_host=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${requestIsHttps(req) ? "; Secure" : ""}`;
   /** admin 控制台「进入电脑」跳转用的 2026 入口公网基地址；服务监听后补全本地实际地址 */
-  let entryPublicBase = (options.entryPublicUrl ?? process.env.HL_GATEWAY_ENTRY_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
-  if (!entryPublicBase && options.publicUrl) {
+  let entryPublicBase = (entryPublicUrl ?? process.env.HL_GATEWAY_ENTRY_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (!entryPublicBase && publicUrl) {
     try {
-      const parsed = new URL(options.publicUrl);
+      const parsed = new URL(publicUrl);
       // 文档约定的双端口部署：2025 管理后台 / 2026 用户入口
       if (parsed.port === "2025") {
         parsed.port = "2026";
@@ -661,7 +703,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
   };
   const entryHtmlPath = path.join(options.publicDir ?? DEFAULT_PUBLIC_DIR, "entry.html");
-  const entryHtml = options.entryPort !== undefined
+  const entryHtml = entryPort !== undefined
     ? await readFile(entryHtmlPath, "utf8").catch(() => "<!doctype html><meta charset=utf-8><title>HL Agents</title><p>需要电脑登录才能连接</p>")
     : "";
 
@@ -1009,17 +1051,16 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname.replace(/\/+$/, "") || "/";
       const method = req.method ?? "GET";
-      const requestId = randomUUID().slice(0, 12);
+      const requestId = createRequestId();
       const startedAt = Date.now();
       res.setHeader("X-Request-Id", requestId);
       if (!pathname.startsWith("/gateway-assets/") && !pathname.startsWith("/assets/") && pathname !== "/favicon.ico") {
         res.once("finish", () => {
-          options.logger?.({
-            event: "gateway.access",
+          accessLog({
             scope: "main",
             requestId,
             method,
-            path: redactAccessPath(pathname),
+            path: pathname,
             status: res.statusCode,
             durationMs: Date.now() - startedAt,
           });
@@ -1052,15 +1093,29 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
+      if (method === "GET" && pathname === "/api/ready") {
+        const ready = initialized && !closing;
+        sendJson(res, ready ? 200 : 503, {
+          ok: ready,
+          version,
+          uptimeMs: Math.max(0, Date.now() - startedAtMs),
+          checks: {
+            storage: "ok",
+            transport: { v2: transportV2 },
+            p2p: p2pEnabled,
+          },
+        });
+        return;
+      }
+
       if (pathname.startsWith("/api/transport/p2p/") || pathname.startsWith("/api/host/p2p/")) {
         if (await handleP2PRequest(req, res, url, pathname, method)) return;
       }
 
       // CA 根证书下载：桌面端首次连接自签 HTTPS Gateway 时自动获取并校验（只返回公钥证书）
       if (method === "GET" && (pathname === "/api/ca.crt" || pathname === "/ca.crt")) {
-        const caFile = process.env.HL_GATEWAY_CA_CERT || "/etc/caddy/certs/root.crt";
         try {
-          const pem = await readFile(caFile, "utf8");
+          const pem = await readFile(caCert, "utf8");
           if (!pem.includes("BEGIN CERTIFICATE")) throw new Error("invalid pem");
           res.writeHead(200, {
             "Content-Type": "application/x-pem-file",
@@ -2603,24 +2658,23 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   };
 
   let entryServer: ReturnType<typeof createServer> | undefined;
-  if (options.entryPort !== undefined) {
+  if (entryPort !== undefined) {
     entryServer = createServer(async (req, res) => {
       try {
         const url = new URL(req.url ?? "/", "http://localhost");
         const rawPathname = url.pathname;
         const pathname = rawPathname.replace(/\/+$/, "") || "/";
         const method = req.method ?? "GET";
-        const requestId = randomUUID().slice(0, 12);
+        const requestId = createRequestId();
         const startedAt = Date.now();
         res.setHeader("X-Request-Id", requestId);
         if (!pathname.startsWith("/gateway-assets/") && !pathname.startsWith("/assets/") && pathname !== "/favicon.ico") {
           res.once("finish", () => {
-            options.logger?.({
-              event: "gateway.access",
+            accessLog({
               scope: "entry",
               requestId,
               method,
-              path: redactAccessPath(pathname),
+              path: pathname,
               status: res.statusCode,
               durationMs: Date.now() - startedAt,
             });
@@ -2632,9 +2686,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
         // 用户入口（2026）同样提供根证书下载：iOS 导入描述文件、桌面端首次信任时使用。
         if ((method === "GET" || method === "HEAD") && (pathname === "/ca.crt" || pathname === "/api/ca.crt")) {
-          const caFile = process.env.HL_GATEWAY_CA_CERT || "/etc/caddy/certs/root.crt";
           try {
-            const pem = await readFile(caFile, "utf8");
+            const pem = await readFile(caCert, "utf8");
             if (!pem.includes("BEGIN CERTIFICATE")) throw new Error("invalid pem");
             res.writeHead(200, {
               "Content-Type": "application/x-pem-file",
@@ -2878,14 +2931,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         resolve(address.port);
       });
     });
-  const actualPort = await listen(server, options.port ?? 0, options.host ?? "127.0.0.1");
+  const actualPort = await listen(server, port, host);
   const entryActualPort = entryServer
-    ? await listen(entryServer, options.entryPort ?? 0, options.entryHost ?? "127.0.0.1")
+    ? await listen(entryServer, entryPort ?? 0, entryHost)
     : undefined;
-  const hostForUrl = options.host && options.host !== "0.0.0.0" && options.host !== "::" ? options.host : "127.0.0.1";
-  const url = (options.publicUrl ?? `http://${hostForUrl}:${actualPort}`).replace(/\/$/, "");
-  const entryHostForUrl = options.entryHost && options.entryHost !== "0.0.0.0" && options.entryHost !== "::" ? options.entryHost : "127.0.0.1";
-  if (!entryPublicBase && entryActualPort !== undefined && !options.publicUrl) {
+  initialized = true;
+  const hostForUrl = host && host !== "0.0.0.0" && host !== "::" ? host : "127.0.0.1";
+  const url = (publicUrl ?? `http://${hostForUrl}:${actualPort}`).replace(/\/$/, "");
+  const entryHostForUrl = entryHost && entryHost !== "0.0.0.0" && entryHost !== "::" ? entryHost : "127.0.0.1";
+  if (!entryPublicBase && entryActualPort !== undefined && !publicUrl) {
     entryPublicBase = `http://${entryHostForUrl}:${entryActualPort}`;
   }
 
@@ -2912,7 +2966,11 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     ...(entryActualPort !== undefined
       ? { entryPort: entryActualPort, entryUrl: `http://${entryHostForUrl}:${entryActualPort}` }
       : {}),
+    ...(config ? { config } : {}),
+    version,
+    isReady: () => initialized && !closing,
     close: async () => {
+      closing = true;
       rooms.shutdown();
       clearInterval(heartbeatSweep);
       if (p2pSweepTimer) clearInterval(p2pSweepTimer);

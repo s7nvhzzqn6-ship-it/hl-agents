@@ -2,6 +2,8 @@
 const browserGlobal = globalThis as unknown as { window?: { dispatchEvent: (e: unknown) => void }; Event?: new (type: string) => unknown };
 
 import type { HostEvent, ServerEvent } from "@hl/contracts";
+import { resolveClientTransport } from "./transport-bridge.ts";
+import type { ClientTransportSseStream } from "./transport-bridge.ts";
 
 const HOST_EVENT_TYPES: ReadonlySet<HostEvent["type"]> = new Set([
   "bot.changed",
@@ -86,7 +88,19 @@ function startSseRequest(
   onData: (data: string) => void,
 ): () => void {
   const controller = new AbortController();
-  const run = async (): Promise<void> => {
+  let activeStream: ClientTransportSseStream | null = null;
+  let transportOpened = false;
+  const closeTransportStream = (): void => {
+    const stream = activeStream;
+    activeStream = null;
+    if (!stream) return;
+    try {
+      stream.close();
+    } catch {
+      // ignore close errors during teardown
+    }
+  };
+  const runNative = async (): Promise<void> => {
     const response = await fetch(url, {
       signal: controller.signal,
       credentials: "same-origin",
@@ -95,10 +109,61 @@ function startSseRequest(
     await readSse(response, label, handlers.onOpen, onData);
     if (!controller.signal.aborted) throw new Error(`${label} disconnected`);
   };
+  const runTransport = async (
+    bridge: NonNullable<ReturnType<typeof resolveClientTransport>>,
+  ): Promise<void> => {
+    const stream = await bridge.openSse({
+      path: url,
+      method: "GET",
+      headers: { Accept: "text/event-stream" },
+      signal: controller.signal,
+      withCredentials: true,
+    });
+    if (controller.signal.aborted) {
+      try {
+        stream.close();
+      } catch {
+        // ignore close errors during teardown
+      }
+      return;
+    }
+    activeStream = stream;
+    transportOpened = true;
+    handlers.onOpen?.();
+    try {
+      for await (const event of stream) {
+        if (controller.signal.aborted) return;
+        if (event.data) onData(event.data);
+      }
+    } finally {
+      if (activeStream === stream) activeStream = null;
+    }
+    if (!controller.signal.aborted) throw new Error(`${label} disconnected`);
+  };
+  const run = async (): Promise<void> => {
+    const bridge = resolveClientTransport(url);
+    if (bridge) {
+      try {
+        await runTransport(bridge);
+        return;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        // If the transport never opened the stream, fall back to native fetch
+        // so turning on the flag cannot brick SSE. Once opened, preserve the
+        // existing disconnect -> onError/reconnect semantics.
+        if (transportOpened) throw error;
+        // fall through to native fetch
+      }
+    }
+    await runNative();
+  };
   void run().catch((error) => {
     if (!controller.signal.aborted) handlers.onError?.(error);
   });
-  return () => controller.abort();
+  return () => {
+    controller.abort();
+    closeTransportStream();
+  };
 }
 
 export interface StreamHandlers {
