@@ -17,16 +17,17 @@ import type {
   DmConversationView,
   DmImageAttachmentView,
   DmMessageView,
+  DmVideoAttachmentView,
   FriendContactView,
   FriendGroupView,
   GatewayEvent,
   GatewayHostEvent,
   User,
 } from "@hl/contracts";
-import { HttpError, parseDmImageContent } from "@hl/contracts";
+import { HttpError, parseDmImageContent, parseDmVideoContent } from "@hl/contracts";
 import type { AuditInput } from "../../audit.ts";
 import type { DmImageMeta } from "../../dm-images.ts";
-import { MAX_DM_IMAGE_BYTES } from "../../dm-images.ts";
+import { MAX_DM_IMAGE_BYTES, MAX_DM_VIDEO_BYTES } from "../../dm-images.ts";
 import type { GatewayPushPayload } from "../../push.ts";
 
 export interface GatewayDmStoreView {
@@ -77,6 +78,16 @@ export interface GatewayDmImagesView {
     mime: string;
     data: Buffer;
   }): Promise<DmImageAttachmentView>;
+  saveVideo(input: {
+    conversationId: string;
+    ownerId: string;
+    name: string;
+    mime: string;
+    data: Buffer;
+    durationMs?: number;
+    width?: number;
+    height?: number;
+  }): Promise<DmVideoAttachmentView>;
   read(id: string): Promise<{ meta: DmImageMeta; data: Buffer } | null>;
 }
 
@@ -156,7 +167,9 @@ const DM_MESSAGES_RE = /^\/api\/dm\/conversations\/([^/]+)\/messages$/;
 const DM_READ_RE = /^\/api\/dm\/conversations\/([^/]+)\/read$/;
 const DM_BOT_POLICY_RE = /^\/api\/dm\/conversations\/([^/]+)\/bot-policy$/;
 const DM_IMAGES_RE = /^\/api\/dm\/conversations\/([^/]+)\/images$/;
+const DM_VIDEOS_RE = /^\/api\/dm\/conversations\/([^/]+)\/videos$/;
 const DM_IMAGE_FILE_RE = /^\/api\/dm\/images\/([^/]+)$/;
+const DM_MEDIA_FILE_RE = /^\/api\/dm\/media\/([^/]+)$/;
 const HOST_DM_MESSAGES_PATH = "/api/host/dm/messages";
 const HOST_SOCIAL_OVERVIEW_PATH = "/api/host/social/overview";
 const HOST_SOCIAL_DM_PATH = "/api/host/social/dm";
@@ -171,7 +184,9 @@ function isDmRoutePath(pathname: string): boolean {
     DM_READ_RE.test(pathname) ||
     DM_BOT_POLICY_RE.test(pathname) ||
     DM_IMAGES_RE.test(pathname) ||
+    DM_VIDEOS_RE.test(pathname) ||
     DM_IMAGE_FILE_RE.test(pathname) ||
+    DM_MEDIA_FILE_RE.test(pathname) ||
     pathname === HOST_DM_MESSAGES_PATH ||
     pathname === HOST_SOCIAL_OVERVIEW_PATH ||
     pathname === HOST_SOCIAL_DM_PATH ||
@@ -179,18 +194,88 @@ function isDmRoutePath(pathname: string): boolean {
   );
 }
 
-async function readBinaryBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+async function readBinaryBody(
+  req: IncomingMessage,
+  maxBytes: number,
+  tooLargeCode = "MEDIA_TOO_LARGE",
+  tooLargeMessage = "文件过大",
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
     if (size > maxBytes) {
-      throw new HttpError(413, "IMAGE_TOO_LARGE", "图片不能超过 8 MB");
+      throw new HttpError(413, tooLargeCode, tooLargeMessage);
     }
     chunks.push(buffer);
   }
   return Buffer.concat(chunks);
+}
+
+function parseByteRange(
+  header: string | undefined,
+  total: number,
+): { start: number; end: number } | null | "invalid" {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match) return "invalid";
+  const startRaw = match[1] ?? "";
+  const endRaw = match[2] ?? "";
+  if (!startRaw && !endRaw) return "invalid";
+  if (!startRaw) {
+    const suffix = Number(endRaw);
+    if (!Number.isFinite(suffix) || suffix <= 0) return "invalid";
+    return { start: Math.max(0, total - suffix), end: total - 1 };
+  }
+  const start = Number(startRaw);
+  if (!Number.isFinite(start) || start < 0 || start >= total) return "invalid";
+  const end = endRaw ? Math.min(Number(endRaw), total - 1) : total - 1;
+  if (!Number.isFinite(end) || end < start) return "invalid";
+  return { start, end };
+}
+
+function sendStoredMedia(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  meta: DmImageMeta,
+  data: Buffer,
+): void {
+  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined;
+  const range = parseByteRange(rangeHeader, data.length);
+  const headers: Record<string, string> = {
+    "Content-Type": meta.mime,
+    "Cache-Control": "private, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'",
+    "Accept-Ranges": "bytes",
+  };
+  if (range === "invalid") {
+    res.writeHead(416, { ...headers, "Content-Range": `bytes */${data.length}` });
+    res.end();
+    return;
+  }
+  if (range) {
+    const chunk = data.subarray(range.start, range.end + 1);
+    res.writeHead(206, {
+      ...headers,
+      "Content-Range": `bytes ${range.start}-${range.end}/${data.length}`,
+      "Content-Length": String(chunk.length),
+    });
+    if (method === "HEAD") res.end();
+    else res.end(chunk);
+    return;
+  }
+  res.writeHead(200, { ...headers, "Content-Length": String(data.length) });
+  if (method === "HEAD") res.end();
+  else res.end(data);
+}
+
+function parsePositiveIntHeader(value: string | string[] | undefined): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : undefined;
 }
 
 export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequestHandler {
@@ -238,6 +323,16 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
       return true;
     }
 
+    const readUploadName = (fallback: string): string => {
+      const rawName = req.headers["x-file-name"];
+      if (typeof rawName !== "string" || !rawName.trim()) return fallback;
+      try {
+        return decodeURIComponent(rawName);
+      } catch {
+        return rawName;
+      }
+    };
+
     const dmImageUpload = DM_IMAGES_RE.exec(normalizedPath);
     if (method === "POST" && dmImageUpload) {
       if (!ctx.dmImages) {
@@ -251,20 +346,16 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
         .split(";")[0]!
         .trim()
         .toLowerCase();
-      let name = "image";
-      const rawName = req.headers["x-file-name"];
-      if (typeof rawName === "string" && rawName.trim()) {
-        try {
-          name = decodeURIComponent(rawName);
-        } catch {
-          name = rawName;
-        }
-      }
-      const data = await readBinaryBody(req, MAX_DM_IMAGE_BYTES);
+      const data = await readBinaryBody(
+        req,
+        MAX_DM_IMAGE_BYTES,
+        "IMAGE_TOO_LARGE",
+        "图片不能超过 8 MB",
+      );
       const image = await ctx.dmImages.save({
         conversationId,
         ownerId: user.id,
-        name,
+        name: readUploadName("image"),
         mime,
         data,
       });
@@ -272,26 +363,52 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
       return true;
     }
 
-    const dmImageFile = DM_IMAGE_FILE_RE.exec(normalizedPath);
-    if ((method === "GET" || method === "HEAD") && dmImageFile) {
+    const dmVideoUpload = DM_VIDEOS_RE.exec(normalizedPath);
+    if (method === "POST" && dmVideoUpload) {
       if (!ctx.dmImages) {
-        throw new HttpError(404, "IMAGE_NOT_FOUND", "图片不存在");
+        throw new HttpError(503, "VIDEO_UPLOAD_DISABLED", "当前 Gateway 未启用视频上传");
       }
       const user = ctx.accounts.requireUser(req.headers.cookie);
-      const id = decodeURIComponent(dmImageFile[1]!);
-      const stored = await ctx.dmImages.read(id);
-      if (!stored) throw new HttpError(404, "IMAGE_NOT_FOUND", "图片不存在");
-      // 仅该图片所属会话的参与者可以读取
-      ctx.dm.getConversation(user.id, stored.meta.conversationId);
-      res.writeHead(200, {
-        "Content-Type": stored.meta.mime,
-        "Content-Length": String(stored.data.length),
-        "Cache-Control": "private, max-age=31536000, immutable",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'",
+      const conversationId = decodeURIComponent(dmVideoUpload[1]!);
+      ctx.dm.getConversation(user.id, conversationId);
+      ctx.dmSendRateLimit.consume(user.id);
+      const mime = String(req.headers["content-type"] ?? "")
+        .split(";")[0]!
+        .trim()
+        .toLowerCase();
+      const data = await readBinaryBody(
+        req,
+        MAX_DM_VIDEO_BYTES,
+        "VIDEO_TOO_LARGE",
+        "压缩后的视频不能超过 64 MB",
+      );
+      const video = await ctx.dmImages.saveVideo({
+        conversationId,
+        ownerId: user.id,
+        name: readUploadName("video"),
+        mime,
+        data,
+        durationMs: parsePositiveIntHeader(req.headers["x-video-duration-ms"]),
+        width: parsePositiveIntHeader(req.headers["x-video-width"]),
+        height: parsePositiveIntHeader(req.headers["x-video-height"]),
       });
-      if (method === "HEAD") res.end();
-      else res.end(stored.data);
+      ctx.sendJson(res, 201, { video });
+      return true;
+    }
+
+    const dmImageFile = DM_IMAGE_FILE_RE.exec(normalizedPath);
+    const dmMediaFile = DM_MEDIA_FILE_RE.exec(normalizedPath);
+    if ((method === "GET" || method === "HEAD") && (dmImageFile || dmMediaFile)) {
+      if (!ctx.dmImages) {
+        throw new HttpError(404, "MEDIA_NOT_FOUND", "媒体文件不存在");
+      }
+      const user = ctx.accounts.requireUser(req.headers.cookie);
+      const id = decodeURIComponent((dmImageFile ?? dmMediaFile)![1]!);
+      const stored = await ctx.dmImages.read(id);
+      if (!stored) throw new HttpError(404, "MEDIA_NOT_FOUND", "媒体文件不存在");
+      // 仅该媒体所属会话的参与者可以读取
+      ctx.dm.getConversation(user.id, stored.meta.conversationId);
+      sendStoredMedia(req, res, method, stored.meta, stored.data);
       return true;
     }
 
@@ -339,8 +456,23 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
         const imageContent = parseDmImageContent(content);
         if (imageContent) {
           const stored = ctx.dmImages ? await ctx.dmImages.read(imageContent.image.id) : null;
-          if (!stored || stored.meta.conversationId !== conversationId) {
+          if (
+            !stored ||
+            stored.meta.kind !== "image" ||
+            stored.meta.conversationId !== conversationId
+          ) {
             throw new HttpError(422, "INVALID_IMAGE", "图片不存在或已失效，请重新上传");
+          }
+        }
+        const videoContent = parseDmVideoContent(content);
+        if (videoContent) {
+          const stored = ctx.dmImages ? await ctx.dmImages.read(videoContent.video.id) : null;
+          if (
+            !stored ||
+            stored.meta.kind !== "video" ||
+            stored.meta.conversationId !== conversationId
+          ) {
+            throw new HttpError(422, "INVALID_VIDEO", "视频不存在或已失效，请重新上传");
           }
         }
         const result = await ctx.dm.sendMessage(user.id, conversationId, {
@@ -367,7 +499,9 @@ export function createGatewayDmRoutes(ctx: GatewayDmRouteContext): GatewayDmRequ
                 body: `${user.name}: ${
                   result.message.image
                     ? "[图片]"
-                    : String(result.message.content).slice(0, 120)
+                    : result.message.video
+                      ? "[视频]"
+                      : String(result.message.content).slice(0, 120)
                 }`,
                 url: `/?dm=${encodeURIComponent(user.id)}`,
                 tag: `dm-${conversationId}`,

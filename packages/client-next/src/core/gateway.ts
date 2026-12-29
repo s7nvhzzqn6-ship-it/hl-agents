@@ -4,6 +4,7 @@ import type {
   DmConversationView,
   DmImageAttachmentView,
   DmMessageView,
+  DmVideoAttachmentView,
   FriendContactView,
   FriendGroupView,
   FriendInviteSummary,
@@ -189,6 +190,37 @@ export const gatewayApi = {
     ),
   dmImageUrl: (imageId: string): string =>
     `${BASE}/api/dm/images/${encodeURIComponent(imageId)}`,
+  uploadDmVideo: (
+    conversationId: string,
+    blob: Blob,
+    meta: {
+      name: string;
+      mime: string;
+      durationMs?: number;
+      width?: number;
+      height?: number;
+    },
+  ) =>
+    gw<{ video: DmVideoAttachmentView }>(
+      `/api/dm/conversations/${encodeURIComponent(conversationId)}/videos`,
+      {
+        method: "POST",
+        body: blob,
+        headers: {
+          "Content-Type": meta.mime || blob.type || "video/mp4",
+          "x-file-name": encodeURIComponent(meta.name || "video"),
+          ...(meta.durationMs !== undefined
+            ? { "x-video-duration-ms": String(Math.round(meta.durationMs)) }
+            : {}),
+          ...(meta.width !== undefined ? { "x-video-width": String(Math.round(meta.width)) } : {}),
+          ...(meta.height !== undefined
+            ? { "x-video-height": String(Math.round(meta.height)) }
+            : {}),
+        },
+      },
+    ),
+  dmVideoUrl: (videoId: string): string =>
+    `${BASE}/api/dm/media/${encodeURIComponent(videoId)}`,
   markRead: (conversationId: string, messageId?: string) =>
     gw<{ conversation: DmConversationView }>(
       `/api/dm/conversations/${encodeURIComponent(conversationId)}/read`,

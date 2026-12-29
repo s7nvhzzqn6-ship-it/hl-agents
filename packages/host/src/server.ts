@@ -4207,11 +4207,54 @@ if (segments[1] === "bots" && segments[2]) {
     }
     if (method === "GET") {
       const file = await ctx.manager.readUpload(botId, url.searchParams.get("path") ?? "");
-      res.writeHead(200, {
+      const total = file.data.length;
+      const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined;
+      const match = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
+      const headers: Record<string, string> = {
         "Content-Type": file.mime,
         "Cache-Control": "private, max-age=31536000, immutable",
         "Content-Disposition": "inline",
-      });
+        "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (rangeHeader && !match) {
+        res.writeHead(416, { ...headers, "Content-Range": `bytes */${total}` });
+        res.end();
+        return true;
+      }
+      if (match) {
+        const startRaw = match[1] ?? "";
+        const endRaw = match[2] ?? "";
+        let start: number;
+        let end: number;
+        if (!startRaw && endRaw) {
+          const suffix = Number(endRaw);
+          if (!Number.isFinite(suffix) || suffix <= 0) {
+            res.writeHead(416, { ...headers, "Content-Range": `bytes */${total}` });
+            res.end();
+            return true;
+          }
+          start = Math.max(0, total - suffix);
+          end = total - 1;
+        } else {
+          start = Number(startRaw);
+          end = endRaw ? Math.min(Number(endRaw), total - 1) : total - 1;
+        }
+        if (!Number.isFinite(start) || start < 0 || start >= total || !Number.isFinite(end) || end < start) {
+          res.writeHead(416, { ...headers, "Content-Range": `bytes */${total}` });
+          res.end();
+          return true;
+        }
+        const chunk = file.data.subarray(start, end + 1);
+        res.writeHead(206, {
+          ...headers,
+          "Content-Range": `bytes ${start}-${end}/${total}`,
+          "Content-Length": String(chunk.length),
+        });
+        res.end(chunk);
+        return true;
+      }
+      res.writeHead(200, { ...headers, "Content-Length": String(total) });
       res.end(file.data);
       return true;
     }

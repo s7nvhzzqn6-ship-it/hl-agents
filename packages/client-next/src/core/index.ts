@@ -27,6 +27,16 @@ export {
   type ClientTransportMeta,
 } from "./transport-bootstrap.ts";
 export { gatewayApi, GatewayApiError } from "./gateway.ts";
+export {
+  compressVideo,
+  formatVideoDuration,
+  isUploadableVideoMime,
+  normalizeVideoMime,
+  MAX_DM_VIDEO_DURATION_MS,
+  MAX_DM_VIDEO_SOURCE_BYTES,
+  MAX_DM_VIDEO_UPLOAD_BYTES,
+} from "./video-compress.ts";
+export type { CompressedVideoResult } from "./video-compress.ts";
 export { queryClient, createQueryClient } from "./query.ts";
 export { GatewayEventsProvider, useGatewayConnection } from "./GatewayEventsProvider.tsx";
 export { useGatewayEvent, useGatewayEventVersion, emitGatewayEvent } from "./gateway-events.ts";

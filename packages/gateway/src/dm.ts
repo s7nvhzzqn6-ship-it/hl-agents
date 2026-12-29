@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { BotDmMode, DmBotPolicyView, DmConversationView, DmMessageView } from "@hl/contracts";
-import { HttpError, parseDmImageContent } from "@hl/contracts";
+import { HttpError, parseDmImageContent, parseDmVideoContent } from "@hl/contracts";
 import type { GatewayAccounts } from "./accounts.ts";
 import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 import type { SocialStore } from "./social.ts";
@@ -72,6 +72,8 @@ function pair(a: string, b: string): [string, string] {
 
 function messageView(record: DmMessageRecord): DmMessageView {
   const imageContent = parseDmImageContent(record.content);
+  const videoContent = imageContent ? null : parseDmVideoContent(record.content);
+  const mediaContent = imageContent ?? videoContent;
   return {
     id: record.id,
     conversationId: record.conversationId,
@@ -79,8 +81,9 @@ function messageView(record: DmMessageRecord): DmMessageView {
     ...(record.senderUserId ? { senderUserId: record.senderUserId } : {}),
     ...(record.senderBotId ? { senderBotId: record.senderBotId } : {}),
     ...(record.onBehalfOfUserId ? { onBehalfOfUserId: record.onBehalfOfUserId } : {}),
-    content: imageContent ? imageContent.caption ?? "" : record.content,
+    content: mediaContent ? mediaContent.caption ?? "" : record.content,
     ...(imageContent ? { image: imageContent.image } : {}),
+    ...(videoContent ? { video: videoContent.video } : {}),
     ...(record.clientMessageId ? { clientMessageId: record.clientMessageId } : {}),
     createdAt: record.createdAt,
   };

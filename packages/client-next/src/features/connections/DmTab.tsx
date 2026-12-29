@@ -15,6 +15,8 @@ import {
   Bell,
   BellOff,
   Bot,
+  Camera,
+  Film,
   ImagePlus,
   MessageCircle,
   MoreHorizontal,
@@ -29,11 +31,20 @@ import type {
   DmConversationView,
   DmImageAttachmentView,
   DmMessageView,
+  DmVideoAttachmentView,
   FriendContactView,
   User,
 } from "@hl/contracts";
-import { encodeDmImageContent } from "@hl/contracts";
-import { gatewayApi } from "../../core/index.ts";
+import { encodeDmImageContent, encodeDmVideoContent } from "@hl/contracts";
+import {
+  MAX_DM_VIDEO_SOURCE_BYTES,
+  MAX_DM_VIDEO_UPLOAD_BYTES,
+  compressVideo,
+  formatVideoDuration,
+  gatewayApi,
+  isUploadableVideoMime,
+  normalizeVideoMime,
+} from "../../core/index.ts";
 import {
   Avatar,
   Button,
@@ -46,6 +57,7 @@ import {
   cn,
 } from "../../ui/kit/index.ts";
 import {
+  CameraCaptureDialog,
   ConfirmDialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -80,6 +92,17 @@ interface PendingDmImage {
   previewUrl: string;
 }
 
+interface PendingDmVideo {
+  file: File;
+  name: string;
+  mime: string;
+  size: number;
+  previewUrl: string;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+
 function normalizeImageMime(file: File): string | null {
   const declared = file.type.trim().toLowerCase();
   if (declared === "image/jpg") return "image/jpeg";
@@ -98,6 +121,41 @@ function newClientMessageId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function DmVideoMessage({
+  video,
+  caption,
+}: {
+  video: DmVideoAttachmentView;
+  caption?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="max-w-full overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] shadow-[var(--shadow-1)]">
+      {failed ? (
+        <div className="flex h-36 w-56 flex-col items-center justify-center gap-1.5 text-[11.5px] text-[var(--text-3)]">
+          <Film size={18} />
+          视频加载失败
+        </div>
+      ) : (
+        <video
+          src={gatewayApi.dmVideoUrl(video.id)}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label={`播放视频 ${video.name}`}
+          onError={() => setFailed(true)}
+          className="block max-h-[360px] max-w-[min(340px,68vw)] bg-black"
+        />
+      )}
+      {caption ? (
+        <div className="whitespace-pre-wrap break-words px-3 py-2 text-[13px] leading-5 text-[var(--text-1)]">
+          {caption}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function DmImageMessage({
@@ -264,12 +322,15 @@ export function DmTab({
     return {};
   });
   const [sendingPeers, setSendingPeers] = useState<Record<string, boolean>>({});
+  const [sendingStage, setSendingStage] = useState<Record<string, string>>({});
   const [pendingImages, setPendingImages] = useState<Record<string, PendingDmImage>>({});
+  const [pendingVideos, setPendingVideos] = useState<Record<string, PendingDmVideo>>({});
   const [imagePreview, setImagePreview] = useState<{
     image: DmImageAttachmentView;
     caption?: string;
   } | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
@@ -283,6 +344,7 @@ export function DmTab({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const { containerRef, paneStyle, handleProps, dragging } = useResizablePane({
     storageKey: "hl.connections.dmListWidth",
@@ -315,7 +377,9 @@ export function DmTab({
   const draftPeerId = selectedPeerId ?? activePeer?.id ?? "";
   const draft = draftPeerId ? drafts[draftPeerId] ?? "" : "";
   const pendingImage = draftPeerId ? pendingImages[draftPeerId] ?? null : null;
+  const pendingVideo = draftPeerId ? pendingVideos[draftPeerId] ?? null : null;
   const sending = Boolean(draftPeerId && sendingPeers[draftPeerId]);
+  const sendingLabel = draftPeerId ? sendingStage[draftPeerId] ?? "" : "";
 
   useEffect(() => {
     let cancelled = false;
@@ -457,6 +521,14 @@ export function DmTab({
     const peerId = selectedPeerId;
     const previewUrl = URL.createObjectURL(file);
     previewUrlsRef.current.add(previewUrl);
+    setPendingVideos((current) => {
+      const previous = current[peerId];
+      if (previous) releasePreviewUrl(previous.previewUrl);
+      if (!previous) return current;
+      const next = { ...current };
+      delete next[peerId];
+      return next;
+    });
     setPendingImages((current) => {
       const previous = current[peerId];
       if (previous) releasePreviewUrl(previous.previewUrl);
@@ -485,10 +557,73 @@ export function DmTab({
     });
   };
 
+  const attachVideoFile = (file: File): void => {
+    if (!selectedPeerId || !activeConversation) {
+      toast.error("请先打开一个会话");
+      return;
+    }
+    const mime = normalizeVideoMime(file);
+    if (!mime) {
+      setSendError("仅支持 MP4、WebM、MOV、MKV 等常见视频格式");
+      return;
+    }
+    if (file.size <= 0) {
+      setSendError("视频内容为空");
+      return;
+    }
+    if (file.size > MAX_DM_VIDEO_SOURCE_BYTES) {
+      setSendError("视频不能超过 300 MB");
+      return;
+    }
+    const peerId = selectedPeerId;
+    const previewUrl = URL.createObjectURL(file);
+    previewUrlsRef.current.add(previewUrl);
+    setPendingImages((current) => {
+      const previous = current[peerId];
+      if (previous) releasePreviewUrl(previous.previewUrl);
+      if (!previous) return current;
+      const next = { ...current };
+      delete next[peerId];
+      return next;
+    });
+    setPendingVideos((current) => {
+      const previous = current[peerId];
+      if (previous) releasePreviewUrl(previous.previewUrl);
+      return {
+        ...current,
+        [peerId]: {
+          file,
+          name: file.name || "video",
+          mime,
+          size: file.size,
+          previewUrl,
+        },
+      };
+    });
+    setSendError(null);
+  };
+
+  const removePendingVideo = (peerId: string): void => {
+    setPendingVideos((current) => {
+      const existing = current[peerId];
+      if (!existing) return current;
+      releasePreviewUrl(existing.previewUrl);
+      const next = { ...current };
+      delete next[peerId];
+      return next;
+    });
+  };
+
   const onImageInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (file) attachImageFile(file);
+  };
+
+  const onVideoInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) attachVideoFile(file);
   };
 
   useEffect(() => {
@@ -611,18 +746,69 @@ export function DmTab({
   const send = async (): Promise<void> => {
     const caption = draft.trim();
     if (!activeConversation || !draftPeerId || sendingPeers[draftPeerId]) return;
-    if (!caption && !pendingImage) return;
+    if (!caption && !pendingImage && !pendingVideo) return;
     const conversationId = activeConversation.id;
     const peerId = draftPeerId;
     const imageToSend = pendingImage;
+    const videoToSend = pendingVideo;
     const clientMessageId = newClientMessageId();
     let pendingAdded = false;
     setSendError(null);
     setSendingPeers((current) => ({ ...current, [peerId]: true }));
+    const setStage = (label: string | null): void => {
+      setSendingStage((current) => {
+        const next = { ...current };
+        if (label) next[peerId] = label;
+        else delete next[peerId];
+        return next;
+      });
+    };
     try {
       let content = caption;
       let uploadedImage: DmImageAttachmentView | undefined;
-      if (imageToSend) {
+      let uploadedVideo: DmVideoAttachmentView | undefined;
+      if (videoToSend) {
+        setStage("正在压缩视频 0%");
+        let compressed: {
+          blob: Blob;
+          name: string;
+          mime: string;
+          width?: number;
+          height?: number;
+          durationMs?: number;
+        };
+        try {
+          compressed = await compressVideo(videoToSend.file, (ratio) => {
+            setStage(`正在压缩视频 ${Math.min(99, Math.round(ratio * 100))}%`);
+          });
+        } catch (compressionError) {
+          const originalMime = normalizeVideoMime(videoToSend.file);
+          const canFallback =
+            Boolean(originalMime) &&
+            isUploadableVideoMime(originalMime!) &&
+            videoToSend.file.size <= MAX_DM_VIDEO_UPLOAD_BYTES;
+          if (!canFallback) throw compressionError;
+          toast.error(
+            `${errorMessage(compressionError, "视频压缩失败")}，已按原视频发送`,
+          );
+          compressed = {
+            blob: videoToSend.file,
+            name: videoToSend.name,
+            mime: originalMime!,
+          };
+        }
+        setStage("正在上传视频…");
+        const upload = await gatewayApi.uploadDmVideo(conversationId, compressed.blob, {
+          name: compressed.name,
+          mime: compressed.mime,
+          durationMs: compressed.durationMs,
+          width: compressed.width,
+          height: compressed.height,
+        });
+        uploadedVideo = upload.video;
+        content = encodeDmVideoContent(upload.video, caption || undefined);
+      } else if (imageToSend) {
+        setStage("正在上传图片…");
         const upload = await gatewayApi.uploadDmImage(
           conversationId,
           imageToSend.file,
@@ -638,6 +824,7 @@ export function DmTab({
         senderUserId: self.id,
         content: caption,
         ...(uploadedImage ? { image: uploadedImage } : {}),
+        ...(uploadedVideo ? { video: uploadedVideo } : {}),
         clientMessageId,
         createdAt: Date.now(),
       };
@@ -654,9 +841,18 @@ export function DmTab({
           return next;
         });
       }
+      if (videoToSend) {
+        setPendingVideos((current) => {
+          const next = { ...current };
+          delete next[peerId];
+          return next;
+        });
+      }
+      setStage(videoToSend ? "正在发送视频…" : "正在发送…");
       const result = await gatewayApi.sendMessage(conversationId, content, clientMessageId);
       removePending(conversationId, clientMessageId);
       if (imageToSend) releasePreviewUrl(imageToSend.previewUrl);
+      if (videoToSend) releasePreviewUrl(videoToSend.previewUrl);
       if (selectedPeerRef.current === peerId) setActiveConversation(result.conversation);
       setMessages((current) =>
         current.some((message) => message.id === result.message.id)
@@ -671,6 +867,11 @@ export function DmTab({
           current[peerId] ? current : { ...current, [peerId]: imageToSend },
         );
       }
+      if (videoToSend) {
+        setPendingVideos((current) =>
+          current[peerId] ? current : { ...current, [peerId]: videoToSend },
+        );
+      }
       setDrafts((current) => ({
         ...current,
         [peerId]: current[peerId] ? current[peerId] : caption,
@@ -679,6 +880,7 @@ export function DmTab({
       if (selectedPeerRef.current === peerId) setSendError(message);
       else toast.error(message);
     } finally {
+      setStage(null);
       setSendingPeers((current) => ({ ...current, [peerId]: false }));
     }
   };
@@ -768,9 +970,12 @@ export function DmTab({
       if (!peer) return false;
       const friend = friendById.get(peer.id);
       const name = (friend?.remark || peer.name).toLowerCase();
-      const preview = (conversation.lastMessage?.image
-        ? `图片 ${conversation.lastMessage.content ?? ""}`
-        : conversation.lastMessage?.content ?? ""
+      const preview = (
+        conversation.lastMessage?.image
+          ? `图片 ${conversation.lastMessage.content ?? ""}`
+          : conversation.lastMessage?.video
+            ? `视频 ${conversation.lastMessage.content ?? ""}`
+            : conversation.lastMessage?.content ?? ""
       ).toLowerCase();
       return name.includes(keyword) || preview.includes(keyword) || drafts[peer.id]?.toLowerCase().includes(keyword);
     });
@@ -912,6 +1117,11 @@ export function DmTab({
                                     <span className="text-[var(--text-2)]">[图片]</span>
                                     {lastMessage.content ? ` ${lastMessage.content}` : ""}
                                   </>
+                                ) : lastMessage.video ? (
+                                  <>
+                                    <span className="text-[var(--text-2)]">[视频]</span>
+                                    {lastMessage.content ? ` ${lastMessage.content}` : ""}
+                                  </>
                                 ) : (
                                   <>
                                     {lastMessage.senderType === "bot" ? (
@@ -975,9 +1185,16 @@ export function DmTab({
             if (!activeConversation) return;
             const files = Array.from(event.dataTransfer.files);
             const image = files.find((file) => normalizeImageMime(file));
-            if (!image) return;
-            event.preventDefault();
-            attachImageFile(image);
+            if (image) {
+              event.preventDefault();
+              attachImageFile(image);
+              return;
+            }
+            const video = files.find((file) => normalizeVideoMime(file));
+            if (video) {
+              event.preventDefault();
+              attachVideoFile(video);
+            }
           }}
           className={cn(
             "relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-2)]",
@@ -1198,6 +1415,11 @@ export function DmTab({
                                       })
                                     }
                                   />
+                                ) : message.video ? (
+                                  <DmVideoMessage
+                                    video={message.video}
+                                    caption={message.content || undefined}
+                                  />
                                 ) : (
                                   <div
                                     title={formatDateTime(message.createdAt)}
@@ -1227,7 +1449,11 @@ export function DmTab({
                                 {pending ? (
                                   <div className="mt-0.5 flex items-center gap-1 px-1 text-[10px] text-[var(--text-3)]">
                                     <Spinner size={10} />
-                                    {message.image ? "上传并发送中" : "发送中"}
+                                    {message.image
+                                      ? "上传并发送中"
+                                      : message.video
+                                        ? "压缩并发送中"
+                                        : "发送中"}
                                   </div>
                                 ) : null}
                               </div>
@@ -1267,6 +1493,13 @@ export function DmTab({
                   className="hidden"
                   onChange={onImageInputChange}
                 />
+                <input
+                  ref={videoInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime,video/x-matroska,video/x-m4v,video/ogg"
+                  className="hidden"
+                  onChange={onVideoInputChange}
+                />
                 {sendError ? (
                   <div className="mb-2 rounded-lg bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-2.5 py-1.5 text-[11.5px] text-[var(--danger)]">
                     {sendError}
@@ -1287,7 +1520,9 @@ export function DmTab({
                         {pendingImage.name}
                       </div>
                       <div className="text-[10.5px] text-[var(--text-3)]">
-                        {sending ? "上传并发送中…" : `${formatImageSize(pendingImage.size)} · 将作为图片发送`}
+                        {sending && sendingLabel
+                          ? sendingLabel
+                          : `${formatImageSize(pendingImage.size)} · 将作为图片发送`}
                       </div>
                     </div>
                     <IconButton
@@ -1301,7 +1536,78 @@ export function DmTab({
                     </IconButton>
                   </div>
                 ) : null}
+                {pendingVideo ? (
+                  <div className="mb-2 flex w-fit max-w-full items-center gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] p-2">
+                    <div className="relative h-16 w-24 shrink-0 overflow-hidden rounded-lg bg-black">
+                      <video
+                        src={pendingVideo.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        onLoadedMetadata={(event) => {
+                          const node = event.currentTarget;
+                          const durationMs =
+                            Number.isFinite(node.duration) && node.duration > 0
+                              ? Math.round(node.duration * 1000)
+                              : undefined;
+                          if (!durationMs && !node.videoWidth) return;
+                          setPendingVideos((current) => {
+                            const existing = current[draftPeerId];
+                            if (!existing) return current;
+                            return {
+                              ...current,
+                              [draftPeerId]: {
+                                ...existing,
+                                durationMs: existing.durationMs ?? durationMs,
+                                width: existing.width ?? node.videoWidth,
+                                height: existing.height ?? node.videoHeight,
+                              },
+                            };
+                          });
+                        }}
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-black/60 px-1 text-[9px] font-medium text-white">
+                        {pendingVideo.durationMs
+                          ? formatVideoDuration(pendingVideo.durationMs)
+                          : "视频"}
+                      </span>
+                    </div>
+                    <div className="min-w-0 max-w-[220px]">
+                      <div
+                        className="truncate text-[12px] font-medium text-[var(--text-1)]"
+                        title={pendingVideo.name}
+                      >
+                        {pendingVideo.name}
+                      </div>
+                      <div className="truncate text-[10.5px] text-[var(--text-3)]">
+                        {sending && sendingLabel
+                          ? sendingLabel
+                          : `${formatImageSize(pendingVideo.size)} · 发送时自动压缩`}
+                      </div>
+                    </div>
+                    <IconButton
+                      label="移除视频"
+                      tooltip="移除视频"
+                      size="sm"
+                      disabled={sending}
+                      onClick={() => removePendingVideo(draftPeerId)}
+                    >
+                      <X size={14} />
+                    </IconButton>
+                  </div>
+                ) : null}
                 <div className="flex items-end gap-1.5 rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-1)] p-1.5 transition focus-within:border-[var(--focus)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--focus)_15%,transparent)]">
+                  <IconButton
+                    label="拍照或录像"
+                    tooltip="拍照 / 录像"
+                    size="sm"
+                    className="mb-0.5"
+                    disabled={sending}
+                    onClick={() => setCameraOpen(true)}
+                  >
+                    <Camera size={17} />
+                  </IconButton>
                   <IconButton
                     label="发送图片"
                     tooltip="发送图片（也可直接粘贴或拖入图片）"
@@ -1311,6 +1617,16 @@ export function DmTab({
                     onClick={() => fileInputRef.current?.click()}
                   >
                     <ImagePlus size={17} />
+                  </IconButton>
+                  <IconButton
+                    label="发送视频"
+                    tooltip="发送视频（自动压缩画质）"
+                    size="sm"
+                    className="mb-0.5"
+                    disabled={sending}
+                    onClick={() => videoInputRef.current?.click()}
+                  >
+                    <Film size={17} />
                   </IconButton>
                   <Textarea
                     ref={textareaRef}
@@ -1329,7 +1645,7 @@ export function DmTab({
                       attachImageFile(file);
                     }}
                     placeholder={
-                      pendingImage
+                      pendingImage || pendingVideo
                         ? "添加文字说明（可选）…"
                         : `给 ${peerName} 发消息…`
                     }
@@ -1344,13 +1660,13 @@ export function DmTab({
                     size="sm"
                     className="mb-0.5 rounded-xl"
                     loading={sending}
-                    disabled={(!draft.trim() && !pendingImage) || sending}
+                    disabled={(!draft.trim() && !pendingImage && !pendingVideo) || sending}
                   >
                     发送
                   </Button>
                 </div>
                 <div className="mt-1.5 hidden justify-between px-1 text-[10.5px] text-[var(--text-3)] sm:flex">
-                  <span>Enter 发送 · Shift+Enter 换行 · 支持粘贴图片</span>
+                  <span>Enter 发送 · Shift+Enter 换行 · 支持粘贴图片、拖入图片或视频</span>
                   {draft.length > 0 ? <span>{draft.length} 字</span> : null}
                 </div>
               </form>
@@ -1359,12 +1675,21 @@ export function DmTab({
           {dragActive && selectedPeerId ? (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] backdrop-blur-[1px]">
               <div className="rounded-2xl border border-[var(--accent)] bg-[var(--elevated)] px-5 py-3 text-[13px] font-medium text-[var(--text-1)] shadow-[var(--shadow-2)]">
-                松开鼠标发送图片
+                松开鼠标发送图片或视频
               </div>
             </div>
           ) : null}
         </section>
       </div>
+
+      <CameraCaptureDialog
+        open={cameraOpen}
+        onOpenChange={setCameraOpen}
+        onCapture={(file) => {
+          if (file.type.startsWith("video/")) attachVideoFile(file);
+          else attachImageFile(file);
+        }}
+      />
 
       {imagePreview ? (
         <div

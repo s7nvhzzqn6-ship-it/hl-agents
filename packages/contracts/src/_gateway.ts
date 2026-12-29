@@ -137,6 +137,16 @@ export interface DmImageAttachmentView {
   size: number;
 }
 
+export interface DmVideoAttachmentView {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+}
+
 const DM_IMAGE_PREFIX = "[[hl-dm-image:";
 
 /** 把图片消息编码为可持久化的文本内容（真实图片字节保存在 Gateway 上传目录）。 */
@@ -198,6 +208,84 @@ export function parseDmImageContent(content: string): DmImageContent | null {
   }
 }
 
+const DM_VIDEO_PREFIX = "[[hl-dm-video:";
+
+/** 把视频消息编码为可持久化的文本内容（视频字节保存在 Gateway 上传目录）。 */
+export function encodeDmVideoContent(
+  video: DmVideoAttachmentView,
+  caption?: string,
+): string {
+  const trimmedCaption = caption?.trim();
+  return (
+    DM_VIDEO_PREFIX +
+    JSON.stringify({
+      video: {
+        id: video.id,
+        name: video.name,
+        mime: video.mime,
+        size: video.size,
+        ...(video.durationMs !== undefined ? { durationMs: video.durationMs } : {}),
+        ...(video.width !== undefined ? { width: video.width } : {}),
+        ...(video.height !== undefined ? { height: video.height } : {}),
+      },
+      ...(trimmedCaption ? { caption: trimmedCaption } : {}),
+    }) +
+    "]]"
+  );
+}
+
+export interface DmVideoContent {
+  video: DmVideoAttachmentView;
+  caption?: string;
+}
+
+/** 解析视频消息标记；普通文本或损坏标记返回 null。 */
+export function parseDmVideoContent(content: string): DmVideoContent | null {
+  if (typeof content !== "string" || !content.startsWith(DM_VIDEO_PREFIX) || !content.endsWith("]]")) {
+    return null;
+  }
+  try {
+    const raw = JSON.parse(content.slice(DM_VIDEO_PREFIX.length, -2)) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const record = raw as Record<string, unknown>;
+    const videoRaw = record.video;
+    if (!videoRaw || typeof videoRaw !== "object" || Array.isArray(videoRaw)) return null;
+    const videoRecord = videoRaw as Record<string, unknown>;
+    if (
+      typeof videoRecord.id !== "string" ||
+      !/^[A-Za-z0-9-]{8,80}$/.test(videoRecord.id) ||
+      typeof videoRecord.name !== "string" ||
+      typeof videoRecord.mime !== "string" ||
+      typeof videoRecord.size !== "number" ||
+      !Number.isFinite(videoRecord.size)
+    ) {
+      return null;
+    }
+    return {
+      video: {
+        id: videoRecord.id,
+        name: videoRecord.name,
+        mime: videoRecord.mime,
+        size: videoRecord.size,
+        ...(typeof videoRecord.durationMs === "number" && Number.isFinite(videoRecord.durationMs)
+          ? { durationMs: Math.max(0, Math.round(videoRecord.durationMs)) }
+          : {}),
+        ...(typeof videoRecord.width === "number" && Number.isFinite(videoRecord.width)
+          ? { width: Math.round(videoRecord.width) }
+          : {}),
+        ...(typeof videoRecord.height === "number" && Number.isFinite(videoRecord.height)
+          ? { height: Math.round(videoRecord.height) }
+          : {}),
+      },
+      ...(typeof record.caption === "string" && record.caption.trim()
+        ? { caption: record.caption.trim() }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface DmMessageView {
   id: string;
   conversationId: string;
@@ -205,10 +293,12 @@ export interface DmMessageView {
   senderUserId?: string;
   senderBotId?: string;
   onBehalfOfUserId?: string;
-  /** 文本消息正文；图片消息时为可选文字说明。 */
+  /** 文本消息正文；图片/视频消息时为可选文字说明。 */
   content: string;
   /** 图片消息附件；普通文本消息不存在。 */
   image?: DmImageAttachmentView;
+  /** 视频消息附件；普通文本消息不存在。 */
+  video?: DmVideoAttachmentView;
   clientMessageId?: string;
   createdAt: number;
 }
