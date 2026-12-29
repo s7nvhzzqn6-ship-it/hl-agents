@@ -2020,6 +2020,18 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
           yield { type: "done", stopReason: "end" };
           return;
         }
+        const joined = request.messages.map((message) => String(message.content ?? "")).join("\n");
+        if (joined.includes("[事项更新]")) {
+          yield {
+            type: "text",
+            delta:
+              "Helper 说目录里只有 demo 文件：[demo.txt](/api/bots/" +
+              helperId +
+              "/workspace/file?path=demo.txt)",
+          };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
         if (system.includes("# Helper")) {
           await this.helperGate;
           this.helperCalls += 1;
@@ -2071,8 +2083,7 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
         const remembered = request.messages.some(
           (message) =>
             typeof message.content === "string" &&
-            message.content.includes("[后台委派结果]") &&
-            message.content.includes("demo"),
+            message.content.includes("Helper 说目录里只有 demo 文件"),
         );
         yield {
           type: "text",
@@ -2130,34 +2141,40 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     snapshot = await waitForTurns(server, headers, 2, delegatorPath);
     assert.equal(snapshot.turns[1]?.assistant?.content, "这是另一件事的回答");
 
-    // 放行 Helper，结果随后自动出现在主对话
+    // 放行 Helper：结果写入事项，再由来源主助理生成汇总 Turn（不再插入专长原文 Turn）
     provider.releaseHelper();
     let recorded: {
-      forwardedTo?: string;
       status: string;
+      matterId?: string;
+      matterKind?: string;
       assistant?: { content: string };
-      files?: Array<{ name: string; path: string; url: string }>;
     } | null = null;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (let attempt = 0; attempt < 240; attempt += 1) {
       const snap = (await (
         await fetch(server.url + delegatorPath + "/conversation", { headers })
       ).json()) as {
         turns: Array<{
-          forwardedTo?: string;
           status: string;
+          matterId?: string;
+          matterKind?: string;
           assistant?: { content: string };
-          files?: Array<{ name: string; path: string; url: string }>;
         }>;
       };
-      recorded = snap.turns.find((entry) => entry.forwardedTo === helper.id) ?? null;
+      recorded =
+        snap.turns.find((entry) => entry.matterKind === "synthesis" && entry.status === "done") ?? null;
       if (recorded) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.ok(recorded, "source should receive the async delegation result");
-    assert.equal(recorded.status, "done");
+    assert.ok(recorded, "source should receive the synthesized delegation result");
     assert.match(recorded.assistant?.content ?? "", /demo/);
-    assert.equal(recorded.files?.[0]?.path, "demo.txt");
-    assert.match(recorded.files?.[0]?.url ?? "", /\/workspace\/file\?path=demo\.txt/);
+    assert.ok(recorded.matterId, "汇总 Turn 应绑定事项");
+    const matterDetail = (await (
+      await fetch(server.url + "/api/matters/" + recorded.matterId, { headers })
+    ).json()) as {
+      events: Array<{ type: string; data?: { done?: boolean } }>;
+    };
+    const delegationEvent = matterDetail.events.find((event) => event.type === "delegation_result");
+    assert.equal(delegationEvent?.data?.done, true);
 
     helperSnap = (await (
       await fetch(server.url + "/api/bots/" + helper.id + "/conversation", { headers })
@@ -2172,8 +2189,9 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
       body: JSON.stringify({ input: "刚才 Helper 说了什么", clientTurnId: "ct-delegate-3" }),
     });
     assert.equal(third.status, 202);
-    const finalSnap = await waitForTurns(server, headers, 3, delegatorPath);
-    assert.match(finalSnap.turns[2]?.assistant?.content ?? "", /demo/);
+    // turns: 首次提问、第二问、事项汇总 Turn、本次追问
+    const finalSnap = await waitForTurns(server, headers, 4, delegatorPath);
+    assert.match(finalSnap.turns.at(-1)?.assistant?.content ?? "", /demo/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

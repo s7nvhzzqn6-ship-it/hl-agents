@@ -59,6 +59,7 @@ export function CameraCaptureDialog({
   const [error, setError] = useState<MediaAccessErrorInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [silentVideo, setSilentVideo] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -84,6 +85,7 @@ export function CameraCaptureDialog({
     setRetryNonce(0);
     setError(null);
     setRecording(false);
+    setSilentVideo(false);
     setElapsedMs(0);
   }, [open, initialMode]);
 
@@ -93,6 +95,7 @@ export function CameraCaptureDialog({
     let activeStream: MediaStream | null = null;
     setReady(false);
     setError(null);
+    setSilentVideo(false);
     setStream(null);
 
     const start = async (): Promise<void> => {
@@ -118,17 +121,14 @@ export function CameraCaptureDialog({
         );
         return;
       }
+      let includeAudio = mode === "video";
       if (mode === "video") {
         const micAccess = await requestMediaAccess("microphone");
         if (cancelled) return;
         if (!micAccess.granted) {
-          setError(
-            mediaPermissionError(
-              "microphone",
-              micAccess.status === "denied" || micAccess.status === "restricted",
-            ),
-          );
-          return;
+          // 麦克风权限被拒或被系统拦截时仍允许录无声视频
+          includeAudio = false;
+          setSilentVideo(true);
         }
       }
       const videoConstraints: MediaTrackConstraints = {
@@ -141,11 +141,13 @@ export function CameraCaptureDialog({
         try {
           media = await navigator.mediaDevices.getUserMedia({
             video: videoConstraints,
-            audio: mode === "video",
+            audio: includeAudio,
           });
         } catch (cause) {
-          if (mode !== "video" || cancelled) throw cause;
+          if (!includeAudio || cancelled) throw cause;
           // 没有麦克风或麦克风被占用时仍允许录无声视频
+          includeAudio = false;
+          setSilentVideo(true);
           media = await navigator.mediaDevices.getUserMedia({
             video: videoConstraints,
             audio: false,
@@ -433,8 +435,10 @@ export function CameraCaptureDialog({
             </div>
           ) : null}
           {mode === "video" && ready && !recording ? (
-            <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-2.5 py-1 text-[10.5px] text-white/80">
-              最长录制 3 分钟，发送前会自动压缩
+            <div className="pointer-events-none absolute bottom-3 left-1/2 max-w-[90%] -translate-x-1/2 whitespace-nowrap rounded-full bg-black/55 px-2.5 py-1 text-[10.5px] text-white/80">
+              {silentVideo
+                ? "未获得麦克风权限，将录制无声视频 · 发送前自动压缩"
+                : "最长录制 3 分钟，发送前会自动压缩"}
             </div>
           ) : null}
         </div>

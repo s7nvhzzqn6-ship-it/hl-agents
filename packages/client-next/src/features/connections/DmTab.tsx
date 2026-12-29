@@ -1686,7 +1686,9 @@ export function DmTab({
         open={cameraOpen}
         onOpenChange={setCameraOpen}
         onCapture={(file) => {
-          if (file.type.startsWith("video/")) attachVideoFile(file);
+          const looksLikeVideo =
+            file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v|mkv)$/i.test(file.name);
+          if (looksLikeVideo) attachVideoFile(file);
           else attachImageFile(file);
         }}
       />
