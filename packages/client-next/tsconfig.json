@@ -9,6 +9,7 @@
     "noUnusedLocals": true,
     "paths": {
       "@hl/contracts": ["../../packages/contracts/src/index.ts"],
+      "@hl/transport": ["../../packages/transport/src/index.ts"],
       "@hl/client": ["../../packages/client/src/index.ts"],
       "@hl/client/core": ["../../packages/client/src/core/index.ts"],
       "@hl/client-next": ["./src/index.ts"]

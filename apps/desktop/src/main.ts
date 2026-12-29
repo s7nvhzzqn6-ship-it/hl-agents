@@ -63,6 +63,8 @@ const REMOTE_PAGE = path.join(DIST_DIR, "remote.html");
 const PRELOAD = path.join(DIST_DIR, "preload.cjs");
 const AVATAR_PRELOAD = path.join(DIST_DIR, "avatar-preload.cjs");
 const REMOTE_PRELOAD = path.join(DIST_DIR, "remote-preload.cjs");
+const WEBRTC_PEER_PRELOAD = path.join(DIST_DIR, "webrtc-peer-preload.cjs");
+const WEBRTC_PEER_PAGE = path.join(DIST_DIR, "webrtc-peer.html");
 const WINDOW_TITLE = "HL Agents";
 
 /** 开发模式：界面走 Vite（热更新），仅内嵌模式有效 */
@@ -1514,6 +1516,10 @@ async function runEmbedded(autoLogin?: { username: string; password: string }): 
   const host = await startEmbeddedHostProcess({
     devUiUrl,
     version: app.getVersion(),
+    p2pPeer: {
+      preloadPath: WEBRTC_PEER_PRELOAD,
+      pagePath: WEBRTC_PEER_PAGE,
+    },
     relaunch: () => hardQuit(true),
     updater: {
       check: async () => {

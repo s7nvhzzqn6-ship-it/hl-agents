@@ -138,6 +138,8 @@ import type {
   VaultProposalView,
   WebMeta,
 } from "@hl/contracts";
+import { resolveClientTransport } from "./transport-bridge.ts";
+import type { ClientTransportBody } from "./transport-bridge.ts";
 
 export interface PushStatusView {
   ok?: boolean;
@@ -193,6 +195,70 @@ async function responseError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, code, message, retryable);
 }
 
+const UNSUPPORTED_TRANSPORT_BODY = Symbol("unsupported-transport-body");
+
+function toClientTransportBody(
+  body: RequestInit["body"],
+): ClientTransportBody | undefined | typeof UNSUPPORTED_TRANSPORT_BODY {
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return body;
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) return body;
+  if (typeof Blob !== "undefined" && body instanceof Blob) return body;
+  if (body instanceof ArrayBuffer) return body;
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) {
+    return body as ReadableStream<Uint8Array>;
+  }
+  return UNSUPPORTED_TRANSPORT_BODY;
+}
+
+function headersToRecord(headers: Headers): Record<string, string> {
+  const record: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    record[key] = value;
+  });
+  return record;
+}
+
+function isSafeTransportFallback(error: unknown, method: string): boolean {
+  if (method === "GET" || method === "HEAD") return true;
+  // Request-safe failures that guarantee the transport never sent the request.
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "not-connected" || code === "no-adapter" || code === "unsupported";
+}
+
+/**
+ * Try the installed client transport bridge for `path`. Returns `null` when
+ * there is no eligible bridge, the body is unsupported, or a safe fallback to
+ * native fetch is allowed (idempotent methods / never-sent requests).
+ */
+async function transportFetch(
+  path: string,
+  method: string,
+  headers: Headers,
+  init?: RequestInit,
+): Promise<Response | null> {
+  const bridge = resolveClientTransport(path);
+  if (!bridge) return null;
+  const body = toClientTransportBody(init?.body);
+  if (body === UNSUPPORTED_TRANSPORT_BODY) return null;
+  try {
+    return await bridge.request({
+      path,
+      method,
+      headers: headersToRecord(headers),
+      ...(body !== undefined ? { body } : {}),
+      ...(init?.signal ? { signal: init.signal } : {}),
+    });
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    if (isSafeTransportFallback(error, method)) return null;
+    throw error;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
@@ -200,13 +266,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   // GET 遇到连接被回收/短暂断网时自动重试一次；写请求不重试，避免重复副作用。
   const attempts = method === "GET" || method === "HEAD" ? 2 : 1;
+  let bridgeFailed = false;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const response = await fetch(path, {
-        credentials: "same-origin",
-        ...init,
-        headers,
-      });
+      let response: Response | null = null;
+      if (!bridgeFailed) {
+        try {
+          response = await transportFetch(path, method, headers, init);
+        } catch (error) {
+          if (isSafeTransportFallback(error, method)) {
+            bridgeFailed = true;
+            response = null;
+          } else {
+            throw error;
+          }
+        }
+      }
+      if (!response) {
+        response = await fetch(path, {
+          credentials: "same-origin",
+          ...init,
+          headers,
+        });
+      }
       if (!response.ok) throw await responseError(response);
       if (response.status === 204) return undefined as T;
       return (await response.json()) as T;
@@ -223,6 +305,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       );
     }
   }
+}
+
+/** Raw fetch that prefers the installed client transport and falls back to native fetch. */
+async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const headers = new Headers(init?.headers);
+  let response: Response | null = null;
+  try {
+    response = await transportFetch(path, method, headers, init);
+  } catch (error) {
+    if (!isSafeTransportFallback(error, method)) throw error;
+  }
+  if (response) return response;
+  return fetch(path, {
+    credentials: "same-origin",
+    ...init,
+  });
 }
 
 function botPath(botId: string): string {
@@ -369,7 +468,7 @@ export const api = {
       },
     ),
   upload: async (botId: string, file: File): Promise<AttachmentView> => {
-    const response = await fetch(
+    const response = await rawFetch(
       botPath(botId) + "/uploads?name=" + encodeURIComponent(file.name || "file"),
       {
         method: "POST",
@@ -392,7 +491,7 @@ export const api = {
   /** 读取工作区产物的文本内容（txt / md / json / log 等） */
   workspaceText: (botId: string, path: string): Promise<string> =>
     cachedWorkspaceValue(workspaceCacheKey("text", botId, path), async () => {
-      const response = await fetch(api.workspaceContentUrl(botId, path), {
+      const response = await rawFetch(api.workspaceContentUrl(botId, path), {
         credentials: "same-origin",
       });
       if (!response.ok) {
@@ -475,7 +574,7 @@ export const api = {
   /** 提取工作区产物的正文（docx / xlsx / PDF 等二进制格式） */
   workspaceExtractText: (botId: string, path: string): Promise<string> =>
     cachedWorkspaceValue(workspaceCacheKey("extract", botId, path), async () => {
-      const response = await fetch(
+      const response = await rawFetch(
         botPath(botId) + "/workspace/extract?path=" + encodeURIComponent(path.replace(/\\/g, "/")),
         { credentials: "same-origin" },
       );
@@ -490,7 +589,7 @@ export const api = {
       body: turnId ? JSON.stringify({ turnId }) : undefined,
     }),
   toolOutput: async (botId: string, callId: string): Promise<string> => {
-    const response = await fetch(
+    const response = await rawFetch(
       botPath(botId) + "/tools/" + encodeURIComponent(callId),
       { credentials: "same-origin" },
     );
@@ -758,7 +857,7 @@ export const api = {
       body: JSON.stringify(input),
     }),
   downloadBackup: async (): Promise<Blob> => {
-    const response = await fetch("/api/backup", { credentials: "same-origin" });
+    const response = await rawFetch("/api/backup", { credentials: "same-origin" });
     if (!response.ok) throw await responseError(response);
     return await response.blob();
   },
@@ -936,14 +1035,14 @@ export const api = {
     const query = new URLSearchParams();
     if (opts.resources === false) query.set("resources", "0");
     if (opts.secrets) query.set("secrets", "1");
-    const response = await fetch("/api/bot-templates/" + encodeURIComponent(id) + "/export" + (query.toString() ? "?" + query : ""), { credentials: "same-origin" });
+    const response = await rawFetch("/api/bot-templates/" + encodeURIComponent(id) + "/export" + (query.toString() ? "?" + query : ""), { credentials: "same-origin" });
     if (!response.ok) throw await responseError(response);
     return await response.blob();
   },
   exportRemoteBotTemplate: async (id: string, opts: { secrets?: boolean } = {}): Promise<Blob> => {
     const query = new URLSearchParams();
     if (opts.secrets) query.set("secrets", "1");
-    const response = await fetch("/api/remote-bot-templates/" + encodeURIComponent(id) + "/export" + (query.toString() ? "?" + query : ""), { credentials: "same-origin" });
+    const response = await rawFetch("/api/remote-bot-templates/" + encodeURIComponent(id) + "/export" + (query.toString() ? "?" + query : ""), { credentials: "same-origin" });
     if (!response.ok) throw await responseError(response);
     return await response.blob();
   },
@@ -1036,7 +1135,7 @@ export const api = {
     );
   },
   codeAgentRunLog: async (botId: string, taskId: string): Promise<string> => {
-    const response = await fetch(
+    const response = await rawFetch(
       `/api/code-agents/runs/${encodeURIComponent(botId)}/${encodeURIComponent(taskId)}`,
       { credentials: "same-origin" },
     );
@@ -2068,7 +2167,7 @@ export const api = {
       { method: "POST", body: JSON.stringify({ botId }) },
     ),
   uploadRoomFile: async (roomId: string, file: File): Promise<AttachmentView> => {
-    const response = await fetch(
+    const response = await rawFetch(
       "/api/rooms/" + encodeURIComponent(roomId) + "/uploads?name=" + encodeURIComponent(file.name || "file"),
       {
         method: "POST",

@@ -229,4 +229,37 @@ export type GatewayHostEvent =
   | { type: "host.member.changed"; hostId: string }
   | { type: "room.turn.requested"; job: SharedRoomTurnJob }
   | { type: "room.turn.stop"; roomId: string; turnId: string; botMemberId: string; reason?: string }
-  | { type: "room.membership.changed"; roomId: string; botMemberId: string; sessionId: string; action: "removed" | "room_removed" };
+  | { type: "room.membership.changed"; roomId: string; botMemberId: string; sessionId: string; action: "removed" | "room_removed" }
+  | {
+      type: "p2p.session";
+      sessionId: string;
+      hostId: string;
+      userId: string;
+      deviceId: string;
+      role: string;
+      desktopControl: boolean;
+      scopes: string[];
+      expiresAt: number;
+    }
+  | {
+      type: "p2p.signal";
+      sessionId: string;
+      hostId: string;
+      userId: string;
+      seq: number;
+      from: string;
+      to: string;
+      signalType: string;
+      payload: unknown;
+      createdAt: number;
+    }
+  | {
+      type: "p2p.session.state";
+      sessionId: string;
+      hostId: string;
+      userId: string;
+      previousState: string;
+      state: string;
+      reason?: string;
+      at: number;
+    };

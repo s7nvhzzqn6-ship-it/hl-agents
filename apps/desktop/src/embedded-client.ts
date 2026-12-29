@@ -2,6 +2,8 @@ import { fileURLToPath } from "node:url";
 import { app, utilityProcess, type UtilityProcess } from "electron";
 import { browserController } from "./browser-view.ts";
 import { injectMacInput } from "./mac-input.ts";
+import { WebRtcPeerController } from "./webrtc-peer-main.ts";
+import type { P2pMainEvent } from "./p2p-rpc.ts";
 import type {
   HostEvent,
   InboxView,
@@ -21,6 +23,8 @@ type HostMessage =
   | { type: "ready"; port: number }
   | { type: "event"; event: HostEvent }
   | { type: "error"; message: string }
+  | { type: "notify"; method: string; args?: unknown[] }
+  | { type: "p2pEvent"; event: P2pMainEvent }
   | RpcRequest
   | RpcResult;
 
@@ -41,6 +45,8 @@ export function startEmbeddedHostProcess(options: {
     check(): Promise<UpdateStatusView>;
     download(): Promise<{ started: boolean; message?: string }>;
   };
+  /** 隐藏 WebRTC peer 页与 preload 的产物路径（打包/开发均由 dist 提供） */
+  p2pPeer?: { preloadPath: string; pagePath: string };
 }): Promise<EmbeddedHostClient> {
   const entry = fileURLToPath(new URL("./embedded-host.mjs", import.meta.url));
   const child: UtilityProcess = utilityProcess.fork(entry, [], {
@@ -70,7 +76,48 @@ export function startEmbeddedHostProcess(options: {
   });
 
   function post(message: HostMessage): void {
-    child.postMessage(message);
+    try {
+      child.postMessage(message);
+    } catch {
+      // utilityProcess 可能已经退出，忽略收尾阶段的消息
+    }
+  }
+
+  const peerController = new WebRtcPeerController({
+    preloadPath:
+      options.p2pPeer?.preloadPath ??
+      fileURLToPath(new URL("./webrtc-peer-preload.cjs", import.meta.url)),
+    pagePath:
+      options.p2pPeer?.pagePath ??
+      fileURLToPath(new URL("./webrtc-peer.html", import.meta.url)),
+    onEvent: (event) => {
+      try {
+        post({ type: "p2pEvent", event });
+      } catch {
+        // utilityProcess may already be gone
+      }
+    },
+    logger: (event) => {
+      process.stderr.write("[desktop] p2p: " + JSON.stringify(event) + "\n");
+    },
+  });
+
+  function handleNotify(method: string, args: unknown[] | undefined): void {
+    const payload = args?.[0];
+    const record =
+      payload && typeof payload === "object" && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : {};
+    switch (method) {
+      case "p2p.peerSendData":
+        peerController.sendData(record.peerId, record.data);
+        break;
+      case "p2p.peerCloseChannel":
+        peerController.closeDataChannel(record.peerId, record.code, record.reason);
+        break;
+      default:
+        process.stderr.write("[desktop] unknown notify method: " + method + "\n");
+    }
   }
 
   function rpc<T>(method: string, ...args: unknown[]): Promise<T> {
@@ -114,6 +161,10 @@ export function startEmbeddedHostProcess(options: {
       settle(message.id, message.ok, message.value, message.error);
       return;
     }
+    if (message.type === "notify") {
+      handleNotify(message.method, message.args);
+      return;
+    }
     if (message.type === "rpcRequest") {
       void (async () => {
         try {
@@ -144,6 +195,21 @@ export function startEmbeddedHostProcess(options: {
               );
               break;
             }
+            case "p2p.peerCreate":
+              value = await peerController.createPeer(message.args?.[0]);
+              break;
+            case "p2p.peerSetRemote":
+              await peerController.setRemote(message.args?.[0]);
+              break;
+            case "p2p.peerCreateAnswer":
+              value = await peerController.createAnswer(message.args?.[0]);
+              break;
+            case "p2p.peerAddIce":
+              await peerController.addIce(message.args?.[0]);
+              break;
+            case "p2p.peerClose":
+              await peerController.closePeer(message.args?.[0]);
+              break;
             default:
               throw new Error(`未知的主进程方法：${message.method}`);
           }
@@ -162,6 +228,7 @@ export function startEmbeddedHostProcess(options: {
 
   child.on("exit", (code) => {
     const error = new Error(`内嵌 host 进程已退出（code ${code}）`);
+    peerController.dispose();
     if (!ready) rejectReady?.(error);
     for (const waiter of pending.values()) waiter.reject(error);
     pending.clear();
@@ -174,7 +241,7 @@ export function startEmbeddedHostProcess(options: {
     process.stderr.write("[desktop] " + message + "\n");
   });
 
-  return readyPromise.then(({ port }) => ({
+  const clientPromise: Promise<EmbeddedHostClient> = readyPromise.then(({ port }) => ({
     port,
     close: async () => {
       try {
@@ -183,8 +250,9 @@ export function startEmbeddedHostProcess(options: {
         // 进程可能已经退出，关闭失败不应阻塞退出流程
       }
       child.kill();
+      peerController.dispose();
     },
-    subscribeHostEvents(listener) {
+    subscribeHostEvents(listener: (event: HostEvent) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -192,4 +260,9 @@ export function startEmbeddedHostProcess(options: {
     workflowsView: () => rpc<WorkflowsView>("workflowsView"),
     scheduledTasksView: () => rpc<ScheduledTasksView>("scheduledTasksView"),
   }));
+  // 启动失败时不要遗留隐藏 WebRTC 窗口 / ipcMain 监听
+  void clientPromise.catch(() => {
+    peerController.dispose();
+  });
+  return clientPromise;
 }

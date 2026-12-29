@@ -8,6 +8,7 @@ export async function setHomeHost(hostId: string): Promise<{
   host: GatewayHostView;
   homeHostId?: string;
 }> {
+  // Gateway-only `/gateway-api` path: intentionally stays on native fetch (not host-transport eligible).
   const res = await fetch(`/gateway-api/api/hosts/${encodeURIComponent(hostId)}/home`, {
     method: "POST",
     credentials: "same-origin",

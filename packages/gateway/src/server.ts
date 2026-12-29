@@ -2,12 +2,11 @@
  * Gateway HTTP 服务：全局账号、好友/分组、纯文字私聊与主机注册。
  * 纯 Node http + JSON；不依赖 host 进程或任何外部数据库。
  */
-import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { User, UserRole } from "@hl/contracts";
+import type { User } from "@hl/contracts";
 import { HttpError, isGlobalAdminUser } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
 import { GatewayAuditLog, type AuditInput } from "./audit.ts";
@@ -20,6 +19,39 @@ import { SocialStore } from "./social.ts";
 import { HostTunnelHub, type HostTunnelOptions } from "./tunnel.ts";
 import { GatewayPushHub } from "./push.ts";
 import { clientAddress, GatewayBackupManager, LoginRateLimiter, RateLimiter } from "./maintenance.ts";
+import {
+  DEFAULT_GATEWAY_CA_CERT,
+  DEFAULT_GATEWAY_STUN_URLS,
+  type GatewayConfig,
+  type GatewayStorageMode,
+} from "./kernel/config.ts";
+import { createAccessLogger, createRequestId } from "./kernel/observability.ts";
+import {
+  gatewayHostMigrations,
+  importLegacyAuthJsonIfNeeded,
+  importLegacyHostsJsonIfNeeded,
+  MigrationRunner,
+  SqliteDatabase,
+} from "./storage/index.ts";
+import {
+  DEFAULT_TURN_TTL_SECONDS,
+  P2PSignalingService,
+  TransportTicketService,
+  buildIceServers,
+  createKeyPair,
+  exportPrivateKeyPem,
+} from "./modules/transport/index.ts";
+import { createTransportP2PRoutes } from "./modules/transport/routes.ts";
+import {
+  handleGatewayAccountsRequest,
+  shouldSkipAccountsSessionRenew,
+  type GatewayAccountsRouteContext,
+} from "./modules/accounts/routes.ts";
+import {
+  handleGatewayDmRequest,
+  type GatewayDmRouteContext,
+} from "./modules/dm/routes.ts";
+import { TransportRelayHub } from "./modules/transport/relay-hub.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
 const GATEWAY_ASSET_PREFIX = "/gateway-assets/";
@@ -113,7 +145,16 @@ async function serveGatewayAsset(
 }
 
 export interface GatewayOptions {
-  dataDir: string;
+  /** 数据目录；也可通过 config.dataDir 提供 */
+  dataDir?: string;
+  /** 集中配置（来自 kernel/loadGatewayConfig）；作为各选项的缺省值，直接选项优先 */
+  config?: GatewayConfig;
+  /** 存储模式；缺省取 config.storage.mode 或 HL_GATEWAY_STORAGE，默认 json */
+  storageMode?: GatewayStorageMode;
+  /** SQLite 数据库文件路径（仅 storageMode=sqlite 时使用）；默认 <dataDir>/gateway.sqlite */
+  sqlitePath?: string;
+  /** 直接传入已打开的 SQLite 数据库；提供时不再打开新连接（仍由 Gateway 在 close 时关闭） */
+  database?: SqliteDatabase;
   /** Gateway 网页控制台静态目录，默认 packages/gateway/public */
   publicDir?: string;
   host?: string;
@@ -143,12 +184,19 @@ export interface GatewayOptions {
   sessionRenewMinIntervalMs?: number;
   /** 服务版本号（健康检查与运行指标展示）；缺省读 HL_VERSION 或 0.0.0 */
   version?: string;
+  /** Transport v2（二进制多路复用通道）开关；缺省读 HL_GATEWAY_TRANSPORT_V2 */
+  transportV2?: boolean;
+  /** WebRTC P2P 信令开关；缺省读 HL_GATEWAY_P2P_ENABLED（默认关闭） */
+  p2pEnabled?: boolean;
+  /** P2P ICE 配置覆盖（测试用）；缺省读 HL_GATEWAY_STUN_URLS / HL_GATEWAY_TURN_URLS */
+  stunUrls?: readonly string[];
+  turnUrls?: readonly string[];
+  turnSecret?: string;
+  p2pTurnTtlSeconds?: number;
+  p2pSessionTtlMs?: number;
+  p2pTicketTtlSeconds?: number;
+  p2pSweepMs?: number;
   logger?: (event: Record<string, unknown>) => void;
-}
-
-/** 访问日志脱敏：邀请接受接口的路径段就是邀请 token，不能明文写入日志 */
-function redactAccessPath(pathname: string): string {
-  return pathname.replace(/^(\/api\/(?:friend|host)-invites\/)[^/]+(\/accept)$/, "$1:token$2");
 }
 
 export interface RunningGateway {
@@ -166,6 +214,14 @@ export interface RunningGateway {
   hostEvents: GatewayHostEvents;
   /** Host 出站 HTTP 隧道（用户入口经此转发到用户当前在线的主电脑） */
   tunnel: HostTunnelHub;
+  /** Transport v2 中继与 Host v2 多路复用管理 */
+  transportHub?: TransportRelayHub;
+  /** P2P signaling 服务（仅 HL_GATEWAY_P2P_ENABLED=1 时存在） */
+  transportSignaling?: P2PSignalingService;
+  /** Ed25519 ticket 签发服务（仅 P2P 启用时存在） */
+  transportTickets?: TransportTicketService;
+  transportV2?: boolean;
+  p2pEnabled?: boolean;
   /** Gateway 统一 Web Push 订阅与投递 */
   push: GatewayPushHub;
   /** 数据快照备份管理 */
@@ -173,6 +229,16 @@ export interface RunningGateway {
   /** 用户入口（2026）实际监听端口/本地地址；未启用时不存在 */
   entryPort?: number;
   entryUrl?: string;
+  /** 启动时使用的集中配置（若调用方传入） */
+  config?: GatewayConfig;
+  /** 实际使用的存储模式（默认 json） */
+  storageMode?: GatewayStorageMode;
+  /** SQLite 数据库（仅 sqlite 存储模式存在；close 后关闭） */
+  database?: SqliteDatabase;
+  /** 实际运行版本号（健康检查/就绪检查） */
+  version?: string;
+  /** 服务是否已初始化且未进入关闭流程 */
+  isReady?: () => boolean;
   close: () => Promise<void>;
 }
 
@@ -221,31 +287,218 @@ function requireString(value: unknown, field: string, max = 4000): string {
   return value;
 }
 
-function requireRole(value: unknown): UserRole {
-  if (value !== "owner" && value !== "admin" && value !== "member" && value !== "viewer") {
-    throw new HttpError(422, "INVALID_ROLE", "角色无效");
+const ENV_FLAG_TRUE = new Set(["1", "true", "yes", "on"]);
+
+function envFlag(name: string, fallback = false): boolean {
+  const raw = process.env[name];
+  if (typeof raw !== "string" || raw.trim() === "") return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (ENV_FLAG_TRUE.has(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return fallback;
+}
+
+function envPositiveInt(name: string, fallback: number, min = 1): number {
+  const value = Number(process.env[name] ?? "");
+  return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
+}
+
+function parseEnvUrlList(name: string, fallback: readonly string[]): readonly string[] {
+  const raw = process.env[name];
+  if (typeof raw !== "string" || raw.trim() === "") return fallback;
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function resolveStorageMode(options: GatewayOptions, config: GatewayConfig | undefined): GatewayStorageMode {
+  if (options.database) return "sqlite";
+  if (options.storageMode !== undefined) {
+    if (options.storageMode === "json" || options.storageMode === "sqlite") return options.storageMode;
+    throw new Error(`Invalid storageMode: ${String(options.storageMode)}`);
   }
-  return value;
+  if (config) return config.storage.mode;
+  const raw = process.env.HL_GATEWAY_STORAGE?.trim().toLowerCase();
+  if (!raw) return "json";
+  if (raw === "json" || raw === "sqlite") return raw;
+  throw new Error(`Invalid HL_GATEWAY_STORAGE: ${process.env.HL_GATEWAY_STORAGE}, expected one of json, sqlite`);
+}
+
+function rejectUpgrade(socket: import("node:stream").Duplex, status: number, reason: string): void {
+  try {
+    socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  } catch {
+    // ignore
+  }
+  socket.destroy();
+}
+
+async function loadTicketService(dataDir: string): Promise<TransportTicketService> {
+  const envValue = process.env.HL_GATEWAY_P2P_TICKET_KEY?.trim();
+  if (envValue) {
+    let pem = envValue;
+    if (!pem.includes("-----BEGIN")) {
+      try {
+        pem = await readFile(envValue, "utf8");
+      } catch {
+        throw new HttpError(500, "P2P_KEY_INVALID", "HL_GATEWAY_P2P_TICKET_KEY 不是合法的 PEM 或文件路径");
+      }
+    }
+    try {
+      return new TransportTicketService({ privateKey: pem, kid: "k1" });
+    } catch (error) {
+      throw new HttpError(500, "P2P_KEY_INVALID", error instanceof Error ? error.message : "P2P ticket key invalid");
+    }
+  }
+  const file = path.join(dataDir, "gateway-transport-ticket-key.pem");
+  let pem: string | undefined;
+  try {
+    pem = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (pem !== undefined) {
+    if (!pem.includes("-----BEGIN")) {
+      throw new HttpError(500, "P2P_KEY_INVALID", "P2P ticket key file is not a PEM key");
+    }
+    try {
+      return new TransportTicketService({ privateKey: pem, kid: "k1" });
+    } catch (error) {
+      throw new HttpError(500, "P2P_KEY_INVALID", error instanceof Error ? error.message : "P2P ticket key invalid");
+    }
+  }
+  const pair = createKeyPair("k1");
+  const generated = exportPrivateKeyPem(pair.privateKey);
+  try {
+    await writeFile(file, generated, { mode: 0o600, flag: "wx" });
+    await chmod(file, 0o600).catch(() => undefined);
+    return TransportTicketService.fromKeyPair(pair);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      const existing = await readFile(file, "utf8");
+      try {
+        return new TransportTicketService({ privateKey: existing, kid: "k1" });
+      } catch (inner) {
+        throw new HttpError(500, "P2P_KEY_INVALID", inner instanceof Error ? inner.message : "P2P ticket key invalid");
+      }
+    }
+    throw error;
+  }
 }
 
 export async function startGateway(options: GatewayOptions): Promise<RunningGateway> {
-  await mkdir(options.dataDir, { recursive: true, mode: 0o700 });
-  const version = options.version ?? process.env.HL_VERSION ?? "0.0.0";
+  const config = options.config;
+  const dataDir = options.dataDir ?? config?.dataDir;
+  if (!dataDir) throw new Error("GatewayOptions requires dataDir or config.dataDir");
+  const storageMode = resolveStorageMode(options, config);
+  const version = options.version ?? config?.version ?? process.env.HL_VERSION ?? "0.0.0";
+  const port = options.port ?? config?.server.port ?? 0;
+  const host = options.host ?? config?.server.host ?? "127.0.0.1";
+  const publicUrl = options.publicUrl ?? config?.server.publicUrl;
+  const entryPort =
+    options.entryPort ?? (config?.server.entry.enabled ? config.server.entry.port : undefined);
+  const entryHost = options.entryHost ?? config?.server.entry.host ?? "127.0.0.1";
+  const entryPublicUrl = options.entryPublicUrl ?? config?.server.entry.publicUrl;
+  const caCert = config?.server.caCert ?? process.env.HL_GATEWAY_CA_CERT ?? DEFAULT_GATEWAY_CA_CERT;
+  const admin =
+    options.admin ??
+    (config?.auth.adminUsername && config.auth.adminPassword
+      ? { username: config.auth.adminUsername, password: config.auth.adminPassword }
+      : undefined);
+  const transportV2 = options.transportV2 ?? config?.transport.v2 ?? envFlag("HL_GATEWAY_TRANSPORT_V2", false);
+  const p2pEnabled = options.p2pEnabled ?? config?.p2p.enabled ?? envFlag("HL_GATEWAY_P2P_ENABLED", false);
+  const stunUrls =
+    options.stunUrls ?? config?.p2p.stunUrls ?? parseEnvUrlList("HL_GATEWAY_STUN_URLS", DEFAULT_GATEWAY_STUN_URLS);
+  const turnUrls = options.turnUrls ?? config?.p2p.turnUrls ?? parseEnvUrlList("HL_GATEWAY_TURN_URLS", []);
+  const turnSecret = options.turnSecret ?? config?.p2p.turnSecret ?? (process.env.HL_GATEWAY_TURN_SECRET || undefined);
+  const p2pTurnTtlSeconds = Math.min(
+    86_400,
+    Math.max(1, options.p2pTurnTtlSeconds ?? envPositiveInt("HL_GATEWAY_TURN_TTL_SECONDS", DEFAULT_TURN_TTL_SECONDS)),
+  );
+  const p2pSessionTtlMs = Math.max(1_000, options.p2pSessionTtlMs ?? envPositiveInt("HL_GATEWAY_P2P_SESSION_TTL_MS", 60_000));
+  const p2pTicketTtlSeconds = Math.max(
+    1,
+    options.p2pTicketTtlSeconds ?? envPositiveInt("HL_GATEWAY_P2P_TICKET_TTL_SECONDS", 60),
+  );
+  const p2pConnectTimeoutMs = config ? config.p2p.connectTimeoutMs : envPositiveInt("HL_GATEWAY_P2P_CONNECT_TIMEOUT_MS", 4_000);
+  const p2pSweepMs = Math.max(100, options.p2pSweepMs ?? 5_000);
+  const p2pTurnOnly = envFlag("HL_GATEWAY_P2P_TURN_ONLY", false);
+  const trafficLimitBytes =
+    options.trafficLimitBytes ??
+    (config ? config.limits.dailyTrafficLimitMb * 1024 * 1024 : undefined);
+  const userTrafficLimitBytes =
+    options.userTrafficLimitBytes ??
+    (config ? config.limits.userDailyTrafficLimitMb * 1024 * 1024 : undefined);
+  const parsedMaxHosts = Number(process.env.HL_GATEWAY_MAX_HOSTS_PER_USER || 5);
+  const maxHostsPerUser =
+    config?.limits.maxHostsPerUser ??
+    (Number.isFinite(parsedMaxHosts) && parsedMaxHosts > 0 ? Math.floor(parsedMaxHosts) : 5);
+  const accessLog = createAccessLogger(options.logger);
+  const startedAtMs = Date.now();
+  let initialized = false;
+  let closing = false;
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  let database: SqliteDatabase | undefined;
+  if (storageMode === "sqlite") {
+    database = options.database ?? new SqliteDatabase(options.sqlitePath ?? path.join(dataDir, "gateway.sqlite"));
+    try {
+      new MigrationRunner(database, gatewayHostMigrations).migrate();
+      const imported = importLegacyAuthJsonIfNeeded({ dataDir, db: database });
+      if (imported && (imported.users > 0 || imported.sessions > 0 || imported.skipped > 0)) {
+        options.logger?.({
+          event: "gateway.storage.legacy_auth_imported",
+          users: imported.users,
+          sessions: imported.sessions,
+          skipped: imported.skipped,
+        });
+      }
+    } catch (error) {
+      if (!options.database) database.close();
+      throw error;
+    }
+  }
   const accounts = new GatewayAccounts({
-    dataDir: options.dataDir,
-    secure: options.secure ?? options.publicUrl?.startsWith("https://") ?? false,
+    dataDir,
+    ...(database ? { database } : {}),
+    secure: options.secure ?? publicUrl?.startsWith("https://") ?? false,
     ...(options.sessionTtlMs !== undefined ? { sessionTtlMs: options.sessionTtlMs } : {}),
     ...(options.sessionRenewMinIntervalMs !== undefined ? { renewMinIntervalMs: options.sessionRenewMinIntervalMs } : {}),
-    ...(options.admin ? { admin: options.admin } : {}),
+    ...(admin ? { admin } : {}),
   });
   await accounts.init();
-  const audit = new GatewayAuditLog(options.dataDir, options.logger);
+  if (database) {
+    try {
+      const importedHosts = importLegacyHostsJsonIfNeeded({ dataDir, db: database });
+      if (
+        importedHosts &&
+        (importedHosts.hosts > 0 ||
+          importedHosts.members > 0 ||
+          importedHosts.invites > 0 ||
+          importedHosts.homes > 0 ||
+          importedHosts.skipped > 0)
+      ) {
+        options.logger?.({
+          event: "gateway.storage.legacy_hosts_imported",
+          ...importedHosts,
+        });
+      }
+    } catch (error) {
+      options.logger?.({
+        event: "gateway.storage.legacy_hosts_import_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const audit = new GatewayAuditLog(dataDir, options.logger);
   await audit.load();
-  const social = new SocialStore(options.dataDir, accounts, options.logger);
+  const social = new SocialStore(dataDir, accounts, options.logger);
   await social.load();
-  const dm = new DmStore(options.dataDir, accounts, social, options.logger);
+  const dm = new DmStore(dataDir, accounts, social, options.logger);
   await dm.load();
-  const hosts = new HostStore(options.dataDir, accounts, options.logger);
+  const hosts = database
+    ? new HostStore(dataDir, accounts, options.logger, { database, maxHostsPerUser })
+    : new HostStore(dataDir, accounts, options.logger);
   await hosts.load();
   // 在线状态层在事件总线之后装配：连接数变化回调里延迟引用（绑定后生效）
   let presence: GatewayPresence | undefined;
@@ -256,17 +509,29 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     options.logger,
     {
       ...options.tunnelLimits,
-      ...(options.trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: options.trafficLimitBytes } : {}),
-      ...(options.userTrafficLimitBytes !== undefined ? { userDailyTrafficLimitBytes: options.userTrafficLimitBytes } : {}),
+      ...(trafficLimitBytes !== undefined ? { dailyTrafficLimitBytes: trafficLimitBytes } : {}),
+      ...(userTrafficLimitBytes !== undefined ? { userDailyTrafficLimitBytes: userTrafficLimitBytes } : {}),
     },
   );
+  const transportHub = new TransportRelayHub({
+    ...(options.logger ? { logger: options.logger } : {}),
+    onHostOnline: (hostId) => {
+      void hosts.setPresence(hostId, true).catch(() => undefined);
+      presence?.evaluateHost(hostId);
+    },
+    onHostOffline: (hostId) => {
+      if (!tunnel.has(hostId)) void hosts.setPresence(hostId, false).catch(() => undefined);
+      presence?.evaluateHost(hostId);
+    },
+  });
   const hostHeartbeatTimeoutMs = Math.max(200, options.hostHeartbeatTimeoutMs ?? HOST_HEARTBEAT_TIMEOUT_MS);
   const hostHeartbeatSweepMs = Math.max(50, options.hostHeartbeatSweepMs ?? 5_000);
   presence = new GatewayPresence({ events, hostEvents, hosts, tunnel, social, hostHeartbeatTimeoutMs });
   social.setPresenceProvider({ isOnline: (userId) => presence!.isOnline(userId) });
-  /** 真正可访问的 Host：隧道在线且最近心跳未过期（控制台与入口共用同一判定） */
+  /** 真正可访问的 Host：隧道（v1 或 v2）在线且最近心跳未过期（控制台与入口共用同一判定） */
   const hostOnline = (hostId: string): boolean =>
-    tunnel.has(hostId) && hosts.isHeartbeatFresh(hostId, Date.now(), hostHeartbeatTimeoutMs);
+    (tunnel.has(hostId) || transportHub.hasV2(hostId)) &&
+    hosts.isHeartbeatFresh(hostId, Date.now(), hostHeartbeatTimeoutMs);
   const liveHost = <T extends { id: string; status: "online" | "offline" }>(host: T): T => ({
     ...host,
     status: hostOnline(host.id) ? "online" : "offline",
@@ -286,7 +551,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }));
   };
   const rooms = new SharedRoomStore({
-    dataDir: options.dataDir,
+    dataDir,
     accounts,
     social,
     hosts,
@@ -299,10 +564,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   });
   await rooms.load();
   rooms.redispatchPending();
+  let transportSignaling: P2PSignalingService | undefined;
+  let transportTickets: TransportTicketService | undefined;
+  let p2pSweepTimer: ReturnType<typeof setInterval> | undefined;
   /** 统一 Host 生命周期清理：断开入口长连接、隧道与 Host 事件流 */
   const teardownHost = (hostId: string, reason: string, notice?: Record<string, unknown>): void => {
     tunnel.closeEntryConnections([hostId], "电脑已离线，请重新连接");
     tunnel.disconnectHosts([hostId], { reason, ...(notice ? { notice } : {}) });
+    transportHub.disconnectHost(hostId, 4001, reason);
+    transportSignaling?.revokeHost(hostId);
     hostEvents.closeHost(hostId);
     presence?.evaluateHost(hostId);
   };
@@ -318,9 +588,69 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     void expireStaleHosts().catch(() => undefined);
   }, hostHeartbeatSweepMs);
   heartbeatSweep.unref?.();
-  const push = new GatewayPushHub(options.dataDir, options.logger);
+  if (p2pEnabled) {
+    transportTickets = await loadTicketService(dataDir);
+    transportSignaling = new P2PSignalingService({
+      tickets: transportTickets,
+      sessionTtlMs: p2pSessionTtlMs,
+      ticketTtlSeconds: p2pTicketTtlSeconds,
+      onHostEvent: (event) => {
+        if (event.type === "p2p.session.created") {
+          hostEvents.publish(event.hostId, {
+            type: "p2p.session",
+            sessionId: event.sessionId,
+            hostId: event.hostId,
+            userId: event.userId,
+            deviceId: event.deviceId,
+            role: event.role,
+            desktopControl: event.desktopControl,
+            scopes: event.scopes,
+            expiresAt: event.expiresAt,
+          });
+        } else if (event.type === "p2p.signal") {
+          hostEvents.publish(event.hostId, {
+            type: "p2p.signal",
+            sessionId: event.sessionId,
+            hostId: event.hostId,
+            userId: event.userId,
+            seq: event.seq,
+            from: event.from,
+            to: event.to,
+            signalType: event.signalType,
+            payload: event.payload,
+            createdAt: event.createdAt,
+          });
+        } else {
+          hostEvents.publish(event.hostId, {
+            type: "p2p.session.state",
+            sessionId: event.sessionId,
+            hostId: event.hostId,
+            userId: event.userId,
+            previousState: event.previousState,
+            state: event.state,
+            ...(event.reason !== undefined ? { reason: event.reason } : {}),
+            at: event.at,
+          });
+        }
+      },
+    });
+    p2pSweepTimer = setInterval(() => {
+      try {
+        transportSignaling?.sweep(Date.now());
+      } catch {
+        // ignore sweep failures
+      }
+    }, p2pSweepMs);
+    p2pSweepTimer.unref?.();
+  }
+  const push = new GatewayPushHub(dataDir, options.logger);
   await push.init();
-  const backups = new GatewayBackupManager(options.dataDir, { logger: options.logger });
+  const backups = new GatewayBackupManager(dataDir, {
+    logger: options.logger,
+    ...(config
+      ? { keep: config.backup.keep, intervalMs: config.backup.intervalHours * 60 * 60 * 1000 }
+      : {}),
+  });
   await backups.init();
   const loginLimiter = new LoginRateLimiter();
   const friendRequestLimiter = new RateLimiter(30, 60 * 60_000, "FRIEND_REQUEST_RATE_LIMITED", "好友请求发送过于频繁，请稍后再试");
@@ -328,11 +658,9 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const dmSendLimiter = new RateLimiter(120, 60_000, "DM_RATE_LIMITED", "消息发送过于频繁，请稍后再试");
   const hostNotifyLimiter = new RateLimiter(60, 60_000, "HOST_NOTIFY_RATE_LIMITED", "通知发送过于频繁，请稍后再试");
   const hostRegisterLimiter = new RateLimiter(20, 60 * 60_000, "HOST_CREATE_RATE_LIMITED", "创建电脑次数过多，请稍后再试");
-  const parsedMaxHosts = Number(process.env.HL_GATEWAY_MAX_HOSTS_PER_USER || 5);
-  const maxHostsPerUser = Number.isFinite(parsedMaxHosts) && parsedMaxHosts > 0 ? Math.floor(parsedMaxHosts) : 5;
   const allowedOriginHosts = new Set<string>();
-  if (options.publicUrl) {
-    try { allowedOriginHosts.add(new URL(options.publicUrl).host); } catch { /* ignore */ }
+  if (publicUrl) {
+    try { allowedOriginHosts.add(new URL(publicUrl).host); } catch { /* ignore */ }
   }
   const assertSameOrigin = (req: IncomingMessage): void => {
     const origin = req.headers.origin;
@@ -362,10 +690,10 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   const clearEntryHostCookie = (req: IncomingMessage): string =>
     `hl_entry_host=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${requestIsHttps(req) ? "; Secure" : ""}`;
   /** admin 控制台「进入电脑」跳转用的 2026 入口公网基地址；服务监听后补全本地实际地址 */
-  let entryPublicBase = (options.entryPublicUrl ?? process.env.HL_GATEWAY_ENTRY_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
-  if (!entryPublicBase && options.publicUrl) {
+  let entryPublicBase = (entryPublicUrl ?? process.env.HL_GATEWAY_ENTRY_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (!entryPublicBase && publicUrl) {
     try {
-      const parsed = new URL(options.publicUrl);
+      const parsed = new URL(publicUrl);
       // 文档约定的双端口部署：2025 管理后台 / 2026 用户入口
       if (parsed.port === "2025") {
         parsed.port = "2026";
@@ -403,7 +731,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
   };
   const entryHtmlPath = path.join(options.publicDir ?? DEFAULT_PUBLIC_DIR, "entry.html");
-  const entryHtml = options.entryPort !== undefined
+  const entryHtml = entryPort !== undefined
     ? await readFile(entryHtmlPath, "utf8").catch(() => "<!doctype html><meta charset=utf-8><title>HL Agents</title><p>需要电脑登录才能连接</p>")
     : "";
 
@@ -419,7 +747,94 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     for (const hostId of hostIds) {
       teardownHost(hostId, "credentials revoked", { type: "session-revoked", userId, reason: "密码已重置，请重新登录" });
     }
+    transportHub.closeUserConnections(userId, 4001, "密码已重置，请重新登录");
+    transportSignaling?.revokeUser(userId);
     tunnel.closeEntryConnections([], "密码已重置，请重新登录", userId);
+  };
+
+  const accountsRouteContext: GatewayAccountsRouteContext = {
+    accounts: {
+      users: {
+        list: () => accounts.users.list(),
+        changePassword: (userId, oldPassword, newPassword) =>
+          accounts.users.changePassword(userId, oldPassword, newPassword),
+      },
+      sessions: {
+        listForUser: (userId) => accounts.sessions.listForUser(userId),
+        revoke: (sessionId) => accounts.sessions.revoke(sessionId),
+        revokeAllForUser: (userId) => accounts.sessions.revokeAllForUser(userId),
+      },
+      bootstrapOwner: (token, username, password) => accounts.bootstrapOwner(token, username, password),
+      login: (username, password) => accounts.login(username, password),
+      logout: (cookieHeader) => accounts.logout(cookieHeader),
+      logoutCookie: () => accounts.logoutCookie(),
+      createUser: (username, password, role) => accounts.createUser(username, password, role),
+      requireUser: (cookieHeader) => accounts.requireUser(cookieHeader),
+      requireAdmin: (cookieHeader) => accounts.requireAdmin(cookieHeader),
+      currentSessionId: (cookieHeader) => accounts.currentSessionId(cookieHeader),
+      resetPassword: (userId, password) => accounts.resetPassword(userId, password),
+      setRole: (userId, role) => accounts.setRole(userId, role),
+      deleteUser: (userId) => accounts.deleteUser(userId),
+      user: (id) => accounts.user(id),
+      renewSession: (cookieHeader) => accounts.renewSession(cookieHeader),
+    },
+    social: {
+      privacyOf: (userId) => social.privacyOf(userId),
+      updatePrivacy: (userId, patch) => social.updatePrivacy(userId, patch),
+    },
+    push: {
+      status: (userId) => push.status(userId),
+      subscribe: (userId, raw, userAgent) => push.subscribe(userId, raw, userAgent),
+      unsubscribe: (userId, endpoint) => push.unsubscribe(userId, endpoint),
+      test: (userId) => push.test(userId),
+    },
+    presence: {
+      evaluate: (userId) => presence?.evaluate(userId),
+    },
+    loginRateLimit: {
+      key: (req) => clientAddress(req),
+      check: (key) => loginLimiter.check(key),
+      fail: (key) => loginLimiter.fail(key),
+    },
+    attemptLogin: (req, username, password) => attemptLogin(req, username, password),
+    recordAudit: (req, input) => recordAudit(req, input),
+    assertSameOrigin: (req) => assertSameOrigin(req),
+    sendJson: (res, status, body, headers) => sendJson(res, status, body, headers),
+    readJson: (req) => readJson(req),
+    requireString: (value, field, max) => requireString(value, field, max),
+    onSessionRevoked: (userId) => {
+      events.closeUser(userId);
+      transportHub.closeUserConnections(userId, 4001, "会话已撤销，请重新登录");
+      transportSignaling?.revokeUser(userId);
+      tunnel.closeEntryConnections([], "会话已撤销，请重新登录", userId);
+    },
+    revokeUserAccess: (userId) => revokeUserAccess(userId),
+    userDeletion: {
+      beforeDelete: async (target) => {
+        events.closeUser(target.id);
+        events.clearReplay(target.id);
+        const hostCleanup = await hosts.cleanupUser(target.id);
+        await Promise.all([
+          social.cleanupUser(target.id),
+          dm.cleanupUser(target.id),
+          push.cleanupUser(target.id),
+        ]);
+        return hostCleanup;
+      },
+      afterDelete: async (target, cleanup) => {
+        transportHub.closeUserConnections(target.id, 4001, "账号已删除");
+        transportSignaling?.revokeUser(target.id);
+        if (cleanup) {
+          tunnel.closeEntryConnections(cleanup.touchedHostIds, "账号已删除", target.id);
+          for (const hostId of cleanup.deletedHostIds) {
+            teardownHost(hostId, "host owner deleted");
+          }
+          for (const hostId of cleanup.touchedHostIds) presence?.evaluateHost(hostId);
+          // 主电脑被删除的其他用户：home 映射已清理，需要逐个重算在线态并广播离线
+          for (const affectedUserId of cleanup.affectedUserIds) presence?.evaluate(affectedUserId);
+        }
+      },
+    },
   };
 
   /** Host 出站接口认证：x-host-id + x-host-secret */
@@ -427,14 +842,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
     const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
     return hosts.verifyHostSecret(hostId, secret);
-  };
-
-  /** 只有该用户的主电脑（home host）可以代表其主 Bot 读取社交数据或代发私聊 */
-  const requireHomeHostOwner = (hostId: string, ownerUserId: string): User => {
-    if (!hosts.isHomeHost(ownerUserId, hostId)) {
-      throw new HttpError(403, "NOT_HOME_HOST", "只有用户的主电脑可以操作主 Bot 社交能力");
-    }
-    return accounts.requireUserById(ownerUserId);
   };
 
   /** 主 Bot 消息发送后的统一分发：用户事件、离线推送、对端主电脑转发（供多个 Host 接口复用） */
@@ -482,6 +889,59 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     return { message: result.message, conversation };
   };
 
+  const dmRouteContext: GatewayDmRouteContext = {
+    accounts: {
+      requireUser: (cookieHeader) => accounts.requireUser(cookieHeader),
+      requireUserById: (userId) => accounts.requireUserById(userId),
+    },
+    social: {
+      listGroups: (userId) => social.listGroups(userId),
+      listFriends: (userId) => social.listFriends(userId),
+    },
+    dm,
+    events,
+    push,
+    hosts,
+    hostEvents,
+    dmSendRateLimit: {
+      consume: (userId) => dmSendLimiter.consume(userId),
+    },
+    deliverBotMessage,
+    recordAudit,
+    assertSameOrigin,
+    sendJson,
+    readJson,
+    requireString,
+  };
+
+  const handleP2PRequest = createTransportP2PRoutes({
+    p2pEnabled,
+    transportV2,
+    p2pTurnOnly,
+    p2pTurnTtlSeconds,
+    p2pSessionTtlMs,
+    p2pTicketTtlSeconds,
+    p2pConnectTimeoutMs,
+    stunUrls,
+    turnUrls,
+    ...(turnSecret !== undefined ? { turnSecret } : {}),
+    ...(transportSignaling ? { signaling: transportSignaling } : {}),
+    ...(transportTickets ? { tickets: transportTickets } : {}),
+    accounts: { requireUser, requireAdmin },
+    hosts,
+    hostEvents,
+    hostOnline,
+    transportHub,
+    tunnel,
+    verifyHostRequest,
+    buildIceServers,
+    assertSameOrigin,
+    sendJson,
+    readJson,
+    requireString,
+    recordAudit,
+  });
+
   const server = createServer(async (req, res) => {
     try {
       if (req.method === "OPTIONS") {
@@ -491,17 +951,16 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       const url = new URL(req.url ?? "/", "http://localhost");
       const pathname = url.pathname.replace(/\/+$/, "") || "/";
       const method = req.method ?? "GET";
-      const requestId = randomUUID().slice(0, 12);
+      const requestId = createRequestId();
       const startedAt = Date.now();
       res.setHeader("X-Request-Id", requestId);
       if (!pathname.startsWith("/gateway-assets/") && !pathname.startsWith("/assets/") && pathname !== "/favicon.ico") {
         res.once("finish", () => {
-          options.logger?.({
-            event: "gateway.access",
+          accessLog({
             scope: "main",
             requestId,
             method,
-            path: redactAccessPath(pathname),
+            path: pathname,
             status: res.statusCode,
             durationMs: Date.now() - startedAt,
           });
@@ -512,14 +971,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
 
       // 2025 主服务同样滑动续期登录态（排除会重设/清除 Cookie 的认证接口）
-      const skipRenew =
-        pathname === "/api/auth/login" ||
-        pathname === "/api/admin/login" ||
-        pathname === "/api/auth/logout" ||
-        pathname === "/api/auth/change-password" ||
-        pathname === "/api/bootstrap" ||
-        /^\/api\/auth\/users\/[^/]+\/reset-password$/.test(pathname);
-      if (!skipRenew) {
+      if (!shouldSkipAccountsSessionRenew(pathname)) {
         const renewed = await accounts.renewSession(req.headers.cookie).catch(() => null);
         if (renewed && !res.headersSent) res.setHeader("Set-Cookie", renewed);
       }
@@ -534,11 +986,30 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
+      if (method === "GET" && pathname === "/api/ready") {
+        const storageOk = database ? database.healthCheck().ok : true;
+        const ready = initialized && !closing && storageOk;
+        sendJson(res, ready ? 200 : 503, {
+          ok: ready,
+          version,
+          uptimeMs: Math.max(0, Date.now() - startedAtMs),
+          checks: {
+            storage: storageOk ? "ok" : "error",
+            transport: { v2: transportV2 },
+            p2p: p2pEnabled,
+          },
+        });
+        return;
+      }
+
+      if (pathname.startsWith("/api/transport/p2p/") || pathname.startsWith("/api/host/p2p/")) {
+        if (await handleP2PRequest(req, res, url, pathname, method, "main")) return;
+      }
+
       // CA 根证书下载：桌面端首次连接自签 HTTPS Gateway 时自动获取并校验（只返回公钥证书）
       if (method === "GET" && (pathname === "/api/ca.crt" || pathname === "/ca.crt")) {
-        const caFile = process.env.HL_GATEWAY_CA_CERT || "/etc/caddy/certs/root.crt";
         try {
-          const pem = await readFile(caFile, "utf8");
+          const pem = await readFile(caCert, "utf8");
           if (!pem.includes("BEGIN CERTIFICATE")) throw new Error("invalid pem");
           res.writeHead(200, {
             "Content-Type": "application/x-pem-file",
@@ -572,260 +1043,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
-      // ---- 账号认证 ----
-      if (method === "POST" && pathname === "/api/bootstrap") {
-        const body = await readJson(req);
-        const token = requireString(body.token, "token", 128);
-        const username = requireString(body.username, "username", 64);
-        const password = requireString(body.password, "password", 256);
-        await accounts.bootstrapOwner(token, username, password);
-        const login = await accounts.login(username, password);
-        sendJson(res, 200, { user: login.user, expiresAt: login.expiresAt }, { "Set-Cookie": login.cookie });
-        return;
-      }
+      if (await handleGatewayAccountsRequest(accountsRouteContext, req, res, url, method, "main")) return;
 
-      // 后台管理入口：只允许名为 admin 的管理员账号登录；普通用户仍走 /api/auth/login（Bot 界面/好友）
-      if (method === "POST" && pathname === "/api/admin/login") {
-        const body = await readJson(req);
-        const username = requireString(body.username, "username", 64).trim();
-        const password = requireString(body.password, "password", 256);
-        if (username.toLowerCase() !== "admin") {
-          const key = clientAddress(req);
-          loginLimiter.check(key);
-          loginLimiter.fail(key);
-          throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
-        }
-        const result = await attemptLogin(req, username, password);
-        if (result.user.name.toLowerCase() !== "admin" || (result.user.role !== "owner" && result.user.role !== "admin")) {
-          await accounts.logout(result.cookie);
-          throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
-        }
-        sendJson(res, 200, { user: result.user, expiresAt: result.expiresAt }, { "Set-Cookie": result.cookie });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/login") {
-        const body = await readJson(req);
-        const result = await attemptLogin(
-          req,
-          requireString(body.username, "username", 64),
-          requireString(body.password, "password", 256),
-        );
-        sendJson(res, 200, { user: result.user, expiresAt: result.expiresAt }, { "Set-Cookie": result.cookie });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/change-password") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const oldPassword = requireString(body.oldPassword, "oldPassword", 256);
-        const newPassword = requireString(body.newPassword, "newPassword", 256);
-        if (newPassword.length < 6) throw new HttpError(422, "WEAK_PASSWORD", "密码至少 6 位");
-        const ok = await accounts.users.changePassword(user.id, oldPassword, newPassword);
-        if (!ok) throw new HttpError(401, "INVALID_CREDENTIALS", "原密码错误");
-        await accounts.sessions.revokeAllForUser(user.id);
-        await recordAudit(req, {
-          action: "auth.change_password",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "user",
-          targetId: user.id,
-        });
-        sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/logout") {
-        let actor: User | null = null;
-        try {
-          actor = accounts.requireUser(req.headers.cookie);
-        } catch {
-          actor = null;
-        }
-        await accounts.logout(req.headers.cookie);
-        if (actor) {
-          await recordAudit(req, {
-            action: "auth.logout",
-            actorUserId: actor.id,
-            actorName: actor.name,
-            targetType: "user",
-            targetId: actor.id,
-          });
-        }
-        sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/auth/me") {
-        const user = requireUser(req);
-        sendJson(res, 200, { user, privacy: social.privacyOf(user.id) });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/me/sessions") {
-        const user = requireUser(req);
-        const currentId = accounts.currentSessionId(req.headers.cookie);
-        const sessions = accounts.sessions.listForUser(user.id).map((session) => ({
-          id: session.id,
-          expiresAt: session.expiresAt,
-          current: session.id === currentId,
-        }));
-        sendJson(res, 200, { sessions });
-        return;
-      }
-      const mySessionMatch = /^\/api\/me\/sessions\/([^/]+)$/.exec(pathname);
-      if (method === "DELETE" && mySessionMatch) {
-        const user = requireUser(req);
-        const sessionId = decodeURIComponent(mySessionMatch[1]!);
-        if (sessionId === accounts.currentSessionId(req.headers.cookie)) {
-          throw new HttpError(409, "CURRENT_SESSION", "当前设备会话请使用退出登录");
-        }
-        const owned = accounts.sessions.listForUser(user.id).some((session) => session.id === sessionId);
-        if (!owned) throw new HttpError(404, "SESSION_NOT_FOUND", "会话不存在或已过期");
-        await accounts.sessions.revoke(sessionId);
-        await recordAudit(req, {
-          action: "auth.session_revoked",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "session",
-          targetId: sessionId,
-        });
-        // 该用户的长连接无法区分会话，统一断开后由有效设备自动重连；被撤销设备将无法再认证
-        events.closeUser(user.id);
-        tunnel.closeEntryConnections([], "会话已撤销，请重新登录", user.id);
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/auth/users") {
-        requireAdmin(req);
-        sendJson(res, 200, { users: accounts.users.list() });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/users") {
-        const actor = requireAdmin(req);
-        const body = await readJson(req);
-        const username = typeof body.username === "string" ? body.username : requireString(body.name, "username", 64);
-        const user = await accounts.createUser(
-          username,
-          requireString(body.password, "password", 256),
-          requireRole(body.role ?? "member"),
-        );
-        await recordAudit(req, {
-          action: "user.create",
-          actorUserId: actor.id,
-          actorName: actor.name,
-          targetType: "user",
-          targetId: user.id,
-          detail: { username: user.name, role: user.role },
-        });
-        sendJson(res, 201, { user });
-        return;
-      }
-      const resetMatch = /^\/api\/auth\/users\/([^/]+)\/reset-password$/.exec(pathname);
-      if (method === "POST" && resetMatch) {
-        const actor = requireAdmin(req);
-        const body = await readJson(req);
-        const targetId = decodeURIComponent(resetMatch[1]!);
-        await accounts.resetPassword(targetId, requireString(body.password, "password", 256));
-        await revokeUserAccess(targetId);
-        await recordAudit(req, {
-          action: "user.password_reset",
-          actorUserId: actor.id,
-          actorName: actor.name,
-          targetType: "user",
-          targetId,
-        });
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      const userMatch = /^\/api\/auth\/users\/([^/]+)$/.exec(pathname);
-      if (userMatch) {
-        const targetId = decodeURIComponent(userMatch[1]!);
-        if (method === "PATCH") {
-          const actor = requireAdmin(req);
-          const body = await readJson(req);
-          if (body.role !== undefined) {
-            await accounts.setRole(targetId, requireRole(body.role));
-            await recordAudit(req, {
-              action: "user.role_change",
-              actorUserId: actor.id,
-              actorName: actor.name,
-              targetType: "user",
-              targetId,
-              detail: { role: String(body.role) },
-            });
-          }
-          if (body.password !== undefined) {
-            await accounts.resetPassword(targetId, requireString(body.password, "password", 256));
-            await revokeUserAccess(targetId);
-            await recordAudit(req, {
-              action: "user.password_reset",
-              actorUserId: actor.id,
-              actorName: actor.name,
-              targetType: "user",
-              targetId,
-            });
-          }
-          sendJson(res, 200, { user: accounts.user(targetId) });
-          return;
-        }
-        if (method === "DELETE") {
-          const actor = requireAdmin(req);
-          const target = accounts.user(targetId);
-          if (!target) throw new HttpError(404, "USER_NOT_FOUND", "用户不存在");
-          if (target.role === "owner") throw new HttpError(409, "CANNOT_DELETE", "不能删除 owner 账号");
-          events.closeUser(targetId);
-          events.clearReplay(targetId);
-          const hostCleanup = await hosts.cleanupUser(targetId);
-          await Promise.all([
-            social.cleanupUser(targetId),
-            dm.cleanupUser(targetId),
-            push.cleanupUser(targetId),
-          ]);
-          await accounts.deleteUser(targetId);
-          tunnel.closeEntryConnections(hostCleanup.touchedHostIds, "账号已删除", targetId);
-          for (const hostId of hostCleanup.deletedHostIds) {
-            teardownHost(hostId, "host owner deleted");
-          }
-          for (const hostId of hostCleanup.touchedHostIds) presence?.evaluateHost(hostId);
-          // 主电脑被删除的其他用户：home 映射已清理，需要逐个重算在线态并广播离线
-          for (const affectedUserId of hostCleanup.affectedUserIds) presence?.evaluate(affectedUserId);
-          await recordAudit(req, {
-            action: "user.delete",
-            actorUserId: actor.id,
-            actorName: actor.name,
-            targetType: "user",
-            targetId,
-            detail: { username: target.name },
-          });
-          sendNoContent(res);
-          return;
-        }
-      }
-
-      // ---- 隐私与用户搜索 ----
-      if (method === "GET" && pathname === "/api/me/privacy") {
-        const user = requireUser(req);
-        sendJson(res, 200, { privacy: social.privacyOf(user.id) });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/push/status") {
-        const user = requireUser(req);
-        sendJson(res, 200, { ok: true, ...push.status(user.id) });
-        return;
-      }
-      if (method === "PATCH" && pathname === "/api/me/privacy") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const privacy = await social.updatePrivacy(user.id, {
-          ...(body.searchableByHandle !== undefined
-            ? { searchableByHandle: body.searchableByHandle as boolean }
-            : {}),
-          ...(body.requestPolicy !== undefined
-            ? { requestPolicy: body.requestPolicy as never }
-            : {}),
-          ...(body.showOnline !== undefined ? { showOnline: body.showOnline as boolean } : {}),
-        });
-        // 隐私切换立即重算对外可见在线态并通知好友（关闭后好友端圆点同步熄灭）
-        presence.evaluate(user.id);
-        sendJson(res, 200, { privacy });
-        return;
-      }
       if (method === "GET" && pathname === "/api/users/search") {
         const user = requireUser(req);
         const found = social.searchByHandle(user.id, url.searchParams.get("handle") ?? "");
@@ -1019,123 +1238,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         }
       }
 
-      // ---- 私聊 ----
-      if (method === "POST" && pathname === "/api/dm/conversations") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const conversation = await dm.openConversation(user.id, requireString(body.userId, "userId", 128));
-        sendJson(res, 200, { conversation });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/dm/conversations") {
-        const user = requireUser(req);
-        const includeArchived = url.searchParams.get("includeArchived") === "1" || url.searchParams.get("includeArchived") === "true";
-        sendJson(res, 200, { conversations: dm.listConversations(user.id, { includeArchived }) });
-        return;
-      }
-      const dmPrefs = /^\/api\/dm\/conversations\/([^/]+)\/prefs$/.exec(pathname);
-      if (method === "PATCH" && dmPrefs) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmPrefs[1]!);
-        const body = await readJson(req);
-        const conversation = await dm.updateConversationPrefs(user.id, conversationId, {
-          ...(typeof body.muted === "boolean" ? { muted: body.muted } : {}),
-          ...(typeof body.archived === "boolean" ? { archived: body.archived } : {}),
-        });
-        sendJson(res, 200, { conversation });
-        return;
-      }
-      const dmConversationMatch = /^\/api\/dm\/conversations\/([^/]+)$/.exec(pathname);
-      if (method === "DELETE" && dmConversationMatch) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmConversationMatch[1]!);
-        await dm.deleteConversationForUser(user.id, conversationId);
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      const dmMessages = /^\/api\/dm\/conversations\/([^/]+)\/messages$/.exec(pathname);
-      if (dmMessages) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmMessages[1]!);
-        if (method === "GET") {
-          const limit = Number(url.searchParams.get("limit") ?? 50);
-          const beforeRaw = url.searchParams.get("before");
-          const before = beforeRaw && Number.isFinite(Number(beforeRaw)) ? Number(beforeRaw) : undefined;
-          const result = dm.listMessages(user.id, conversationId, {
-            limit: Number.isFinite(limit) ? limit : 50,
-            ...(before !== undefined ? { before } : {}),
-          });
-          sendJson(res, 200, result);
-          return;
-        }
-        if (method === "POST") {
-          dmSendLimiter.consume(user.id);
-          const body = await readJson(req);
-          const result = await dm.sendMessage(user.id, conversationId, {
-            content: requireString(body.content, "content", 4000),
-            ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
-          });
-          const conversation = dm.getConversation(user.id, conversationId);
-          const recipientId = conversation.participants.find((p) => p.id !== user.id)?.id;
-          if (recipientId) {
-            events.publish(recipientId, {
-              type: "dm.message",
-              conversationId,
-              message: result.message,
-            });
-            if (events.subscriberCount(recipientId) === 0 && !dm.isMuted(recipientId, conversationId)) {
-              void push.notifyUsers([recipientId], {
-                title: "hl · 新消息",
-                body: `${user.name}: ${String(result.message.content).slice(0, 120)}`,
-                url: `/?dm=${encodeURIComponent(user.id)}`,
-                tag: `dm-${conversationId}`,
-              }).catch(() => undefined);
-            }
-            // 主 Bot 监听通道：只投递到接收方的主电脑，且仅当该会话已授予非 off 权限
-            const policy = dm.getBotPolicy(recipientId, conversationId);
-            const homeHostId = hosts.homeHostId(recipientId);
-            if (policy.mode !== "off" && homeHostId) {
-              hostEvents.publish(homeHostId, {
-                type: "dm.message",
-                conversationId,
-                ownerUserId: recipientId,
-                peerUserId: user.id,
-                botMode: policy.mode,
-                message: result.message,
-                conversation: dm.getConversation(recipientId, conversationId),
-                recentMessages: dm.listMessages(recipientId, conversationId, { limit: 20 }).messages,
-              });
-            }
-          }
-          events.publish(user.id, {
-            type: "dm.message",
-            conversationId,
-            message: result.message,
-          });
-          sendJson(res, 201, result);
-          return;
-        }
-      }
-      const dmRead = /^\/api\/dm\/conversations\/([^/]+)\/read$/.exec(pathname);
-      if (method === "POST" && dmRead) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmRead[1]!);
-        const body = await readJson(req);
-        const conversation = await dm.markRead(user.id, conversationId, {
-          ...(typeof body.messageId === "string" ? { messageId: body.messageId } : {}),
-        });
-        const otherId = conversation.participants.find((p) => p.id !== user.id)?.id;
-        if (otherId) {
-          events.publish(otherId, {
-            type: "dm.read",
-            conversationId,
-            userId: user.id,
-            readAt: Date.now(),
-          });
-        }
-        sendJson(res, 200, { conversation });
-        return;
-      }
+      // ---- 私聊（用户侧 DM 与主电脑 Host 出站接口） ----
+      if (await handleGatewayDmRequest(dmRouteContext, req, res, url, method)) return;
 
       // ---- 主机与成员 ----
       if (method === "GET" && pathname === "/api/admin/hosts") {
@@ -1235,6 +1339,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
             hostSse: hostEvents.connectionCount(),
           },
           tunnel: tunnel.stats(),
+          transport: {
+            v2: transportV2,
+            p2p: {
+              enabled: p2pEnabled,
+              signaling: transportSignaling ? transportSignaling.snapshot() : null,
+            },
+            relay: transportHub.stats(),
+          },
           auditEntries: audit.count(),
           backups: (await backups.list()).length,
           timestamp: Date.now(),
@@ -1502,23 +1614,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
-      const dmBotPolicy = /^\/api\/dm\/conversations\/([^/]+)\/bot-policy$/.exec(pathname);
-      if (method === "PATCH" && dmBotPolicy) {
-        const user = requireUser(req);
-        const conversationId = decodeURIComponent(dmBotPolicy[1]!);
-        const body = await readJson(req);
-        const conversation = await dm.updateBotPolicy(user.id, conversationId, {
-          ...(typeof body.mode === "string" ? { mode: body.mode as never } : {}),
-          ...(typeof body.allowBotReplies === "boolean"
-            ? { allowBotReplies: body.allowBotReplies }
-            : {}),
-          ...(typeof body.botCooldownMs === "number" ? { botCooldownMs: body.botCooldownMs } : {}),
-          ...(typeof body.botDailyLimit === "number" ? { botDailyLimit: body.botDailyLimit } : {}),
-        });
-        sendJson(res, 200, { conversation });
-        return;
-      }
-
       // ---- 共享群聊（多人 + 主人邀请自己的 Bot） ----
       if (pathname === "/api/rooms" && method === "GET") {
         const user = requireUser(req);
@@ -1742,117 +1837,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { approved });
         return;
       }
-      if (method === "POST" && pathname === "/api/host/dm/messages") {
-        const host = verifyHostRequest(req);
-        const body = await readJson(req);
-        const ownerUserId = requireString(body.ownerUserId, "ownerUserId", 128);
-        requireHomeHostOwner(host.id, ownerUserId);
-        const result = await deliverBotMessage(ownerUserId, {
-          botId: requireString(body.botId, "botId", 128),
-          conversationId: requireString(body.conversationId, "conversationId", 128),
-          content: requireString(body.content, "content", 4000),
-          ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
-        });
-        sendJson(res, 201, result);
-        return;
-      }
-
-      // ---- 主 Bot 社交能力（主电脑 Host 凭证调用：好友在线状态 / 以主 Bot 身份发私聊） ----
-      if (method === "GET" && pathname === "/api/host/social/overview") {
-        const host = verifyHostRequest(req);
-        const rawOwner = url.searchParams.get("ownerUserId")?.trim();
-        const ownerUserId = rawOwner || host.ownerUserId;
-        if (ownerUserId.length > 128) throw new HttpError(422, "INVALID_INPUT", "ownerUserId 过长");
-        const owner = requireHomeHostOwner(host.id, ownerUserId);
-        const groups = social.listGroups(owner.id);
-        const groupNames = new Map(groups.map((group) => [group.id, group.name]));
-        const friends = social.listFriends(owner.id).map((friend) => {
-          const conversation = dm.findConversationBetween(owner.id, friend.user.id);
-          const policy = conversation?.botPolicy;
-          const groupName = friend.groupId ? groupNames.get(friend.groupId) : undefined;
-          return {
-            ...friend,
-            ...(groupName ? { groupName } : {}),
-            ...(conversation ? { conversationId: conversation.id } : {}),
-            ...(policy ? { botMode: policy.mode, peerAllowsBotReplies: policy.peerAllowsBotReplies } : {}),
-            canBotMessage: Boolean(policy && policy.mode === "reply" && policy.peerAllowsBotReplies),
-          };
-        });
-        sendJson(res, 200, { self: owner, friends, groups });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/host/social/dm") {
-        const host = verifyHostRequest(req);
-        const body = await readJson(req);
-        const ownerUserId =
-          typeof body.ownerUserId === "string" && body.ownerUserId.trim()
-            ? requireString(body.ownerUserId, "ownerUserId", 128)
-            : host.ownerUserId;
-        const owner = requireHomeHostOwner(host.id, ownerUserId);
-        const friendUserId = requireString(body.friendUserId, "friendUserId", 128);
-        const friend = social.listFriends(owner.id).find((entry) => entry.user.id === friendUserId);
-        if (!friend) throw new HttpError(403, "NOT_FRIENDS", "对方不是你的好友，无法发送私聊");
-        const conversation = dm.findConversationBetween(owner.id, friendUserId);
-        if (!conversation) {
-          throw new HttpError(
-            403,
-            "BOT_REPLY_NOT_AUTHORIZED",
-            "该会话尚未授权主 Bot 发送消息，请先在私聊界面把该好友的主 Bot 权限设为自动回复",
-          );
-        }
-        const result = await deliverBotMessage(owner.id, {
-          botId: requireString(body.botId, "botId", 128),
-          conversationId: conversation.id,
-          content: requireString(body.content, "content", 4000),
-          ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId } : {}),
-        });
-        sendJson(res, 201, { ...result, friend });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/host/dm/drafts") {
-        const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
-        const secret = requireString(req.headers["x-host-secret"], "x-host-secret", 256);
-        const host = hosts.verifyHostSecret(hostId, secret);
-        const body = await readJson(req);
-        const ownerUserId = requireString(body.ownerUserId, "ownerUserId", 128);
-        if (!hosts.isHomeHost(ownerUserId, host.id)) {
-          throw new HttpError(403, "NOT_HOME_HOST", "只有用户的主电脑可以生成主 Bot 私聊草稿");
-        }
-        const conversationId = requireString(body.conversationId, "conversationId", 128);
-        const policy = dm.getBotPolicy(ownerUserId, conversationId);
-        if (policy.mode !== "draft") {
-          throw new HttpError(403, "BOT_DRAFT_NOT_AUTHORIZED", "当前会话未开启主 Bot 草稿模式");
-        }
-        const content = requireString(body.content, "content", 4000);
-        const botId = requireString(body.botId, "botId", 128);
-        events.publish(ownerUserId, {
-          type: "dm.bot_draft",
-          conversationId,
-          ownerUserId,
-          message: {
-            id: "draft-" + Math.random().toString(36).slice(2) + Date.now().toString(36),
-            conversationId,
-            senderType: "bot",
-            senderBotId: botId,
-            onBehalfOfUserId: ownerUserId,
-            content,
-            createdAt: Date.now(),
-          },
-        });
-        const draftConversation = dm.getConversation(ownerUserId, conversationId);
-        const draftPeer = draftConversation.participants.find((participant) => participant.id !== ownerUserId);
-        if (events.subscriberCount(ownerUserId) === 0 && !dm.isMuted(ownerUserId, conversationId)) {
-          void push.notifyUsers([ownerUserId], {
-            title: "hl · 主 Bot 草稿",
-            body: content.slice(0, 120),
-            url: draftPeer ? `/?dm=${encodeURIComponent(draftPeer.id)}` : "/",
-            tag: `draft-${conversationId}`,
-          }).catch(() => undefined);
-        }
-        sendJson(res, 201, { ok: true });
-        return;
-      }
-
       // ---- 用户事件 SSE ----
       if (method === "GET" && pathname === "/api/events") {
         const user = requireUser(req);
@@ -1880,7 +1864,100 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
   });
 
-  tunnel.attach(server);
+  const isV2Upgrade = (req: IncomingMessage, url: URL): boolean => {
+    const transport = url.searchParams.get("transport");
+    if (transport === "v2" || transport === "2") return true;
+    const raw = req.headers["sec-websocket-protocol"];
+    const protocols = Array.isArray(raw) ? raw.join(",") : raw ?? "";
+    return protocols
+      .split(",")
+      .map((item) => item.trim())
+      .includes("hl-transport-v2");
+  };
+  let legacyTunnelUpgrade: ((req: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => void) | undefined;
+  const tunnelAttachTarget = {
+    on(event: string, listener: (...args: unknown[]) => void) {
+      if (event === "upgrade") {
+        legacyTunnelUpgrade = listener as unknown as (
+          req: IncomingMessage,
+          socket: import("node:stream").Duplex,
+          head: Buffer,
+        ) => void;
+      }
+      return tunnelAttachTarget;
+    },
+  };
+  tunnel.attach(tunnelAttachTarget as unknown as Server);
+
+  server.on("upgrade", (req, socket, head) => {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      rejectUpgrade(socket, 400, "Bad Request");
+      return;
+    }
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
+    if (pathname === "/api/host/tunnel" && isV2Upgrade(req, url)) {
+      if (!transportV2) {
+        rejectUpgrade(socket, 503, "Transport V2 Disabled");
+        return;
+      }
+      const rawHostId = req.headers["x-host-id"];
+      const rawSecret = req.headers["x-host-secret"];
+      const hostId = (Array.isArray(rawHostId) ? rawHostId[0] : rawHostId ?? "").trim();
+      const secret = (Array.isArray(rawSecret) ? rawSecret[0] : rawSecret ?? "").trim();
+      if (!hostId || !secret) {
+        rejectUpgrade(socket, 401, "Unauthorized");
+        return;
+      }
+      try {
+        hosts.verifyHostSecret(hostId, secret);
+      } catch (error) {
+        rejectUpgrade(socket, error instanceof HttpError ? error.status : 401, "Unauthorized");
+        return;
+      }
+      transportHub.handleHostUpgrade(req, socket, head, hostId);
+      return;
+    }
+    if (pathname === "/api/transport/relay" && isV2Upgrade(req, url)) {
+      if (!transportV2) {
+        rejectUpgrade(socket, 503, "Transport V2 Disabled");
+        return;
+      }
+      let user: User;
+      try {
+        user = accounts.requireUser(req.headers.cookie);
+      } catch {
+        rejectUpgrade(socket, 401, "Unauthorized");
+        return;
+      }
+      if (tunnel.trafficExceeded(user.id)) {
+        rejectUpgrade(socket, 429, "Traffic Limit Reached");
+        return;
+      }
+      const routing = entryRoutingFor(user.id, req.headers.cookie, isGlobalAdminUser(user));
+      if (!routing.selectedHostId || !hostOnline(routing.selectedHostId)) {
+        rejectUpgrade(socket, 503, "Host Offline");
+        return;
+      }
+      const hostId = routing.selectedHostId;
+      if (!transportHub.hasV2(hostId)) {
+        rejectUpgrade(socket, 503, "Host Offline");
+        return;
+      }
+      transportHub.handleClientUpgrade(hostId, req, socket, head, {
+        userId: user.id,
+        trafficExceeded: () => tunnel.trafficExceeded(user.id),
+      });
+      return;
+    }
+    if (legacyTunnelUpgrade) {
+      legacyTunnelUpgrade(req, socket, head);
+      return;
+    }
+    rejectUpgrade(socket, 404, "Not Found");
+  });
 
   // ---- 用户入口（2026）：Gateway 账号登录 → 检查用户可用电脑在线 → 经出站隧道反代到所选 Host ----
   const entryCookie = (header: string | undefined, name: string): string => {
@@ -1976,24 +2053,23 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   };
 
   let entryServer: ReturnType<typeof createServer> | undefined;
-  if (options.entryPort !== undefined) {
+  if (entryPort !== undefined) {
     entryServer = createServer(async (req, res) => {
       try {
         const url = new URL(req.url ?? "/", "http://localhost");
         const rawPathname = url.pathname;
         const pathname = rawPathname.replace(/\/+$/, "") || "/";
         const method = req.method ?? "GET";
-        const requestId = randomUUID().slice(0, 12);
+        const requestId = createRequestId();
         const startedAt = Date.now();
         res.setHeader("X-Request-Id", requestId);
         if (!pathname.startsWith("/gateway-assets/") && !pathname.startsWith("/assets/") && pathname !== "/favicon.ico") {
           res.once("finish", () => {
-            options.logger?.({
-              event: "gateway.access",
+            accessLog({
               scope: "entry",
               requestId,
               method,
-              path: redactAccessPath(pathname),
+              path: pathname,
               status: res.statusCode,
               durationMs: Date.now() - startedAt,
             });
@@ -2005,9 +2081,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
         // 用户入口（2026）同样提供根证书下载：iOS 导入描述文件、桌面端首次信任时使用。
         if ((method === "GET" || method === "HEAD") && (pathname === "/ca.crt" || pathname === "/api/ca.crt")) {
-          const caFile = process.env.HL_GATEWAY_CA_CERT || "/etc/caddy/certs/root.crt";
           try {
-            const pem = await readFile(caFile, "utf8");
+            const pem = await readFile(caCert, "utf8");
             if (!pem.includes("BEGIN CERTIFICATE")) throw new Error("invalid pem");
             res.writeHead(200, {
               "Content-Type": "application/x-pem-file",
@@ -2077,52 +2152,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         if (pathname.startsWith("/portal-api/")) {
           throw new HttpError(404, "NOT_FOUND", "接口不存在");
         }
-        if (pathname.startsWith("/api/push/")) {
-          let pushUser: User;
-          try {
-            pushUser = accounts.requireUser(req.headers.cookie);
-          } catch {
-            sendJson(res, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
-            return;
-          }
-          await renewEntrySession(req, res);
-          if (method === "GET" && pathname === "/api/push/status") {
-            sendJson(res, 200, { ok: true, ...push.status(pushUser.id) });
-            return;
-          }
-          if (method === "POST" && pathname === "/api/push/subscribe") {
-            const body = await readJson(req);
-            if (!body.subscription || typeof body.subscription !== "object") {
-              throw new HttpError(422, "INVALID_PUSH_SUBSCRIPTION", "subscription object is required");
-            }
-            try {
-              const status = await push.subscribe(
-                pushUser.id,
-                body.subscription,
-                typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
-              );
-              sendJson(res, 200, { ok: true, ...status });
-            } catch (error) {
-              if (error instanceof Error && error.message === "INVALID_PUSH_SUBSCRIPTION") {
-                throw new HttpError(422, "INVALID_PUSH_SUBSCRIPTION", "invalid push subscription");
-              }
-              throw error;
-            }
-            return;
-          }
-          if (method === "POST" && pathname === "/api/push/unsubscribe") {
-            const body = await readJson(req);
-            const endpoint = requireString(body.endpoint, "endpoint", 4096).trim();
-            sendJson(res, 200, { ok: true, ...(await push.unsubscribe(pushUser.id, endpoint)) });
-            return;
-          }
-          if (method === "POST" && pathname === "/api/push/test") {
-            const result = await push.test(pushUser.id);
-            sendJson(res, 200, { ok: true, ...result });
-            return;
-          }
-          throw new HttpError(404, "NOT_FOUND", "接口不存在");
-        }
+        if (await handleGatewayAccountsRequest(accountsRouteContext, req, res, url, method, "entry")) return;
 
         let user: User | null = null;
         try {
@@ -2146,6 +2176,9 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           return;
         }
         if (pathname !== "/api/auth/logout") await renewEntrySession(req, res);
+        if (pathname.startsWith("/api/transport/p2p/")) {
+          if (await handleP2PRequest(req, res, url, pathname, method, "entry", user)) return;
+        }
         // /portal 永远展示入口页（切换电脑 / 切换账号 / 查看在线电脑）
         if (pathname === "/portal") {
           serveEntry();
@@ -2190,6 +2223,19 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     });
     entryServer.on("upgrade", (req, socket, head) => {
       try {
+        let url: URL;
+        try {
+          url = new URL(req.url ?? "/", "http://localhost");
+        } catch {
+          entryReject(socket, 400, "Bad Request");
+          return;
+        }
+        const pathname = url.pathname.replace(/\/+$/, "") || "/";
+        const wantsV2Relay = pathname === "/api/transport/relay" && isV2Upgrade(req, url);
+        if (wantsV2Relay && !transportV2) {
+          entryReject(socket, 503, "Transport V2 Disabled");
+          return;
+        }
         let user: User;
         try {
           user = accounts.requireUser(req.headers.cookie);
@@ -2206,7 +2252,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           entryReject(socket, 503, "Host Offline");
           return;
         }
-        tunnel.openWebSocket(routing.selectedHostId, req, socket, head, user.id);
+        const hostId = routing.selectedHostId;
+        if (wantsV2Relay && transportHub.hasV2(hostId)) {
+          transportHub.handleClientUpgrade(hostId, req, socket, head, {
+            userId: user.id,
+            trafficExceeded: () => tunnel.trafficExceeded(user.id),
+          });
+          return;
+        }
+        tunnel.openWebSocket(hostId, req, socket, head, user.id);
       } catch {
         entryReject(socket, 400, "Bad Request");
       }
@@ -2227,14 +2281,15 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         resolve(address.port);
       });
     });
-  const actualPort = await listen(server, options.port ?? 0, options.host ?? "127.0.0.1");
+  const actualPort = await listen(server, port, host);
   const entryActualPort = entryServer
-    ? await listen(entryServer, options.entryPort ?? 0, options.entryHost ?? "127.0.0.1")
+    ? await listen(entryServer, entryPort ?? 0, entryHost)
     : undefined;
-  const hostForUrl = options.host && options.host !== "0.0.0.0" && options.host !== "::" ? options.host : "127.0.0.1";
-  const url = (options.publicUrl ?? `http://${hostForUrl}:${actualPort}`).replace(/\/$/, "");
-  const entryHostForUrl = options.entryHost && options.entryHost !== "0.0.0.0" && options.entryHost !== "::" ? options.entryHost : "127.0.0.1";
-  if (!entryPublicBase && entryActualPort !== undefined && !options.publicUrl) {
+  initialized = true;
+  const hostForUrl = host && host !== "0.0.0.0" && host !== "::" ? host : "127.0.0.1";
+  const url = (publicUrl ?? `http://${hostForUrl}:${actualPort}`).replace(/\/$/, "");
+  const entryHostForUrl = entryHost && entryHost !== "0.0.0.0" && entryHost !== "::" ? entryHost : "127.0.0.1";
+  if (!entryPublicBase && entryActualPort !== undefined && !publicUrl) {
     entryPublicBase = `http://${entryHostForUrl}:${entryActualPort}`;
   }
 
@@ -2251,17 +2306,39 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     events,
     hostEvents,
     tunnel,
+    transportHub,
+    ...(transportSignaling ? { transportSignaling } : {}),
+    ...(transportTickets ? { transportTickets } : {}),
+    transportV2,
+    p2pEnabled,
     push,
     backups,
     ...(entryActualPort !== undefined
       ? { entryPort: entryActualPort, entryUrl: `http://${entryHostForUrl}:${entryActualPort}` }
       : {}),
+    ...(config ? { config } : {}),
+    storageMode,
+    ...(database ? { database } : {}),
+    version,
+    isReady: () => initialized && !closing && (!database || database.healthCheck().ok),
     close: async () => {
+      closing = true;
       rooms.shutdown();
       clearInterval(heartbeatSweep);
+      if (p2pSweepTimer) clearInterval(p2pSweepTimer);
+      if (transportSignaling) {
+        for (const session of transportSignaling.listSessions({ activeOnly: true })) {
+          try {
+            transportSignaling.close(session.sessionId, "gateway closing");
+          } catch {
+            // already terminal
+          }
+        }
+      }
       backups.close();
       events.closeAll();
       hostEvents.closeAll();
+      transportHub.close();
       tunnel.close();
       if (entryServer) {
         const closingEntry = new Promise<void>((resolve) => entryServer.close(() => resolve()));
@@ -2281,6 +2358,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         hosts.flush(),
         push.flush(),
       ]);
+      database?.close();
     },
   };
 }

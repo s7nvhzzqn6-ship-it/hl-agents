@@ -13,6 +13,7 @@
     "@hl/capabilities": "workspace:*",
     "@hl/code-agents": "workspace:*",
     "@hl/contracts": "workspace:*",
+    "@hl/transport": "workspace:*",
     "@hl/domain-automation": "workspace:*",
     "@hl/domain-bots": "workspace:*",
     "@hl/domain-intelligence": "workspace:*",

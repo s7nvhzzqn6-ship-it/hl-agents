@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
-import { ApiError, GatewayEventsProvider, api, queryClient } from "../core/index.ts";
+import { ApiError, GatewayEventsProvider, api, initClientTransport, queryClient } from "../core/index.ts";
 import { AppShell } from "../ui/layout/index.ts";
 import { ErrorState, TooltipProvider } from "../ui/kit/index.ts";import { Spinner } from "../ui/kit/Feedback.tsx";
 import { Toaster, toast } from "../ui/overlays/index.ts";
@@ -87,6 +87,11 @@ function AppInner() {
     const error = metaQuery.error ?? botsQuery.error;
     if (error instanceof ApiError && error.status === 401) setAuthRequired(true);
   }, [metaQuery.error, botsQuery.error]);
+
+  useEffect(() => {
+    if (!metaQuery.data) return;
+    initClientTransport(metaQuery.data);
+  }, [metaQuery.data]);
 
   const persistSidebar = (collapsed: boolean): void => {
     setSidebarCollapsed(collapsed);

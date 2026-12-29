@@ -12,6 +12,7 @@ const paths = {
   "@hl/host": "host/src/index.ts",
   "@hl/gateway": "gateway/src/index.ts",
   "@hl/contracts": "contracts/src/index.ts",
+  "@hl/transport": "transport/src/index.ts",
   "@hl/domain-bots": "domain-bots/src/index.ts",
   "@hl/domain-memory": "domain-memory/src/index.ts",
   "@hl/domain-intelligence": "domain-intelligence/src/index.ts",

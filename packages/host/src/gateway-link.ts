@@ -14,6 +14,13 @@ export interface GatewayLinkOptions {
   url: string;
   hostId: string;
   hostSecret: string;
+  /**
+   * Host 隧道协议版本：1（默认，legacy JSON 隧道）或 2（二进制多路复用，
+   * 失败/不支持时自动回退 v1）。也可用 HL_HOST_TRANSPORT_V2=1 开启。
+   */
+  transportVersion?: 1 | 2;
+  /** transport v2 握手等待窗口（毫秒），超时后回退 v1；默认 2500 */
+  transportV2FallbackMs?: number;
   heartbeatMs?: number;
   reconnectMs?: number;
   maxReconnectMs?: number;

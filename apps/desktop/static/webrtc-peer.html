@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'"
+    />
+    <title>HL WebRTC Peer</title>
+  </head>
+  <body>
+    <script>
+      (() => {
+        "use strict";
+        const api = window.hlWebRtcPeer;
+        if (!api) return;
+
+        /** @type {Map<string, {peerId: string, pc: RTCPeerConnection, channel: RTCDataChannel | null, closed: boolean, receiveChain: Promise<void>}>} */
+        const peers = new Map();
+        const DATA_CHANNEL_LABEL = "hl-transport";
+
+        function asRecord(value) {
+          return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+        }
+
+        function sanitizeIceServers(raw) {
+          if (!Array.isArray(raw)) return [];
+          const out = [];
+          for (const entry of raw) {
+            if (!entry || typeof entry !== "object") continue;
+            let urls;
+            if (typeof entry.urls === "string" && entry.urls.length > 0) {
+              urls = entry.urls;
+            } else if (Array.isArray(entry.urls)) {
+              const filtered = entry.urls.filter(
+                (value) => typeof value === "string" && value.length > 0,
+              );
+              if (filtered.length > 0) urls = filtered;
+            }
+            if (!urls) continue;
+            const server = { urls };
+            if (typeof entry.username === "string") server.username = entry.username;
+            if (typeof entry.credential === "string") server.credential = entry.credential;
+            if (typeof entry.credentialType === "string") server.credentialType = entry.credentialType;
+            out.push(server);
+          }
+          return out;
+        }
+
+        function toBytes(data) {
+          if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
+          if (ArrayBuffer.isView(data)) {
+            const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            const copy = new Uint8Array(view.byteLength);
+            copy.set(view);
+            return copy;
+          }
+          return null;
+        }
+
+        function candidatePayload(candidate) {
+          try {
+            if (typeof candidate.toJSON === "function") {
+              const json = candidate.toJSON();
+              if (
+                json &&
+                typeof json === "object" &&
+                typeof json.candidate === "string" &&
+                json.candidate.length > 0
+              ) {
+                return json;
+              }
+            }
+          } catch {
+            // fall through to manual serialization
+          }
+          if (typeof candidate.candidate !== "string" || candidate.candidate.length === 0) {
+            return undefined;
+          }
+          const payload = { candidate: candidate.candidate };
+          if (typeof candidate.sdpMid === "string" || candidate.sdpMid === null) {
+            payload.sdpMid = candidate.sdpMid;
+          }
+          if (typeof candidate.sdpMLineIndex === "number" || candidate.sdpMLineIndex === null) {
+            payload.sdpMLineIndex = candidate.sdpMLineIndex;
+          }
+          if (typeof candidate.usernameFragment === "string" || candidate.usernameFragment === null) {
+            payload.usernameFragment = candidate.usernameFragment;
+          }
+          return payload;
+        }
+
+        function emit(event) {
+          try {
+            api.emit(event);
+          } catch {
+            // bridge closed while shutting down
+          }
+        }
+
+        function requirePeer(peerId) {
+          const id = typeof peerId === "string" ? peerId : "";
+          const record = id ? peers.get(id) : undefined;
+          if (!record) throw new Error("Unknown WebRTC peer: " + id);
+          return record;
+        }
+
+        function wireChannel(record, channel) {
+          if (!channel) return;
+          if (record.channel) {
+            try {
+              channel.close();
+            } catch {
+              // ignore duplicate channel close failure
+            }
+            return;
+          }
+          record.channel = channel;
+          try {
+            channel.binaryType = "arraybuffer";
+          } catch {
+            // ignore read-only mocks
+          }
+          let opened = false;
+          let pendingIncoming = [];
+
+          const deliver = (bytes) => {
+            if (!bytes || record.closed) return;
+            if (!opened) {
+              pendingIncoming.push(bytes);
+              return;
+            }
+            emit({ type: "data", peerId: record.peerId, data: bytes });
+          };
+
+          channel.onopen = () => {
+            if (record.closed) return;
+            opened = true;
+            emit({ type: "datachannel", peerId: record.peerId });
+            if (pendingIncoming.length > 0) {
+              const queued = pendingIncoming;
+              pendingIncoming = [];
+              for (const bytes of queued) {
+                emit({ type: "data", peerId: record.peerId, data: bytes });
+              }
+            }
+          };
+          channel.onmessage = (event) => {
+            if (record.closed) return;
+            const raw = event ? event.data : undefined;
+            if (typeof raw === "string") return;
+            if (raw && typeof raw.arrayBuffer === "function" && typeof raw.size === "number") {
+              // Blob is not expected with binaryType="arraybuffer", but handle it safely.
+              record.receiveChain = record.receiveChain
+                .then(async () => {
+                  const buffer = await raw.arrayBuffer();
+                  deliver(toBytes(buffer));
+                })
+                .catch(() => undefined);
+              return;
+            }
+            deliver(toBytes(raw));
+          };
+          channel.onclose = (event) => {
+            if (record.closed) return;
+            opened = false;
+            emit({
+              type: "channelClose",
+              peerId: record.peerId,
+              code: event && typeof event.code === "number" ? event.code : 1000,
+              reason: event && typeof event.reason === "string" ? event.reason : "",
+              wasClean: event && typeof event.wasClean === "boolean" ? event.wasClean : true,
+            });
+          };
+          channel.onerror = (event) => {
+            if (record.closed) return;
+            const message =
+              event && typeof event.message === "string" && event.message
+                ? event.message
+                : "RTCDataChannel error";
+            emit({ type: "channelError", peerId: record.peerId, message });
+          };
+        }
+
+        function wirePeer(record) {
+          const pc = record.pc;
+          pc.onicecandidate = (event) => {
+            if (record.closed) return;
+            const candidate = event ? event.candidate : null;
+            if (!candidate) return;
+            const payload = candidatePayload(candidate);
+            if (!payload) return;
+            emit({ type: "icecandidate", peerId: record.peerId, candidate: payload });
+          };
+          const emitState = () => {
+            if (record.closed) return;
+            const state = pc.connectionState || pc.iceConnectionState || "";
+            if (typeof state === "string" && state.length > 0) {
+              emit({ type: "state", peerId: record.peerId, state });
+            }
+          };
+          pc.onconnectionstatechange = emitState;
+          pc.oniceconnectionstatechange = emitState;
+          pc.ondatachannel = (event) => {
+            if (record.closed) return;
+            const channel = event ? event.channel : null;
+            if (!channel) return;
+            // The client creates the ordered reliable `hl-transport` DataChannel;
+            // the host answers and receives it here. Accept a single channel.
+            if (channel.label !== DATA_CHANNEL_LABEL) {
+              try {
+                channel.close();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            wireChannel(record, channel);
+          };
+        }
+
+        async function handleRequest(method, rawParams) {
+          const params = asRecord(rawParams);
+          const peerId = typeof params.peerId === "string" ? params.peerId : "";
+          switch (method) {
+            case "createPeer": {
+              if (!peerId) throw new Error("createPeer requires peerId");
+              if (peers.has(peerId)) throw new Error("Duplicate WebRTC peer: " + peerId);
+              if (typeof RTCPeerConnection !== "function") {
+                throw new Error("RTCPeerConnection is unavailable in this renderer");
+              }
+              const configuration = { iceServers: sanitizeIceServers(params.iceServers) };
+              const rawConfig = asRecord(params.config);
+              if (
+                rawConfig.iceTransportPolicy === "all" ||
+                rawConfig.iceTransportPolicy === "relay"
+              ) {
+                configuration.iceTransportPolicy = rawConfig.iceTransportPolicy;
+              }
+              if (
+                typeof rawConfig.iceCandidatePoolSize === "number" &&
+                Number.isInteger(rawConfig.iceCandidatePoolSize) &&
+                rawConfig.iceCandidatePoolSize >= 0
+              ) {
+                configuration.iceCandidatePoolSize = rawConfig.iceCandidatePoolSize;
+              }
+              const pc = new RTCPeerConnection(configuration);
+              const record = {
+                peerId,
+                pc,
+                channel: null,
+                closed: false,
+                receiveChain: Promise.resolve(),
+              };
+              peers.set(peerId, record);
+              wirePeer(record);
+              return true;
+            }
+            case "setRemote": {
+              const record = requirePeer(peerId);
+              const kind = params.kind;
+              if (kind !== "offer" && kind !== "answer") {
+                throw new Error("Invalid remote description type: " + String(kind));
+              }
+              const sdp = typeof params.sdp === "string" ? params.sdp : "";
+              if (!sdp) throw new Error("Remote description SDP must not be empty");
+              await record.pc.setRemoteDescription({ type: kind, sdp });
+              return true;
+            }
+            case "createAnswer": {
+              const record = requirePeer(peerId);
+              const answer = await record.pc.createAnswer();
+              await record.pc.setLocalDescription(answer);
+              const sdp =
+                (record.pc.localDescription && record.pc.localDescription.sdp) ||
+                (answer && answer.sdp) ||
+                "";
+              if (typeof sdp !== "string" || sdp.length === 0) {
+                throw new Error("RTC peer createAnswer returned no SDP");
+              }
+              return sdp;
+            }
+            case "addIce": {
+              const record = requirePeer(peerId);
+              let candidate = params.candidate;
+              if (typeof candidate === "string") {
+                candidate = candidate.length > 0 ? { candidate } : null;
+              }
+              if (candidate === null || candidate === undefined) return true;
+              await record.pc.addIceCandidate(candidate);
+              return true;
+            }
+            case "closePeer": {
+              const record = peers.get(peerId);
+              if (!record) return true;
+              peers.delete(peerId);
+              record.closed = true;
+              const pc = record.pc;
+              pc.onicecandidate = null;
+              pc.onconnectionstatechange = null;
+              pc.oniceconnectionstatechange = null;
+              pc.ondatachannel = null;
+              const channel = record.channel;
+              record.channel = null;
+              if (channel) {
+                channel.onopen = null;
+                channel.onmessage = null;
+                channel.onclose = null;
+                channel.onerror = null;
+                try {
+                  channel.close();
+                } catch {
+                  // ignore
+                }
+              }
+              try {
+                pc.close();
+              } catch {
+                // ignore
+              }
+              return true;
+            }
+            default:
+              throw new Error("Unknown WebRTC peer method: " + method);
+          }
+        }
+
+        function handleCommand(method, rawParams) {
+          const params = asRecord(rawParams);
+          const peerId = typeof params.peerId === "string" ? params.peerId : "";
+          const record = peers.get(peerId);
+          if (!record || record.closed) return;
+          if (method === "sendData") {
+            const bytes = toBytes(params.data);
+            if (!bytes) {
+              emit({ type: "error", peerId, message: "Invalid binary frame for DataChannel send" });
+              return;
+            }
+            const channel = record.channel;
+            if (!channel || channel.readyState !== "open") {
+              emit({ type: "error", peerId, message: "RTCDataChannel is not open" });
+              return;
+            }
+            try {
+              const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+              channel.send(buffer);
+            } catch (error) {
+              emit({
+                type: "error",
+                peerId,
+                message: error instanceof Error ? error.message : String(error),
+              });
+            }
+            return;
+          }
+          if (method === "closeChannel") {
+            try {
+              if (record.channel) record.channel.close(params.code, params.reason);
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        api.onRequest(handleRequest);
+        api.onCommand(handleCommand);
+        api.ready();
+      })();
+    </script>
+  </body>
+</html>

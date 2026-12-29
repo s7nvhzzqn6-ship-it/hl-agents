@@ -9,6 +9,9 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
 import { createGatewaySocialClient } from "./gateway-social.ts";
 import { GatewayTunnel } from "./gateway-tunnel.ts";
+import { GatewayTunnelV2, buildHostTransportCapability } from "./transport/gateway-tunnel-v2.ts";
+import { HostP2PCoordinator } from "./transport/p2p-coordinator.ts";
+import type { HostPeerFactory } from "./transport/p2p-peer.ts";
 import { deleteGatewayHostIdentity, loadGatewayHostIdentity, saveGatewayHostIdentity } from "./gateway-host-identity.ts";
 import { createDmAssistant } from "./dm-assistant.ts";
 import path from "node:path";
@@ -123,6 +126,8 @@ export interface WebServerOptions {
   staticDir?: string;
   /** 出站连接 Gateway：登录账号/好友/私聊/主机隧道（也支持 HL_GATEWAY_* 环境变量） */
   gateway?: GatewayLinkOptions;
+  /** Host 侧 WebRTC Peer 工厂；配合 HL_HOST_P2P_ENABLED=1 启用 P2P 直连（否则仅 Relay） */
+  p2pPeerFactory?: HostPeerFactory;
   /** 同源 /gateway-api 代理目标；缺省取 gateway.url 或 HL_GATEWAY_URL */
   gatewayUrl?: string;
   logger?: (event: Record<string, unknown>) => void;
@@ -138,7 +143,9 @@ export interface RunningWebServer {
   /** 出站 Gateway 连接（配置了 gateway 或 HL_GATEWAY_* / 自动绑定后存在） */
   gatewayLink?: GatewayLink;
   /** 出站 HTTP 隧道（2026 用户入口经 Gateway 转发到本机 Host） */
-  gatewayTunnel?: GatewayTunnel;
+  gatewayTunnel?: GatewayTunnel | GatewayTunnelV2;
+  /** Host 侧 P2P 协调器（仅当网关已配置、开关开启且提供 peer factory 时存在） */
+  p2pCoordinator?: HostP2PCoordinator;
   close: () => Promise<void>;
 }
 
@@ -198,6 +205,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     process.env.HL_GATEWAY_URL?.trim() ||
     undefined;
   const gatewayAuthEnabled = Boolean(gatewayBaseUrl);
+  const transportV2Env = (process.env.HL_HOST_TRANSPORT_V2 ?? "").trim().toLowerCase();
+  const hostTransportV2Enabled =
+    options.gateway?.transportVersion === 2 ||
+    ["1", "2", "true", "yes", "on", "v2"].includes(transportV2Env);
+  const hostP2pEnv = (process.env.HL_HOST_P2P_ENABLED ?? process.env.HL_HOST_P2P ?? "")
+    .trim()
+    .toLowerCase();
+  const hostP2PEnabled = ["1", "true", "yes", "on"].includes(hostP2pEnv);
   let gatewayHostMeta: { ownerUserId?: string; desktopControlUserId?: string; memberUserIds?: string[] } | null = null;
   const auth = new AccountAuthService({
     ...(gatewayBaseUrl ? { gatewayUrl: gatewayBaseUrl } : {}),
@@ -836,8 +851,28 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   };
 
   let activeGatewayLink: GatewayLink | undefined;
-  let activeTunnel: GatewayTunnel | undefined;
+  let activeTunnel: GatewayTunnel | GatewayTunnelV2 | undefined;
+  let activeP2PCoordinator: HostP2PCoordinator | undefined;
+  let tunnelV2FallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let bindingPromise: Promise<void> | null = null;
+
+  const clearTunnelV2FallbackTimer = (): void => {
+    if (tunnelV2FallbackTimer) {
+      clearTimeout(tunnelV2FallbackTimer);
+      tunnelV2FallbackTimer = null;
+    }
+  };
+
+  const stopActiveTunnel = (): void => {
+    clearTunnelV2FallbackTimer();
+    activeTunnel?.stop();
+  };
+
+  const stopP2PCoordinator = (): void => {
+    const coordinator = activeP2PCoordinator;
+    activeP2PCoordinator = undefined;
+    coordinator?.close();
+  };
 
   const handleGatewayHostRejected = (): void => {
     if (gatewayHostRejected) return;
@@ -848,15 +883,19 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       reason: "host credentials revoked; require re-login",
     });
     activeGatewayLink?.stop();
-    activeTunnel?.stop();
+    stopActiveTunnel();
+    stopP2PCoordinator();
   };
 
   const startGatewayRuntime = (): void => {
     const runtimeUrl = options.gateway?.url?.trim() || gatewayBaseUrl;
     if (!runtimeUrl || !hostIdentity) return;
+    const identity = hostIdentity;
     gatewayHostRejected = false;
     activeGatewayLink?.stop();
-    activeTunnel?.stop();
+    stopActiveTunnel();
+    stopP2PCoordinator();
+    activeTunnel = undefined;
     const dmAssistant = createDmAssistant({
       url: runtimeUrl,
       hostId: hostIdentity.id,
@@ -876,6 +915,24 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       dataDir,
       logger: options.gateway?.logger ?? options.logger,
     });
+    if (hostP2PEnabled && options.p2pPeerFactory) {
+      activeP2PCoordinator = new HostP2PCoordinator({
+        gatewayUrl: runtimeUrl,
+        hostId: hostIdentity.id,
+        hostSecret: hostIdentity.secret,
+        localPort: actualPort,
+        peerFactory: options.p2pPeerFactory,
+        ...(options.gateway?.fetchImpl ? { fetchImpl: options.gateway.fetchImpl } : {}),
+        logger: options.gateway?.logger ?? options.logger,
+        onState: (state) => {
+          (options.gateway?.logger ?? options.logger)?.({
+            event: "host.p2p.state",
+            hostId: identity.id,
+            ...state,
+          });
+        },
+      });
+    }
     activeGatewayLink = new GatewayLink({
       ...(options.gateway ?? {}),
       url: runtimeUrl,
@@ -886,6 +943,20 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         options.gateway?.onEvent?.(event);
         dmAssistant(event);
         sharedRooms.handle(event);
+        const coordinator = activeP2PCoordinator;
+        if (
+          coordinator &&
+          (event.type === "p2p.session" ||
+            event.type === "p2p.signal" ||
+            event.type === "p2p.session.state")
+        ) {
+          void coordinator.handleHostEvent(event).catch((error: unknown) => {
+            options.logger?.({
+              event: "host.p2p.handler_error",
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }
       },
       onHostInfo: (host) => applyGatewayHostMeta(host),
       onAuthRejected: () => handleGatewayHostRejected(),
@@ -923,6 +994,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
             ...(process.env.HL_GATEWAY_HOST_ENDPOINT?.trim()
               ? { endpoint: process.env.HL_GATEWAY_HOST_ENDPOINT.trim() }
               : {}),
+            ...buildHostTransportCapability(hostTransportV2Enabled, Boolean(activeP2PCoordinator)),
             bots: visible.map((bot) => ({
               id: bot.id,
               name: bot.name,
@@ -934,19 +1006,81 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         }),
     });
     activeGatewayLink.start();
-    activeTunnel = new GatewayTunnel({
-      url: runtimeUrl,
-      hostId: hostIdentity.id,
-      hostSecret: hostIdentity.secret,
-      localPort: actualPort,
+    const tunnelCallbacks = {
       logger: options.logger,
       onAuthRejected: () => handleGatewayHostRejected(),
-      onSessionRevoked: (userId) => {
+      onSessionRevoked: (userId: string) => {
         auth.invalidateGatewayUser(userId);
         handleGatewayHostRejected();
       },
-    });
-    activeTunnel.start();
+    };
+    const startLegacyTunnel = (): void => {
+      activeTunnel = new GatewayTunnel({
+        url: runtimeUrl,
+        hostId: identity.id,
+        hostSecret: identity.secret,
+        localPort: actualPort,
+        ...tunnelCallbacks,
+      });
+      activeTunnel.start();
+    };
+    if (hostTransportV2Enabled) {
+      let tunnelV2: GatewayTunnelV2 | undefined;
+      let fellBack = false;
+      const fallbackToLegacyTunnel = (reason: string): void => {
+        if (fellBack || gatewayHostRejected) return;
+        if (!tunnelV2 || activeTunnel !== tunnelV2) return;
+        fellBack = true;
+        clearTunnelV2FallbackTimer();
+        activeTunnel = undefined;
+        const previous = tunnelV2;
+        tunnelV2 = undefined;
+        previous.stop();
+        options.logger?.({
+          event: "gateway.tunnel.v2.fallback",
+          hostId: identity.id,
+          reason,
+        });
+        startLegacyTunnel();
+      };
+      tunnelV2 = new GatewayTunnelV2({
+        url: runtimeUrl,
+        hostId: identity.id,
+        hostSecret: identity.secret,
+        localPort: actualPort,
+        ...tunnelCallbacks,
+        onStatus: (status) => {
+          if (status === "connected") clearTunnelV2FallbackTimer();
+        },
+        onUnsupported: (info) => {
+          fallbackToLegacyTunnel(
+            info.status !== undefined
+              ? `http_${info.status}`
+              : info.code !== undefined
+                ? `close_${info.code}`
+                : info.reason,
+          );
+        },
+      });
+      activeTunnel = tunnelV2;
+      // 短窗口内 v2 未能完成握手则回退 legacy v1 隧道，避免远端旧 Gateway 无法服务
+      const fallbackMs = Math.max(100, options.gateway?.transportV2FallbackMs ?? 2500);
+      tunnelV2FallbackTimer = setTimeout(() => {
+        tunnelV2FallbackTimer = null;
+        if (
+          tunnelV2 &&
+          activeTunnel === tunnelV2 &&
+          tunnelV2.state !== "connected" &&
+          !gatewayHostRejected
+        ) {
+          fallbackToLegacyTunnel("connect_timeout");
+        }
+      }, fallbackMs);
+      tunnelV2FallbackTimer.unref?.();
+      tunnelV2.start();
+    } else {
+      startLegacyTunnel();
+    }
   };
 
   const ensureHostBinding = async (user: User, cookie: string): Promise<void> => {
@@ -1068,7 +1202,8 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       }
     }
     activeGatewayLink?.stop();
-    activeTunnel?.stop();
+    stopActiveTunnel();
+    stopP2PCoordinator();
     activeGatewayLink = undefined;
     activeTunnel = undefined;
     hostIdentity = null;
@@ -1088,9 +1223,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     get gatewayTunnel() {
       return activeTunnel;
     },
+    get p2pCoordinator() {
+      return activeP2PCoordinator;
+    },
     close: async () => {
       activeGatewayLink?.stop();
-      activeTunnel?.stop();
+      stopActiveTunnel();
+      stopP2PCoordinator();
+      activeTunnel = undefined;
       if (digestTimer) {
         clearInterval(digestTimer);
         digestTimer = null;

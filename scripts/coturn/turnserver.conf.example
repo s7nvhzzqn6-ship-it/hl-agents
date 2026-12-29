@@ -1,0 +1,128 @@
+# =============================================================================
+# hl-agents coturn 配置模板（turnserver.conf.example）
+# =============================================================================
+# 用法：
+#   1. 复制为 /etc/turnserver.conf（chown root:turnserver, chmod 640）
+#   2. 替换所有 <...> 占位符
+#   3. 确保 HL_GATEWAY_TURN_SECRET 与下面的 static-auth-secret 完全一致
+#   4. systemctl restart coturn，并使用 scripts/coturn/README.md 的健康检查验证
+#
+# 适用：Ubuntu 22.04+/24.04、Debian 12+（coturn 4.5.2+，systemd 运行）
+# 说明：本文件只使用 TURN REST 临时凭据（use-auth-secret + static-auth-secret），
+#       不要在此配置静态 user=/password= 账号。
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 监听端口
+# ---------------------------------------------------------------------------
+# STUN / TURN 主端口（UDP + TCP）
+listening-port=3478
+
+# TURN over TLS（turns:）端口。
+# 若 coturn 部署在独立主机且 443 未被 Caddy/Nginx 占用，可改为 443 以获得更好的穿透性：
+#   tls-listening-port=443
+# 与 Gateway/Caddy 同机时保持 5349（Caddy 占用 443）。
+tls-listening-port=5349
+
+# 可选：如果希望额外提供 UDP 443（很多企业网络只放行 443），在独立公网 IP 且
+# TCP/TLS 443 未被占用时，可把 listening-port 设为 443；同机同时使用 UDP 443 与
+# TCP 443 需要按 coturn 版本使用 alt-listening-port/alt-tls-listening-port，谨慎启用。
+# alt-listening-port=443
+
+# ---------------------------------------------------------------------------
+# 网络地址（云主机 NAT 必须正确配置 external-ip，否则 ICE candidate 是私网地址）
+# ---------------------------------------------------------------------------
+listening-ip=0.0.0.0
+relay-ip=<TURN_PRIVATE_IP>
+# 公网 IP / 私网 IP；无 NAT 时写 external-ip=<TURN_PUBLIC_IP> 即可
+external-ip=<TURN_PUBLIC_IP>/<TURN_PRIVATE_IP>
+
+# ---------------------------------------------------------------------------
+# 中继（relay）端口段：需与防火墙/安全组放行的 UDP 端口段完全一致
+# 默认 200 个端口，约支持 200 个并发 TURN allocation；按峰值并发量调整
+# ---------------------------------------------------------------------------
+min-port=49160
+max-port=49359
+
+# ---------------------------------------------------------------------------
+# 认证：TURN REST API 短时凭据
+#   username   = "<expiryUnix>:<userId>"
+#   credential = base64(HMAC-SHA1(static-auth-secret, username))
+# Gateway 用 HL_GATEWAY_TURN_SECRET 签发，客户端不会拿到 static-auth-secret。
+# ---------------------------------------------------------------------------
+use-auth-secret
+static-auth-secret=<REPLACE_WITH_STRONG_RANDOM_SECRET>
+lt-cred-mech
+realm=<TURN_REALM>
+fingerprint
+stale-nonce=600
+
+# ---------------------------------------------------------------------------
+# TLS：使用公网可信证书（例如 Let's Encrypt 的 turn.<domain>）
+# 浏览器会校验证书链；Gateway 的自签 CA 通常不被移动浏览器信任。
+# 私钥权限：chown root:turnserver /etc/coturn/certs/*.pem && chmod 640
+# ---------------------------------------------------------------------------
+cert=<PATH_TO_FULLCHAIN.pem>
+pkey=<PATH_TO_PRIVKEY.pem>
+# 仅保留支持前向保密与现代 AEAD 的套件（按需裁剪）
+cipher-list="ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
+# 禁用 TLS 1.0/1.1（coturn >= 4.5.2；旧版本请升级）
+no-tlsv1
+no-tlsv1_1
+
+# ---------------------------------------------------------------------------
+# 配额、行为与安全
+# ---------------------------------------------------------------------------
+# 允许客户端网络切换（Wi-Fi <-> 蜂窝）时迁移 allocation，避免重新分配
+mobility
+
+# 配额：总并发 allocation 数 / 单用户（同一 username，即同一 userId）并发数
+total-quota=100
+user-quota=12
+
+# 可选：每会话限速（bit/s，例如 8 Mbps = 1000000）与总带宽容量，按主机带宽调整
+# max-bps=1000000
+# bps-capacity=100000000
+
+# 禁止中继到回环/组播地址，降低 SSRF/滥用风险
+no-loopback-peers
+no-multicast-peers
+
+# 禁止 TURN relay 向私网/链路本地/保留地址发起连接（公网云部署推荐）。
+# 若 coturn 部署在办公内网且确实需要为内网地址做中继，请删除对应私网行（10/8、172.16/12、192.168/16）。
+# 注意：直连 P2P 走 host/srflx candidate，不依赖这里的 TURN relay。
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.0.2.0-192.0.2.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=198.51.100.0-198.51.100.255
+denied-peer-ip=203.0.113.0-203.0.113.255
+denied-peer-ip=224.0.0.0-239.255.255.255
+denied-peer-ip=240.0.0.0-255.255.255.255
+# IPv6 私网/回环（如启用 IPv6 监听，取消注释并按 coturn 版本验证写法）
+# denied-peer-ip=::1
+# denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+# denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+# 关闭本地管理 CLI（不暴露 turnadmin 风格的本地交互端口）
+no-cli
+
+# ---------------------------------------------------------------------------
+# 日志：交给 systemd journal（默认 syslog）或输出到 stdout
+# ---------------------------------------------------------------------------
+# log-file=stdout
+# simple-log
+# 仅排障时开启，长期 verbose 日志量大且包含客户端地址
+# verbose
+
+# ---------------------------------------------------------------------------
+# 可选：多实例/独立用户运行（使用默认 coturn 系统服务时通常不需要取消注释）
+# proc-user=turnserver
+# proc-group=turnserver
+# ---------------------------------------------------------------------------

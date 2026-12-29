@@ -3,12 +3,46 @@
  * 与 Host 本地账号不同，这里是跨电脑唯一的 User 身份。
  */
 import { randomBytes } from "node:crypto";
-import type { Principal, User, UserRole } from "@hl/contracts";
+import type { Principal, Session, SessionRecord, User, UserRole } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import { SessionStore, UserStore } from "@hl/domain-auth";
+import type { SqliteDatabase } from "./storage/database.ts";
+import { SqliteAuthSessionStore, SqliteAuthUserStore } from "./storage/sqlite-auth.ts";
 
 const SESSION_COOKIE = "hl_gw_session";
 const HANDLE_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
+
+/** GatewayAccounts 依赖的用户存储接口（JSON UserStore 与 SQLite 实现共用）。 */
+export interface GatewayUserStore {
+  load(): Promise<void>;
+  flush(): Promise<void>;
+  hasOwner(): boolean;
+  createUser(username: string, password: string, role: UserRole): Promise<User>;
+  authenticate(username: string, password: string): Promise<{ user: User | null; reason?: "LOCKED" | "BAD" }>;
+  get(userId: string): User | undefined;
+  list(): User[];
+  changePassword(userId: string, oldPassword: string, newPassword: string): Promise<boolean>;
+  resetPassword(userId: string, newPassword: string): Promise<boolean>;
+  setRole(userId: string, role: UserRole): Promise<boolean>;
+  deleteUser(userId: string): Promise<boolean>;
+}
+
+/** GatewayAccounts 依赖的会话存储接口（JSON SessionStore 与 SQLite 实现共用）。 */
+export interface GatewaySessionStore {
+  load(): Promise<void>;
+  flush(): Promise<void>;
+  create(userId: string, ttlMs: number): Promise<SessionRecord>;
+  resolve(token: string | undefined): Session | null;
+  touch(
+    token: string | undefined,
+    ttlMs: number,
+    minIntervalMs?: number,
+  ): Promise<{ renewed: boolean; expiresAt: number } | null>;
+  revoke(sessionId: string): Promise<boolean>;
+  revokeAllForUser(userId: string): Promise<number>;
+  listForUser(userId: string): Session[];
+  deleteExpired?(now?: number | string | Date): Promise<number>;
+}
 
 export interface GatewayAccountsOptions {
   dataDir: string;
@@ -17,11 +51,17 @@ export interface GatewayAccountsOptions {
   /** 滑动续期最小间隔，默认 12 小时；测试可设为 0 */
   renewMinIntervalMs?: number;
   admin?: { username: string; password: string };
+  /** 可选 SQLite 数据库；提供时用户/会话落 SQLite，否则保持原有 JSON 文件存储 */
+  database?: SqliteDatabase;
+  /** 可选注入自定义用户存储（优先级高于 database/dataDir 默认值） */
+  users?: GatewayUserStore;
+  /** 可选注入自定义会话存储（优先级高于 database/dataDir 默认值） */
+  sessions?: GatewaySessionStore;
 }
 
 export class GatewayAccounts {
-  readonly users: UserStore;
-  readonly sessions: SessionStore;
+  readonly users: GatewayUserStore;
+  readonly sessions: GatewaySessionStore;
   private readonly sessionTtlMs: number;
   private readonly renewMinIntervalMs: number;
   private readonly secure: boolean | (() => boolean);
@@ -29,8 +69,12 @@ export class GatewayAccounts {
   private bootstrapToken: string | null = null;
 
   constructor(options: GatewayAccountsOptions) {
-    this.users = new UserStore(options.dataDir);
-    this.sessions = new SessionStore(options.dataDir);
+    this.users =
+      options.users ??
+      (options.database ? new SqliteAuthUserStore(options.database) : new UserStore(options.dataDir));
+    this.sessions =
+      options.sessions ??
+      (options.database ? new SqliteAuthSessionStore(options.database) : new SessionStore(options.dataDir));
     this.sessionTtlMs = options.sessionTtlMs ?? 30 * 24 * 60 * 60 * 1000;
     this.renewMinIntervalMs = Math.max(0, options.renewMinIntervalMs ?? 12 * 60 * 60 * 1000);
     this.secure = options.secure ?? false;

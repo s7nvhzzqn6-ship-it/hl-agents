@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import type { ShellServerMessage, ShellSessionView } from "@hl/contracts";
+import { openHostWebSocket } from "../../../core/index.ts";
 import { Button, ErrorState } from "../../../ui/kit/index.ts";
 
 const RECONNECT_DELAY_MS = 800;
@@ -67,7 +68,7 @@ export function TerminalPanel({ botId, onClose }: { botId: string; onClose?: () 
       term.rows;
     let ws: WebSocket;
     try {
-      ws = new WebSocket(url);
+      ws = openHostWebSocket(url);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
       return;
