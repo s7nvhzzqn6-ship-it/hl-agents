@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { User, UserRole } from "@hl/contracts";
+import type { User } from "@hl/contracts";
 import { HttpError, isGlobalAdminUser } from "@hl/contracts";
 import { GatewayAccounts } from "./accounts.ts";
 import { GatewayAuditLog, type AuditInput } from "./audit.ts";
@@ -41,6 +41,11 @@ import {
   exportPrivateKeyPem,
 } from "./modules/transport/index.ts";
 import { createTransportP2PRoutes } from "./modules/transport/routes.ts";
+import {
+  handleGatewayAccountsRequest,
+  shouldSkipAccountsSessionRenew,
+  type GatewayAccountsRouteContext,
+} from "./modules/accounts/routes.ts";
 import { TransportRelayHub } from "./modules/transport/relay-hub.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
@@ -274,13 +279,6 @@ function sendNoContent(res: ServerResponse, status = 204): void {
 function requireString(value: unknown, field: string, max = 4000): string {
   if (typeof value !== "string") throw new HttpError(422, "INVALID_INPUT", `${field} 必须是字符串`);
   if (value.length > max) throw new HttpError(422, "INVALID_INPUT", `${field} 过长`);
-  return value;
-}
-
-function requireRole(value: unknown): UserRole {
-  if (value !== "owner" && value !== "admin" && value !== "member" && value !== "viewer") {
-    throw new HttpError(422, "INVALID_ROLE", "角色无效");
-  }
   return value;
 }
 
@@ -724,6 +722,91 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     tunnel.closeEntryConnections([], "密码已重置，请重新登录", userId);
   };
 
+  const accountsRouteContext: GatewayAccountsRouteContext = {
+    accounts: {
+      users: {
+        list: () => accounts.users.list(),
+        changePassword: (userId, oldPassword, newPassword) =>
+          accounts.users.changePassword(userId, oldPassword, newPassword),
+      },
+      sessions: {
+        listForUser: (userId) => accounts.sessions.listForUser(userId),
+        revoke: (sessionId) => accounts.sessions.revoke(sessionId),
+        revokeAllForUser: (userId) => accounts.sessions.revokeAllForUser(userId),
+      },
+      bootstrapOwner: (token, username, password) => accounts.bootstrapOwner(token, username, password),
+      login: (username, password) => accounts.login(username, password),
+      logout: (cookieHeader) => accounts.logout(cookieHeader),
+      logoutCookie: () => accounts.logoutCookie(),
+      createUser: (username, password, role) => accounts.createUser(username, password, role),
+      requireUser: (cookieHeader) => accounts.requireUser(cookieHeader),
+      requireAdmin: (cookieHeader) => accounts.requireAdmin(cookieHeader),
+      currentSessionId: (cookieHeader) => accounts.currentSessionId(cookieHeader),
+      resetPassword: (userId, password) => accounts.resetPassword(userId, password),
+      setRole: (userId, role) => accounts.setRole(userId, role),
+      deleteUser: (userId) => accounts.deleteUser(userId),
+      user: (id) => accounts.user(id),
+      renewSession: (cookieHeader) => accounts.renewSession(cookieHeader),
+    },
+    social: {
+      privacyOf: (userId) => social.privacyOf(userId),
+      updatePrivacy: (userId, patch) => social.updatePrivacy(userId, patch),
+    },
+    push: {
+      status: (userId) => push.status(userId),
+      subscribe: (userId, raw, userAgent) => push.subscribe(userId, raw, userAgent),
+      unsubscribe: (userId, endpoint) => push.unsubscribe(userId, endpoint),
+      test: (userId) => push.test(userId),
+    },
+    presence: {
+      evaluate: (userId) => presence?.evaluate(userId),
+    },
+    loginRateLimit: {
+      key: (req) => clientAddress(req),
+      check: (key) => loginLimiter.check(key),
+      fail: (key) => loginLimiter.fail(key),
+    },
+    attemptLogin: (req, username, password) => attemptLogin(req, username, password),
+    recordAudit: (req, input) => recordAudit(req, input),
+    assertSameOrigin: (req) => assertSameOrigin(req),
+    sendJson: (res, status, body, headers) => sendJson(res, status, body, headers),
+    readJson: (req) => readJson(req),
+    requireString: (value, field, max) => requireString(value, field, max),
+    onSessionRevoked: (userId) => {
+      events.closeUser(userId);
+      transportHub.closeUserConnections(userId, 4001, "会话已撤销，请重新登录");
+      transportSignaling?.revokeUser(userId);
+      tunnel.closeEntryConnections([], "会话已撤销，请重新登录", userId);
+    },
+    revokeUserAccess: (userId) => revokeUserAccess(userId),
+    userDeletion: {
+      beforeDelete: async (target) => {
+        events.closeUser(target.id);
+        events.clearReplay(target.id);
+        const hostCleanup = await hosts.cleanupUser(target.id);
+        await Promise.all([
+          social.cleanupUser(target.id),
+          dm.cleanupUser(target.id),
+          push.cleanupUser(target.id),
+        ]);
+        return hostCleanup;
+      },
+      afterDelete: async (target, cleanup) => {
+        transportHub.closeUserConnections(target.id, 4001, "账号已删除");
+        transportSignaling?.revokeUser(target.id);
+        if (cleanup) {
+          tunnel.closeEntryConnections(cleanup.touchedHostIds, "账号已删除", target.id);
+          for (const hostId of cleanup.deletedHostIds) {
+            teardownHost(hostId, "host owner deleted");
+          }
+          for (const hostId of cleanup.touchedHostIds) presence?.evaluateHost(hostId);
+          // 主电脑被删除的其他用户：home 映射已清理，需要逐个重算在线态并广播离线
+          for (const affectedUserId of cleanup.affectedUserIds) presence?.evaluate(affectedUserId);
+        }
+      },
+    },
+  };
+
   /** Host 出站接口认证：x-host-id + x-host-secret */
   const verifyHostRequest = (req: IncomingMessage): { id: string; ownerUserId: string } => {
     const hostId = requireString(req.headers["x-host-id"], "x-host-id", 128);
@@ -841,14 +924,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (await serveGatewayAsset(req, res, pathname, options.publicDir ?? DEFAULT_PUBLIC_DIR)) return;
 
       // 2025 主服务同样滑动续期登录态（排除会重设/清除 Cookie 的认证接口）
-      const skipRenew =
-        pathname === "/api/auth/login" ||
-        pathname === "/api/admin/login" ||
-        pathname === "/api/auth/logout" ||
-        pathname === "/api/auth/change-password" ||
-        pathname === "/api/bootstrap" ||
-        /^\/api\/auth\/users\/[^/]+\/reset-password$/.test(pathname);
-      if (!skipRenew) {
+      if (!shouldSkipAccountsSessionRenew(pathname)) {
         const renewed = await accounts.renewSession(req.headers.cookie).catch(() => null);
         if (renewed && !res.headersSent) res.setHeader("Set-Cookie", renewed);
       }
@@ -920,264 +996,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         return;
       }
 
-      // ---- 账号认证 ----
-      if (method === "POST" && pathname === "/api/bootstrap") {
-        const body = await readJson(req);
-        const token = requireString(body.token, "token", 128);
-        const username = requireString(body.username, "username", 64);
-        const password = requireString(body.password, "password", 256);
-        await accounts.bootstrapOwner(token, username, password);
-        const login = await accounts.login(username, password);
-        sendJson(res, 200, { user: login.user, expiresAt: login.expiresAt }, { "Set-Cookie": login.cookie });
-        return;
-      }
+      if (await handleGatewayAccountsRequest(accountsRouteContext, req, res, url, method, "main")) return;
 
-      // 后台管理入口：只允许名为 admin 的管理员账号登录；普通用户仍走 /api/auth/login（Bot 界面/好友）
-      if (method === "POST" && pathname === "/api/admin/login") {
-        const body = await readJson(req);
-        const username = requireString(body.username, "username", 64).trim();
-        const password = requireString(body.password, "password", 256);
-        if (username.toLowerCase() !== "admin") {
-          const key = clientAddress(req);
-          loginLimiter.check(key);
-          loginLimiter.fail(key);
-          throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
-        }
-        const result = await attemptLogin(req, username, password);
-        if (result.user.name.toLowerCase() !== "admin" || (result.user.role !== "owner" && result.user.role !== "admin")) {
-          await accounts.logout(result.cookie);
-          throw new HttpError(403, "ADMIN_ONLY", "只有 admin 可以登录管理后台");
-        }
-        sendJson(res, 200, { user: result.user, expiresAt: result.expiresAt }, { "Set-Cookie": result.cookie });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/login") {
-        const body = await readJson(req);
-        const result = await attemptLogin(
-          req,
-          requireString(body.username, "username", 64),
-          requireString(body.password, "password", 256),
-        );
-        sendJson(res, 200, { user: result.user, expiresAt: result.expiresAt }, { "Set-Cookie": result.cookie });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/change-password") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const oldPassword = requireString(body.oldPassword, "oldPassword", 256);
-        const newPassword = requireString(body.newPassword, "newPassword", 256);
-        if (newPassword.length < 6) throw new HttpError(422, "WEAK_PASSWORD", "密码至少 6 位");
-        const ok = await accounts.users.changePassword(user.id, oldPassword, newPassword);
-        if (!ok) throw new HttpError(401, "INVALID_CREDENTIALS", "原密码错误");
-        await accounts.sessions.revokeAllForUser(user.id);
-        await recordAudit(req, {
-          action: "auth.change_password",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "user",
-          targetId: user.id,
-        });
-        sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/logout") {
-        let actor: User | null = null;
-        try {
-          actor = accounts.requireUser(req.headers.cookie);
-        } catch {
-          actor = null;
-        }
-        await accounts.logout(req.headers.cookie);
-        if (actor) {
-          await recordAudit(req, {
-            action: "auth.logout",
-            actorUserId: actor.id,
-            actorName: actor.name,
-            targetType: "user",
-            targetId: actor.id,
-          });
-        }
-        sendJson(res, 200, { ok: true }, { "Set-Cookie": accounts.logoutCookie() });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/auth/me") {
-        const user = requireUser(req);
-        sendJson(res, 200, { user, privacy: social.privacyOf(user.id) });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/me/sessions") {
-        const user = requireUser(req);
-        const currentId = accounts.currentSessionId(req.headers.cookie);
-        const sessions = accounts.sessions.listForUser(user.id).map((session) => ({
-          id: session.id,
-          expiresAt: session.expiresAt,
-          current: session.id === currentId,
-        }));
-        sendJson(res, 200, { sessions });
-        return;
-      }
-      const mySessionMatch = /^\/api\/me\/sessions\/([^/]+)$/.exec(pathname);
-      if (method === "DELETE" && mySessionMatch) {
-        const user = requireUser(req);
-        const sessionId = decodeURIComponent(mySessionMatch[1]!);
-        if (sessionId === accounts.currentSessionId(req.headers.cookie)) {
-          throw new HttpError(409, "CURRENT_SESSION", "当前设备会话请使用退出登录");
-        }
-        const owned = accounts.sessions.listForUser(user.id).some((session) => session.id === sessionId);
-        if (!owned) throw new HttpError(404, "SESSION_NOT_FOUND", "会话不存在或已过期");
-        await accounts.sessions.revoke(sessionId);
-        await recordAudit(req, {
-          action: "auth.session_revoked",
-          actorUserId: user.id,
-          actorName: user.name,
-          targetType: "session",
-          targetId: sessionId,
-        });
-        // 该用户的长连接无法区分会话，统一断开后由有效设备自动重连；被撤销设备将无法再认证
-        events.closeUser(user.id);
-        transportHub.closeUserConnections(user.id, 4001, "会话已撤销，请重新登录");
-        transportSignaling?.revokeUser(user.id);
-        tunnel.closeEntryConnections([], "会话已撤销，请重新登录", user.id);
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/auth/users") {
-        requireAdmin(req);
-        sendJson(res, 200, { users: accounts.users.list() });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/auth/users") {
-        const actor = requireAdmin(req);
-        const body = await readJson(req);
-        const username = typeof body.username === "string" ? body.username : requireString(body.name, "username", 64);
-        const user = await accounts.createUser(
-          username,
-          requireString(body.password, "password", 256),
-          requireRole(body.role ?? "member"),
-        );
-        await recordAudit(req, {
-          action: "user.create",
-          actorUserId: actor.id,
-          actorName: actor.name,
-          targetType: "user",
-          targetId: user.id,
-          detail: { username: user.name, role: user.role },
-        });
-        sendJson(res, 201, { user });
-        return;
-      }
-      const resetMatch = /^\/api\/auth\/users\/([^/]+)\/reset-password$/.exec(pathname);
-      if (method === "POST" && resetMatch) {
-        const actor = requireAdmin(req);
-        const body = await readJson(req);
-        const targetId = decodeURIComponent(resetMatch[1]!);
-        await accounts.resetPassword(targetId, requireString(body.password, "password", 256));
-        await revokeUserAccess(targetId);
-        await recordAudit(req, {
-          action: "user.password_reset",
-          actorUserId: actor.id,
-          actorName: actor.name,
-          targetType: "user",
-          targetId,
-        });
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      const userMatch = /^\/api\/auth\/users\/([^/]+)$/.exec(pathname);
-      if (userMatch) {
-        const targetId = decodeURIComponent(userMatch[1]!);
-        if (method === "PATCH") {
-          const actor = requireAdmin(req);
-          const body = await readJson(req);
-          if (body.role !== undefined) {
-            await accounts.setRole(targetId, requireRole(body.role));
-            await recordAudit(req, {
-              action: "user.role_change",
-              actorUserId: actor.id,
-              actorName: actor.name,
-              targetType: "user",
-              targetId,
-              detail: { role: String(body.role) },
-            });
-          }
-          if (body.password !== undefined) {
-            await accounts.resetPassword(targetId, requireString(body.password, "password", 256));
-            await revokeUserAccess(targetId);
-            await recordAudit(req, {
-              action: "user.password_reset",
-              actorUserId: actor.id,
-              actorName: actor.name,
-              targetType: "user",
-              targetId,
-            });
-          }
-          sendJson(res, 200, { user: accounts.user(targetId) });
-          return;
-        }
-        if (method === "DELETE") {
-          const actor = requireAdmin(req);
-          const target = accounts.user(targetId);
-          if (!target) throw new HttpError(404, "USER_NOT_FOUND", "用户不存在");
-          if (target.role === "owner") throw new HttpError(409, "CANNOT_DELETE", "不能删除 owner 账号");
-          events.closeUser(targetId);
-          events.clearReplay(targetId);
-          const hostCleanup = await hosts.cleanupUser(targetId);
-          await Promise.all([
-            social.cleanupUser(targetId),
-            dm.cleanupUser(targetId),
-            push.cleanupUser(targetId),
-          ]);
-          await accounts.deleteUser(targetId);
-          transportHub.closeUserConnections(targetId, 4001, "账号已删除");
-          transportSignaling?.revokeUser(targetId);
-          tunnel.closeEntryConnections(hostCleanup.touchedHostIds, "账号已删除", targetId);
-          for (const hostId of hostCleanup.deletedHostIds) {
-            teardownHost(hostId, "host owner deleted");
-          }
-          for (const hostId of hostCleanup.touchedHostIds) presence?.evaluateHost(hostId);
-          // 主电脑被删除的其他用户：home 映射已清理，需要逐个重算在线态并广播离线
-          for (const affectedUserId of hostCleanup.affectedUserIds) presence?.evaluate(affectedUserId);
-          await recordAudit(req, {
-            action: "user.delete",
-            actorUserId: actor.id,
-            actorName: actor.name,
-            targetType: "user",
-            targetId,
-            detail: { username: target.name },
-          });
-          sendNoContent(res);
-          return;
-        }
-      }
-
-      // ---- 隐私与用户搜索 ----
-      if (method === "GET" && pathname === "/api/me/privacy") {
-        const user = requireUser(req);
-        sendJson(res, 200, { privacy: social.privacyOf(user.id) });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/push/status") {
-        const user = requireUser(req);
-        sendJson(res, 200, { ok: true, ...push.status(user.id) });
-        return;
-      }
-      if (method === "PATCH" && pathname === "/api/me/privacy") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const privacy = await social.updatePrivacy(user.id, {
-          ...(body.searchableByHandle !== undefined
-            ? { searchableByHandle: body.searchableByHandle as boolean }
-            : {}),
-          ...(body.requestPolicy !== undefined
-            ? { requestPolicy: body.requestPolicy as never }
-            : {}),
-          ...(body.showOnline !== undefined ? { showOnline: body.showOnline as boolean } : {}),
-        });
-        // 隐私切换立即重算对外可见在线态并通知好友（关闭后好友端圆点同步熄灭）
-        presence.evaluate(user.id);
-        sendJson(res, 200, { privacy });
-        return;
-      }
       if (method === "GET" && pathname === "/api/users/search") {
         const user = requireUser(req);
         const found = social.searchByHandle(user.id, url.searchParams.get("handle") ?? "");
@@ -2528,52 +2348,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         if (pathname.startsWith("/portal-api/")) {
           throw new HttpError(404, "NOT_FOUND", "接口不存在");
         }
-        if (pathname.startsWith("/api/push/")) {
-          let pushUser: User;
-          try {
-            pushUser = accounts.requireUser(req.headers.cookie);
-          } catch {
-            sendJson(res, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
-            return;
-          }
-          await renewEntrySession(req, res);
-          if (method === "GET" && pathname === "/api/push/status") {
-            sendJson(res, 200, { ok: true, ...push.status(pushUser.id) });
-            return;
-          }
-          if (method === "POST" && pathname === "/api/push/subscribe") {
-            const body = await readJson(req);
-            if (!body.subscription || typeof body.subscription !== "object") {
-              throw new HttpError(422, "INVALID_PUSH_SUBSCRIPTION", "subscription object is required");
-            }
-            try {
-              const status = await push.subscribe(
-                pushUser.id,
-                body.subscription,
-                typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : undefined,
-              );
-              sendJson(res, 200, { ok: true, ...status });
-            } catch (error) {
-              if (error instanceof Error && error.message === "INVALID_PUSH_SUBSCRIPTION") {
-                throw new HttpError(422, "INVALID_PUSH_SUBSCRIPTION", "invalid push subscription");
-              }
-              throw error;
-            }
-            return;
-          }
-          if (method === "POST" && pathname === "/api/push/unsubscribe") {
-            const body = await readJson(req);
-            const endpoint = requireString(body.endpoint, "endpoint", 4096).trim();
-            sendJson(res, 200, { ok: true, ...(await push.unsubscribe(pushUser.id, endpoint)) });
-            return;
-          }
-          if (method === "POST" && pathname === "/api/push/test") {
-            const result = await push.test(pushUser.id);
-            sendJson(res, 200, { ok: true, ...result });
-            return;
-          }
-          throw new HttpError(404, "NOT_FOUND", "接口不存在");
-        }
+        if (await handleGatewayAccountsRequest(accountsRouteContext, req, res, url, method, "entry")) return;
 
         let user: User | null = null;
         try {

@@ -49,3 +49,14 @@ export {
   type SqliteAuthSessionStoreOptions,
   type SqliteAuthUserStoreOptions,
 } from "./sqlite-auth.ts";
+export {
+  gatewayHostMigrations,
+  hostsRuntimeMigration,
+} from "./host-migrations.ts";
+export {
+  HOST_HEARTBEAT_TIMEOUT_MS,
+  importLegacyHostsJsonIfNeeded,
+  SqliteHostStore,
+  type LegacyHostImportResult,
+  type SqliteHostStoreOptions,
+} from "./sqlite-hosts.ts";

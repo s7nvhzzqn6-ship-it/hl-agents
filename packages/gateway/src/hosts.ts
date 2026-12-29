@@ -2,75 +2,32 @@
  * Gateway 主机注册、成员、邀请、主电脑归属与唯一桌面控制用户。
  * 共享电脑强隔离的运行时在 Host/桌面端实现；Gateway 负责身份、成员关系与权限事实。
  */
-import { randomBytes, createHash, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { GatewayHostView, HostBotSummary, HostInviteSummary, HostInviteView, HostMemberRole, User } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import type { GatewayAccounts } from "./accounts.ts";
+import type { SqliteDatabase } from "./storage/database.ts";
+import {
+  HOST_HEARTBEAT_TIMEOUT_MS,
+  hashSecret,
+  isHostRole,
+  ROLE_RANK,
+  sanitizeBots,
+  SqliteHostStore,
+  type HostInviteRecord,
+  type HostMemberRecord,
+  type HostRecord,
+} from "./storage/sqlite-hosts.ts";
 import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 
 export type { HostBotSummary };
+export { HOST_HEARTBEAT_TIMEOUT_MS };
 
-/** Host 正常心跳间隔约 10s；超过该阈值（同时兼容旧版 30s 心跳）未收到心跳即判离线 */
-export const HOST_HEARTBEAT_TIMEOUT_MS = 45_000;
-
-function sanitizeBots(value: unknown): HostBotSummary[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const out: HostBotSummary[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as Record<string, unknown>;
-    if (typeof record.id !== "string" || !record.id.trim() || typeof record.name !== "string") continue;
-    out.push({
-      id: record.id.trim().slice(0, 128),
-      name: record.name.trim().slice(0, 80),
-      ...(record.primary === true ? { primary: true } : {}),
-      ...(typeof record.group === "string" && record.group.trim()
-        ? { group: record.group.trim().slice(0, 60) }
-        : {}),
-      ...(typeof record.phase === "string" ? { phase: record.phase.slice(0, 32) } : {}),
-    });
-    if (out.length >= 100) break;
-  }
-  return out;
-}
-
-interface HostRecord {
-  id: string;
-  ownerUserId: string;
-  name: string;
-  platform: string;
-  version?: string;
-  endpoint?: string;
-  status: "online" | "offline";
-  desktopControlUserId: string;
-  secretHash: string;
-  /** 最近心跳上报的 Bot 摘要（只用于 Gateway 概览/日常门户展示） */
-  bots?: HostBotSummary[];
-  createdAt: number;
-  lastSeenAt?: number;
-  /** 最近一次 HTTP 心跳或隧道建连时间；超过阈值未刷新即视为离线 */
-  lastHeartbeatAt?: number;
-}
-
-interface HostMemberRecord {
-  hostId: string;
-  userId: string;
-  role: HostMemberRole;
-  createdAt: number;
-}
-
-interface HostInviteRecord {
-  id: string;
-  tokenHash: string;
-  hostId: string;
-  role: Exclude<HostMemberRole, "owner">;
-  createdBy: string;
-  createdAt: number;
-  expiresAt: number;
-  usedAt?: number;
-  usedBy?: string;
-  revokedAt?: number;
+/** HostStore 可选 SQLite 运行时配置；未提供 database 时保持 JSON 文件存储。 */
+export interface HostStoreOptions {
+  database?: SqliteDatabase;
+  maxHostsPerUser?: number;
 }
 
 interface HostState {
@@ -80,36 +37,44 @@ interface HostState {
   homes: Record<string, string>;
 }
 
-const ROLE_RANK: Record<HostMemberRole, number> = {
-  owner: 0,
-  admin: 1,
-  member: 2,
-  viewer: 3,
-};
-
-function hashSecret(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-function isHostRole(value: unknown): value is HostMemberRole {
-  return value === "owner" || value === "admin" || value === "member" || value === "viewer";
-}
-
 export class HostStore {
   private readonly file: string;
   private readonly accounts: GatewayAccounts;
   private readonly writer: JsonPersistQueue;
   private readonly logger?: GatewayLogger;
+  private readonly sqlite?: SqliteHostStore;
+  private readonly maxHostsPerUser?: number;
   private state: HostState = { hosts: [], members: [], invites: [], homes: {} };
 
-  constructor(dataDir: string, accounts: GatewayAccounts, logger?: GatewayLogger) {
+  constructor(
+    dataDir: string,
+    accounts: GatewayAccounts,
+    loggerOrOptions?: GatewayLogger | HostStoreOptions,
+    maybeOptions: HostStoreOptions = {},
+  ) {
+    const logger = typeof loggerOrOptions === "function" ? loggerOrOptions : undefined;
+    const options =
+      typeof loggerOrOptions === "function" || loggerOrOptions === undefined
+        ? maybeOptions
+        : loggerOrOptions;
     this.file = path.join(dataDir, "gateway-hosts.json");
     this.accounts = accounts;
     this.logger = logger;
     this.writer = new JsonPersistQueue(this.file, logger);
+    const maxHosts = options.maxHostsPerUser;
+    this.maxHostsPerUser =
+      maxHosts !== undefined && Number.isFinite(maxHosts) && maxHosts > 0
+        ? Math.floor(maxHosts)
+        : undefined;
+    if (options.database) {
+      const sqliteOptions =
+        this.maxHostsPerUser !== undefined ? { maxHostsPerUser: this.maxHostsPerUser } : {};
+      this.sqlite = new SqliteHostStore(options.database, accounts, sqliteOptions);
+    }
   }
 
   async load(): Promise<void> {
+    if (this.sqlite) return this.sqlite.load();
     const loaded = await loadJsonState<Partial<HostState>>(
       this.file,
       (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<HostState>) : null),
@@ -148,6 +113,7 @@ export class HostStore {
   }
 
   flush(): Promise<void> {
+    if (this.sqlite) return this.sqlite.flush();
     return this.writer.flush();
   }
 
@@ -192,6 +158,7 @@ export class HostStore {
   }
 
   listHosts(userId: string): GatewayHostView[] {
+    if (this.sqlite) return this.sqlite.listHosts(userId);
     const out: GatewayHostView[] = [];
     for (const host of this.state.hosts) {
       const member = this.memberOf(host.id, userId);
@@ -204,6 +171,7 @@ export class HostStore {
   }
 
   getHostView(userId: string, hostId: string): GatewayHostView {
+    if (this.sqlite) return this.sqlite.getHostView(userId, hostId);
     const member = this.requireMember(hostId, userId, "viewer");
     const host = this.state.hosts.find((entry) => entry.id === hostId)!;
     return this.view(host, userId, member.role);
@@ -219,6 +187,7 @@ export class HostStore {
     endpoint?: string;
     bots: HostBotSummary[];
   }> {
+    if (this.sqlite) return this.sqlite.botsForUser(userId);
     return this.state.hosts
       .filter((host) => host.ownerUserId === userId)
       .map((host) => ({
@@ -247,6 +216,7 @@ export class HostStore {
     bots: HostBotSummary[];
     members: Array<{ userId: string; name: string; role: HostMemberRole }>;
   }> {
+    if (this.sqlite) return this.sqlite.adminList();
     return this.state.hosts.map((host) => ({
       id: host.id,
       ownerUserId: host.ownerUserId,
@@ -271,16 +241,19 @@ export class HostStore {
 
   /** 某 Host 的所有者 userId（在线状态与主电脑语义判定用） */
   ownerOfHost(hostId: string): string | undefined {
+    if (this.sqlite) return this.sqlite.ownerOfHost(hostId);
     return this.state.hosts.find((entry) => entry.id === hostId)?.ownerUserId;
   }
 
   /** 用户作为 owner 持有的 Host 数量（注册配额用） */
   ownedHostCount(userId: string): number {
+    if (this.sqlite) return this.sqlite.ownedHostCount(userId);
     return this.state.hosts.filter((entry) => entry.ownerUserId === userId).length;
   }
 
   /** 可接收某 Host 通知的成员 userId（含 owner，去重） */
   memberUserIds(hostId: string): string[] {
+    if (this.sqlite) return this.sqlite.memberUserIds(hostId);
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) return [];
     const ids = new Set<string>([host.ownerUserId]);
@@ -292,6 +265,7 @@ export class HostStore {
 
   /** 以该 Host 为主电脑的全部用户（Host 上下线时逐一重算这些用户的在线态） */
   usersWithHomeHost(hostId: string): string[] {
+    if (this.sqlite) return this.sqlite.usersWithHomeHost(hostId);
     const out: string[] = [];
     for (const [userId, homeHostId] of Object.entries(this.state.homes)) {
       if (homeHostId === hostId) out.push(userId);
@@ -300,6 +274,7 @@ export class HostStore {
   }
 
   homeHostId(userId: string): string | undefined {
+    if (this.sqlite) return this.sqlite.homeHostId(userId);
     const hostId = this.state.homes[userId];
     if (!hostId) return undefined;
     if (!this.memberOf(hostId, userId)) return undefined;
@@ -308,6 +283,7 @@ export class HostStore {
 
   /** 把当前用户可访问的某台 Host 设为新的主电脑（homeHostId） */
   async setHomeHost(userId: string, hostId: string): Promise<GatewayHostView> {
+    if (this.sqlite) return this.sqlite.setHomeHost(userId, hostId);
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
     const member = this.memberOf(hostId, userId);
@@ -329,6 +305,7 @@ export class HostStore {
       makeHome?: boolean;
     },
   ): Promise<{ host: GatewayHostView; hostSecret: string }> {
+    if (this.sqlite) return this.sqlite.registerHost(userId, input);
     const name = input.name?.trim();
     if (!name) throw new HttpError(422, "INVALID_HOST_NAME", "主机名称不能为空");
     if (name.length > 60) throw new HttpError(422, "INVALID_HOST_NAME", "主机名称过长");
@@ -338,6 +315,9 @@ export class HostStore {
     }
     if (this.state.hosts.some((entry) => entry.id === id)) {
       throw new HttpError(409, "HOST_EXISTS", "主机 ID 已存在");
+    }
+    if (this.maxHostsPerUser !== undefined && this.ownedHostCount(userId) >= this.maxHostsPerUser) {
+      throw new HttpError(409, "HOST_LIMIT_REACHED", `每个账号最多可注册 ${this.maxHostsPerUser} 台电脑`);
     }
     const now = Date.now();
     const hostSecret = randomBytes(32).toString("hex");
@@ -369,6 +349,7 @@ export class HostStore {
     hostId: string,
     input: { role?: unknown; expiresInMs?: number },
   ): Promise<HostInviteView> {
+    if (this.sqlite) return this.sqlite.invite(actorUserId, hostId, input);
     const member = this.requireMember(hostId, actorUserId, "admin");
     const role = input.role ?? "member";
     if (role !== "admin" && role !== "member" && role !== "viewer") {
@@ -424,6 +405,7 @@ export class HostStore {
 
   /** 查看主机邀请记录（不返回一次性 token / hash） */
   async listInvites(actorUserId: string, hostId: string): Promise<HostInviteSummary[]> {
+    if (this.sqlite) return this.sqlite.listInvites(actorUserId, hostId);
     this.requireMember(hostId, actorUserId, "admin");
     return this.state.invites
       .filter((entry) => entry.hostId === hostId)
@@ -433,6 +415,7 @@ export class HostStore {
 
   /** 撤销尚未使用的邀请 */
   async revokeInvite(actorUserId: string, inviteId: string): Promise<HostInviteSummary> {
+    if (this.sqlite) return this.sqlite.revokeInvite(actorUserId, inviteId);
     const invite = this.state.invites.find((entry) => entry.id === inviteId);
     if (!invite) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请不存在");
     this.requireMember(invite.hostId, actorUserId, "admin");
@@ -446,6 +429,7 @@ export class HostStore {
 
   /** 接受邀请加入共享 Host；只有用户还没有主电脑时才把该 Host 设为主电脑 */
   async acceptInvite(userId: string, token: string): Promise<GatewayHostView> {
+    if (this.sqlite) return this.sqlite.acceptInvite(userId, token);
     const tokenHash = hashSecret(token);
     const invite = this.state.invites.find((entry) => entry.tokenHash === tokenHash);
     if (!invite) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请不存在");
@@ -473,6 +457,7 @@ export class HostStore {
     targetUserId: string,
     role: unknown,
   ): Promise<GatewayHostView> {
+    if (this.sqlite) return this.sqlite.updateMemberRole(actorUserId, hostId, targetUserId, role);
     if (!isHostRole(role) || role === "owner") {
       throw new HttpError(422, "INVALID_ROLE", "成员角色只能是 admin / member / viewer");
     }
@@ -489,6 +474,7 @@ export class HostStore {
   }
 
   async removeMember(actorUserId: string, hostId: string, targetUserId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.removeMember(actorUserId, hostId, targetUserId);
     const actor = this.requireMember(hostId, actorUserId, "admin");
     const target = this.memberOf(hostId, targetUserId);
     if (!target) throw new HttpError(404, "MEMBER_NOT_FOUND", "成员不存在");
@@ -516,6 +502,7 @@ export class HostStore {
     hostId: string,
     targetUserId: string,
   ): Promise<GatewayHostView> {
+    if (this.sqlite) return this.sqlite.setDesktopControlUser(actorUserId, hostId, targetUserId);
     const actor = this.requireMember(hostId, actorUserId, "viewer");
     if (actor.role !== "owner") throw new HttpError(403, "FORBIDDEN", "只有主机所有者可指定桌面控制用户");
     const target = this.memberOf(hostId, targetUserId);
@@ -531,6 +518,7 @@ export class HostStore {
     hostId: string,
     input: { name?: string; endpoint?: string; version?: string; status?: "online" | "offline" },
   ): Promise<GatewayHostView> {
+    if (this.sqlite) return this.sqlite.updateHost(actorUserId, hostId, input);
     const actor = this.requireMember(hostId, actorUserId, "admin");
     const host = this.state.hosts.find((entry) => entry.id === hostId)!;
     if (input.name !== undefined) {
@@ -550,6 +538,7 @@ export class HostStore {
   }
 
   verifyHostSecret(hostId: string, hostSecret: string): { id: string; ownerUserId: string } {
+    if (this.sqlite) return this.sqlite.verifyHostSecret(hostId, hostSecret);
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host || host.secretHash !== hashSecret(hostSecret)) {
       throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
@@ -571,6 +560,7 @@ export class HostStore {
     endpoint?: string;
     lastSeenAt?: number;
   } | null {
+    if (this.sqlite) return this.sqlite.hostSelf(hostId);
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) return null;
     return {
@@ -592,6 +582,7 @@ export class HostStore {
    * 使用随机未知 secret 覆盖 hash，让旧 Host 心跳/隧道立刻 401；Host 下一次登录需走 rotate-secret 重新领取。
    */
   async revokeHostSecretsForUser(userId: string): Promise<string[]> {
+    if (this.sqlite) return this.sqlite.revokeHostSecretsForUser(userId);
     const ids: string[] = [];
     for (const host of this.state.hosts) {
       if (host.ownerUserId !== userId) continue;
@@ -609,6 +600,7 @@ export class HostStore {
     userId: string,
     hostId: string,
   ): Promise<{ host: GatewayHostView; hostSecret: string }> {
+    if (this.sqlite) return this.sqlite.rotateHostSecret(userId, hostId);
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
     const member = this.memberOf(hostId, userId);
@@ -625,6 +617,7 @@ export class HostStore {
 
   /** 用户移除自己的 Host（解绑/清理旧主机；会同时清理成员、邀请与主电脑映射） */
   async removeHost(userId: string, hostId: string): Promise<string> {
+    if (this.sqlite) return this.sqlite.removeHost(userId, hostId);
     const member = this.memberOf(hostId, userId);
     if (!member) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
     if (member.role !== "owner") throw new HttpError(403, "FORBIDDEN", "只有主机所有者可以移除主机");
@@ -646,6 +639,7 @@ export class HostStore {
 
   /** 心跳是否仍在有效期内（调用方还需结合实时隧道判断是否可访问） */
   isHeartbeatFresh(hostId: string, now = Date.now(), timeoutMs = HOST_HEARTBEAT_TIMEOUT_MS): boolean {
+    if (this.sqlite) return this.sqlite.isHeartbeatFresh(hostId, now, timeoutMs);
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) return false;
     const last = this.heartbeatTimestamp(host);
@@ -654,6 +648,7 @@ export class HostStore {
 
   /** 把心跳超时的 online 记录落盘为 offline；返回本次过期的 Host（不覆盖 lastSeenAt，保留最后在线时间） */
   async expireStaleHosts(now = Date.now(), timeoutMs = HOST_HEARTBEAT_TIMEOUT_MS): Promise<string[]> {
+    if (this.sqlite) return this.sqlite.expireStaleHosts(now, timeoutMs);
     const expired: string[] = [];
     for (const host of this.state.hosts) {
       if (host.status !== "online") continue;
@@ -668,6 +663,7 @@ export class HostStore {
 
   /** 隧道连接/断开时更新在线状态（Host 主动出站 WS 的真实连接状态） */
   async setPresence(hostId: string, online: boolean): Promise<void> {
+    if (this.sqlite) return this.sqlite.setPresence(hostId, online);
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) return;
     const next = online ? "online" : "offline";
@@ -683,6 +679,7 @@ export class HostStore {
 
   /** Host 是否就是该用户的主电脑 */
   isHomeHost(userId: string, hostId: string): boolean {
+    if (this.sqlite) return this.sqlite.isHomeHost(userId, hostId);
     return this.homeHostId(userId) === hostId;
   }
 
@@ -697,6 +694,7 @@ export class HostStore {
     bots?: unknown,
     endpoint?: unknown,
   ): Promise<void> {
+    if (this.sqlite) return this.sqlite.heartbeat(hostId, hostSecret, bots, endpoint);
     const host = this.verifyHostSecret(hostId, hostSecret) && this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
     const now = Date.now();
@@ -719,6 +717,7 @@ export class HostStore {
     targetUserId: string,
     role: Exclude<HostMemberRole, "owner">,
   ): Promise<{ invite: HostInviteView; target: User }> {
+    if (this.sqlite) return this.sqlite.inviteByUserId(actorUserId, hostId, targetUserId, role);
     const invite = await this.invite(actorUserId, hostId, { role });
     return { invite, target: this.accounts.requireUserById(targetUserId) };
   }
@@ -732,6 +731,7 @@ export class HostStore {
   async cleanupUser(
     userId: string,
   ): Promise<{ deletedHostIds: string[]; touchedHostIds: string[]; affectedUserIds: string[] }> {
+    if (this.sqlite) return this.sqlite.cleanupUser(userId);
     const deletedHostIds = this.state.hosts
       .filter((entry) => entry.ownerUserId === userId)
       .map((entry) => entry.id);
