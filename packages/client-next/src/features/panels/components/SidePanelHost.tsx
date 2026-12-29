@@ -275,9 +275,9 @@ export function SidePanelHost({
       <Group
         orientation="horizontal"
         id="side-panel-group"
-        className={cn("flex h-full min-h-0 w-full min-w-0", className)}
+        className={cn("flex h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden", className)}
       >
-        <Panel id="side-panel-main" minSize="25%" className="min-h-0 min-w-0">
+        <Panel id="side-panel-main" minSize="25%" className="h-full min-h-0 min-w-0 overflow-hidden">
           {children}
         </Panel>
         {isOpen && kind !== null ? (
@@ -295,7 +295,7 @@ export function SidePanelHost({
               maxSize="75%"
               groupResizeBehavior="preserve-pixel-size"
               onResize={saveWidth(kind)}
-              className="min-h-0 min-w-0"
+              className="h-full min-h-0 min-w-0 overflow-hidden"
             >
               {panelSurface}
             </Panel>

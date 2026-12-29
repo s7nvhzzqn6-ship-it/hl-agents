@@ -91,10 +91,12 @@ export function AgentDetailPage() {
         bot ? (
           <Link
             to={`/chats?bot=${encodeURIComponent(bot.id)}`}
-            className={buttonVariants({ variant: "primary", size: "sm" })}
+            className={`${buttonVariants({ variant: "primary", size: "sm" })} min-h-9 sm:min-h-8`}
+            aria-label="与助理对话"
+            title="与助理对话"
           >
             <MessageSquare size={13} />
-            对话
+            <span className="hidden sm:inline">对话</span>
           </Link>
         ) : undefined
       }
@@ -146,15 +148,21 @@ export function AgentDetailPage() {
   return (
     <PageLayout header={header}>
       <Tabs value={activeTab} onValueChange={(value) => setTab(value as TabKey)} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList className="h-auto max-w-full flex-wrap">
-            {visibleTabs.map((item) => (
-              <TabsTrigger key={item.key} value={item.key}>
-                {item.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-3)]">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="thin-scroll max-w-full min-w-0 overflow-x-auto overscroll-x-contain pb-1">
+            <TabsList className="h-auto w-max flex-nowrap" aria-label="助理配置分区">
+              {visibleTabs.map((item) => (
+                <TabsTrigger
+                  key={item.key}
+                  value={item.key}
+                  className="min-h-9 shrink-0 whitespace-nowrap px-3 sm:min-h-7 sm:px-2.5"
+                >
+                  {item.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--text-3)]">
             <Clock size={12} />
             最近活跃 {formatRelativeTime(bot.lastActiveAt)}
           </div>

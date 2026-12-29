@@ -92,7 +92,7 @@ export function ActiveBotBanner({
           value={bot.id}
           aria-label="切换当前 Bot"
           onChange={(event) => onSelect(event.target.value)}
-          className="h-8 w-auto max-w-[180px] text-[12px]"
+          className="h-8 w-full max-w-full text-[12px] sm:w-auto sm:max-w-[180px]"
         >
           {bots.map((item) => (
             <option key={item.id} value={item.id}>

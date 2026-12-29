@@ -113,7 +113,7 @@ export function KnowledgeDocPane({
                 {selectedDoc.updatedBy === "bot" ? "Bot" : "用户"}更新
               </button>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-1">
+            <div className="flex w-full flex-wrap items-center gap-1 sm:w-auto sm:shrink-0">
               <Button variant="secondary" size="sm" onClick={() => onEdit(selectedDoc)} icon={<Pencil size={12} />}>
                 编辑
               </Button>
@@ -163,13 +163,15 @@ export function KnowledgeDocPane({
               </Button>
             </div>
           </div>
-          <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          <div className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-4">
             {loading && !selectedDoc.body ? (
               <LoadingState label="正在读取正文…" />
             ) : error && !selectedDoc.body ? (
               <ErrorState title="正文加载失败" message={error} onRetry={onRetry} />
             ) : selectedDoc.body.trim() ? (
-              <MarkdownBody text={selectedDoc.body} />
+              <div className="thin-scroll min-w-0 max-w-full overflow-x-auto">
+                <MarkdownBody text={selectedDoc.body} />
+              </div>
             ) : (
               <p className="text-[12.5px] text-[var(--text-3)]">这篇知识还没有正文。</p>
             )}

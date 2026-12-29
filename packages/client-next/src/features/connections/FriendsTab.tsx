@@ -178,7 +178,7 @@ export function FriendsTab({
                     <Avatar name={request.from.name} seed={request.from.id} size={32} />
                     <div className="min-w-[120px] flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-medium text-[var(--text-1)]">
+                        <span className="min-w-0 break-words text-[13px] font-medium text-[var(--text-1)]">
                           {request.from.name}
                         </span>
                         <span className="text-[11px] text-[var(--text-3)]">
@@ -186,7 +186,7 @@ export function FriendsTab({
                         </span>
                       </div>
                       {request.message ? (
-                        <div className="mt-1 rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11.5px] leading-4 text-[var(--text-2)]">
+                        <div className="mt-1 break-words rounded-lg bg-[var(--surface-2)] px-2 py-1 text-[11.5px] leading-4 text-[var(--text-2)]">
                           {request.message}
                         </div>
                       ) : null}
@@ -286,7 +286,7 @@ export function FriendsTab({
       </div>
 
       <Card>
-        <CardHeader>
+        <CardHeader className="flex-wrap">
           <div>
             <CardTitle>好友</CardTitle>
             <p className="mt-0.5 text-[11.5px] text-[var(--text-3)]">

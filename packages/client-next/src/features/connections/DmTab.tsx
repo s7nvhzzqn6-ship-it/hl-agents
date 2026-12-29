@@ -221,7 +221,7 @@ export function DmTab({
           <CardTitle className="text-[12.5px]">会话</CardTitle>
           <Badge tone="neutral">{sortedConversations.length}</Badge>
         </CardHeader>
-        <div className="flex gap-2 overflow-x-auto p-2 sm:flex-1 sm:flex-col sm:overflow-y-auto sm:overflow-x-visible">
+        <div className="thin-scroll flex gap-2 overflow-x-auto p-2 sm:min-h-0 sm:flex-1 sm:flex-col sm:overflow-y-auto sm:overflow-x-visible">
           {sortedConversations.length === 0 ? (
             <div className="px-2 py-3 text-center text-[11.5px] leading-4 text-[var(--text-3)] sm:text-left">
               暂无会话，从好友列表选择一位好友开始私聊。

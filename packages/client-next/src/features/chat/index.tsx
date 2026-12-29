@@ -258,6 +258,7 @@ function ChatSession({ bot }: { bot: BotSummary }) {
                 <IconButton
                   label="搜索"
                   tooltip="搜索（Ctrl/⌘ K）"
+                  className="hidden md:inline-flex"
                   onClick={() => setSearchOpen(true)}
                 >
                   <Search size={15} />
@@ -265,6 +266,7 @@ function ChatSession({ bot }: { bot: BotSummary }) {
                 <IconButton
                   label="会话记录"
                   tooltip="会话记录"
+                  className="hidden md:inline-flex"
                   onClick={() => {
                     setHistoryFocusId(null);
                     setHistoryOpen(true);
@@ -272,12 +274,18 @@ function ChatSession({ bot }: { bot: BotSummary }) {
                 >
                   <History size={15} />
                 </IconButton>
-                <IconButton label="语音通话" tooltip="语音通话" onClick={() => void openVoice()}>
+                <IconButton
+                  label="语音通话"
+                  tooltip="语音通话"
+                  className="hidden md:inline-flex"
+                  onClick={() => void openVoice()}
+                >
                   <Mic size={15} />
                 </IconButton>
                 <IconButton
                   label="侧边面板"
                   tooltip="工作区 / 面板"
+                  className="hidden md:inline-flex"
                   onClick={() => sidePanel.toggle("workspace")}
                 >
                   <PanelRight size={15} />
@@ -292,6 +300,25 @@ function ChatSession({ bot }: { bot: BotSummary }) {
                   </IconButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem className="md:hidden" onSelect={() => setSearchOpen(true)}>
+                    <Search size={13} />
+                    搜索
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className="md:hidden"
+                    onSelect={() => {
+                      setHistoryFocusId(null);
+                      setHistoryOpen(true);
+                    }}
+                  >
+                    <History size={13} />
+                    会话记录
+                  </DropdownMenuItem>
+                  <DropdownMenuItem className="md:hidden" onSelect={() => void openVoice()}>
+                    <Mic size={13} />
+                    语音通话
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator className="md:hidden" />
                   <DropdownMenuItem onSelect={() => sidePanel.open("workspace")}>
                     <FolderOpen size={13} />
                     工作区
@@ -339,6 +366,7 @@ function ChatSession({ bot }: { bot: BotSummary }) {
             <>
               <div
                 ref={scrollRef}
+                data-page-scroll
                 onScroll={handleScroll}
                 className="thin-scroll min-h-0 flex-1 overflow-y-auto"
               >
@@ -474,6 +502,7 @@ function ChatSession({ bot }: { bot: BotSummary }) {
 
 export function ChatPage() {
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const botsQuery = useQuery({
     queryKey: ["bots"],
     queryFn: () => api.bots(),
@@ -515,6 +544,11 @@ export function ChatPage() {
           icon={<MessageCircle size={22} />}
           title="还没有可用的 Bot"
           description="请先在「助理团队」创建或启用一个 Bot。"
+          action={
+            <Button variant="primary" size="sm" onClick={() => navigate("/agents")}>
+              前往助理团队
+            </Button>
+          }
         />
       </PageLayout>
     );

@@ -1,10 +1,10 @@
 import { Menu, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { useShell } from "./ShellContext.tsx";
 import { IconButton } from "../kit/IconButton.tsx";
 import { cn } from "../kit/utils.ts";
 
-/** 统一页面头部：自动提供左侧侧栏开合按钮与右侧关闭 X，页面只声明内容与操作。 */
+/** 统一页面头部：自动提供左侧侧栏开合按钮、页面关闭/返回按钮与桌面窗口控制，页面只声明内容与操作。 */
 export function PageHeader({
   title,
   icon,
@@ -34,12 +34,23 @@ export function PageHeader({
 }) {
   const shell = useShell();
   const close = onClose ?? shell.closePage;
+  const hasWindowControls = Boolean(shell.windowControls);
+  // 桌面端根页面由窗口控制条的关闭按钮负责关闭窗口；浏览器/根页面无窗口控制时保留页面关闭按钮。
+  const showPageClose = showClose && !(shell.isRootPage && hasWindowControls);
+  const closeLabel = shell.isRootPage ? "关闭窗口" : "关闭页面";
+  const onDoubleClick = (event: MouseEvent<HTMLElement>): void => {
+    const target = event.target as HTMLElement | null;
+    if (!shell.toggleMaximizeWindow) return;
+    if (target?.closest("button, a, input, textarea, select, [role='menu'], [role='dialog']")) return;
+    shell.toggleMaximizeWindow();
+  };
   return (
     <header
       className={cn(
-        "titlebar desktop-drag relative z-30 flex shrink-0 items-center gap-2 border-b border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 py-2 backdrop-blur sm:px-4",
+        "titlebar desktop-drag sticky top-0 z-30 flex shrink-0 items-center gap-2 border-b border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 py-2 backdrop-blur sm:px-4",
         className,
       )}
+      onDoubleClick={onDoubleClick}
     >
       {showSidebarToggle ? (
         <div className="desktop-no-drag flex items-center">
@@ -68,17 +79,20 @@ export function PageHeader({
         </div>
         {subtitle ? <div className="truncate text-[11.5px] leading-4 text-[var(--text-3)]">{subtitle}</div> : null}
       </div>
-      <div className="desktop-no-drag flex shrink-0 items-center gap-1">
+      <div className="desktop-no-drag flex min-w-0 shrink-0 items-center gap-1">
         {actions}
         {menu}
         {trailing}
       </div>
-      {showClose ? (
+      {showPageClose ? (
         <div className="desktop-no-drag flex shrink-0 items-center">
-          <IconButton label="关闭页面" tooltip="关闭" onClick={close}>
+          <IconButton label={closeLabel} tooltip={closeLabel} onClick={close}>
             <X size={16} />
           </IconButton>
         </div>
+      ) : null}
+      {hasWindowControls ? (
+        <div className="desktop-no-drag flex shrink-0 items-center">{shell.windowControls}</div>
       ) : null}
     </header>
   );

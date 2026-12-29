@@ -110,9 +110,9 @@ export function PromptSection({ botId }: { botId: string }) {
     <div className="space-y-4">
       <form onSubmit={submit} className="space-y-4">
         <Card>
-          <CardHeader>
-            <CardTitle>模型与运行限制</CardTitle>
-            <span className="text-[11.5px] text-[var(--text-3)]">修改后对新 Turn 生效</span>
+          <CardHeader className="flex-wrap gap-y-1">
+            <CardTitle className="min-w-0">模型与运行限制</CardTitle>
+            <span className="shrink-0 text-[11.5px] text-[var(--text-3)]">修改后对新 Turn 生效</span>
           </CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -182,12 +182,12 @@ export function PromptSection({ botId }: { botId: string }) {
             </div>
             <div className="border-t border-[var(--hairline)] pt-3 text-[11.5px] leading-4 text-[var(--text-3)] sm:col-span-2">
               上下文：{settings.context === "auto-summary" ? "自动摘要" : settings.context} · 配置 ID：
-              <span className="font-mono"> {botId}</span>
+              <span className="break-all font-mono"> {botId}</span>
             </div>
           </CardContent>
         </Card>
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 [&_button]:min-h-10 sm:[&_button]:min-h-9">
           <Button
             variant="ghost"
             disabled={!isDirty || isPending}

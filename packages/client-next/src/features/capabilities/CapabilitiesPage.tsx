@@ -124,8 +124,9 @@ export function CapabilitiesPage() {
               icon={<RefreshCw size={13} />}
               onClick={refreshAll}
               aria-label="刷新能力概览"
+              title="刷新能力概览"
             >
-              刷新
+              <span className="hidden sm:inline">刷新</span>
             </Button>
           }
         />

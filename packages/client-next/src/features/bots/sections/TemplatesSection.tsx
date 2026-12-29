@@ -102,6 +102,7 @@ export function TemplatesSection({ botId, botName }: { botId: string; botName: s
             <Button
               variant="primary"
               icon={<BookmarkPlus size={14} />}
+              className="min-h-10 sm:min-h-9"
               loading={saveMutation.isPending}
               disabled={!name.trim() || saveMutation.isPending}
               onClick={() => void save()}

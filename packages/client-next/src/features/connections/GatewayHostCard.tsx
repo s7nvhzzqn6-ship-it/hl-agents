@@ -72,7 +72,7 @@ export function GatewayHostCard({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[13.5px] font-semibold text-[var(--text-1)]">
+                      <span className="min-w-0 break-words text-[13.5px] font-semibold text-[var(--text-1)]">
                         {host.name}
                       </span>
                       <Badge tone={host.status === "online" ? "success" : "neutral"}>
@@ -262,7 +262,7 @@ export function GatewayHostCard({
 
                 {showInvites ? (
                   <div className="mt-3 border-t border-[var(--hairline)] pt-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11.5px] font-medium text-[var(--text-2)]">
                         邀请记录（{hostInvites.length}）
                       </span>

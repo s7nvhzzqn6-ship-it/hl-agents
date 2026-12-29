@@ -419,6 +419,7 @@ export function ProactiveConfigCard({
                       size="xs"
                       variant={selected ? "primary" : "secondary"}
                       disabled={busy}
+                      className="max-w-full justify-start truncate"
                       onClick={() => toggleChannel(channel)}
                     >
                       {channelLabel(channel)}

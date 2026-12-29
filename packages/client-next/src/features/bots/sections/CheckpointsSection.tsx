@@ -97,6 +97,7 @@ export function CheckpointsSection({ botId }: { botId: string }) {
               icon={<Camera size={14} />}
               loading={createMutation.isPending}
               onClick={create}
+              className="min-h-10 sm:min-h-8"
             >
               创建检查点
             </Button>

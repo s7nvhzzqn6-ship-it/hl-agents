@@ -30,7 +30,7 @@ function InfoTile({
   return (
     <div className="min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2.5">
       <div className="text-[11px] text-[var(--text-3)]">{label}</div>
-      <div className="mt-0.5 break-words text-[13px] font-medium text-[var(--text-1)]">
+      <div className="mt-0.5 min-w-0 break-words text-[13px] font-medium text-[var(--text-1)]">
         {value}
       </div>
       {hint ? (

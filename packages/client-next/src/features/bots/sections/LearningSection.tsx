@@ -118,8 +118,8 @@ export function LearningSection({ botId, models }: { botId: string; models: stri
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div className="min-w-0">
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle>自学习（Bot 级）</CardTitle>
             <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
               学习过程不会出现在对话里；这里只用于查看和回滚。

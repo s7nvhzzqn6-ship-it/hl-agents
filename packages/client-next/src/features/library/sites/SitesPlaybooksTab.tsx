@@ -93,10 +93,12 @@ export function SitesPlaybooksTab({
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[13px] font-semibold text-[var(--text-1)]">
+                    <span className="min-w-0 max-w-full break-words text-[13px] font-semibold text-[var(--text-1)]">
                       {playbook.name}
                     </span>
-                    <Badge tone="neutral">{playbook.domain}</Badge>
+                    <Badge tone="neutral" className="max-w-full truncate">
+                      {playbook.domain}
+                    </Badge>
                     {playbook.loginType ? (
                       <Badge tone="outline">{LOGIN_LABEL[playbook.loginType]}</Badge>
                     ) : null}
@@ -116,7 +118,7 @@ export function SitesPlaybooksTab({
                     </span>
                   </div>
                   {playbook.notes ? (
-                    <p className="mt-1 text-[12px] leading-5 text-[var(--text-2)]">
+                    <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[var(--text-2)]">
                       {playbook.notes}
                     </p>
                   ) : null}
@@ -131,10 +133,12 @@ export function SitesPlaybooksTab({
                             {index + 1}. {step.title}
                           </span>
                           {step.detail ? (
-                            <span className="ml-2 text-[var(--text-3)]">{step.detail}</span>
+                            <span className="ml-2 break-words text-[var(--text-3)]">
+                              {step.detail}
+                            </span>
                           ) : null}
                           {step.selector ? (
-                            <code className="ml-2 font-mono text-[10.5px] text-[var(--text-3)]">
+                            <code className="ml-2 break-all font-mono text-[10.5px] text-[var(--text-3)]">
                               {step.selector}
                             </code>
                           ) : null}
@@ -151,7 +155,7 @@ export function SitesPlaybooksTab({
                     更新 {formatDateTime(playbook.updatedAt)}
                   </div>
                 </div>
-                <div className="flex shrink-0 gap-1">
+                <div className="flex shrink-0 flex-wrap justify-end gap-1">
                   <Button
                     variant="secondary"
                     size="xs"

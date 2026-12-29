@@ -185,8 +185,8 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
       </form>
 
       <Card>
-        <CardHeader>
-          <div>
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle>模型池</CardTitle>
             <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
               {view.models.length} 个模型 · 默认 {view.model || "未设置"}
@@ -239,7 +239,7 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
                       </div>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1 [&_button]:min-h-9 sm:[&_button]:min-h-7">
                     <Button
                       type="button"
                       variant="ghost"

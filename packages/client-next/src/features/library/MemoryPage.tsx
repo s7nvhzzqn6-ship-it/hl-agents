@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarPlus,
+  MoreHorizontal,
   RefreshCw,
   Settings2,
   Sparkles,
@@ -11,6 +12,10 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   EmptyState,
   ErrorState,
   IconButton,
@@ -111,34 +116,64 @@ export function MemoryPage() {
               disabled={runningTidy}
               icon={<Sparkles size={12} />}
               title={tidy?.lastRunAt ? "上次整理：" + shortDateTime(tidy.lastRunAt) : "尚未整理"}
+              aria-label="立即整理"
             >
-              {runningTidy ? "整理中…" : "立即整理"}
+              <span className="hidden sm:inline">{runningTidy ? "整理中…" : "立即整理"}</span>
             </Button>
-            <IconButton
-              label="记忆整理设置"
-              tooltip="自学习夜间记忆维护"
-              variant="secondary"
-              onClick={() => setTidyOpen(true)}
-            >
-              <Settings2 size={14} />
-            </IconButton>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setJournalOpen(true)}
-              icon={<CalendarPlus size={12} />}
-            >
-              写日记
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={refresh}
-              loading={refreshing}
-              icon={<RefreshCw size={12} />}
-            >
-              刷新
-            </Button>
+            <div className="hidden items-center gap-1 sm:flex">
+              <IconButton
+                label="记忆整理设置"
+                tooltip="自学习夜间记忆维护"
+                variant="secondary"
+                onClick={() => setTidyOpen(true)}
+              >
+                <Settings2 size={14} />
+              </IconButton>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setJournalOpen(true)}
+                icon={<CalendarPlus size={12} />}
+                aria-label="写日记"
+                title="写日记"
+              >
+                写日记
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={refresh}
+                loading={refreshing}
+                icon={<RefreshCw size={12} />}
+                aria-label="刷新"
+                title="刷新"
+              >
+                刷新
+              </Button>
+            </div>
+            <div className="sm:hidden">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton label="更多操作" tooltip="更多操作" variant="secondary">
+                    <MoreHorizontal size={15} />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent>
+                  <DropdownMenuItem onSelect={() => setTidyOpen(true)}>
+                    <Settings2 size={13} />
+                    记忆整理设置
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setJournalOpen(true)}>
+                    <CalendarPlus size={13} />
+                    写日记
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => refresh()}>
+                    <RefreshCw size={13} />
+                    刷新
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </>
         ) : null
       }
@@ -176,7 +211,7 @@ export function MemoryPage() {
   return (
     <PageLayout header={header}>
       {tidy ? (
-        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-[11.5px] text-[var(--text-3)]">
+        <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 break-words rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-[11.5px] text-[var(--text-3)]">
           <span className="flex items-center gap-1 font-medium text-[var(--text-2)]">
             <Sparkles size={11} />
             自学习 · 夜间记忆维护{tidy.config.enabled ? "已开启" : "已关闭"}
@@ -202,12 +237,25 @@ export function MemoryPage() {
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as MemoryTab)}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <TabsList aria-label="记忆分区" className="max-w-full overflow-x-auto">
-            <TabsTrigger value="timeline">时间线</TabsTrigger>
-            <TabsTrigger value="facts">长期事实</TabsTrigger>
-            <TabsTrigger value="episodes">情景记录</TabsTrigger>
-            <TabsTrigger value="content">MEMORY.md</TabsTrigger>
-            <TabsTrigger value="history">变更记录</TabsTrigger>
+          <TabsList
+            aria-label="记忆分区"
+            className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap"
+          >
+            <TabsTrigger value="timeline" className="shrink-0 whitespace-nowrap">
+              时间线
+            </TabsTrigger>
+            <TabsTrigger value="facts" className="shrink-0 whitespace-nowrap">
+              长期事实
+            </TabsTrigger>
+            <TabsTrigger value="episodes" className="shrink-0 whitespace-nowrap">
+              情景记录
+            </TabsTrigger>
+            <TabsTrigger value="content" className="shrink-0 whitespace-nowrap">
+              MEMORY.md
+            </TabsTrigger>
+            <TabsTrigger value="history" className="shrink-0 whitespace-nowrap">
+              变更记录
+            </TabsTrigger>
           </TabsList>
           <Button variant="ghost" size="xs" onClick={() => setCategoriesOpen(true)}>
             管理分类

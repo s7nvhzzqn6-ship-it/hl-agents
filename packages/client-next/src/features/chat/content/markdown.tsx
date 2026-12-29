@@ -66,7 +66,9 @@ function CodeBlock({
         {copied ? <Check size={11} className="text-[var(--success)]" /> : <Copy size={11} />}
         {copied ? "已复制" : "复制"}
       </button>
-      <pre {...preProps}>{children}</pre>
+      <pre {...preProps} className={cn("thin-scroll max-w-full overflow-x-auto", preProps.className)}>
+        {children}
+      </pre>
     </div>
   );
 }
@@ -132,6 +134,11 @@ function markdownComponentsFor(botId: string): Components {
   if (!cached) {
     cached = {
       pre: MarkdownPre,
+      table: ({ node: _node, ...props }) => (
+        <div className="thin-scroll max-w-full overflow-x-auto">
+          <table {...props} />
+        </div>
+      ),
       img: ({ node: _node, src, alt, ...props }) => {
         const media = resolveWorkspaceMedia(src ?? "", botId);
         if (!media) return <img {...props} src={src} alt={alt} />;
@@ -184,7 +191,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   return (
     <div
       className={cn(
-        "markdown break-words text-[13.5px] leading-6 text-[var(--text-1)]",
+        "markdown min-w-0 max-w-full break-words text-[13.5px] leading-6 text-[var(--text-1)]",
         streaming &&
           "after:inline-block after:h-3 after:w-1.5 after:animate-pulse after:bg-[var(--accent)]",
         className,

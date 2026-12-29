@@ -36,12 +36,12 @@ export function SoulEditor({
 
   return (
     <Card>
-      <CardHeader>
-        <div className="min-w-0">
+      <CardHeader className="flex-wrap gap-y-2">
+        <div className="min-w-0 flex-1">
           <CardTitle>人格（SOUL.md）</CardTitle>
           <p className="mt-0.5 text-[11.5px] text-[var(--text-3)]">保存后注入 system prompt，对新 Turn 生效。</p>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 [&_button]:min-h-9 sm:[&_button]:min-h-8">
           <span className="text-[11.5px] text-[var(--text-3)]">{soul.length} 字符</span>
           {dirty ? <Badge tone="warning">未保存</Badge> : null}
           <Button
@@ -84,7 +84,7 @@ export function SoulEditor({
                   key={key}
                   size="xs"
                   variant="secondary"
-                  className="justify-start"
+                  className="min-h-9 justify-start sm:min-h-0"
                   onClick={() => insertBlock(key)}
                   disabled={saving}
                 >

@@ -37,6 +37,9 @@
 - [x] 旧单元测试迁移（43 项通过）
 - [x] `pnpm arch:check` / `pnpm arch:check:next`
 - [x] `pnpm web:build` / `pnpm web:next:build` / `pnpm bundle:check:next`
-- [x] `pnpm test:next:ui`（Playwright 壳层、全部路由、对话/建群流程）
+- [x] `pnpm test:next:ui`（Playwright：壳层、全部路由、对话/建群流程、UX 基线、逐页点击交互、Gateway 交互）
+- [x] 侧栏 Bot 主 Bot 置顶 + 分组折叠/搜索/持久化、好友分组、移动端抽屉 Esc/关闭
+- [x] 根页面关闭窗口（桌面 bridge）/子页面返回关闭、窗口最小化/最大化/关闭、登录页窗口控制
+- [x] 页面头部固定（滚动到底不消失）、无外层滚动、无横向溢出
 - [x] 旧 UI 测试回归：`local-anonymous-ui`、`memory-ui`
 - [x] `pnpm web:smoke`（新前端冒烟脚本）

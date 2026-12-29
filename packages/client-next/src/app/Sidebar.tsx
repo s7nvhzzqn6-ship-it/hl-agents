@@ -1,17 +1,21 @@
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
+  ChevronDown,
   Library,
   ListTodo,
   MessageCircle,
   Plus,
   Repeat,
+  Search,
   Settings,
   Sparkles,
   Sun,
   Users,
+  X,
 } from "lucide-react";
-import type { BotSummary, RoomSummary, SharedRoomSummary } from "@hl/contracts";
+import type { BotSummary, FriendContactView, RoomSummary, SharedRoomSummary } from "@hl/contracts";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, gatewayApi, useGatewayEvent, useGatewayEventVersion, useHostEvent } from "../core/index.ts";
 import { SidebarRow, SidebarSection } from "../ui/layout/index.ts";
@@ -29,6 +33,38 @@ const NAV_ITEMS = [
   { path: "/settings", label: "设置", icon: Settings, match: (p: string) => p === "/settings" },
 ] as const;
 
+const OTHER_COLLAPSED_KEY = "hl.sidebar.otherCollapsed";
+const COLLAPSED_GROUPS_KEY = "hl.sidebar.collapsedGroups";
+const COLLAPSED_FRIEND_GROUPS_KEY = "hl.sidebar.collapsedFriendGroups";
+const FRIENDS_COLLAPSED_KEY = "hl.sidebar.friendsCollapsed";
+
+function readBool(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function readStringArray(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeValue(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // 忽略隐私模式/存储不可用
+  }
+}
+
 function timeText(at: number): string {
   const d = new Date(at);
   const now = new Date();
@@ -36,6 +72,23 @@ function timeText(at: number): string {
     return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   }
   return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function isPrimaryBot(bot: BotSummary): boolean {
+  return bot.primary === true || bot.id === "main" || bot.alias === "main";
+}
+
+function sortGroupNames(names: string[]): string[] {
+  return names.sort((a, b) => {
+    if (a === "未分组") return 1;
+    if (b === "未分组") return -1;
+    return a.localeCompare(b, "zh-CN");
+  });
+}
+
+function matchesQuery(query: string, ...values: Array<string | undefined>): boolean {
+  if (!query) return true;
+  return values.some((value) => (value ?? "").toLowerCase().includes(query));
 }
 
 export function AppSidebar({
@@ -56,6 +109,14 @@ export function AppSidebar({
   const queryClient = useQueryClient();
   const eventVersion = useGatewayEventVersion();
 
+  const [search, setSearch] = useState("");
+  const [otherCollapsed, setOtherCollapsed] = useState(() => readBool(OTHER_COLLAPSED_KEY));
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>(() => readStringArray(COLLAPSED_GROUPS_KEY));
+  const [friendsCollapsed, setFriendsCollapsed] = useState(() => readBool(FRIENDS_COLLAPSED_KEY));
+  const [collapsedFriendGroups, setCollapsedFriendGroups] = useState<string[]>(() =>
+    readStringArray(COLLAPSED_FRIEND_GROUPS_KEY),
+  );
+
   const localRooms = useQuery({
     queryKey: ["local-rooms"],
     queryFn: () => api.rooms(),
@@ -73,6 +134,12 @@ export function AppSidebar({
     enabled: gatewayMode,
     staleTime: 10_000,
   });
+  const friendsQuery = useQuery({
+    queryKey: ["sidebar-friends"],
+    queryFn: () => gatewayApi.friends(),
+    enabled: gatewayMode,
+    staleTime: 20_000,
+  });
 
   useHostEvent("room.changed", () => {
     void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
@@ -87,8 +154,14 @@ export function AppSidebar({
   useGatewayEvent("room.invite", () => {
     void queryClient.invalidateQueries({ queryKey: ["shared-room-invites"] });
   });
+  useGatewayEvent("*", (event) => {
+    if (event.type.startsWith("friend.")) {
+      void queryClient.invalidateQueries({ queryKey: ["sidebar-friends"] });
+    }
+  });
   void eventVersion;
 
+  const query = search.trim().toLowerCase();
   const activeBotFromUrl = new URLSearchParams(location.search).get("bot");
   const activeBotId = bots.some((bot) => bot.id === activeBotFromUrl) ? activeBotFromUrl : (bots[0]?.id ?? null);
 
@@ -101,6 +174,126 @@ export function AppSidebar({
   const shared = sharedRooms.data?.rooms ?? [];
   const inviteCount = sharedInvites.data?.incoming.length ?? 0;
 
+  const filteredBots = useMemo(
+    () =>
+      bots.filter((bot) =>
+        matchesQuery(query, bot.name, bot.id, bot.alias, bot.group, bot.purpose),
+      ),
+    [bots, query],
+  );
+  const primaryBots = filteredBots.filter(isPrimaryBot);
+  const otherBots = filteredBots.filter((bot) => !isPrimaryBot(bot));
+  const hasBotGroups = bots.some((bot) => Boolean(bot.group?.trim()));
+  const botGroups = useMemo(() => {
+    const map = new Map<string, BotSummary[]>();
+    for (const bot of otherBots) {
+      const group = bot.group?.trim() || "未分组";
+      map.set(group, [...(map.get(group) ?? []), bot]);
+    }
+    return sortGroupNames([...map.keys()]).map((group) => [group, map.get(group) ?? []] as const);
+  }, [otherBots]);
+
+  const filteredRooms = useMemo(
+    () =>
+      rooms.filter((room) =>
+        matchesQuery(
+          query,
+          room.name,
+          room.statusText,
+          room.lastReply?.nickname,
+          room.lastReply?.snippet,
+          ...room.members.map((member) => member.nickname),
+        ),
+      ),
+    [rooms, query],
+  );
+  const filteredShared = useMemo(
+    () =>
+      shared.filter((room: SharedRoomSummary) =>
+        matchesQuery(query, room.name, room.statusText, room.lastMessage?.authorName, room.lastMessage?.text),
+      ),
+    [shared, query],
+  );
+
+  const friendData = friendsQuery.data;
+  const friends = friendData?.friends ?? [];
+  const friendGroups = friendData?.groups ?? [];
+  const filteredFriends = useMemo(
+    () =>
+      friends.filter((friend: FriendContactView) => {
+        const groupName = friend.groupId
+          ? friendGroups.find((group) => group.id === friend.groupId)?.name
+          : "未分组";
+        return matchesQuery(query, friend.remark, friend.user.name, groupName);
+      }),
+    [friends, friendGroups, query],
+  );
+  const groupedFriends = useMemo(() => {
+    const map = new Map<string, FriendContactView[]>();
+    for (const friend of filteredFriends) {
+      const groupName = friend.groupId
+        ? friendGroups.find((group) => group.id === friend.groupId)?.name ?? "未分组"
+        : "未分组";
+      map.set(groupName, [...(map.get(groupName) ?? []), friend]);
+    }
+    const preferred = [...friendGroups].sort((a, b) => a.order - b.order).map((group) => group.name);
+    const rest = sortGroupNames([...map.keys()].filter((name) => !preferred.includes(name)));
+    const order = [...preferred.filter((name) => map.has(name)), ...rest];
+    return order.map((name) => [name, map.get(name) ?? []] as const);
+  }, [filteredFriends, friendGroups]);
+
+  const toggleOtherCollapsed = (): void => {
+    setOtherCollapsed((current) => {
+      const next = !current;
+      writeValue(OTHER_COLLAPSED_KEY, next ? "1" : "0");
+      return next;
+    });
+  };
+
+  const toggleGroup = (group: string): void => {
+    setCollapsedGroups((current) => {
+      const next = current.includes(group) ? current.filter((item) => item !== group) : [...current, group];
+      writeValue(COLLAPSED_GROUPS_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const toggleFriendsCollapsed = (): void => {
+    setFriendsCollapsed((current) => {
+      const next = !current;
+      writeValue(FRIENDS_COLLAPSED_KEY, next ? "1" : "0");
+      return next;
+    });
+  };
+
+  const toggleFriendGroup = (group: string): void => {
+    setCollapsedFriendGroups((current) => {
+      const next = current.includes(group) ? current.filter((item) => item !== group) : [...current, group];
+      writeValue(COLLAPSED_FRIEND_GROUPS_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const renderBotRow = (bot: BotSummary, indent = false): React.ReactNode => (
+    <SidebarRow
+      key={bot.id}
+      className={indent ? "ml-1.5" : undefined}
+      icon={<Avatar name={bot.name} seed={bot.id} size={24} />}
+      title={bot.name}
+      subtitle={bot.purpose || (bot.status === "active" ? "活跃" : bot.status)}
+      badge={
+        bot.unread > 0 ? (
+          <Badge tone="brand" className="min-w-[1.1rem] justify-center">
+            {bot.unread > 99 ? "99+" : bot.unread}
+          </Badge>
+        ) : null
+      }
+      active={location.pathname === "/chats" && bot.id === activeBotId}
+      onClick={() => go(`/chats?bot=${encodeURIComponent(bot.id)}`)}
+      ariaLabel={`打开 Bot ${bot.name}`}
+    />
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-2 px-3 pb-2 pt-3">
@@ -112,6 +305,30 @@ export function AppSidebar({
           <div className="text-[10.5px] text-[var(--text-3)]">工作台</div>
         </div>
         <ThemeToggle />
+      </div>
+
+      <div className="shrink-0 px-2 pb-2">
+        <div className="relative">
+          <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-3)]" />
+          <input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="搜索 Bot、分组、群聊…"
+            aria-label="搜索侧栏"
+            spellCheck={false}
+            className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] pl-8 pr-7 text-[12px] text-[var(--text-1)] placeholder:text-[var(--text-3)] focus:border-[var(--focus)] focus:outline-none"
+          />
+          {search ? (
+            <button
+              type="button"
+              aria-label="清除搜索"
+              onClick={() => setSearch("")}
+              className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--text-3)] hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)]"
+            >
+              <X size={11} />
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div className="thin-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-4">
@@ -130,34 +347,117 @@ export function AppSidebar({
           })}
         </nav>
 
-        <SidebarSection title="Bots" count={bots.length}>
+        <SidebarSection title="Bots" count={filteredBots.length}>
           {bots.length === 0 ? (
             <div className="px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">还没有 Bot</div>
+          ) : filteredBots.length === 0 ? (
+            <div className="px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">没有匹配的 Bot</div>
           ) : (
-            bots.map((bot) => (
-              <SidebarRow
-                key={bot.id}
-                icon={<Avatar name={bot.name} seed={bot.id} size={24} />}
-                title={bot.name}
-                subtitle={bot.purpose || (bot.status === "active" ? "活跃" : bot.status)}
-                badge={
-                  bot.unread > 0 ? (
-                    <Badge tone="brand" className="min-w-[1.1rem] justify-center">
-                      {bot.unread > 99 ? "99+" : bot.unread}
-                    </Badge>
-                  ) : null
-                }
-                active={location.pathname === "/chats" && bot.id === activeBotId}
-                onClick={() => go(`/chats?bot=${encodeURIComponent(bot.id)}`)}
-                ariaLabel={`打开 Bot ${bot.name}`}
-              />
-            ))
+            <>
+              {primaryBots.map((bot) => renderBotRow(bot))}
+              {otherBots.length > 0 ? (
+                primaryBots.length > 0 ? (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={toggleOtherCollapsed}
+                      aria-expanded={!otherCollapsed || Boolean(query)}
+                      title={otherCollapsed ? "展开其他 Bot" : "折叠其他 Bot"}
+                      className="mb-0.5 flex w-full items-center gap-1 rounded-md px-2 py-1 text-left transition hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)]"
+                    >
+                      <ChevronDown
+                        size={10}
+                        className={
+                          "shrink-0 text-[var(--text-3)] transition " +
+                          (!query && otherCollapsed ? "-rotate-90" : "")
+                        }
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--text-3)]">
+                        其他 Bot · {otherBots.length}
+                        {hasBotGroups ? `（${botGroups.length} 组）` : ""}
+                      </span>
+                    </button>
+                    {query || !otherCollapsed
+                      ? hasBotGroups
+                        ? botGroups.map(([group, items]) => {
+                            const groupCollapsed =
+                              !query &&
+                              collapsedGroups.includes(group) &&
+                              !items.some((bot) => bot.id === activeBotId);
+                            return (
+                              <div key={group} className="mb-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleGroup(group)}
+                                  aria-expanded={!groupCollapsed}
+                                  title={groupCollapsed ? "展开分组" : "折叠分组"}
+                                  className="mb-0.5 flex w-full items-center gap-1 rounded-md px-2 py-1 text-left transition hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)]"
+                                >
+                                  <ChevronDown
+                                    size={9}
+                                    className={
+                                      "shrink-0 text-[var(--text-3)] transition " +
+                                      (groupCollapsed ? "-rotate-90" : "")
+                                    }
+                                  />
+                                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--text-2)]">
+                                    {group}
+                                  </span>
+                                  <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px text-[10px] text-[var(--text-3)]">
+                                    {items.length} 个
+                                  </span>
+                                </button>
+                                {!groupCollapsed ? items.map((bot) => renderBotRow(bot, true)) : null}
+                              </div>
+                            );
+                          })
+                        : otherBots.map((bot) => renderBotRow(bot))
+                      : null}
+                  </div>
+                ) : hasBotGroups ? (
+                  botGroups.map(([group, items]) => {
+                    const groupCollapsed =
+                      !query &&
+                      collapsedGroups.includes(group) &&
+                      !items.some((bot) => bot.id === activeBotId);
+                    return (
+                      <div key={group} className="mb-0.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleGroup(group)}
+                          aria-expanded={!groupCollapsed}
+                          title={groupCollapsed ? "展开分组" : "折叠分组"}
+                          className="mb-0.5 flex w-full items-center gap-1 rounded-md px-2 py-1 text-left transition hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)]"
+                        >
+                          <ChevronDown
+                            size={9}
+                            className={
+                              "shrink-0 text-[var(--text-3)] transition " +
+                              (groupCollapsed ? "-rotate-90" : "")
+                            }
+                          />
+                          <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--text-2)]">
+                            {group}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px text-[10px] text-[var(--text-3)]">
+                            {items.length} 个
+                          </span>
+                        </button>
+                        {!groupCollapsed ? items.map((bot) => renderBotRow(bot, true)) : null}
+                      </div>
+                    );
+                  })
+                ) : (
+                  otherBots.map((bot) => renderBotRow(bot))
+                )
+              ) : null}
+            </>
           )}
         </SidebarSection>
 
         <SidebarSection
           title="群聊"
-          count={rooms.length}
+          count={filteredRooms.length}
           action={
             onCreateLocalRoom ? (
               <button
@@ -176,10 +476,12 @@ export function AppSidebar({
             <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">
               <Spinner size={12} /> 加载中…
             </div>
-          ) : rooms.length === 0 ? (
-            <div className="px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">还没有本地群聊</div>
+          ) : filteredRooms.length === 0 ? (
+            <div className="px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">
+              {rooms.length === 0 ? "还没有本地群聊" : "没有匹配的群聊"}
+            </div>
           ) : (
-            rooms.map((room: RoomSummary) => (
+            filteredRooms.map((room: RoomSummary) => (
               <SidebarRow
                 key={room.id}
                 icon={<MessageCircle size={14} className="text-[var(--text-2)]" />}
@@ -195,6 +497,7 @@ export function AppSidebar({
                 }
                 active={location.pathname === `/rooms/local/${room.id}`}
                 onClick={() => go(`/rooms/local/${room.id}`)}
+                ariaLabel={`打开本地群聊 ${room.name}`}
               />
             ))
           )}
@@ -203,7 +506,7 @@ export function AppSidebar({
         {gatewayMode ? (
           <SidebarSection
             title="共享群聊"
-            count={shared.length}
+            count={filteredShared.length}
             action={
               <div className="flex items-center gap-0.5">
                 <button
@@ -238,10 +541,12 @@ export function AppSidebar({
               <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">
                 <Spinner size={12} /> 加载中…
               </div>
-            ) : shared.length === 0 ? (
-              <div className="px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">还没有共享群聊</div>
+            ) : filteredShared.length === 0 ? (
+              <div className="px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">
+                {shared.length === 0 ? "还没有共享群聊" : "没有匹配的群聊"}
+              </div>
             ) : (
-              shared.map((room: SharedRoomSummary) => (
+              filteredShared.map((room: SharedRoomSummary) => (
                 <SidebarRow
                   key={room.id}
                   icon={<Users size={14} className="text-sky-600" />}
@@ -255,13 +560,107 @@ export function AppSidebar({
                   }
                   active={location.pathname === `/rooms/shared/${room.id}`}
                   onClick={() => go(`/rooms/shared/${room.id}`)}
+                  ariaLabel={`打开共享群聊 ${room.name}`}
                 />
               ))
             )}
           </SidebarSection>
         ) : null}
+
+        {gatewayMode ? (
+          <div className="mb-2">
+            <div className="mb-1 flex items-center gap-1 px-1">
+              <button
+                type="button"
+                onClick={toggleFriendsCollapsed}
+                aria-expanded={!friendsCollapsed || Boolean(query)}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-1 text-left transition hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)]"
+              >
+                <ChevronDown
+                  size={10}
+                  className={
+                    "shrink-0 text-[var(--text-3)] transition " +
+                    (!query && friendsCollapsed ? "-rotate-90" : "")
+                  }
+                />
+                <span className="truncate text-[11.5px] font-medium text-[var(--text-3)]">
+                  好友{filteredFriends.length > 0 ? ` · ${filteredFriends.length}` : ""}
+                </span>
+              </button>
+            </div>
+            {query || !friendsCollapsed ? (
+              friendsQuery.isLoading ? (
+                <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">
+                  <Spinner size={12} /> 加载中…
+                </div>
+              ) : filteredFriends.length === 0 ? (
+                <div className="px-2 py-1.5 text-[11.5px] text-[var(--text-3)]">
+                  {friends.length === 0 ? "还没有好友" : "没有匹配的好友"}
+                </div>
+              ) : (
+                groupedFriends.map(([group, items]) => {
+                  const groupCollapsed = !query && collapsedFriendGroups.includes(group);
+                  return (
+                    <div key={group} className="mb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleFriendGroup(group)}
+                        aria-expanded={!groupCollapsed}
+                        className="mb-0.5 flex w-full items-center gap-1 rounded-md px-2 py-1 text-left transition hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)]"
+                      >
+                        <ChevronDown
+                          size={9}
+                          className={
+                            "shrink-0 text-[var(--text-3)] transition " +
+                            (groupCollapsed ? "-rotate-90" : "")
+                          }
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--text-2)]">
+                          {group}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px text-[10px] text-[var(--text-3)]">
+                          {items.length} 个
+                        </span>
+                      </button>
+                      {!groupCollapsed
+                        ? items.map((friend) => {
+                            const label = friend.remark || friend.user.name;
+                            return (
+                              <SidebarRow
+                                key={friend.user.id}
+                                className="ml-1.5"
+                                icon={
+                                  <span className="relative inline-flex">
+                                    <Avatar name={label} seed={friend.user.id} size={22} />
+                                    <span
+                                      className={
+                                        "absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--sidebar)] " +
+                                        (friend.online ? "bg-emerald-500" : "bg-zinc-300")
+                                      }
+                                      title={friend.online ? "在线" : "离线"}
+                                    />
+                                  </span>
+                                }
+                                title={label}
+                                subtitle={friend.online ? "在线" : "离线"}
+                                active={
+                                  location.pathname === "/connections" &&
+                                  new URLSearchParams(location.search).get("dm") === friend.user.id
+                                }
+                                onClick={() => go(`/connections?dm=${encodeURIComponent(friend.user.id)}`)}
+                                ariaLabel={`打开私聊 ${label}`}
+                              />
+                            );
+                          })
+                        : null}
+                    </div>
+                  );
+                })
+              )
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </div>
   );
 }
-

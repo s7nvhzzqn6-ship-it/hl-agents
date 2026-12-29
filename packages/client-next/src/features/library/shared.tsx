@@ -67,7 +67,11 @@ export function BotSwitcher({
   if (!active) return null;
   if (bots.length <= 1) {
     return (
-      <Badge tone="outline" className="h-8 rounded-lg px-2.5 text-[12px]" title={active.id}>
+      <Badge
+        tone="outline"
+        className="h-8 max-w-[108px] truncate rounded-lg px-2.5 text-[12px] sm:max-w-[200px]"
+        title={`${active.name} · ${active.id}`}
+      >
         {active.name}
       </Badge>
     );
@@ -78,7 +82,7 @@ export function BotSwitcher({
       onChange={(event: ChangeEvent<HTMLSelectElement>) => onChange(event.target.value)}
       aria-label="切换 Bot"
       title={`当前 Bot：${active.name}`}
-      className="h-8 w-auto max-w-[200px] text-[12px]"
+      className="h-8 w-auto max-w-[108px] text-[12px] sm:max-w-[200px]"
     >
       {bots.map((bot) => (
         <option key={bot.id} value={bot.id}>

@@ -53,15 +53,15 @@ function ChipEditor({
           items.map((item) => (
             <span
               key={item}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-2)]"
+              className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface-2)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-2)]"
             >
-              {item}
+              <span className="min-w-0 break-all">{item}</span>
               <button
                 type="button"
                 aria-label={`移除 ${title} ${item}`}
                 disabled={saving}
                 onClick={() => onRemove(item)}
-                className="flex h-4 w-4 items-center justify-center rounded-full text-[var(--text-3)] transition hover:bg-[var(--surface-3)] hover:text-[var(--danger)] disabled:opacity-40"
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--text-3)] transition hover:bg-[var(--surface-3)] hover:text-[var(--danger)] disabled:opacity-40"
               >
                 <X size={9} />
               </button>
@@ -71,6 +71,7 @@ function ChipEditor({
       </div>
       <div className="mt-2 flex gap-2">
         <Input
+          className="min-w-0 flex-1"
           value={draft}
           onChange={(event) => onDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -90,6 +91,7 @@ function ChipEditor({
           icon={<Plus size={13} />}
           onClick={onAdd}
           disabled={saving || !draft.trim() || items.length >= max}
+          className="min-h-9 sm:min-h-8"
         >
           添加
         </Button>
@@ -148,9 +150,9 @@ export function IdentityTeamCards({
   return (
     <>
       <Card>
-        <CardHeader>
-          <CardTitle>团队定位</CardTitle>
-          <span className="text-[11px] text-[var(--text-3)]">{specialties.length}/8 个专长</span>
+        <CardHeader className="flex-wrap gap-y-1">
+          <CardTitle className="min-w-0">团队定位</CardTitle>
+          <span className="shrink-0 text-[11px] text-[var(--text-3)]">{specialties.length}/8 个专长</span>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="text-[11.5px] leading-4 text-[var(--text-3)]">
@@ -189,9 +191,9 @@ export function IdentityTeamCards({
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle>能力与边界</CardTitle>
-          <span className="text-[11px] text-[var(--text-3)]">写入自动选人目录</span>
+        <CardHeader className="flex-wrap gap-y-1">
+          <CardTitle className="min-w-0">能力与边界</CardTitle>
+          <span className="shrink-0 text-[11px] text-[var(--text-3)]">写入自动选人目录</span>
         </CardHeader>
         <CardContent className="space-y-5">
           <ChipEditor

@@ -346,6 +346,7 @@ export function LocalRoomPage() {
   return (
     <PageLayout
       variant="chat"
+      className="min-w-0"
       header={
         <PageHeader
           title={room?.name ?? "群聊"}
@@ -386,15 +387,20 @@ export function LocalRoomPage() {
                     <button
                       type="button"
                       aria-label="群成员"
-                      className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[11.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[11.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
                     >
                       <Users size={13} />
                       <span>{members.length}</span>
-                      <ChevronDown size={11} />
+                      <ChevronDown size={11} className="hidden sm:inline" />
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent align="end" className="w-[300px] max-w-[calc(100vw-1.5rem)]">
-                    <div className="mb-1.5 flex items-center justify-between px-1">
+                  <PopoverContent
+                    align="end"
+                    sideOffset={6}
+                    collisionPadding={12}
+                    className="thin-scroll w-[300px] max-w-[calc(100vw-1.5rem)] overflow-y-auto overflow-x-hidden"
+                  >
+                    <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2 px-1">
                       <span className="text-[12px] font-semibold text-[var(--text-1)]">成员 · {members.length}</span>
                       <button
                         type="button"
@@ -408,7 +414,7 @@ export function LocalRoomPage() {
                         群设置
                       </button>
                     </div>
-                    <div className="thin-scroll max-h-[60dvh] space-y-1 overflow-y-auto">
+                    <div className="thin-scroll max-h-[min(60dvh,calc(100dvh-11rem))] space-y-1 overflow-y-auto overflow-x-hidden">
                       {members.map((member) => (
                         <LocalMemberRow
                           key={member.botId}
@@ -417,7 +423,7 @@ export function LocalRoomPage() {
                         />
                       ))}
                     </div>
-                    <div className="mt-2 border-t border-[var(--hairline)] px-1 pt-2 text-[11px] leading-4 text-[var(--text-3)]">
+                    <div className="mt-2 shrink-0 break-words border-t border-[var(--hairline)] px-1 pt-2 text-[11px] leading-4 text-[var(--text-3)]">
                       自动接龙：
                       {room.autoHandoff.enabled
                         ? `开启 · 每条最多 ${room.autoHandoff.maxAutoTurns === null ? "不限" : `${room.autoHandoff.maxAutoTurns} 次`}（每成员一次）`
@@ -425,7 +431,7 @@ export function LocalRoomPage() {
                     </div>
                   </PopoverContent>
                 </Popover>
-                <IconButton label="群设置" onClick={() => setSettingsOpen(true)}>
+                <IconButton label="群设置" className="hidden sm:inline-flex" onClick={() => setSettingsOpen(true)}>
                   <Settings size={15} />
                 </IconButton>
               </>
@@ -436,7 +442,7 @@ export function LocalRoomPage() {
     >
       <div
         ref={scrollRef}
-        className="thin-scroll min-h-0 flex-1 overflow-y-auto"
+        className="thin-scroll min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
         onScroll={(event) => {
           const el = event.currentTarget;
           const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
@@ -444,7 +450,7 @@ export function LocalRoomPage() {
           if (nearBottom && viewRef.current) markRead(viewRef.current.lastSeq);
         }}
       >
-        <div className="mx-auto w-full max-w-[940px] px-3 pb-8 pt-5 sm:px-6">
+        <div className="mx-auto w-full min-w-0 max-w-[940px] px-3 pb-8 pt-5 sm:px-6">
           {loading && !view ? (
             <LoadingState label="正在加载群聊…" />
           ) : error && !view ? (
@@ -492,11 +498,11 @@ export function LocalRoomPage() {
       </div>
 
       {room && view ? (
-        <div className="shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:px-6">
-          <div className="mx-auto w-full max-w-[940px]">
+        <div className="min-w-0 shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:px-6">
+          <div className="mx-auto w-full min-w-0 max-w-[940px]">
             {error ? (
               <div className="mb-2 flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-1.5 text-[12px] text-rose-700">
-                <span className="min-w-0 flex-1 truncate">{error}</span>
+                <span className="min-w-0 flex-1 break-words">{error}</span>
                 <button type="button" onClick={() => setError(null)} aria-label="关闭错误提示" className="shrink-0 opacity-70 hover:opacity-100">
                   ×
                 </button>
@@ -505,7 +511,7 @@ export function LocalRoomPage() {
             {view.pendingApprovals.length > 0 ? (
               <div className="mb-2 flex items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
                 <Lock size={12} />
-                <span className="min-w-0 flex-1 truncate">
+                <span className="min-w-0 flex-1 break-words">
                   {view.pendingApprovals[0]!.nickname} 等待你的批准
                   {view.pendingApprovals.length > 1 ? `（共 ${view.pendingApprovals.length} 项）` : ""}
                 </span>
@@ -553,7 +559,7 @@ export function LocalRoomPage() {
                 </button>
               </div>
             </div>
-            {composerError ? <div className="mt-1.5 px-1 text-[11.5px] text-[var(--danger)]">{composerError}</div> : null}
+            {composerError ? <div className="mt-1.5 break-words px-1 text-[11.5px] text-[var(--danger)]">{composerError}</div> : null}
           </div>
         </div>
       ) : null}
@@ -621,10 +627,10 @@ function LocalTimelineItem({
   if (item.kind === "notice") {
     if (!item.notice) return null;
     return (
-      <div className="flex items-center gap-3 px-2 text-[11.5px] text-[var(--text-3)]" role="separator">
-        <span className="h-px flex-1 bg-[var(--hairline)]" />
-        <span>{item.notice.text}</span>
-        <span className="h-px flex-1 bg-[var(--hairline)]" />
+      <div className="flex min-w-0 items-center gap-3 px-2 text-[11.5px] text-[var(--text-3)]" role="separator">
+        <span className="h-px min-w-2 flex-1 bg-[var(--hairline)]" />
+        <span className="min-w-0 max-w-full break-words text-center">{item.notice.text}</span>
+        <span className="h-px min-w-2 flex-1 bg-[var(--hairline)]" />
       </div>
     );
   }
@@ -633,8 +639,8 @@ function LocalTimelineItem({
   const replies = item.root.replies;
 
   return (
-    <section className="space-y-2.5">
-      <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-3.5 shadow-[var(--shadow-1)]">
+    <section className="min-w-0 space-y-2.5">
+      <div className="min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-3.5 shadow-[var(--shadow-1)]">
         <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-3)]">
           <span className="font-medium text-[var(--text-2)]">你</span>
           <span>· {hhmm(post.createdAt)}</span>
@@ -650,7 +656,7 @@ function LocalTimelineItem({
                 href={api.roomAttachmentUrl(room.id, attachment.path)}
                 target="_blank"
                 rel="noreferrer"
-                className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-2 py-1 text-[11.5px] text-[var(--text-2)] hover:text-[var(--text-1)]"
+                className="max-w-full break-all rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-2 py-1 text-[11.5px] text-[var(--text-2)] hover:text-[var(--text-1)]"
               >
                 {attachment.name}
               </a>
@@ -678,19 +684,19 @@ function LocalTimelineItem({
       ) : null}
 
       {replies.map((reply) => (
-        <div key={reply.id} className="ml-6 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/50 p-3">
-          <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-3)]">
+        <div key={reply.id} className="ml-2 min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/50 p-3 sm:ml-6">
+          <div className="flex min-w-0 items-center gap-2 text-[11.5px] text-[var(--text-3)]">
             <Avatar
               name={reply.author.kind === "bot" ? reply.author.nickname : "成员"}
               seed={reply.author.kind === "bot" ? reply.author.botId : reply.id}
               size={20}
             />
-            <span className="font-medium text-[var(--text-2)]">
+            <span className="min-w-0 truncate font-medium text-[var(--text-2)]">
               {reply.author.kind === "bot" ? reply.author.nickname : "成员"}
             </span>
-            <span>· {hhmm(reply.createdAt)}</span>
+            <span className="shrink-0">· {hhmm(reply.createdAt)}</span>
           </div>
-          <div className="mt-1.5">
+          <div className="mt-1.5 min-w-0">
             <MarkdownBody text={reply.text} />
           </div>
           {reply.turns.length > 0 ? (
@@ -748,7 +754,7 @@ function LocalTurnItem({
     return (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-0.5 text-[12px]">
         <Avatar name={turn.nickname} seed={turn.botId} src={asAvatar(member?.bot?.avatar)} size={20} />
-        <span className="font-semibold text-[var(--text-1)]">{turn.nickname}</span>
+        <span className="min-w-0 break-words font-semibold text-[var(--text-1)]">{turn.nickname}</span>
         <span className="text-[var(--text-3)]">{triggerLabel(turn)}</span>
         <span className="inline-flex items-center gap-1.5 text-[var(--text-3)]">
           <span className="h-2.5 w-2.5 rounded-full border border-dashed border-[var(--accent)]" />
@@ -769,7 +775,7 @@ function LocalTurnItem({
     <div className="min-w-0">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
         <Avatar name={turn.nickname} seed={turn.botId} src={asAvatar(member?.bot?.avatar)} size={22} />
-        <span className="font-semibold text-[var(--text-1)]">{turn.nickname}</span>
+        <span className="min-w-0 break-words font-semibold text-[var(--text-1)]">{turn.nickname}</span>
         <span className="text-[var(--text-3)]">{triggerLabel(turn)}</span>
         {turn.status === "running" ? (
           <span className="inline-flex items-center gap-1.5 text-[var(--accent)]">
@@ -793,7 +799,7 @@ function LocalTurnItem({
           <span className="text-amber-700">执行失败</span>
         ) : null}
 
-        <span className="ml-auto flex items-center gap-1">
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-1">
           {turn.tools.length > 0 ? (
             <button
               type="button"
@@ -859,7 +865,7 @@ function LocalTurnItem({
       ) : null}
 
       {showBodyText ? (
-        <div className="mt-2">
+        <div className="mt-2 min-w-0">
           <MarkdownBody
             text={turn.text}
             streaming={false}
@@ -983,7 +989,7 @@ function LocalApprovalCard({
           </pre>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <span className="text-[11px] text-[var(--text-3)]">{remainingText}</span>
-            <span className="ml-auto flex items-center gap-1.5">
+            <span className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
               <Button size="xs" variant="secondary" disabled={Boolean(busy)} onClick={() => void handle(false)}>
                 {busy === "reject" ? "正在拒绝…" : "拒绝"}
               </Button>

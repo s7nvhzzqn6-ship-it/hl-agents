@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, FolderPlus, KeyRound, Link2, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Copy, FolderPlus, KeyRound, Link2, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import type { ConnectorState } from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
@@ -150,10 +150,13 @@ export function ConnectorsPage() {
               <Button
                 variant="secondary"
                 size="sm"
+                icon={<RotateCw size={13} />}
                 loading={checking}
                 onClick={() => void checkUpdates()}
+                aria-label="检查更新"
+                title="检查更新"
               >
-                检查更新
+                <span className="hidden sm:inline">检查更新</span>
               </Button>
               <Button
                 variant="secondary"
@@ -161,8 +164,10 @@ export function ConnectorsPage() {
                 icon={<KeyRound size={13} />}
                 disabled={busyKey !== null}
                 onClick={() => setRotateOpen(true)}
+                aria-label="重置 Token"
+                title="重置 Token"
               >
-                重置 Token
+                <span className="hidden sm:inline">重置 Token</span>
               </Button>
             </>
           }
@@ -284,7 +289,7 @@ export function ConnectorsPage() {
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                            <span className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
                               {connector.title}
                             </span>
                             <Badge tone={state.tone}>{state.label}</Badge>
@@ -304,7 +309,7 @@ export function ConnectorsPage() {
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-3)]">
                             <span>来源：{connector.source.kind}</span>
                             <span
-                              className="max-w-[360px] truncate"
+                              className="max-w-full truncate sm:max-w-[360px]"
                               title={connector.source.url}
                             >
                               {connector.source.url}

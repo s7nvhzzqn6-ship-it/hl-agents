@@ -93,7 +93,7 @@ export function DangerSection({ bot }: { bot: BotDetail }) {
           </CardHeader>
           <CardContent>
             {bot.status === "retired" ? (
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 [&_button]:min-h-10 sm:[&_button]:min-h-9">
                 <p className="min-w-0 flex-1 text-[12px] leading-5 text-[var(--text-2)]">
                   该 Bot 已归档，不在对话列表中，也不会参与调度。所有数据仍完整保留。
                 </p>
@@ -107,7 +107,7 @@ export function DangerSection({ bot }: { bot: BotDetail }) {
                 </Button>
               </div>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 [&_button]:min-h-10 sm:[&_button]:min-h-9">
                 <p className="min-w-0 flex-1 text-[12px] leading-5 text-[var(--text-2)]">
                   归档后该 Bot 不再出现在对话列表、无法被委派，名下启用的定时任务与工作流会被禁用。数据保留，可随时恢复。
                 </p>

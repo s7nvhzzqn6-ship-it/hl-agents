@@ -222,7 +222,7 @@ export function GatewayHostsSection() {
 
   return (
     <Card data-testid="gateway-hosts-section">
-      <CardHeader>
+      <CardHeader className="flex-wrap">
         <div className="flex min-w-0 items-center gap-2">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-2)] text-[var(--text-2)]">
             <Home size={15} />
@@ -257,7 +257,7 @@ export function GatewayHostsSection() {
             <code className="mt-2 block select-all break-all rounded-lg bg-[var(--surface-1)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-1)]">
               {inviteToken}
             </code>
-            <div className="mt-2 flex gap-2">
+            <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 size="xs"
                 variant="secondary"
@@ -279,7 +279,7 @@ export function GatewayHostsSection() {
             <code className="mt-2 block select-all break-all rounded-lg bg-[var(--surface-1)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-1)]">
               {secretResult.secret}
             </code>
-            <div className="mt-2 flex gap-2">
+            <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 size="xs"
                 variant="secondary"

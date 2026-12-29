@@ -113,8 +113,8 @@ export function CodeAgentsSection() {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div>
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle>编码执行手（Code Agent）</CardTitle>
             <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
               管理 pi / CodeBuddy 等执行手的本地安装、登录状态与全局默认配置；配置按执行手全局生效。
@@ -142,7 +142,7 @@ export function CodeAgentsSection() {
                   aria-pressed={env === option.value}
                   onClick={() => setEnv(option.value)}
                   className={cn(
-                    "rounded-md px-3 py-1.5 text-[12px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]",
+                    "min-h-9 rounded-md px-3 py-1.5 text-[12px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] sm:min-h-0",
                     env === option.value
                       ? "bg-[var(--surface-1)] text-[var(--text-1)] shadow-[var(--shadow-1)]"
                       : "text-[var(--text-2)] hover:text-[var(--text-1)]",

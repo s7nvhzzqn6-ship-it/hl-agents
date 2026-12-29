@@ -155,10 +155,15 @@ export function InboxPage() {
           <Tabs
             value={filter}
             onValueChange={(value) => setFilter(value === "unread" ? "unread" : "all")}
+            className="min-w-0 max-w-full"
           >
-            <TabsList>
-              <TabsTrigger value="all">全部 ({entries.length})</TabsTrigger>
-              <TabsTrigger value="unread">未读 ({unreadTotal})</TabsTrigger>
+            <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+              <TabsTrigger value="all" className="shrink-0 whitespace-nowrap">
+                全部 ({entries.length})
+              </TabsTrigger>
+              <TabsTrigger value="unread" className="shrink-0 whitespace-nowrap">
+                未读 ({unreadTotal})
+              </TabsTrigger>
             </TabsList>
           </Tabs>
           <span className="text-[12px] text-[var(--text-3)]">
@@ -205,7 +210,7 @@ export function InboxPage() {
                         <Badge tone={isSuggestion ? "brand" : meta.tone}>
                           {isSuggestion ? "主动建议" : meta.label}
                         </Badge>
-                        <span className="truncate text-[12px] font-medium text-[var(--text-1)]">
+                        <span className="min-w-0 max-w-full truncate text-[12px] font-medium text-[var(--text-1)]">
                           {entry.botName || botNames.get(entry.botId) || entry.botId}
                         </span>
                         {!entry.read ? (
@@ -330,8 +335,10 @@ export function InboxPage() {
                 icon={<RefreshCw size={13} />}
                 loading={inboxQuery.isFetching && !inboxQuery.isLoading}
                 onClick={() => void inboxQuery.refetch()}
+                aria-label="刷新"
+                title="刷新"
               >
-                刷新
+                <span className="hidden sm:inline">刷新</span>
               </Button>
               <Button
                 variant="primary"
@@ -340,8 +347,10 @@ export function InboxPage() {
                 disabled={unreadTotal === 0 || busy}
                 loading={markReadMutation.isPending && !markReadMutation.variables?.id}
                 onClick={() => markReadMutation.mutate({})}
+                aria-label="全部标记已读"
+                title="全部标记已读"
               >
-                全部标记已读
+                <span className="hidden sm:inline">全部标记已读</span>
               </Button>
             </>
           }

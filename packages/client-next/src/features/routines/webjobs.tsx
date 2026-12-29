@@ -163,7 +163,7 @@ export function WebJobsPage() {
                   <div className="flex flex-wrap items-start gap-3">
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <h2 className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                        <h2 className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
                           {job.title}
                         </h2>
                         <Badge tone={meta.tone}>{meta.label}</Badge>
@@ -271,7 +271,9 @@ export function WebJobsPage() {
                   <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--hairline)] pt-2.5 text-[11.5px] text-[var(--text-3)]">
                     <span>更新 {formatDateTime(job.updatedAt)}</span>
                     {job.url ? (
-                      <span className="max-w-[260px] truncate font-mono">URL {job.url}</span>
+                      <span className="max-w-full break-all font-mono sm:max-w-[260px] sm:truncate">
+                        URL {job.url}
+                      </span>
                     ) : null}
                     {job.checkpoint ? (
                       <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5">
@@ -320,8 +322,10 @@ export function WebJobsPage() {
                 disabled={!showAll && !activeBotId}
                 loading={jobsQuery.isFetching && !jobsQuery.isLoading}
                 onClick={() => void jobsQuery.refetch()}
+                aria-label="刷新"
+                title="刷新"
               >
-                刷新
+                <span className="hidden sm:inline">刷新</span>
               </Button>
               <Button
                 variant="primary"
@@ -330,8 +334,10 @@ export function WebJobsPage() {
                 disabled={!activeBotId || busy}
                 onClick={() => setCreating(true)}
                 data-testid="webjob-create"
+                aria-label="新建网页任务"
+                title="新建网页任务"
               >
-                新建网页任务
+                <span className="hidden sm:inline">新建网页任务</span>
               </Button>
             </>
           }

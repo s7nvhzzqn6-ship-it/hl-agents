@@ -124,14 +124,14 @@ export function AccountSection({ view }: Pick<SectionProps, "view">) {
       </Card>
 
       <Card>
-        <CardHeader>
-          <div>
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle>版本更新</CardTitle>
             <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
               当前 v{version}；检查新版本并在支持时下载更新。
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0">
             <Button
               type="button"
               variant="secondary"

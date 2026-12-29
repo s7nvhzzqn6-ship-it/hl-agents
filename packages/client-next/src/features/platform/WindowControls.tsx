@@ -55,3 +55,17 @@ export function WindowControls(): React.JSX.Element | null {
     </div>
   );
 }
+
+/** 登录页/启动页/错误页等无 PageHeader 画面使用：桌面无边框窗口拖动条 + 右上角窗口控制。 */
+export function DesktopWindowChrome(): React.JSX.Element | null {
+  const controls = desktopBridge()?.windowControls;
+  if (!controls) return null;
+  return (
+    <>
+      <div className="desktop-drag fixed inset-x-0 top-0 z-[95] h-9" aria-hidden="true" />
+      <div className="desktop-no-drag fixed right-2 top-1 z-[96]">
+        <WindowControls />
+      </div>
+    </>
+  );
+}

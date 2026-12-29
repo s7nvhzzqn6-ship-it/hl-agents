@@ -109,7 +109,7 @@ export function ToolsSection({ botId }: { botId: string }) {
         </span>
       </CardHeader>
       <CardContent className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 [&_button]:min-h-9 sm:[&_button]:min-h-8">
           <div className="relative min-w-[180px] flex-1">
             <Search
               size={13}

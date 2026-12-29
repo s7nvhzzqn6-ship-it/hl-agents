@@ -19,7 +19,12 @@
 ## 已覆盖基线
 
 - `src/ui/kit/kit.test.tsx`：Button/Badge/Avatar/EmptyState、AppShell 自动侧栏切换与关闭 X、Modal 语义与关闭。
-- `tests/next/`：新前端 Playwright 冒烟（待接入真实 Host Harness 后补充）。
+- `tests/next/frontend-next-shell.test.ts`：路由、统一 PageHeader 按钮、旧深链重定向与移动端侧栏。
+- `tests/next/frontend-next-pages.test.ts`：全部页面路由可达与 PageHeader 基线。
+- `tests/next/frontend-next-flow.test.ts`：对话发送/流式回复、新建本地群聊弹窗。
+- `tests/next/frontend-next-ux.test.ts`：分组侧栏、搜索与折叠持久化、头部固定（滚到底不消失）、根页面/子页面关闭语义、Windows 风格窗口控制（mock 桌面 bridge）、登录页窗口控制、移动端无横向溢出与抽屉 Esc/角色。
+- `tests/next/frontend-next-interact.test.ts`：逐页模拟人工点击：对话/今天/助理（新建 Bot、完整配置 Tab）/连接/Gateway/能力/资源库/例行任务/设置/UI Kit/本地群聊。
+- `tests/next/frontend-next-gateway-interact.test.ts`：Gateway 模式点击交互：好友分组、连接页三 Tab、邀请中心、共享群聊进入/发送/关闭返回。
 
 ## 性能关注
 

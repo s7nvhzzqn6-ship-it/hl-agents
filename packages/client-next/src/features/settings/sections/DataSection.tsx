@@ -122,9 +122,13 @@ export function DataSection() {
         }}
         title="导入备份？"
         description={
-          pendingRestoreFile
-            ? `将使用「${pendingRestoreFile.name}」覆盖当前 host 数据，并在下一次启动时生效。此操作不可撤销，确定继续吗？`
-            : undefined
+          pendingRestoreFile ? (
+            <>
+              {"将使用「"}
+              <span className="break-all">{pendingRestoreFile.name}</span>
+              {"」覆盖当前 host 数据，并在下一次启动时生效。此操作不可撤销，确定继续吗？"}
+            </>
+          ) : undefined
         }
         confirmLabel="覆盖并导入"
         destructive

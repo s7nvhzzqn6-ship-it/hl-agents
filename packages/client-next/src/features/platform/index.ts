@@ -11,7 +11,7 @@ export type {
   DesktopBridge,
 } from "./desktop-bridge.ts";
 export { DesktopOverlay } from "./DesktopOverlay.tsx";
-export { WindowControls } from "./WindowControls.tsx";
+export { WindowControls, DesktopWindowChrome } from "./WindowControls.tsx";
 export { PwaBridge, usePwaBridge, useInstallPrompt } from "./PwaBridge.tsx";
 export type {
   BeforeInstallPromptEvent,

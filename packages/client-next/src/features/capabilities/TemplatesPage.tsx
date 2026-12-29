@@ -243,8 +243,10 @@ export function TemplatesPage() {
                 void botTemplatesQuery.refetch();
                 void deployTemplatesQuery.refetch();
               }}
+              aria-label="刷新"
+              title="刷新"
             >
-              刷新
+              <span className="hidden sm:inline">刷新</span>
             </Button>
           }
         />
@@ -260,9 +262,13 @@ export function TemplatesPage() {
 
         <Tabs value={tab} onValueChange={(value) => setTab(value as "bot" | "deploy")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <TabsList>
-              <TabsTrigger value="bot">Bot 模板 · {botTemplates.length}</TabsTrigger>
-              <TabsTrigger value="deploy">部署模板 · {deployTemplates.length}</TabsTrigger>
+            <TabsList className="thin-scroll max-w-full overflow-x-auto whitespace-nowrap">
+              <TabsTrigger value="bot" className="shrink-0 whitespace-nowrap">
+                Bot 模板 · {botTemplates.length}
+              </TabsTrigger>
+              <TabsTrigger value="deploy" className="shrink-0 whitespace-nowrap">
+                部署模板 · {deployTemplates.length}
+              </TabsTrigger>
             </TabsList>
             {tab === "bot" ? (
               <Button
@@ -320,10 +326,10 @@ export function TemplatesPage() {
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                        <span className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
                           {template.name}
                         </span>
-                        <Badge tone="neutral">
+                        <Badge tone="neutral" className="max-w-full truncate">
                           {template.config.model ? `模型 ${template.config.model}` : "沿用当前模型"}
                         </Badge>
                         <Badge tone="outline">{Object.keys(template.config).length} 项配置</Badge>
@@ -437,7 +443,7 @@ export function TemplatesPage() {
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                        <span className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
                           {template.name}
                         </span>
                         {template.builtin ? <Badge tone="neutral">内置</Badge> : null}

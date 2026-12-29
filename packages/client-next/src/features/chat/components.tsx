@@ -114,7 +114,7 @@ export function ApprovalCard({
           {truncate(approval.input, 1200)}
         </pre>
       ) : null}
-      <div className="mt-2.5 flex items-center justify-end gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2">
         <Button
           size="sm"
           variant="secondary"

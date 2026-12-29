@@ -214,7 +214,7 @@ export function VoiceSection({ view, saving, onSave }: SectionProps) {
                   aria-pressed={draft.engine === value}
                   onClick={() => setDraft({ ...draft, engine: value })}
                   className={cn(
-                    "rounded-md px-3 py-1.5 text-[12px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]",
+                    "min-h-9 rounded-md px-3 py-1.5 text-[12px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] sm:min-h-0",
                     draft.engine === value
                       ? "bg-[var(--surface-1)] text-[var(--text-1)] shadow-[var(--shadow-1)]"
                       : "text-[var(--text-2)] hover:text-[var(--text-1)]",
@@ -314,8 +314,8 @@ export function VoiceSection({ view, saving, onSave }: SectionProps) {
       />
 
       <Card>
-        <CardHeader>
-          <div>
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="min-w-0 flex-1">
             <CardTitle>原生实时引擎（OpenAI Realtime 兼容）</CardTitle>
             <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
               兼容 OpenAI Realtime、DashScope compatible-mode、vLLM-Omni 等端点。
