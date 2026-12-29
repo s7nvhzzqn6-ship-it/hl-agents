@@ -71,22 +71,21 @@ const LEGACY_PAGE_ROUTES: Record<string, string> = {
   settings: "/settings",
 };
 
-/** 旧 hash 深链兼容：`#?p=knowledge` → `/knowledge`，保留原有 query。 */
-function LegacyRedirect() {
-  const location = useLocation();
+/** 旧深链兼容：`#?p=knowledge` → `/knowledge`，保留原有 query；`?dm=` → `/connections?dm=`。 */
+function legacyTarget(location: { pathname: string; search: string }): string | null {
   const hash = typeof window !== "undefined" ? window.location.hash : "";
   const legacy = /^#\?p=([^&]+)/.exec(hash);
   if (legacy) {
     const target = LEGACY_PAGE_ROUTES[decodeURIComponent(legacy[1]!)] ?? "/chats";
-    const params = new URLSearchParams((typeof window !== "undefined" ? window.location.hash.split("?")[1] : "") ?? "");
+    const params = new URLSearchParams(hash.split("?")[1] ?? "");
     params.delete("p");
     const query = params.toString();
-    return <Navigate to={target + (query ? `?${query}` : "")} replace />;
+    return target + (query ? `?${query}` : "");
   }
   const search = new URLSearchParams(location.search);
   const dm = search.get("dm");
   if (dm && location.pathname !== "/connections") {
-    return <Navigate to={`/connections?dm=${encodeURIComponent(dm)}`} replace />;
+    return `/connections?dm=${encodeURIComponent(dm)}`;
   }
   return null;
 }
@@ -101,11 +100,12 @@ function RouteFallback() {
 }
 
 export function AppRoutes() {
+  const location = useLocation();
+  const redirect = legacyTarget(location);
+  if (redirect) return <Navigate to={redirect} replace />;
   return (
-    <>
-      <LegacyRedirect />
-      <Suspense fallback={<RouteFallback />}>
-        <Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
           <Route path="/" element={<Navigate to="/chats" replace />} />
           <Route path="/chats" element={<ChatPage />} />
           <Route path="/agents" element={<AgentsPage />} />
@@ -138,7 +138,6 @@ export function AppRoutes() {
           <Route path="/ui-kit" element={<UiKitPage />} />
           <Route path="*" element={<Navigate to="/chats" replace />} />
         </Routes>
-      </Suspense>
-    </>
+    </Suspense>
   );
 }

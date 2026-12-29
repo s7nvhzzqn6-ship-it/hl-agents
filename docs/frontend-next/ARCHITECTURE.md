@@ -53,5 +53,6 @@ app → features → ui/patterns → ui/kit / ui/overlays / ui/layout → ui/des
 
 ## 迁移状态
 
-- 旧前端 `packages/client/src/ui`、`apps/web` 在迁移期间保持不动，可随时回退对照。
-- 切换入口前需完成 `MIGRATION_CHECKLIST.md` 清单并跑通全量检查。
+- 生产入口 `apps/web` 已切换到 `@hl/client-next`。
+- 旧 `packages/client/src/ui` 暂保留为 legacy：新入口不再引用，旧纯函数单元测试与尚未迁移的重型引擎（语音/远程桌面/终端/工作区/产物/Checkpoint/桌面 overlay）仍引用，后续继续迁移并清理。
+- `apps/web-next` 继续作为新前端并行预览/开发入口（端口 5174）。

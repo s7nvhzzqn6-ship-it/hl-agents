@@ -114,9 +114,9 @@ importers:
 
   apps/web:
     dependencies:
-      '@hl/client':
+      '@hl/client-next':
         specifier: workspace:*
-        version: link:../../packages/client
+        version: link:../../packages/client-next
       '@xterm/xterm':
         specifier: ^5.5.0
         version: 5.5.0

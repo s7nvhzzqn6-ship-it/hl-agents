@@ -41,11 +41,13 @@ export function AppSidebar({
   gatewayMode,
   onNavigate,
   onCreateLocalRoom,
+  onCreateSharedRoom,
 }: {
   bots: BotSummary[];
   gatewayMode: boolean;
   onNavigate?: () => void;
   onCreateLocalRoom?: () => void;
+  onCreateSharedRoom?: () => void;
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -201,20 +203,33 @@ export function AppSidebar({
             title="共享群聊"
             count={shared.length}
             action={
-              <button
-                type="button"
-                onClick={() => go("/connections?tab=invites")}
-                className="relative flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)]"
-                title="共享群聊邀请中心"
-                aria-label="共享群聊邀请中心"
-              >
-                <ListTodo size={12} />
-                {inviteCount > 0 ? (
-                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--accent)] px-0.5 text-[9px] font-semibold text-[var(--accent-text)]">
-                    {inviteCount > 9 ? "9+" : inviteCount}
-                  </span>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => go("/connections?tab=invites")}
+                  className="relative flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)]"
+                  title="共享群聊邀请中心"
+                  aria-label="共享群聊邀请中心"
+                >
+                  <ListTodo size={12} />
+                  {inviteCount > 0 ? (
+                    <span className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--accent)] px-0.5 text-[9px] font-semibold text-[var(--accent-text)]">
+                      {inviteCount > 9 ? "9+" : inviteCount}
+                    </span>
+                  ) : null}
+                </button>
+                {onCreateSharedRoom ? (
+                  <button
+                    type="button"
+                    onClick={onCreateSharedRoom}
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-3)] hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)]"
+                    title="新建共享群聊"
+                    aria-label="新建共享群聊"
+                  >
+                    <Plus size={12} />
+                  </button>
                 ) : null}
-              </button>
+              </div>
             }
           >
             {sharedRooms.isLoading ? (

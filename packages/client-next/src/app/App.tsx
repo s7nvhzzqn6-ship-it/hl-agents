@@ -10,6 +10,7 @@ import { ThemeEffect } from "../ui/theme.tsx";
 import { AppSidebar } from "./Sidebar.tsx";
 import { AuthScreen } from "./AuthScreen.tsx";
 import { CreateLocalRoomModal } from "./CreateLocalRoomModal.tsx";
+import { CreateSharedRoomModal } from "./CreateSharedRoomModal.tsx";
 import { AppRoutes } from "./routes.tsx";
 
 function BootScreen({ label = "正在连接工作台…" }: { label?: string }) {
@@ -34,6 +35,7 @@ function AppInner() {
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [createLocalRoomOpen, setCreateLocalRoomOpen] = useState(false);
+  const [createSharedRoomOpen, setCreateSharedRoomOpen] = useState(false);
 
   const metaQuery = useQuery({
     queryKey: ["meta"],
@@ -117,46 +119,57 @@ function AppInner() {
     closePage: () => navigate("/chats"),
   };
 
-  return (
-    <GatewayEventsProvider>
-      <AppShell
-        value={shellValue}
-        sidebar={
-          <AppSidebar
-            bots={bots}
-            gatewayMode={gatewayMode}
-            onNavigate={() => setMobileSidebarOpen(false)}
-            onCreateLocalRoom={() => setCreateLocalRoomOpen(true)}
-          />
-        }
-      >
-        <div className="flex min-h-0 flex-1 flex-col">
-          {bots.length === 0 && !botsQuery.isLoading ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="text-[14px] font-semibold text-[var(--text-1)]">还没有 Bot</div>
-              <div className="max-w-sm text-[12.5px] leading-5 text-[var(--text-3)]">
-                当前账号下还没有可用的 Bot。请到「助理团队」创建第一个 Bot，或等待主电脑完成初始化。
-              </div>
-              <Button variant="primary" onClick={() => navigate("/agents")}>
-                前往助理团队
-              </Button>
-            </div>
-          ) : (
-            <AppRoutes />
-          )}
-        </div>
-        <CreateLocalRoomModal
-          open={createLocalRoomOpen}
+  const shell = (
+    <AppShell
+      value={shellValue}
+      sidebar={
+        <AppSidebar
           bots={bots}
-          onOpenChange={setCreateLocalRoomOpen}
+          gatewayMode={gatewayMode}
+          onNavigate={() => setMobileSidebarOpen(false)}
+          onCreateLocalRoom={() => setCreateLocalRoomOpen(true)}
+          onCreateSharedRoom={() => setCreateSharedRoomOpen(true)}
+        />
+      }
+    >
+      <div className="flex min-h-0 flex-1 flex-col">
+        {bots.length === 0 && !botsQuery.isLoading ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="text-[14px] font-semibold text-[var(--text-1)]">还没有 Bot</div>
+            <div className="max-w-sm text-[12.5px] leading-5 text-[var(--text-3)]">
+              当前账号下还没有可用的 Bot。请到「助理团队」创建第一个 Bot，或等待主电脑完成初始化。
+            </div>
+            <Button variant="primary" onClick={() => navigate("/agents")}>
+              前往助理团队
+            </Button>
+          </div>
+        ) : (
+          <AppRoutes />
+        )}
+      </div>
+      <CreateLocalRoomModal
+        open={createLocalRoomOpen}
+        bots={bots}
+        onOpenChange={setCreateLocalRoomOpen}
+        onCreated={(roomId) => {
+          void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
+          navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
+        }}
+      />
+      {gatewayMode ? (
+        <CreateSharedRoomModal
+          open={createSharedRoomOpen}
+          onOpenChange={setCreateSharedRoomOpen}
           onCreated={(roomId) => {
-            void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
-            navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
+            void queryClient.invalidateQueries({ queryKey: ["shared-rooms"] });
+            navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
           }}
         />
-      </AppShell>
-    </GatewayEventsProvider>
+      ) : null}
+    </AppShell>
   );
+
+  return gatewayMode ? <GatewayEventsProvider>{shell}</GatewayEventsProvider> : shell;
 }
 
 export function App() {

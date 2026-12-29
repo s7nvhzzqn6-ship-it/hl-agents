@@ -6,6 +6,7 @@
 - `pnpm test:next`：Vitest（jsdom + RTL）
 - `pnpm arch:check:next`：新前端架构门禁
 - `pnpm web:next:build`：新前端生产构建
+- `pnpm test:next:ui`：新前端 Playwright 壳层/页面回归（需先构建 `apps/web-next/dist`）
 
 ## 测试分层
 

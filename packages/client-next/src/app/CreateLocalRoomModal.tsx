@@ -39,8 +39,8 @@ export function CreateLocalRoomModal({
       setError("请输入群聊名称");
       return;
     }
-    if (selected.size === 0) {
-      setError("请至少选择一个 Bot");
+    if (selected.size < 2) {
+      setError("请至少选择两个 Bot");
       return;
     }
     setBusy(true);
@@ -81,7 +81,7 @@ export function CreateLocalRoomModal({
           >
             取消
           </Button>
-          <Button variant="primary" loading={busy} disabled={!name.trim() || selected.size === 0} onClick={() => void submit()}>
+          <Button variant="primary" loading={busy} disabled={!name.trim() || selected.size < 2} onClick={() => void submit()}>
             创建群聊
           </Button>
         </>

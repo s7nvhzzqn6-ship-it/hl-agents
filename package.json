@@ -19,6 +19,7 @@
     "web:next:build": "pnpm --dir apps/web-next build",
     "check:next": "tsc --noEmit -p packages/client-next/tsconfig.json && tsc --noEmit -p apps/web-next/tsconfig.json",
     "test:next": "pnpm --dir packages/client-next exec vitest run",
+    "test:next:ui": "node --import ./scripts/workspace-ts-loader.mjs --test tests/next/*.test.ts",
     "arch:check:next": "node scripts/check-frontend-arch.mjs",
     "bundle:check:next": "node scripts/check-frontend-bundle.mjs",
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",

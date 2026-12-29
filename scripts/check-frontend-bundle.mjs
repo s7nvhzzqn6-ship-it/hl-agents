@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 
-const dir = path.join(process.cwd(), "apps", "web-next", "dist", "assets");
+const dir = path.join(process.cwd(), "apps", "web", "dist", "assets");
 const MAX_SINGLE_GZIP = 500 * 1024;
 const MAX_TOTAL_GZIP = 2_500 * 1024;
 

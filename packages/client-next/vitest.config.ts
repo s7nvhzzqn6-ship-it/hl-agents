@@ -7,8 +7,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: "@hl/contracts", replacement: fileURLToPath(new URL("../contracts/src/index.ts", import.meta.url)) },
-      { find: "@hl/client", replacement: fileURLToPath(new URL("../client/src/index.ts", import.meta.url)) },
-      { find: /^@hl\/client\/core$/, replacement: fileURLToPath(new URL("../client/src/core/index.ts", import.meta.url)) },
+      { find: "@hl/client", replacement: fileURLToPath(new URL("../client/src", import.meta.url)) },
       { find: "@hl/client-next", replacement: fileURLToPath(new URL("./src/index.ts", import.meta.url)) },
     ],
   },
