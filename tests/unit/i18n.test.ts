@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { t, getLocale, setLocale, registerDictionary, type Locale } from "../../packages/client/src/ui/i18n/index.ts";
+import { t, getLocale, setLocale, registerDictionary, type Locale } from "../../packages/client-next/src/core/legacy/i18n/index.ts";
 
 test("i18n: 默认 zh-CN，命中字典", () => {
   assert.equal(getLocale(), "zh-CN");

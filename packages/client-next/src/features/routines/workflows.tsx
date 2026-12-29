@@ -1,11 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type {
-  WorkflowDefinition,
-  WorkflowRunView,
-  WorkflowStep,
-} from "@hl/contracts";
-import { ListChecks, Play, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import type { WorkflowDefinition, WorkflowRunView } from "@hl/contracts";
+import { ListChecks, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
@@ -14,139 +10,34 @@ import {
   Card,
   EmptyState,
   ErrorState,
-  FieldLabel,
-  Input,
   LoadingState,
   Switch,
-  Textarea,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
 import { errorMessage, formatDateTime } from "./helpers.ts";
 import { useActiveBot } from "./use-active-bot.ts";
+import {
+  WORKFLOW_TEMPLATES,
+  workflowTemplateInput,
+} from "./workflow-templates.ts";
+import {
+  WorkflowEditorModal,
+  type WorkflowBotChoice,
+} from "./workflow-editor.tsx";
+import { WorkflowRunCard } from "./workflow-runs.tsx";
 
-type Tone = "info" | "success" | "danger" | "warning" | "neutral";
-
-const STEP_LABELS: Record<WorkflowStep["type"], string> = {
-  agent: "Bot 步骤",
-  condition: "条件分支",
-  approval: "人工卡点",
-  notify: "通知",
-  wait: "等待",
-};
-
-const RUN_META: Record<WorkflowRunView["status"], { label: string; tone: Tone }> = {
-  running: { label: "运行中", tone: "info" },
-  waiting_approval: { label: "等待审批", tone: "warning" },
-  waiting: { label: "等待中", tone: "warning" },
-  succeeded: { label: "成功", tone: "success" },
-  failed: { label: "失败", tone: "danger" },
-  interrupted: { label: "已中断", tone: "neutral" },
-  cancelled: { label: "已取消", tone: "neutral" },
-};
-
-function stepSummary(step: WorkflowStep): string {
+function stepSummary(step: WorkflowDefinition["steps"][number]): string {
   if (step.type === "agent") return `${step.label || step.id}：${step.prompt || "未设置指令"}`;
   if (step.type === "condition") return `${step.label || step.id}：${step.expression}`;
   if (step.type === "approval") return `${step.label || step.id}：${step.title}`;
   if (step.type === "notify") return `${step.label || step.id}：${step.message}`;
-  return `${step.label || step.id}：等待 ${step.durationMs ?? 0}ms`;
-}
-
-function WorkflowCreateModal({
-  activeBotId,
-  saving,
-  onClose,
-  onSave,
-}: {
-  activeBotId: string;
-  saving: boolean;
-  onClose: () => void;
-  onSave: (definition: Partial<WorkflowDefinition>) => Promise<void>;
-}) {
-  const [name, setName] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
-  const valid = name.trim().length > 0 && prompt.trim().length > 0;
-
-  async function submit(): Promise<void> {
-    if (!valid || saving) return;
-    setFormError(null);
-    const stepId = `step-${Date.now().toString(36)}`;
-    const definition: Partial<WorkflowDefinition> = {
-      name: name.trim(),
-      botId: activeBotId,
-      enabled: true,
-      draft: false,
-      steps: [
-        {
-          id: stepId,
-          label: "Bot 步骤",
-          type: "agent",
-          botId: activeBotId,
-          prompt: prompt.trim(),
-        },
-      ],
-    };
-    try {
-      await onSave(definition);
-    } catch (error) {
-      setFormError(errorMessage(error));
-    }
-  }
-
-  return (
-    <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      title="新建工作流"
-      description="先创建一个单步骤 Bot 工作流，之后可继续扩展步骤。"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={saving}>
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            loading={saving}
-            disabled={!valid}
-            onClick={() => void submit()}
-            data-testid="workflow-save"
-          >
-            {saving ? "保存中…" : "保存"}
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-3.5">
-        {formError ? <ErrorState title="保存失败" message={formError} /> : null}
-        <div>
-          <FieldLabel htmlFor="workflow-name">流程名称</FieldLabel>
-          <Input
-            id="workflow-name"
-            data-testid="workflow-name"
-            value={name}
-            maxLength={80}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="例如：日报汇总"
-          />
-        </div>
-        <div>
-          <FieldLabel htmlFor="workflow-prompt">Bot 步骤指令</FieldLabel>
-          <Textarea
-            id="workflow-prompt"
-            data-testid="workflow-prompt"
-            rows={5}
-            value={prompt}
-            maxLength={2000}
-            onChange={(event) => setPrompt(event.target.value)}
-            placeholder="这个步骤要交给 Bot 完成什么…"
-          />
-        </div>
-      </div>
-    </Modal>
-  );
+  return `${step.label || step.id}：${
+    step.untilCron ? `等待至 ${step.untilCron}` : `等待 ${step.durationMs ?? 0}ms`
+  }`;
 }
 
 export function WorkflowsPage() {
@@ -158,9 +49,11 @@ export function WorkflowsPage() {
     refetch: refetchBots,
   } = useActiveBot();
   const queryClient = useQueryClient();
-  const [creating, setCreating] = useState(false);
+  const [tab, setTab] = useState<"definitions" | "runs" | "approvals">("definitions");
+  const [editing, setEditing] = useState<WorkflowDefinition | "new" | null>(null);
   const [detail, setDetail] = useState<WorkflowDefinition | null>(null);
   const [deleting, setDeleting] = useState<WorkflowDefinition | null>(null);
+  const [webhookToken, setWebhookToken] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const viewQuery = useQuery({
@@ -168,17 +61,31 @@ export function WorkflowsPage() {
     queryFn: () => api.workflows(activeBotId ?? undefined),
     enabled: Boolean(activeBotId),
   });
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["workflows", activeBotId] });
+  const triggersQuery = useQuery({
+    queryKey: ["scheduled-tasks", activeBotId],
+    queryFn: () => api.scheduledTasks(activeBotId ?? undefined),
+    enabled: Boolean(activeBotId),
+  });
+  const invalidate = async (): Promise<void> => {
+    await queryClient.invalidateQueries({ queryKey: ["workflows", activeBotId] });
+  };
+  const invalidateTriggers = async (): Promise<void> => {
+    await queryClient.invalidateQueries({ queryKey: ["scheduled-tasks", activeBotId] });
+  };
 
-  const createMutation = useMutation({
-    mutationFn: (definition: Partial<WorkflowDefinition>) => api.workflowCreate(definition),
+  const saveMutation = useMutation({
+    mutationFn: ({ id, definition }: { id: string | null; definition: Partial<WorkflowDefinition> }) =>
+      id ? api.workflowUpdate(id, definition) : api.workflowCreate(definition),
     onSuccess: async () => {
       setActionError(null);
-      setCreating(false);
-      toast.success("工作流已创建");
+      toast.success("工作流已保存");
       await invalidate();
     },
-    onError: (error) => setActionError(errorMessage(error)),
+    onError: (error) => {
+      const message = errorMessage(error);
+      setActionError(message);
+      toast.error(message);
+    },
   });
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
@@ -211,6 +118,7 @@ export function WorkflowsPage() {
     mutationFn: (runId: string) => api.workflowCancel(runId),
     onSuccess: async () => {
       setActionError(null);
+      toast.success("已停止运行");
       await invalidate();
     },
     onError: (error) => setActionError(errorMessage(error)),
@@ -219,6 +127,7 @@ export function WorkflowsPage() {
     mutationFn: (runId: string) => api.workflowRetry(runId),
     onSuccess: async () => {
       setActionError(null);
+      toast.success("已重新运行");
       await invalidate();
     },
     onError: (error) => setActionError(errorMessage(error)),
@@ -226,15 +135,16 @@ export function WorkflowsPage() {
   const approveMutation = useMutation({
     mutationFn: ({ id, approved }: { id: string; approved: boolean }) =>
       api.resolveApproval(id, approved),
-    onSuccess: async () => {
+    onSuccess: async (_data, variables) => {
       setActionError(null);
+      toast.success(variables.approved ? "已批准" : "已拒绝");
       await invalidate();
     },
     onError: (error) => setActionError(errorMessage(error)),
   });
 
   const busy =
-    createMutation.isPending ||
+    saveMutation.isPending ||
     toggleMutation.isPending ||
     runMutation.isPending ||
     deleteMutation.isPending ||
@@ -245,9 +155,23 @@ export function WorkflowsPage() {
   const view = viewQuery.data;
   const workflows = view?.workflows ?? [];
   const runs = [...(view?.runs ?? [])].sort((a, b) => b.startedAt - a.startedAt);
+  const approvals = runs.filter((run) => run.status === "waiting_approval");
+  const triggers = (triggersQuery.data?.tasks ?? []).filter((task) => Boolean(task.workflowId));
+  const botChoices: WorkflowBotChoice[] =
+    view && view.bots.length > 0
+      ? view.bots.map((bot) => ({ id: bot.id, name: bot.name, status: bot.status }))
+      : bots.map((bot) => ({ id: bot.id, name: bot.name, status: bot.status }));
   const botNames = new Map<string, string>();
   for (const bot of bots) botNames.set(bot.id, bot.name);
   for (const bot of view?.bots ?? []) botNames.set(bot.id, bot.name);
+  const ownerBotId =
+    (activeBotId && botChoices.some((bot) => bot.id === activeBotId && bot.status === "active")
+      ? activeBotId
+      : null) ??
+    botChoices.find((bot) => bot.status === "active")?.id ??
+    activeBotId ??
+    bots[0]?.id ??
+    "";
 
   async function confirmDelete(): Promise<void> {
     if (!deleting) return;
@@ -259,9 +183,60 @@ export function WorkflowsPage() {
     }
   }
 
-  const detailRuns = detail
-    ? runs.filter((run) => run.workflowId === detail.id).slice(0, 5)
-    : [];
+  async function addTrigger(
+    workflowId: string,
+    mode: "cron" | "file" | "webhook",
+    options?: { cron?: string; path?: string },
+  ): Promise<void> {
+    const saved = await api.scheduledTaskCreate({
+      name: "工作流触发器",
+      workflowId,
+      ...(mode === "cron"
+        ? { repeat: "cron" as const, cron: options?.cron || "0 9 * * 1-5" }
+        : {
+            repeat: "daily" as const,
+            time: "09:00",
+            ...(mode === "file"
+              ? {
+                  trigger: {
+                    type: "file" as const,
+                    paths: [options?.path ?? ""],
+                    debounceMs: 1000,
+                  },
+                }
+              : { trigger: { type: "webhook" as const } }),
+          }),
+    });
+    if (saved.webhookToken) setWebhookToken(saved.webhookToken);
+    await invalidateTriggers();
+    toast.success("触发器已添加");
+  }
+
+  async function createFromTemplate(template: (typeof WORKFLOW_TEMPLATES)[number]): Promise<void> {
+    try {
+      await saveMutation.mutateAsync({
+        id: null,
+        definition: workflowTemplateInput(template, ownerBotId),
+      });
+    } catch {
+      // 错误已由 onError 记录并在页面展示
+    }
+  }
+
+  function renderRun(run: WorkflowRunView): ReactNode {
+    return (
+      <WorkflowRunCard
+        key={run.id}
+        run={run}
+        busy={busy}
+        onApprove={(id, approved) => approveMutation.mutate({ id, approved })}
+        onCancel={(id) => cancelMutation.mutate(id)}
+        onRetry={(id) => retryMutation.mutate(id)}
+      />
+    );
+  }
+
+  const detailTriggers = detail ? triggers.filter((task) => task.workflowId === detail.id) : [];
 
   let body: ReactNode;
   if (botsLoading) {
@@ -294,176 +269,146 @@ export function WorkflowsPage() {
     );
   } else {
     body = (
-      <div className="space-y-5">
+      <div className="space-y-4">
         {actionError ? <ErrorState title="操作失败" message={actionError} /> : null}
+        <Tabs
+          value={tab}
+          onValueChange={(value) =>
+            setTab(value === "runs" ? "runs" : value === "approvals" ? "approvals" : "definitions")
+          }
+        >
+          <TabsList>
+            <TabsTrigger value="definitions">流程定义 ({workflows.length})</TabsTrigger>
+            <TabsTrigger value="runs">运行记录 ({runs.length})</TabsTrigger>
+            <TabsTrigger value="approvals">待我审批 ({approvals.length})</TabsTrigger>
+          </TabsList>
 
-        {workflows.length === 0 ? (
-          <EmptyState
-            icon={<ListChecks size={20} />}
-            title="还没有工作流"
-            description="创建流程来编排 Bot 步骤、分支、审批与通知。"
-            action={
-              <Button variant="primary" icon={<Plus size={13} />} onClick={() => setCreating(true)}>
-                新建工作流
-              </Button>
-            }
-          />
-        ) : (
-          <div className="space-y-3">
-            {workflows.map((workflow) => (
-              <Card key={workflow.id} className="p-4" data-testid="workflow-card">
-                <div className="flex flex-wrap items-start gap-3">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <h2 className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
-                        {workflow.name}
-                      </h2>
-                      <Badge tone={workflow.enabled ? "success" : "neutral"}>
-                        {workflow.enabled ? "已启用" : "已暂停"}
-                      </Badge>
-                      {workflow.draft ? <Badge tone="warning">草稿</Badge> : null}
-                      <Badge tone="outline">{workflow.steps.length} 步</Badge>
+          <TabsContent value="definitions" className="mt-4 space-y-3">
+            {workflows.length === 0 ? (
+              <div className="space-y-3">
+                <EmptyState
+                  icon={<ListChecks size={20} />}
+                  title="还没有工作流"
+                  description="从模板开始，或新建后逐步添加步骤。"
+                  action={
+                    <Button variant="primary" icon={<Plus size={13} />} onClick={() => setEditing("new")}>
+                      新建工作流
+                    </Button>
+                  }
+                />
+                <div className="flex flex-wrap justify-center gap-2">
+                  {WORKFLOW_TEMPLATES.map((template) => (
+                    <Button
+                      key={template.name}
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy || !ownerBotId}
+                      onClick={() => void createFromTemplate(template)}
+                    >
+                      从「{template.name}」开始
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              workflows.map((workflow) => (
+                <Card key={workflow.id} className="p-4" data-testid="workflow-card">
+                  <div className="flex flex-wrap items-start gap-3">
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h2 className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                          {workflow.name}
+                        </h2>
+                        <Badge tone={workflow.enabled ? "success" : "neutral"}>
+                          {workflow.enabled ? "已启用" : "已暂停"}
+                        </Badge>
+                        {workflow.draft ? <Badge tone="warning">草稿</Badge> : null}
+                        <Badge tone="outline">{workflow.steps.length} 步</Badge>
+                      </div>
+                      <p className="text-[11.5px] text-[var(--text-3)]">
+                        所属 Bot：
+                        {workflow.botId ? botNames.get(workflow.botId) ?? workflow.botId : "当前 Bot"}
+                      </p>
+                      <p className="line-clamp-2 text-[12px] leading-5 text-[var(--text-2)]">
+                        {workflow.steps.length > 0
+                          ? workflow.steps.map((step) => step.label || step.id).join(" → ")
+                          : "还没有配置步骤"}
+                      </p>
                     </div>
-                    <p className="text-[11.5px] text-[var(--text-3)]">
-                      所属 Bot：
-                      {workflow.botId ? botNames.get(workflow.botId) ?? workflow.botId : "当前 Bot"}
-                    </p>
-                    <p className="line-clamp-2 text-[12px] leading-5 text-[var(--text-2)]">
-                      {workflow.steps.length > 0
-                        ? workflow.steps.map((step) => step.label || step.id).join(" → ")
-                        : "还没有配置步骤"}
-                    </p>
+                    <Switch
+                      checked={workflow.enabled}
+                      disabled={busy}
+                      aria-label={workflow.enabled ? `暂停 ${workflow.name}` : `启用 ${workflow.name}`}
+                      onCheckedChange={(checked) =>
+                        toggleMutation.mutate({ id: workflow.id, enabled: checked })
+                      }
+                    />
                   </div>
-                  <Switch
-                    checked={workflow.enabled}
-                    disabled={busy}
-                    aria-label={workflow.enabled ? `暂停 ${workflow.name}` : `启用 ${workflow.name}`}
-                    onCheckedChange={(checked) =>
-                      toggleMutation.mutate({ id: workflow.id, enabled: checked })
-                    }
-                  />
-                </div>
-                <div className="mt-3 flex flex-wrap justify-end gap-1.5 border-t border-[var(--hairline)] pt-2.5">
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    icon={<Play size={12} />}
-                    disabled={busy}
-                    onClick={() => runMutation.mutate(workflow.id)}
-                  >
-                    立即运行
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => setDetail(workflow)}
-                  >
-                    查看详情
-                  </Button>
-                  <Button
-                    variant="danger-ghost"
-                    size="xs"
-                    icon={<Trash2 size={12} />}
-                    disabled={busy}
-                    onClick={() => setDeleting(workflow)}
-                  >
-                    删除
-                  </Button>
-                </div>
-              </Card>
-            ))}
-          </div>
-        )}
-
-        {runs.length > 0 ? (
-          <section className="space-y-3">
-            <h2 className="text-[13px] font-semibold text-[var(--text-1)]">最近运行</h2>
-            {runs.slice(0, 20).map((run) => {
-              const meta = RUN_META[run.status];
-              return (
-                <Card key={run.id} className="p-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--text-1)]">
-                      {run.workflowName}
-                    </span>
-                    <Badge tone={meta.tone}>{meta.label}</Badge>
-                    <span className="text-[11.5px] text-[var(--text-3)]">
-                      {formatDateTime(run.startedAt)}
-                    </span>
-                  </div>
-                  {run.error ? (
-                    <p className="mt-1.5 break-words text-[11.5px] leading-5 text-[var(--danger)]">
-                      {run.error}
-                    </p>
-                  ) : null}
-                  {run.stepRecords.length > 0 ? (
-                    <ol className="mt-2 space-y-1 border-l border-[var(--hairline-strong)] pl-3 text-[11.5px] leading-5 text-[var(--text-2)]">
-                      {run.stepRecords.map((record) => (
-                        <li key={record.stepId}>
-                          {record.label || record.stepId} · {record.status}
-                          {record.branch ? ` → ${record.branch}` : ""}
-                          {record.summary ? ` · ${record.summary.slice(0, 80)}` : ""}
-                        </li>
-                      ))}
-                    </ol>
-                  ) : null}
-                  <div className="mt-3 flex flex-wrap justify-end gap-1.5">
-                    {run.status === "waiting_approval" && run.pendingApprovalId ? (
-                      <>
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          disabled={busy}
-                          onClick={() =>
-                            approveMutation.mutate({ id: run.pendingApprovalId!, approved: false })
-                          }
-                        >
-                          拒绝
-                        </Button>
-                        <Button
-                          variant="primary"
-                          size="xs"
-                          disabled={busy}
-                          onClick={() =>
-                            approveMutation.mutate({ id: run.pendingApprovalId!, approved: true })
-                          }
-                        >
-                          批准
-                        </Button>
-                      </>
-                    ) : null}
-                    {run.status === "running" ||
-                    run.status === "waiting" ||
-                    run.status === "waiting_approval" ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={busy}
-                        onClick={() => cancelMutation.mutate(run.id)}
-                      >
-                        停止
-                      </Button>
-                    ) : null}
-                    {run.status === "failed" ||
-                    run.status === "interrupted" ||
-                    run.status === "cancelled" ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        icon={<RotateCcw size={12} />}
-                        disabled={busy}
-                        onClick={() => retryMutation.mutate(run.id)}
-                      >
-                        重试
-                      </Button>
-                    ) : null}
+                  <div className="mt-3 flex flex-wrap justify-end gap-1.5 border-t border-[var(--hairline)] pt-2.5">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon={<Play size={12} />}
+                      disabled={busy}
+                      onClick={() => runMutation.mutate(workflow.id)}
+                    >
+                      立即运行
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => setDetail(workflow)}
+                    >
+                      查看详情
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => setEditing(workflow)}
+                    >
+                      编辑
+                    </Button>
+                    <Button
+                      variant="danger-ghost"
+                      size="xs"
+                      icon={<Trash2 size={12} />}
+                      disabled={busy}
+                      onClick={() => setDeleting(workflow)}
+                    >
+                      删除
+                    </Button>
                   </div>
                 </Card>
-              );
-            })}
-          </section>
-        ) : null}
+              ))
+            )}
+          </TabsContent>
+
+          <TabsContent value="runs" className="mt-4 space-y-2">
+            {runs.length === 0 ? (
+              <EmptyState
+                icon={<ListChecks size={20} />}
+                title="还没有运行记录"
+                description="手动运行或触发器启动后会出现在这里。"
+              />
+            ) : (
+              runs.map(renderRun)
+            )}
+          </TabsContent>
+
+          <TabsContent value="approvals" className="mt-4 space-y-2">
+            {approvals.length === 0 ? (
+              <EmptyState
+                icon={<ListChecks size={20} />}
+                title="没有待审批的运行"
+                description="工作流执行到人工卡点时，会在这里等待你批准或拒绝。"
+              />
+            ) : (
+              approvals.map(renderRun)
+            )}
+          </TabsContent>
+        </Tabs>
       </div>
     );
   }
@@ -492,7 +437,7 @@ export function WorkflowsPage() {
                 size="sm"
                 icon={<Plus size={13} />}
                 disabled={!activeBotId || busy}
-                onClick={() => setCreating(true)}
+                onClick={() => setEditing("new")}
                 data-testid="workflow-create"
               >
                 新建工作流
@@ -502,16 +447,34 @@ export function WorkflowsPage() {
         />
       }
     >
+      {webhookToken ? (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] px-3 py-2 text-[12px] text-[var(--warning)]">
+          <span className="font-medium">Webhook token（仅显示一次）：</span>
+          <code className="min-w-0 flex-1 break-all font-mono text-[11.5px]">{webhookToken}</code>
+          <Button size="xs" variant="ghost" onClick={() => setWebhookToken(null)}>
+            知道了
+          </Button>
+        </div>
+      ) : null}
       <div data-testid="workflows-page">{body}</div>
 
-      {creating && activeBotId ? (
-        <WorkflowCreateModal
-          activeBotId={activeBotId}
-          saving={createMutation.isPending}
-          onClose={() => setCreating(false)}
+      {editing !== null ? (
+        <WorkflowEditorModal
+          key={editing === "new" ? "new" : editing.id}
+          initial={editing === "new" ? null : editing}
+          bots={botChoices}
+          triggers={editing === "new" ? [] : triggers.filter((task) => task.workflowId === editing.id)}
+          currentBotId={ownerBotId}
+          saving={saveMutation.isPending}
+          onClose={() => setEditing(null)}
           onSave={async (definition) => {
-            await createMutation.mutateAsync(definition);
+            await saveMutation.mutateAsync({
+              id: editing === "new" ? null : editing.id,
+              definition,
+            });
+            setEditing(null);
           }}
+          onAddTrigger={addTrigger}
         />
       ) : null}
 
@@ -538,13 +501,11 @@ export function WorkflowsPage() {
                     className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2.5"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[11px] text-[var(--text-3)]">
-                        {index + 1}
-                      </span>
+                      <span className="font-mono text-[11px] text-[var(--text-3)]">{index + 1}</span>
                       <span className="text-[12.5px] font-medium text-[var(--text-1)]">
                         {step.label || step.id}
                       </span>
-                      <Badge tone="outline">{STEP_LABELS[step.type]}</Badge>
+                      <Badge tone="outline">{step.type}</Badge>
                     </div>
                     <p className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-2)]">
                       {stepSummary(step)}
@@ -553,19 +514,41 @@ export function WorkflowsPage() {
                 ))}
               </ol>
             )}
-            {detailRuns.length > 0 ? (
+
+            {detailTriggers.length > 0 ? (
               <div>
-                <h3 className="mb-1.5 text-[12px] font-semibold text-[var(--text-1)]">最近运行</h3>
+                <h3 className="mb-1.5 text-[12px] font-semibold text-[var(--text-1)]">触发器</h3>
                 <ul className="space-y-1 text-[11.5px] text-[var(--text-2)]">
-                  {detailRuns.map((run) => (
-                    <li key={run.id} className="flex flex-wrap items-center gap-2">
-                      <span>{formatDateTime(run.startedAt)}</span>
-                      <Badge tone={RUN_META[run.status].tone}>{RUN_META[run.status].label}</Badge>
+                  {detailTriggers.map((task) => (
+                    <li key={task.id} className="flex flex-wrap items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate">{task.name}</span>
+                      <Badge tone={task.enabled ? "success" : "neutral"}>
+                        {task.enabled ? "启用" : "暂停"}
+                      </Badge>
+                      {task.nextRunAt > 0 && !task.trigger ? (
+                        <span className="text-[11px] text-[var(--text-3)]">
+                          {formatDateTime(task.nextRunAt)}
+                        </span>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
               </div>
             ) : null}
+
+            <div>
+              <h3 className="mb-1.5 text-[12px] font-semibold text-[var(--text-1)]">运行记录</h3>
+              {runs.filter((run) => run.workflowId === detail.id).length === 0 ? (
+                <p className="text-[11.5px] text-[var(--text-3)]">还没有运行记录。</p>
+              ) : (
+                <div className="space-y-2">
+                  {runs
+                    .filter((run) => run.workflowId === detail.id)
+                    .slice(0, 8)
+                    .map(renderRun)}
+                </div>
+              )}
+            </div>
           </div>
         </Modal>
       ) : null}
@@ -585,3 +568,5 @@ export function WorkflowsPage() {
     </PageLayout>
   );
 }
+
+

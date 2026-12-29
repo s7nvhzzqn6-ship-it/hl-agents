@@ -10,7 +10,7 @@ import {
   LEGACY_STEPS_INITIAL,
   LEGACY_STEPS_PAGE,
   legacyVisibleSteps,
-} from "../../packages/client/src/ui/app/execution-groups.ts";
+} from "../../packages/client-next/src/core/legacy/execution-groups.ts";
 
 function tool(callId: string, name: string, round?: number, state: ToolView["state"] = "done"): ToolView {
   return {

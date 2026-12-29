@@ -44,12 +44,12 @@ export function BotStatusBadge({ bot, className }: { bot: BotSummary; className?
           bot.status === "retired"
             ? "bg-[var(--text-3)]"
             : bot.status === "paused"
-              ? "bg-amber-500"
+              ? "bg-[var(--warning)]"
               : bot.phase === "thinking" || bot.phase === "working"
-                ? "bg-sky-500"
+                ? "bg-[var(--accent)]"
                 : bot.phase === "waiting"
-                  ? "bg-amber-500"
-                  : "bg-emerald-500",
+                  ? "bg-[var(--warning)]"
+                  : "bg-[var(--success)]",
         )}
       />
       {botStatusText(bot)}

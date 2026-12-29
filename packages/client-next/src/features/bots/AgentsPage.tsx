@@ -1,26 +1,12 @@
-import { useMemo, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useMemo, useState, type FormEvent } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { BotSummary } from "@hl/contracts";
-import {
-  Archive,
-  Bot as BotIcon,
-  Folder,
-  MessageSquare,
-  Plus,
-  RotateCcw,
-  Search,
-  Trash2,
-  UserRound,
-  X,
-} from "lucide-react";
+import { Bot as BotIcon, Plus, Search, UserRound, X } from "lucide-react";
 import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
-  Avatar,
-  Badge,
   Button,
-  buttonVariants,
   Card,
   EmptyState,
   ErrorState,
@@ -30,150 +16,9 @@ import {
   Textarea,
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
-import { BotStatusBadge, errorMessage } from "./shared.tsx";
-
-type PendingAction = { kind: "archive" | "restore" | "delete"; bot: BotSummary };
-
-function BotCard({
-  bot,
-  archived = false,
-  onOpen,
-  onAction,
-}: {
-  bot: BotSummary;
-  archived?: boolean;
-  onOpen: (botId: string) => void;
-  onAction: (action: PendingAction) => void;
-}) {
-  const primary = bot.primary || bot.id === "main";
-  const open = () => onOpen(bot.id);
-  const stop = (event: MouseEvent) => event.stopPropagation();
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      open();
-    }
-  };
-
-  return (
-    <Card
-      role="link"
-      tabIndex={0}
-      aria-label={`查看 ${bot.name} 详情`}
-      onClick={open}
-      onKeyDown={onKeyDown}
-      className="flex cursor-pointer flex-col p-4 transition hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
-    >
-      <div className="flex items-start gap-3">
-        <Avatar
-          name={bot.name}
-          seed={bot.id}
-          size={40}
-          square={Boolean(bot.avatar?.shape && bot.avatar.shape !== "circle")}
-        />
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="truncate text-[14px] font-semibold text-[var(--text-1)]">{bot.name}</span>
-            {primary ? <Badge tone="brand">主 Bot</Badge> : null}
-            <BotStatusBadge bot={bot} />
-          </div>
-          <p className="mt-1 line-clamp-2 text-[12px] leading-5 text-[var(--text-3)]">
-            {bot.purpose?.trim() || bot.currentActivity?.title || "暂无职责说明"}
-          </p>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {bot.group?.trim() ? <Badge tone="outline">{bot.group}</Badge> : null}
-            {(bot.specialties ?? []).slice(0, 3).map((tag) => (
-              <span
-                key={tag}
-                className="rounded-full bg-[var(--surface-3)] px-1.5 py-px text-[10.5px] font-medium text-[var(--text-2)]"
-              >
-                {tag}
-              </span>
-            ))}
-            {(bot.specialties?.length ?? 0) > 3 ? (
-              <span className="text-[10.5px] text-[var(--text-3)]">+{(bot.specialties?.length ?? 0) - 3}</span>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      <div className="mt-3 grid gap-1.5 border-t border-[var(--hairline)] pt-3 text-[11.5px] text-[var(--text-3)]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <BotIcon size={12} className="shrink-0" />
-          <span className="shrink-0">模型</span>
-          <span className="truncate font-mono text-[var(--text-2)]">{bot.model?.trim() || "未设置"}</span>
-        </div>
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Folder size={12} className="shrink-0" />
-          <span className="shrink-0">工作区</span>
-          <span className="truncate font-mono text-[var(--text-2)]">
-            {bot.workspace?.trim() || bot.deployment?.workspace || "未设置"}
-          </span>
-        </div>
-      </div>
-
-      <div className="mt-3 flex flex-wrap items-center gap-1.5" onClick={stop} onKeyDown={(event) => event.stopPropagation()}>
-        {!archived ? (
-          <Link
-            to={`/chats?bot=${encodeURIComponent(bot.id)}`}
-            className={buttonVariants({ variant: "primary", size: "sm" })}
-            onClick={stop}
-          >
-            <MessageSquare size={13} />
-            对话
-          </Link>
-        ) : null}
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={(event) => {
-            event.stopPropagation();
-            open();
-          }}
-        >
-          详情
-        </Button>
-        {archived ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<RotateCcw size={13} />}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction({ kind: "restore", bot });
-            }}
-          >
-            恢复
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<Archive size={13} />}
-            onClick={(event) => {
-              event.stopPropagation();
-              onAction({ kind: "archive", bot });
-            }}
-          >
-            归档
-          </Button>
-        )}
-        <Button
-          size="sm"
-          variant="danger-ghost"
-          icon={<Trash2 size={13} />}
-          onClick={(event) => {
-            event.stopPropagation();
-            onAction({ kind: "delete", bot });
-          }}
-        >
-          删除
-        </Button>
-      </div>
-    </Card>
-  );
-}
+import { errorMessage } from "./shared.tsx";
+import { AgentCard, type PendingAgentAction } from "./components/AgentCard.tsx";
+import { BotProposalsSection } from "./components/BotProposalsSection.tsx";
 
 function CardGridSkeleton() {
   return (
@@ -205,7 +50,7 @@ export function AgentsPage() {
   const [purpose, setPurpose] = useState("");
   const [group, setGroup] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
-  const [pending, setPending] = useState<PendingAction | null>(null);
+  const [pending, setPending] = useState<PendingAgentAction | null>(null);
 
   const botsQuery = useQuery({
     queryKey: ["bots"],
@@ -271,7 +116,7 @@ export function AgentsPage() {
   });
 
   const lifecycleMutation = useMutation({
-    mutationFn: async (action: PendingAction) => {
+    mutationFn: async (action: PendingAgentAction) => {
       if (action.kind === "archive") return api.archiveBot(action.bot.id);
       if (action.kind === "restore") return api.restoreBot(action.bot.id);
       return api.deleteBot(action.bot.id);
@@ -281,7 +126,7 @@ export function AgentsPage() {
       const past = action.kind === "archive" ? "已归档" : action.kind === "restore" ? "已恢复" : "已删除";
       toast.success(`${past} ${action.bot.name}`);
     },
-    onError: (error, action) => {
+    onError: (error) => {
       toast.error(`操作失败：${errorMessage(error)}`);
     },
     onSettled: () => {
@@ -340,7 +185,7 @@ export function AgentsPage() {
         <PageHeader
           icon={<BotIcon size={16} />}
           title="助理团队"
-          subtitle="管理你的 Bot：职责、分组、模型与工作区。"
+          subtitle="主助理是你的总入口；其他助理按专长分工。需要你决定的事会集中到「今天」。"
           actions={
             <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>
               新建 Bot
@@ -349,6 +194,8 @@ export function AgentsPage() {
         />
       }
     >
+      <BotProposalsSection />
+
       <div className="mb-5 flex flex-wrap items-center gap-2">
         <div className="relative min-w-[200px] flex-1">
           <Search
@@ -409,7 +256,7 @@ export function AgentsPage() {
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {visibleBots.map((bot) => (
-            <BotCard
+            <AgentCard
               key={bot.id}
               bot={bot}
               onOpen={(botId) => navigate(`/agents/${encodeURIComponent(botId)}`)}
@@ -443,7 +290,7 @@ export function AgentsPage() {
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
               {visibleArchived.map((bot) => (
-                <BotCard
+                <AgentCard
                   key={bot.id}
                   bot={bot}
                   archived
@@ -460,7 +307,7 @@ export function AgentsPage() {
         open={createOpen}
         onOpenChange={closeCreate}
         title="新建 Bot"
-        description="填写基本信息，创建后可继续在配置中调整模型与工作区。"
+        description="填写基本信息，创建后可继续在配置中调整模型、工具与工作区。"
         footer={
           <>
             <Button variant="ghost" onClick={() => closeCreate(false)} disabled={createMutation.isPending}>
@@ -481,7 +328,7 @@ export function AgentsPage() {
           {createError ? (
             <div
               role="alert"
-              className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300"
+              className="rounded-lg border border-[var(--danger)]/30 bg-[var(--surface-2)] px-3 py-2 text-[12px] text-[var(--danger)]"
             >
               {createError}
             </div>

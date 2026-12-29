@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { visibleSettingsTabs, BOT_SETTINGS_TABS } from "../../packages/client/src/ui/app/bot-settings-registry.ts";
+import { visibleSettingsTabs, BOT_SETTINGS_TABS } from "../../packages/client-next/src/core/legacy/bot-settings-registry.ts";
 
 test("settings-registry: 无 ui 描述符显示全部 Tab（向后兼容）", () => {
   assert.equal(visibleSettingsTabs(undefined).length, BOT_SETTINGS_TABS.length);

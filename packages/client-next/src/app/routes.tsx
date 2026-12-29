@@ -14,6 +14,7 @@ function lazyNamed<TModule extends Record<string, unknown>>(
 }
 
 const ChatPage = lazyNamed(() => import("../features/chat/index.tsx"), "ChatPage");
+const TodayPage = lazyNamed(() => import("../features/today/index.tsx"), "TodayPage");
 const AgentsPage = lazyNamed(() => import("../features/bots/index.tsx"), "AgentsPage");
 const AgentDetailPage = lazyNamed(() => import("../features/bots/index.tsx"), "AgentDetailPage");
 const LocalRoomPage = lazyNamed(() => import("../features/rooms/index.tsx"), "LocalRoomPage");
@@ -43,6 +44,7 @@ const InboxPage = lazyNamed(() => import("../features/routines/index.tsx"), "Inb
 const SettingsPage = lazyNamed(() => import("../features/settings/index.tsx"), "SettingsPage");
 
 const LEGACY_PAGE_ROUTES: Record<string, string> = {
+  today: "/today",
   agents: "/agents",
   agent: "/agents",
   agentSettings: "/agents",
@@ -108,6 +110,7 @@ export function AppRoutes() {
       <Routes>
           <Route path="/" element={<Navigate to="/chats" replace />} />
           <Route path="/chats" element={<ChatPage />} />
+          <Route path="/today" element={<TodayPage />} />
           <Route path="/agents" element={<AgentsPage />} />
           <Route path="/agents/:botId" element={<AgentDetailPage />} />
           <Route path="/rooms/local/:roomId" element={<LocalRoomPage />} />

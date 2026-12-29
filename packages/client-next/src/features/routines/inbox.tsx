@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { InboxEntryView } from "@hl/contracts";
-import { Check, CheckCheck, Inbox, RefreshCw } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { InboxEntryView, ProactiveSuggestionView } from "@hl/contracts";
+import { Check, CheckCheck, Inbox, RefreshCw, Sparkles } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
@@ -15,7 +16,9 @@ import {
   TabsList,
   TabsTrigger,
 } from "../../ui/kit/index.ts";
+import { toast } from "../../ui/overlays/index.ts";
 import { errorMessage, formatShortTime } from "./helpers.ts";
+import { ProactiveConfigCard } from "./proactive-config.tsx";
 import { useActiveBot } from "./use-active-bot.ts";
 
 type Tone = "info" | "success" | "danger" | "warning" | "neutral" | "brand";
@@ -27,8 +30,24 @@ const TYPE_META: Record<InboxEntryView["type"], { label: string; tone: Tone }> =
   notice: { label: "通知", tone: "neutral" },
 };
 
+const SOURCE_LABEL: Record<ProactiveSuggestionView["source"], string> = {
+  session: "当前事务",
+  learning: "自我学习",
+  knowledge: "知识库",
+  skill: "技能",
+  bot: "子 Bot",
+  self: "自主念头",
+};
+
+const CONFIDENCE_LABEL: Record<ProactiveSuggestionView["confidence"], string> = {
+  high: "证据充分",
+  medium: "可参考",
+  low: "仅供参考",
+};
+
 export function InboxPage() {
-  const { bots } = useActiveBot();
+  const { bots, activeBot } = useActiveBot();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -37,6 +56,7 @@ export function InboxPage() {
     queryKey: ["inbox"],
     queryFn: () => api.inbox(),
   });
+
   const markReadMutation = useMutation({
     mutationFn: (input: { id?: string; botId?: string }) => api.markInboxRead(input),
     onSuccess: (updated) => {
@@ -46,13 +66,74 @@ export function InboxPage() {
     onError: (error) => setActionError(errorMessage(error)),
   });
 
+  const suggestionMutation = useMutation({
+    mutationFn: ({
+      botId,
+      id,
+      action,
+    }: {
+      botId: string;
+      id: string;
+      action: "accept" | "dismiss";
+    }) =>
+      action === "accept"
+        ? api.acceptProactiveSuggestion(botId, id)
+        : api.dismissProactiveSuggestion(botId, id),
+    onSuccess: async (_data, variables) => {
+      setActionError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["inbox"] }),
+        queryClient.invalidateQueries({ queryKey: ["proactive", variables.botId] }),
+      ]);
+      if (variables.action === "accept") {
+        toast.success("已采纳建议并交给 Bot 运行");
+        navigate(`/chats?bot=${encodeURIComponent(variables.botId)}`);
+      } else {
+        toast.success("已忽略主动建议");
+      }
+    },
+    onError: (error) => setActionError(errorMessage(error)),
+  });
+
   const view = inboxQuery.data;
-  const entries = [...(view?.entries ?? [])].sort((a, b) => b.createdAt - a.createdAt);
+  const entries = useMemo(
+    () => [...(view?.entries ?? [])].sort((a, b) => b.createdAt - a.createdAt),
+    [view?.entries],
+  );
   const filtered = filter === "unread" ? entries.filter((entry) => !entry.read) : entries;
   const unreadTotal = view?.unreadTotal ?? 0;
 
+  const suggestionBotIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          entries
+            .filter((entry) => Boolean(entry.suggestionId))
+            .map((entry) => entry.botId),
+        ),
+      ),
+    [entries],
+  );
+  const proactiveQueries = useQueries({
+    queries: suggestionBotIds.map((botId) => ({
+      queryKey: ["proactive", botId],
+      queryFn: () => api.proactive(botId),
+      staleTime: 10_000,
+    })),
+  });
+  const suggestions = useMemo(() => {
+    const map = new Map<string, ProactiveSuggestionView>();
+    for (const query of proactiveQueries) {
+      for (const suggestion of query.data?.suggestions ?? []) {
+        if (suggestion.status === "pending") map.set(suggestion.id, suggestion);
+      }
+    }
+    return map;
+  }, [proactiveQueries]);
+
   const botNames = new Map<string, string>();
   for (const bot of bots) botNames.set(bot.id, bot.name);
+  const busy = markReadMutation.isPending || suggestionMutation.isPending;
 
   let body: ReactNode;
   if (inboxQuery.isLoading) {
@@ -68,6 +149,7 @@ export function InboxPage() {
   } else {
     body = (
       <div className="space-y-4">
+        <ProactiveConfigCard botId={activeBot?.id ?? null} botName={activeBot?.name} />
         {actionError ? <ErrorState title="操作失败" message={actionError} /> : null}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Tabs
@@ -98,8 +180,15 @@ export function InboxPage() {
           <div className="space-y-2">
             {filtered.map((entry) => {
               const meta = TYPE_META[entry.type];
+              const suggestion = entry.suggestionId
+                ? suggestions.get(entry.suggestionId)
+                : undefined;
               const isSuggestion = Boolean(entry.suggestionId);
-              const reading = markReadMutation.isPending && markReadMutation.variables?.id === entry.id;
+              const reading =
+                markReadMutation.isPending && markReadMutation.variables?.id === entry.id;
+              const suggestionBusy =
+                suggestionMutation.isPending &&
+                suggestionMutation.variables?.id === (suggestion?.id ?? entry.suggestionId);
               return (
                 <Card
                   key={entry.id}
@@ -132,24 +221,90 @@ export function InboxPage() {
                       <p className="break-words text-[12.5px] leading-5 text-[var(--text-1)]">
                         {entry.title}
                       </p>
-                      {entry.detail ? (
+                      {suggestion ? (
+                        <>
+                          <p className="whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-2)]">
+                            {suggestion.detail}
+                          </p>
+                          <p className="break-words text-[11.5px] leading-5 text-[var(--text-3)]">
+                            理由：{suggestion.reason}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-3)]">
+                            <Badge tone="outline">{SOURCE_LABEL[suggestion.source]}</Badge>
+                            <Badge tone="outline">
+                              {CONFIDENCE_LABEL[suggestion.confidence]}
+                            </Badge>
+                            <span>只有你点采纳才会执行</span>
+                          </div>
+                        </>
+                      ) : entry.detail ? (
                         <p className="whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-2)]">
                           {entry.detail}
                         </p>
                       ) : null}
                     </div>
-                    {!entry.read ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        icon={<Check size={12} />}
-                        loading={reading}
-                        disabled={markReadMutation.isPending}
-                        onClick={() => markReadMutation.mutate({ id: entry.id })}
-                      >
-                        标记已读
-                      </Button>
-                    ) : null}
+                    <div className="flex shrink-0 flex-col items-end gap-1.5">
+                      {isSuggestion && suggestion ? (
+                        <>
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            icon={<Sparkles size={11} />}
+                            loading={suggestionBusy && suggestionMutation.variables?.action === "accept"}
+                            disabled={busy}
+                            onClick={() =>
+                              suggestionMutation.mutate({
+                                botId: entry.botId,
+                                id: suggestion.id,
+                                action: "accept",
+                              })
+                            }
+                          >
+                            采纳并运行
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            loading={suggestionBusy && suggestionMutation.variables?.action === "dismiss"}
+                            disabled={busy}
+                            onClick={() =>
+                              suggestionMutation.mutate({
+                                botId: entry.botId,
+                                id: suggestion.id,
+                                action: "dismiss",
+                              })
+                            }
+                          >
+                            忽略
+                          </Button>
+                        </>
+                      ) : isSuggestion ? (
+                        <Badge tone="neutral">建议已处理</Badge>
+                      ) : (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => navigate(`/chats?bot=${encodeURIComponent(entry.botId)}`)}
+                          >
+                            查看
+                          </Button>
+                          {!entry.read ? (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              icon={<Check size={12} />}
+                              loading={reading}
+                              disabled={busy}
+                              onClick={() => markReadMutation.mutate({ id: entry.id })}
+                            >
+                              标记已读
+                            </Button>
+                          ) : null}
+                        </>
+                      )}
+                    </div>
                   </div>
                 </Card>
               );
@@ -182,7 +337,7 @@ export function InboxPage() {
                 variant="primary"
                 size="sm"
                 icon={<CheckCheck size={13} />}
-                disabled={unreadTotal === 0 || markReadMutation.isPending}
+                disabled={unreadTotal === 0 || busy}
                 loading={markReadMutation.isPending && !markReadMutation.variables?.id}
                 onClick={() => markReadMutation.mutate({})}
               >

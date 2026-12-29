@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { parseRunLog } from "../../packages/client/src/ui/code-agent/run-log.ts";
+import { parseRunLog } from "../../packages/client-next/src/core/legacy/code-agent/run-log.ts";
 import {
   buildConfig,
   commandLine,
@@ -9,19 +9,19 @@ import {
   emptyDraft,
   parsePairs,
   splitList,
-} from "../../packages/client/src/ui/mcp/draft.ts";
-import { topMcpOverlay } from "../../packages/client/src/ui/mcp/overlays.ts";
-import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client/src/ui/app/pcap.ts";
-import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client/src/ui/app/artifacts.ts";
-import { artifactKind, artifactKindLabel } from "../../packages/client/src/ui/app/artifact-kinds.ts";
-import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/client/src/ui/proactive-model.ts";
+} from "../../packages/client-next/src/core/legacy/mcp/draft.ts";
+import { topMcpOverlay } from "../../packages/client-next/src/core/legacy/mcp/overlays.ts";
+import { formatHexDump, hexRows, inspectPacket, parsePcap } from "../../packages/client-next/src/core/legacy/pcap.ts";
+import { botIdFromArtifactUrl, cleanAssistantMarkdown, collectArtifacts, resolveWorkspaceMedia } from "../../packages/client-next/src/core/legacy/artifacts.ts";
+import { artifactKind, artifactKindLabel } from "../../packages/client-next/src/core/legacy/artifact-kinds.ts";
+import { normalizeModelDraft, PROACTIVE_MODEL_MAX_LENGTH } from "../../packages/client-next/src/core/legacy/proactive-model.ts";
 import {
   parseDelegationTask,
   splitDelegationDetail,
-} from "../../packages/client/src/ui/app/delegation-detail.ts";
+} from "../../packages/client-next/src/core/legacy/delegation-detail.ts";
 import { extractOpenFilePaths } from "../../apps/desktop/src/open-file.ts";
 import { parseToolData, showToolDataList } from "@hl/contracts";
-import { errorLabel } from "../../packages/client/src/ui/bot-settings/tool-labels.ts";
+import { errorLabel } from "../../packages/client-next/src/core/legacy/bot-settings/tool-labels.ts";
 import {
   blockedCategoryLabel,
   completedOpsLine,

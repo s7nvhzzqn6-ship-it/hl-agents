@@ -69,13 +69,20 @@ for (const [pkgName, info] of ws) {
   }
 }
 
-// 4) DomainModule.ui.pageKey 必须存在于 client 的 PAGE_CAPABILITIES
-const registry = path.join(ROOT, "packages/client/src/ui/app/capability-registry.ts");
-let registeredKeys = new Set();
-try {
-  const regText = await readFile(registry, "utf8");
-  for (const m of regText.matchAll(/key: "([a-z-]+)"/g)) registeredKeys.add(m[1]);
-} catch {}
+// 4) DomainModule.ui.pageKey 必须存在于新前端路由表
+const registries = [path.join(ROOT, "packages/client-next/src/app/routes.tsx")];
+const registeredKeys = new Set();
+for (const registry of registries) {
+  try {
+    const regText = await readFile(registry, "utf8");
+    for (const m of regText.matchAll(/key: "([a-z-]+)"/g)) registeredKeys.add(m[1]);
+    const legacyMap = /const LEGACY_PAGE_ROUTES[^=]*=\s*\{([\s\S]*?)\};/.exec(regText);
+    if (legacyMap) {
+      for (const m of legacyMap[1].matchAll(/^\s*"?([A-Za-z0-9_-]+)"?\s*:/gm)) registeredKeys.add(m[1]);
+    }
+    for (const m of regText.matchAll(/<Route\s+path="\/([^"/:]+)/g)) registeredKeys.add(m[1]);
+  } catch {}
+}
 for (const f of files) {
   const text = await readFile(f, "utf8");
   if (!text.includes("DomainModule")) continue;

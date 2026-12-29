@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ConversationSnapshot, HostEvent, ServerEvent, TurnView } from "@hl/contracts";
+import type {
+  AttachmentView,
+  ConversationSnapshot,
+  HostEvent,
+  ServerEvent,
+  TurnView,
+} from "@hl/contracts";
 import { api, openConversationStream } from "../../core/index.ts";
 import { toast } from "../../ui/overlays/index.ts";
 import {
@@ -558,14 +564,22 @@ export function useChatSession(botId: string) {
   }, [botId, canStream, applySnapshot, flushRunBatch, flushDelay, queryClient, updateSnapshot]);
 
   const send = useCallback(
-    async (raw: string): Promise<boolean> => {
+    async (raw: string, attachments: AttachmentView[] = []): Promise<boolean> => {
       const text = raw.trim();
-      if (!text) return false;
+      if (!text && attachments.length === 0) return false;
       const clientTurnId = newClientTurnId();
-      setActiveTurns((current) => [...current, pendingTurn(clientTurnId, text, botId)]);
+      setActiveTurns((current) => [
+        ...current,
+        pendingTurn(clientTurnId, text, botId, attachments),
+      ]);
       setSending(true);
       try {
-        const result = await api.startTurn(botId, text, clientTurnId);
+        const result = await api.startTurn(
+          botId,
+          text,
+          clientTurnId,
+          attachments.length > 0 ? attachments : undefined,
+        );
         if (
           result.failed ||
           result.steered ||
@@ -583,6 +597,51 @@ export function useChatSession(botId: string) {
           current.filter((turn) => turn.id !== "pending-" + clientTurnId),
         );
         toast.error("发送失败：" + errorMessage(caught));
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [botId, fetchAndApplySnapshot],
+  );
+
+  /** 从指定 Turn 重跑：编辑后重发或原样重新生成。 */
+  const replay = useCallback(
+    async (turn: TurnView, nextInput?: string): Promise<boolean> => {
+      const text = (nextInput ?? turn.user.content).trim();
+      const attachments = turn.user.attachments ?? [];
+      if (!text && attachments.length === 0) return false;
+      const clientTurnId = newClientTurnId();
+      setActiveTurns((current) => [
+        ...current,
+        pendingTurn(clientTurnId, text, botId, attachments),
+      ]);
+      setSending(true);
+      try {
+        const result = await api.replayTurn(
+          botId,
+          turn.id,
+          text,
+          clientTurnId,
+          attachments.length > 0 ? attachments : undefined,
+        );
+        if (
+          result.failed ||
+          result.steered ||
+          result.reused ||
+          (result.deliveredTo && result.deliveredTo !== botId)
+        ) {
+          setActiveTurns((current) =>
+            current.filter((entry) => entry.id !== "pending-" + clientTurnId),
+          );
+          void fetchAndApplySnapshot();
+        }
+        return !result.failed;
+      } catch (caught) {
+        setActiveTurns((current) =>
+          current.filter((entry) => entry.id !== "pending-" + clientTurnId),
+        );
+        toast.error("重新生成失败：" + errorMessage(caught));
         return false;
       } finally {
         setSending(false);
@@ -663,8 +722,10 @@ export function useChatSession(botId: string) {
     resetting,
     approvals,
     send,
+    replay,
     stop,
     reset,
+    refresh: fetchAndApplySnapshot,
     resolveApproval,
   };
 }

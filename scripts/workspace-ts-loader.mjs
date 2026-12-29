@@ -23,7 +23,6 @@ const paths = {
   "@hl/orchestration": "orchestration/src/index.ts",
   "@hl/client": "client/src/index.ts",
   "@hl/client/core": "client/src/core/index.ts",
-  "@hl/client/ui": "client/src/ui/index.ts",
   "@hl/client-next": "client-next/src/index.ts",
 };
 

@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "@hl/client-next";
+import { App, DesktopOverlay, installDebugCapture } from "@hl/client-next";
 import "../../../packages/client-next/src/ui/design/tokens.css";
 import "./styles.css";
 
@@ -82,15 +82,15 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
 
 const root = document.getElementById("root");
 if (!root) throw new Error("root element not found");
-
+installDebugCapture();
+// Electron 悬浮远程桌面窗：只渲染远程桌面面板，不加载完整 App。
+const isOverlay = new URLSearchParams(window.location.search).get("overlay") === "desktop";
 createRoot(root).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>,
+  <AppErrorBoundary>{isOverlay ? <DesktopOverlay /> : <App />}</AppErrorBoundary>,
 );
 
 // PWA 只走生产构建：Vite 开发环境不注册 SW，避免热更新被缓存。
-if (import.meta.env.PROD && "serviceWorker" in navigator && !navigator.userAgent.includes("Electron")) {
+if (!isOverlay && import.meta.env.PROD && "serviceWorker" in navigator && !navigator.userAgent.includes("Electron")) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker
       .register("/sw.js")

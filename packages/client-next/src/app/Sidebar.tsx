@@ -8,6 +8,7 @@ import {
   Repeat,
   Settings,
   Sparkles,
+  Sun,
   Users,
 } from "lucide-react";
 import type { BotSummary, RoomSummary, SharedRoomSummary } from "@hl/contracts";
@@ -19,7 +20,8 @@ import { ThemeToggle } from "../ui/theme.tsx";
 
 const NAV_ITEMS = [
   { path: "/chats", label: "对话", icon: MessageCircle, match: (p: string) => p === "/chats" || p.startsWith("/rooms/") },
-  { path: "/agents", label: "助理团队", icon: Bot, match: (p: string) => p === "/agents" || p.startsWith("/agents/") },
+  { path: "/today", label: "今天", icon: Sun, match: (p: string) => p === "/today" },
+  { path: "/agents", label: "我的助理", icon: Bot, match: (p: string) => p === "/agents" || p.startsWith("/agents/") },
   { path: "/connections", label: "连接", icon: Users, match: (p: string) => p === "/connections" },
   { path: "/capabilities", label: "能力", icon: Sparkles, match: (p: string) => ["/capabilities", "/templates", "/skills", "/mcp", "/connectors", "/plugins"].includes(p) },
   { path: "/library", label: "资源库", icon: Library, match: (p: string) => ["/library", "/knowledge", "/memory", "/documents", "/vault", "/sites"].includes(p) },

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bot, Check, Copy, Cpu } from "lucide-react";
-import type { RemoteBotTemplate } from "@hl/contracts";
-import { api, ApiError } from "../../core/index.ts";
+import { Bot, Cpu } from "lucide-react";
+import type { BotSummary, RemoteBotTemplate, RemoteConnectionView } from "@hl/contracts";
+import { api } from "../../core/index.ts";
 import {
   Badge,
   Button,
@@ -13,71 +13,41 @@ import {
   EmptyState,
   LoadingState,
 } from "../../ui/kit/index.ts";
-import { toast } from "../../ui/overlays/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
-import { errorMessage, formatDateTime } from "./utils.ts";
-
-type NodesResult = Awaited<ReturnType<typeof api.nodes>>;
-type AgentsResult = Awaited<ReturnType<typeof api.codeAgents>>;
-
-type BadgeTone = "neutral" | "info" | "success" | "warning" | "danger" | "brand" | "outline";
-
-function friendlyError(caught: unknown, fallback: string): string {
-  if (caught instanceof ApiError) {
-    if (caught.status === 403 || caught.code === "FORBIDDEN") return "需要所有者或管理员权限";
-    if (
-      caught.status === 401 ||
-      caught.code === "UNAUTHENTICATED" ||
-      caught.code === "AUTH_REQUIRED"
-    ) {
-      return "登录已过期，请重新登录";
-    }
-    if (caught.code === "INVALID_ARGS") return "请求参数不合法";
-    return caught.message || fallback;
-  }
-  return errorMessage(caught, fallback);
-}
-
-function agentStatusLabel(status: string): string {
-  switch (status) {
-    case "ready":
-      return "就绪";
-    case "needs-auth":
-      return "需要登录";
-    case "not-installed":
-      return "未安装";
-    case "error":
-      return "异常";
-    default:
-      return status;
-  }
-}
-
-function agentTone(status: string): BadgeTone {
-  if (status === "ready") return "success";
-  if (status === "needs-auth") return "warning";
-  if (status === "error") return "danger";
-  return "neutral";
-}
+import { BotDeploymentSection } from "./BotDeploymentSection.tsx";
+import { CodeAgentsSection } from "./CodeAgentsSection.tsx";
+import { RemoteBotInstancesSection } from "./RemoteBotInstancesSection.tsx";
+import {
+  friendlyError,
+  type AgentsResult,
+  type NodesResult,
+} from "./remote-bots-shared.ts";
+import { formatDateTime } from "./utils.ts";
 
 export function RemoteBotsPage() {
   const navigate = useNavigate();
   const [nodesData, setNodesData] = useState<NodesResult | null>(null);
   const [templates, setTemplates] = useState<RemoteBotTemplate[]>([]);
   const [agents, setAgents] = useState<AgentsResult | null>(null);
+  const [connections, setConnections] = useState<RemoteConnectionView[]>([]);
+  const [bots, setBots] = useState<BotSummary[]>([]);
+  const [models, setModels] = useState<string[]>([]);
   const [nodesError, setNodesError] = useState<string | null>(null);
   const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [agentsError, setAgentsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [copied, setCopied] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [nodesRes, templatesRes, agentsRes] = await Promise.allSettled([
-      api.nodes(),
-      api.remoteBotTemplates(),
-      api.codeAgents(),
-    ]);
+    const [nodesRes, templatesRes, agentsRes, connectionsRes, botsRes, settingsRes] =
+      await Promise.allSettled([
+        api.nodes(),
+        api.remoteBotTemplates(),
+        api.codeAgents(),
+        api.remoteConnections(),
+        api.bots(),
+        api.settings(),
+      ]);
     if (nodesRes.status === "fulfilled") {
       setNodesData(nodesRes.value);
       setNodesError(null);
@@ -101,23 +71,31 @@ export function RemoteBotsPage() {
       setAgents(null);
       setAgentsError(friendlyError(agentsRes.reason, "无法读取执行手状态"));
     }
+    if (connectionsRes.status === "fulfilled") {
+      setConnections(
+        Array.isArray(connectionsRes.value.connections)
+          ? connectionsRes.value.connections
+          : [],
+      );
+    } else {
+      setConnections([]);
+    }
+    if (botsRes.status === "fulfilled") {
+      setBots(Array.isArray(botsRes.value) ? botsRes.value : []);
+    } else {
+      setBots([]);
+    }
+    if (settingsRes.status === "fulfilled") {
+      setModels(settingsRes.value.models.map((model) => model.name));
+    } else {
+      setModels([]);
+    }
     setLoading(false);
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
-
-  const copyText = async (text: string, key: string): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(key);
-      window.setTimeout(() => setCopied(null), 1500);
-      toast.success("已复制");
-    } catch {
-      toast.error("复制失败，请手动选择文本");
-    }
-  };
 
   const instances = nodesData?.instances ?? [];
   const nodes = nodesData?.nodes ?? [];
@@ -126,42 +104,29 @@ export function RemoteBotsPage() {
     0,
   );
   const onlineNodes = nodes.reduce((count, node) => count + (node.online ? 1 : 0), 0);
-
-  const envGroups: Array<{
-    key: string;
-    label: string;
-    providers: AgentsResult["windows"];
-  }> = agents
+  const readyAgents = agents
     ? [
-        { key: "windows", label: "本机 Windows", providers: agents.windows ?? [] },
-        {
-          key: "wsl",
-          label: agents.wslDistro ? `WSL (${agents.wslDistro})` : "WSL",
-          providers: agents.wslSupported ? agents.wsl ?? [] : [],
-        },
-        {
-          key: "remote",
-          label: "远端环境",
-          providers: agents.remoteSupported ? agents.remote ?? [] : [],
-        },
-      ]
-    : [];
-  const readyAgents = envGroups.reduce(
-    (count, group) =>
-      count + group.providers.reduce((sum, provider) => sum + (provider.status === "ready" ? 1 : 0), 0),
-    0,
-  );
+        ...(agents.windows ?? []),
+        ...(agents.wslSupported ? agents.wsl ?? [] : []),
+        ...(agents.remoteSupported ? agents.remote ?? [] : []),
+      ].reduce((count, provider) => count + (provider.status === "ready" ? 1 : 0), 0)
+    : 0;
 
   const header = (
     <PageHeader
       title="远端 Bot 实例"
-      subtitle="查看已部署的远端 Bot 实例、节点连接、部署模板与执行手状态。"
+      subtitle="部署与绑定 Bot、管理远端节点与凭证、查看执行手状态与运行记录。"
       actions={
         <div className="flex items-center gap-1.5">
           <Button variant="secondary" size="sm" onClick={() => navigate("/remote-hosts")}>
             远端主机
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void load()}
+            loading={loading}
+          >
             刷新
           </Button>
         </div>
@@ -219,116 +184,16 @@ export function RemoteBotsPage() {
           </Card>
         </div>
 
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>已登记实例</CardTitle>
-              <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
-                通过部署或签发凭证接入的远端 Bot 实例
-              </p>
-            </div>
-            <Badge tone={onlineInstances > 0 ? "success" : "neutral"}>
-              {onlineInstances} 在线 / {instances.length}
-            </Badge>
-          </CardHeader>
-          <CardContent>
-            {nodesError ? (
-              <EmptyState
-                icon={<Bot size={20} />}
-                title="无法读取远端 Bot 实例"
-                description={nodesError}
-              />
-            ) : instances.length === 0 ? (
-              <EmptyState
-                icon={<Bot size={20} />}
-                title="还没有远端 Bot 实例"
-                description="在远端主机上部署 worker 或签发接入凭证后，实例会显示在这里。"
-                action={
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => navigate("/remote-hosts")}
-                  >
-                    管理远端主机
-                  </Button>
-                }
-              />
-            ) : (
-              <div className="space-y-2">
-                {instances.map((instance) => {
-                  const endpoint = instance.endpoint;
-                  return (
-                    <div
-                      key={instance.instanceId}
-                      className="flex flex-wrap items-start gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5"
-                    >
-                      <span
-                        className={
-                          "mt-1 h-2.5 w-2.5 shrink-0 rounded-full " +
-                          (instance.online ? "bg-[var(--success)]" : "bg-[var(--surface-3)]")
-                        }
-                      />
-                      <div className="min-w-[180px] flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <code className="min-w-0 truncate font-mono text-[12.5px] font-medium text-[var(--text-1)]">
-                            {instance.instanceId}
-                          </code>
-                          <Badge tone={instance.online ? "success" : "neutral"}>
-                            {instance.online ? "在线" : "离线"}
-                          </Badge>
-                          {instance.deployTemplateName ? (
-                            <Badge tone="neutral">模板 {instance.deployTemplateName}</Badge>
-                          ) : null}
-                          {instance.modelName ? (
-                            <Badge tone="info">模型 {instance.modelName}</Badge>
-                          ) : null}
-                        </div>
-                        {endpoint ? (
-                          <div className="mt-1 flex items-center gap-1.5">
-                            <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-[var(--text-3)]">
-                              {endpoint}
-                            </code>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() =>
-                                void copyText(endpoint, `endpoint-${instance.instanceId}`)
-                              }
-                              icon={
-                                copied === `endpoint-${instance.instanceId}` ? (
-                                  <Check size={11} />
-                                ) : (
-                                  <Copy size={11} />
-                                )
-                              }
-                            >
-                              复制
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="mt-1 text-[11px] text-[var(--text-3)]">
-                            尚未部署访问端点，等待节点启动
-                          </div>
-                        )}
-                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-3)]">
-                          {instance.remoteHost ? (
-                            <span>
-                              主机：{instance.remoteHost}
-                              {instance.port ? `:${instance.port}` : ""}
-                            </span>
-                          ) : null}
-                          {instance.connectionId ? (
-                            <span>SSH 连接：{instance.connectionId}</span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <RemoteBotInstancesSection
+          instances={instances}
+          connections={connections}
+          templates={templates}
+          models={models}
+          error={nodesError}
+          onReload={load}
+        />
+
+        <BotDeploymentSection bots={bots} connections={connections} instances={instances} />
 
         <Card>
           <CardHeader>
@@ -338,9 +203,7 @@ export function RemoteBotsPage() {
                 节点最近一次心跳上报的在线状态与能力
               </p>
             </div>
-            <Badge tone={onlineNodes > 0 ? "success" : "neutral"}>
-              {onlineNodes} 在线
-            </Badge>
+            <Badge tone={onlineNodes > 0 ? "success" : "neutral"}>{onlineNodes} 在线</Badge>
           </CardHeader>
           <CardContent>
             {nodesError ? (
@@ -458,74 +321,13 @@ export function RemoteBotsPage() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>执行手状态</CardTitle>
-              <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
-                本机、WSL 与远端环境探测到的代码执行手
-              </p>
-            </div>
-            <Badge tone={agentsError ? "warning" : readyAgents > 0 ? "success" : "neutral"}>
-              {agentsError ? "不可用" : `${readyAgents} 项就绪`}
-            </Badge>
-          </CardHeader>
-          <CardContent>
-            {agentsError ? (
-              <EmptyState
-                icon={<Cpu size={20} />}
-                title="无法读取执行手状态"
-                description={agentsError}
-              />
-            ) : envGroups.every((group) => group.providers.length === 0) ? (
-              <EmptyState
-                icon={<Cpu size={20} />}
-                title="未检测到执行手"
-                description="当前环境的 Windows / WSL / 远端均没有可用执行手。"
-              />
-            ) : (
-              <div className="space-y-3">
-                {envGroups.map((group) =>
-                  group.providers.length === 0 ? null : (
-                    <div key={group.key}>
-                      <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-3)]">
-                        {group.label}
-                        <Badge tone="neutral">{group.providers.length}</Badge>
-                      </div>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {group.providers.map((provider) => (
-                          <div
-                            key={`${group.key}-${provider.provider}`}
-                            className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2"
-                          >
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[12.5px] font-medium text-[var(--text-1)]">
-                                {provider.label}
-                              </span>
-                              <Badge tone={agentTone(provider.status)}>
-                                {agentStatusLabel(provider.status)}
-                              </Badge>
-                              {provider.version ? (
-                                <span className="text-[11px] text-[var(--text-3)]">
-                                  v{provider.version}
-                                </span>
-                              ) : null}
-                            </div>
-                            {provider.hint ? (
-                              <div className="mt-1 text-[11px] leading-4 text-[var(--text-3)]">
-                                {provider.hint}
-                              </div>
-                            ) : null}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ),
-                )}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        <CodeAgentsSection
+          agents={agents}
+          error={agentsError}
+          connections={connections}
+          bots={bots}
+          onReload={load}
+        />
       </div>
     </PageLayout>
   );

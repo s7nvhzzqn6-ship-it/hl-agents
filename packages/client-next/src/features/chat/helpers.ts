@@ -1,7 +1,58 @@
-import type { ConversationSnapshot, ServerEvent, TurnView } from "@hl/contracts";
+import type { AttachmentView, ConversationSnapshot, ServerEvent, TurnView } from "@hl/contracts";
 import { normalizePlan, normalizeToolSteps, summarizeToolArgs } from "@hl/contracts";
 
 export type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
+
+export type PendingAttachment = AttachmentView & {
+  uploading?: boolean;
+  previewUrl?: string;
+};
+
+export const MAX_ATTACHMENTS = 8;
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const INPUT_HISTORY_LIMIT = 100;
+
+function inputHistoryKey(botId: string): string {
+  return "hl.inputHistory." + botId;
+}
+
+export function loadInputHistory(botId: string): string[] {
+  try {
+    const raw = localStorage.getItem(inputHistoryKey(botId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .slice(-INPUT_HISTORY_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+export function saveInputHistory(botId: string, entries: string[]): void {
+  try {
+    localStorage.setItem(inputHistoryKey(botId), JSON.stringify(entries));
+  } catch {
+    // 隐私模式或存储满时忽略
+  }
+}
+
+export function formatBytes(size: number): string {
+  if (size < 1024) return size + " B";
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+  return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/** 给用户看的输入：优先用系统回合的 displayInput 摘要，其次才是原始用户输入 */
+export function turnUserText(turn: Pick<TurnView, "displayInput" | "user">): string {
+  return turn.displayInput?.trim() || turn.user?.content || "";
+}
+
+export function errorLabel(code: string): string {
+  if (!code) return "执行失败";
+  return `执行失败（${code}）`;
+}
 
 /** 与旧执行视图保持一致：收到 step(round) 事件后推进轮次与步数。 */
 function advanceRound(
@@ -74,7 +125,12 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
 }
 
 /** 用户发出消息后立即出现的本地占位 Turn，等 turn.start 用服务端 id 替换。 */
-export function pendingTurn(clientTurnId: string, input: string, botId: string): TurnView {
+export function pendingTurn(
+  clientTurnId: string,
+  input: string,
+  botId: string,
+  attachments: AttachmentView[] = [],
+): TurnView {
   const now = Date.now();
   return {
     id: "pending-" + clientTurnId,
@@ -86,6 +142,7 @@ export function pendingTurn(clientTurnId: string, input: string, botId: string):
       id: "pending-user-" + clientTurnId,
       role: "user",
       content: input,
+      attachments: attachments.length > 0 ? attachments : undefined,
       createdAt: now,
     },
     assistant: {
