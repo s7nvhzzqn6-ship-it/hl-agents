@@ -1,11 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { App, DesktopOverlay } from "@hl/client/ui";
-import "@xterm/xterm/css/xterm.css";
-// 设计令牌（primitive → semantic）先于组件样式加载；主题只覆盖 semantic 层。
-import "../../../packages/client/src/ui/design/tokens.css";
+import { App } from "@hl/client-next";
+import "../../../packages/client-next/src/ui/design/tokens.css";
 import "./styles.css";
-import { installDebugCapture } from "../../../packages/client/src/ui/app/debug.tsx";
 
 const CHUNK_ERROR_PATTERNS = [
   /Importing a module script failed/i,
@@ -23,7 +20,6 @@ function isChunkLoadError(error: Error | null): boolean {
   return CHUNK_ERROR_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-/** 旧页面引用的懒加载 chunk 已被新构建替换（404）时，强制刷新取新资源；短时间内只自动刷新一次。 */
 function reloadForUpdatedChunks(): boolean {
   const now = Date.now();
   try {
@@ -86,20 +82,19 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
 
 const root = document.getElementById("root");
 if (!root) throw new Error("root element not found");
-installDebugCapture();
-// Electron 悬浮远程桌面窗：只渲染面板，不加载完整 App。
-const isOverlay = new URLSearchParams(window.location.search).get("overlay") === "desktop";
+
 createRoot(root).render(
-  <AppErrorBoundary>{isOverlay ? <DesktopOverlay /> : <App />}</AppErrorBoundary>,
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>,
 );
 
 // PWA 只走生产构建：Vite 开发环境不注册 SW，避免热更新被缓存。
-if (!isOverlay && import.meta.env.PROD && "serviceWorker" in navigator && !navigator.userAgent.includes("Electron")) {
+if (import.meta.env.PROD && "serviceWorker" in navigator && !navigator.userAgent.includes("Electron")) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker
       .register("/sw.js")
       .then((registration) => {
-        // 首次安装不提示；已有 SW 控制时，新版本激活后提示刷新（sw.js install 里会 skipWaiting）。
         const hadController = Boolean(navigator.serviceWorker.controller);
         let notified = false;
         const notifyUpdateReady = (): void => {

@@ -14,6 +14,10 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
     alias: [
       {
+        find: "@hl/client-next",
+        replacement: fileURLToPath(new URL("../../packages/client-next/src", import.meta.url)),
+      },
+      {
         find: "@hl/client",
         replacement: fileURLToPath(new URL("../../packages/client/src", import.meta.url)),
       },
@@ -38,20 +42,14 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        // 把 Markdown 与 OpenUI 渲染链路拆出去，避免主 chunk 过大
         manualChunks: (id) => {
-          // Vite 动态加载预加载助手：单独成块，避免落在按需加载的 OpenUI chunk 里被主包静态引用
-          if (id.includes("vite/preload-helper")) return "runtime";
           if (!id.includes("node_modules")) return undefined;
-          // React 运行时必须独立成块：否则按需加载的 OpenUI chunk 会吸走 React，
-          // 主包反过来静态依赖 OpenUI chunk，懒加载失效、首屏又变回加载整包。
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
-          if (/@openuidev|\/zod@|\/zod\//.test(id)) return "openui";
-          // 代码高亮单独成块：首屏没有围栏代码块时不下载，也不拖慢主 Markdown 解析
-          if (/rehype-highlight|lowlight|highlight\.js/.test(id)) return "highlight";
-          if (/react-markdown|remark-|rehype-|micromark|mdast|hast|unified/.test(id)) {
+          if (/@radix-ui|sonner|cmdk/.test(id)) return "ui-vendor";
+          if (/react-markdown|remark-|rehype-|unified|micromark|mdast|hast|highlight\.js|lowlight/.test(id)) {
             return "markdown";
           }
+          if (/lucide-react/.test(id)) return "icons";
           return undefined;
         },
       },

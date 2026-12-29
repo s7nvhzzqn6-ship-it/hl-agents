@@ -61,27 +61,20 @@ test("记忆页面 UI：时间线/记忆库/变更记录与深链详情", async 
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
-    await page.goto(server.url + "/#?p=memory", { waitUntil: "domcontentloaded" });
-    await page.waitForSelector('[data-testid="memory-page"]', { timeout: 15_000 });
+    await page.goto(server.url + "/memory?bot=main", { waitUntil: "domcontentloaded" });
+    await page.getByRole("heading", { name: "记忆" }).waitFor({ timeout: 15_000 });
+    await page.getByRole("tab", { name: /长期事实/ }).click();
     await page.getByText("我喜欢喝美式").first().waitFor({ timeout: 10_000 });
-    await page.getByRole("tab", { name: "记忆库" }).click();
     const quickAdd = page.getByLabel("快速添加记忆");
     await quickAdd.waitFor();
     await quickAdd.fill("每周五复盘");
-    await page.getByLabel("新记忆分类").selectOption("work");
     await page.getByRole("button", { name: "记住" }).click();
     await page.getByText("每周五复盘").first().waitFor({ timeout: 10_000 });
-    await page.getByRole("tab", { name: "变更记录" }).click();
-    await page.getByText("新增记忆：每周五复盘").first().waitFor({ timeout: 10_000 });
 
-    // 深链打开记忆库中的事实详情
-    await page.goto(server.url + "/#?p=memory&a=library&f=" + encodeURIComponent(created.fact.id), {
-      waitUntil: "domcontentloaded",
-    });
-    await page.getByText("事实详情").first().waitFor({ timeout: 10_000 });
-    const detailField = page.locator('[aria-modal="true"] textarea').first();
-    await detailField.waitFor({ timeout: 10_000 });
-    assert.equal(await detailField.inputValue(), "我喜欢喝美式");
+    // 旧 hash 深链 `#?p=memory` 兼容重定向到新页面
+    await page.goto(server.url + "/#?p=memory", { waitUntil: "domcontentloaded" });
+    await page.waitForURL(/\/memory/, { timeout: 10_000 });
+    await page.getByRole("heading", { name: "记忆" }).waitFor({ timeout: 15_000 });
 
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();
