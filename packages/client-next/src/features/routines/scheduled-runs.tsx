@@ -37,6 +37,7 @@ export function ScheduledRunsTab({
   if (runs.length === 0) {
     return (
       <EmptyState
+        fill
         icon={<History size={20} />}
         title="还没有运行记录"
         description="任务到点执行或点击「立即运行」后会出现在这里。"

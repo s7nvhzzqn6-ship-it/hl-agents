@@ -21,16 +21,17 @@ body,
   height: 100%;
 }
 
-/* 界面字号（浏览器兜底；桌面端用 Electron setZoomFactor）：body 缩放并反算宽高，避免溢出。 */
+/* 界面字号（浏览器兜底；桌面端用 Electron setZoomFactor）：body 缩放并反算高度，避免垂直溢出。
+ * 宽度保持 100%，zoom 会把内容缩放到视口宽度，避免右侧出现空白条。 */
 html[data-font-size="md"] body {
   zoom: 1.08;
-  width: calc(100% / 1.08);
+  width: 100%;
   height: calc(100% / 1.08);
 }
 
 html[data-font-size="lg"] body {
   zoom: 1.16;
-  width: calc(100% / 1.16);
+  width: 100%;
   height: calc(100% / 1.16);
 }
 

@@ -416,6 +416,7 @@ export function McpPage() {
           />
         ) : servers.length === 0 ? (
           <EmptyState
+            fill
             icon={<Terminal size={20} />}
             title="还没有 MCP server"
             description="添加一个 stdio 命令或 HTTP endpoint；也可以继续使用 config.yaml 的 mcp.servers。"

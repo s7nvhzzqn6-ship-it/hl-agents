@@ -224,6 +224,7 @@ export function ScheduledPage() {
   } else if (!activeBotId) {
     body = (
       <EmptyState
+        fill
         icon={<Clock size={20} />}
         title="没有可用的 Bot"
         description="请先到「助理团队」创建或启用一个 Bot，再设置定时任务。"
@@ -259,6 +260,7 @@ export function ScheduledPage() {
           <TabsContent value="tasks" className="mt-4 space-y-3">
             {tasks.length === 0 ? (
               <EmptyState
+                fill
                 icon={<Clock size={20} />}
                 title="还没有定时任务"
                 description="新建一个任务，让它到点自动执行；支持一次、每天、每周、Cron、文件变化与 Webhook。"

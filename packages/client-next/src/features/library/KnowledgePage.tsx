@@ -432,7 +432,7 @@ export function KnowledgePage() {
   if (!activeBot || !activeBotId) {
     return (
       <PageLayout header={header}>
-        <EmptyState title="还没有 Bot" description="知识库按 Bot 组织，请先创建或启用一个 Bot。" />
+        <EmptyState fill title="还没有 Bot" description="知识库按 Bot 组织，请先创建或启用一个 Bot。" />
       </PageLayout>
     );
   }
@@ -501,6 +501,7 @@ export function KnowledgePage() {
             />
           ) : view && view.docs.length === 0 && !isSearching ? (
             <EmptyState
+              fill
               icon={<FileText size={18} />}
               title="知识库还是空的"
               description="把验证过的做法、踩坑记录和操作流程沉淀下来，之后 Bot 遇到相似问题就能直接复用。"

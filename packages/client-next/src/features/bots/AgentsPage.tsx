@@ -228,7 +228,9 @@ export function AgentsPage() {
             </button>
           ) : null}
         </div>
-        <span className="shrink-0 text-[12px] text-[var(--text-3)]">{bots.length} 位助理</span>
+        <span className="hidden shrink-0 text-[12px] text-[var(--text-3)] sm:inline">
+          {bots.length} 位助理
+        </span>
       </div>
 
       {botsQuery.isLoading ? (
@@ -241,6 +243,7 @@ export function AgentsPage() {
         />
       ) : visibleBots.length === 0 ? (
         <EmptyState
+          fill
           icon={<UserRound size={22} />}
           title={search ? "没有匹配的 Bot" : "还没有 Bot"}
           description={
