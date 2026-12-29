@@ -27,8 +27,9 @@ import {
 } from "./kernel/config.ts";
 import { createAccessLogger, createRequestId } from "./kernel/observability.ts";
 import {
-  gatewayHostMigrations,
+  gatewayDmMigrations,
   importLegacyAuthJsonIfNeeded,
+  importLegacyDmJsonIfNeeded,
   importLegacyHostsJsonIfNeeded,
   MigrationRunner,
   SqliteDatabase,
@@ -51,6 +52,10 @@ import {
   handleGatewayDmRequest,
   type GatewayDmRouteContext,
 } from "./modules/dm/routes.ts";
+import {
+  handleGatewaySocialRequest,
+  type GatewaySocialRouteContext,
+} from "./modules/social/routes.ts";
 import { TransportRelayHub } from "./modules/transport/relay-hub.ts";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public");
@@ -443,7 +448,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   if (storageMode === "sqlite") {
     database = options.database ?? new SqliteDatabase(options.sqlitePath ?? path.join(dataDir, "gateway.sqlite"));
     try {
-      new MigrationRunner(database, gatewayHostMigrations).migrate();
+      new MigrationRunner(database, gatewayDmMigrations).migrate();
       const imported = importLegacyAuthJsonIfNeeded({ dataDir, db: database });
       if (imported && (imported.users > 0 || imported.sessions > 0 || imported.skipped > 0)) {
         options.logger?.({
@@ -494,7 +499,31 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   await audit.load();
   const social = new SocialStore(dataDir, accounts, options.logger);
   await social.load();
-  const dm = new DmStore(dataDir, accounts, social, options.logger);
+  if (database) {
+    try {
+      const importedDm = importLegacyDmJsonIfNeeded({ dataDir, db: database });
+      if (
+        importedDm &&
+        (importedDm.conversations > 0 ||
+          importedDm.messages > 0 ||
+          importedDm.reads > 0 ||
+          importedDm.skipped > 0)
+      ) {
+        options.logger?.({
+          event: "gateway.storage.legacy_dm_imported",
+          ...importedDm,
+        });
+      }
+    } catch (error) {
+      options.logger?.({
+        event: "gateway.storage.legacy_dm_import_failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const dm = database
+    ? new DmStore(dataDir, accounts, social, options.logger, { database })
+    : new DmStore(dataDir, accounts, social, options.logger);
   await dm.load();
   const hosts = database
     ? new HostStore(dataDir, accounts, options.logger, { database, maxHostsPerUser })
@@ -914,6 +943,25 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     requireString,
   };
 
+  const socialRouteContext: GatewaySocialRouteContext = {
+    accounts: {
+      requireUser: (cookieHeader) => accounts.requireUser(cookieHeader),
+    },
+    social,
+    events,
+    friendRequestRateLimit: {
+      consume: (userId) => friendRequestLimiter.consume(userId),
+    },
+    friendInviteRateLimit: {
+      consume: (userId) => friendInviteLimiter.consume(userId),
+    },
+    recordAudit,
+    assertSameOrigin,
+    sendJson,
+    readJson,
+    requireString,
+  };
+
   const handleP2PRequest = createTransportP2PRoutes({
     p2pEnabled,
     transportV2,
@@ -1045,200 +1093,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
 
       if (await handleGatewayAccountsRequest(accountsRouteContext, req, res, url, method, "main")) return;
 
-      if (method === "GET" && pathname === "/api/users/search") {
-        const user = requireUser(req);
-        const found = social.searchByHandle(user.id, url.searchParams.get("handle") ?? "");
-        if (!found) throw new HttpError(404, "USER_NOT_FOUND", "未找到可添加的用户");
-        sendJson(res, 200, { user: found });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/friend-invites") {
-        const user = requireUser(req);
-        friendInviteLimiter.consume(user.id);
-        const body = await readJson(req);
-        const invite = await social.createFriendInvite(user.id, {
-          ...(typeof body.expiresInMs === "number" ? { expiresInMs: body.expiresInMs } : {}),
-          ...(typeof body.maxUses === "number" ? { maxUses: body.maxUses } : {}),
-        });
-        sendJson(res, 201, { invite });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/friend-invites") {
-        const user = requireUser(req);
-        sendJson(res, 200, { invites: social.listFriendInvites(user.id) });
-        return;
-      }
-      const friendInviteAccept = /^\/api\/friend-invites\/([^/]+)\/accept$/.exec(pathname);
-      if (method === "POST" && friendInviteAccept) {
-        const user = requireUser(req);
-        const friend = await social.acceptFriendInvite(user.id, decodeURIComponent(friendInviteAccept[1]!));
-        const ownerId = friend.user.id;
-        events.publish(ownerId, {
-          type: "friend.accepted",
-          friend: social.listFriends(ownerId).find((entry) => entry.user.id === user.id) ?? friend,
-        });
-        sendJson(res, 200, { friend });
-        return;
-      }
-      const friendInviteMatch = /^\/api\/friend-invites\/([^/]+)$/.exec(pathname);
-      if (method === "DELETE" && friendInviteMatch) {
-        const user = requireUser(req);
-        const invite = await social.revokeFriendInvite(user.id, decodeURIComponent(friendInviteMatch[1]!));
-        sendJson(res, 200, { invite });
-        return;
-      }
-
-      // ---- 好友相关 ----
-      if (method === "GET" && pathname === "/api/friends") {
-        const user = requireUser(req);
-        sendJson(res, 200, {
-          friends: social.listFriends(user.id),
-          groups: social.listGroups(user.id),
-        });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/friends/requests") {
-        const user = requireUser(req);
-        sendJson(res, 200, social.listRequests(user.id));
-        return;
-      }
-      if (method === "POST" && pathname === "/api/friends/requests") {
-        const user = requireUser(req);
-        friendRequestLimiter.consume(user.id);
-        const body = await readJson(req);
-        const result = await social.sendRequest(user.id, {
-          ...(typeof body.userId === "string" ? { userId: body.userId } : {}),
-          ...(typeof body.handle === "string" ? { handle: body.handle } : {}),
-          ...(typeof body.message === "string" ? { message: body.message } : {}),
-        });
-        if (result.autoAccepted) {
-          // 对方之前已经发过请求：直接成为好友，双方各自收到 accepted 事件
-          const targetId = result.autoAccepted.user.id;
-          events.publish(targetId, {
-            type: "friend.accepted",
-            friend:
-              social.listFriends(targetId).find((entry) => entry.user.id === user.id) ??
-              result.autoAccepted,
-          });
-          const myContact = social.listFriends(user.id).find((entry) => entry.user.id === targetId);
-          if (myContact) events.publish(user.id, { type: "friend.accepted", friend: myContact });
-        } else {
-          events.publish(result.request.to.id, {
-            type: "friend.request",
-            request: result.request,
-          });
-        }
-        sendJson(res, 201, result);
-        return;
-      }
-      const requestAction = /^\/api\/friends\/requests\/([^/]+)\/(accept|reject|cancel)$/.exec(pathname);
-      if (method === "POST" && requestAction) {
-        const user = requireUser(req);
-        const requestId = decodeURIComponent(requestAction[1]!);
-        const action = requestAction[2]!;
-        if (action === "accept") {
-          const friend = await social.acceptRequest(user.id, requestId);
-          events.publish(friend.user.id, {
-            type: "friend.accepted",
-            friend: social.listFriends(friend.user.id).find((f) => f.user.id === user.id) ?? friend,
-          });
-          sendJson(res, 200, { friend });
-          return;
-        }
-        const request =
-          action === "reject"
-            ? await social.rejectRequest(user.id, requestId)
-            : await social.cancelRequest(user.id, requestId);
-        sendJson(res, 200, { request });
-        return;
-      }
-      if (method === "GET" && pathname === "/api/friends/blocks") {
-        const user = requireUser(req);
-        sendJson(res, 200, { blocks: social.listBlocks(user.id) });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/friends/blocks") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const targetId = requireString(body.userId, "userId", 128);
-        await social.blockUser(user.id, targetId);
-        events.publish(targetId, { type: "friend.blocked", userId: user.id });
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      const blockMatch = /^\/api\/friends\/blocks\/([^/]+)$/.exec(pathname);
-      if (method === "DELETE" && blockMatch) {
-        const user = requireUser(req);
-        await social.unblockUser(user.id, decodeURIComponent(blockMatch[1]!));
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-      const friendMatch = /^\/api\/friends\/([^/]+)$/.exec(pathname);
-      if (method === "PATCH" && friendMatch) {
-        const user = requireUser(req);
-        const friendId = decodeURIComponent(friendMatch[1]!);
-        const body = await readJson(req);
-        const friend = await social.updateContact(user.id, friendId, {
-          ...(body.remark !== undefined ? { remark: body.remark === null ? null : String(body.remark) } : {}),
-          ...(body.groupId !== undefined ? { groupId: body.groupId === null ? null : String(body.groupId) } : {}),
-          ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
-          ...(body.order !== undefined
-            ? { order: body.order === null ? null : Number(body.order) }
-            : {}),
-        });
-        sendJson(res, 200, { friend });
-        return;
-      }
-      if (method === "DELETE" && friendMatch) {
-        const user = requireUser(req);
-        const friendId = decodeURIComponent(friendMatch[1]!);
-        await social.removeFriend(user.id, friendId);
-        events.publish(friendId, { type: "friend.removed", userId: user.id });
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      // ---- 好友分组 ----
-      if (method === "GET" && pathname === "/api/friend-groups") {
-        const user = requireUser(req);
-        sendJson(res, 200, { groups: social.listGroups(user.id) });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/friend-groups") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        const group = await social.createGroup(user.id, requireString(body.name, "name", 64));
-        sendJson(res, 201, { group });
-        return;
-      }
-      if (method === "POST" && pathname === "/api/friend-groups/reorder") {
-        const user = requireUser(req);
-        const body = await readJson(req);
-        if (!Array.isArray(body.groupIds) || !body.groupIds.every((id) => typeof id === "string")) {
-          throw new HttpError(422, "INVALID_GROUP_ORDER", "groupIds 必须是字符串数组");
-        }
-        const groups = await social.reorderGroups(user.id, body.groupIds);
-        sendJson(res, 200, { groups });
-        return;
-      }
-      const groupMatch = /^\/api\/friend-groups\/([^/]+)$/.exec(pathname);
-      if (groupMatch) {
-        const userId = requireUser(req).id;
-        const groupId = decodeURIComponent(groupMatch[1]!);
-        if (method === "PATCH") {
-          const body = await readJson(req);
-          const group = await social.renameGroup(userId, groupId, requireString(body.name, "name", 64));
-          sendJson(res, 200, { group });
-          return;
-        }
-        if (method === "DELETE") {
-          await social.deleteGroup(userId, groupId);
-          sendJson(res, 200, { ok: true });
-          return;
-        }
-      }
-
-      // ---- 私聊（用户侧 DM 与主电脑 Host 出站接口） ----
+      // ---- 好友/社交（用户搜索、邀请、好友、分组、拉黑） ----
+      if (await handleGatewaySocialRequest(socialRouteContext, req, res, url, method)) return;
       if (await handleGatewayDmRequest(dmRouteContext, req, res, url, method)) return;
 
       // ---- 主机与成员 ----

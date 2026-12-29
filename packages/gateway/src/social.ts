@@ -16,6 +16,8 @@ import type {
 } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import type { GatewayAccounts } from "./accounts.ts";
+import { SqliteDatabase } from "./storage/database.ts";
+import { SqliteSocialStore } from "./storage/sqlite-social.ts";
 import { JsonPersistQueue, loadJsonState, type GatewayLogger } from "./storage.ts";
 
 interface FriendshipRecord {
@@ -87,6 +89,12 @@ export interface SocialPresenceProvider {
   isOnline(userId: string): boolean;
 }
 
+/** SocialStore 可选 SQLite 运行时配置；未提供 database 时保持 JSON 文件存储。 */
+export interface SocialStoreOptions {
+  database?: SqliteDatabase;
+  logger?: GatewayLogger;
+}
+
 const DEFAULT_PRIVACY: FriendPrivacyView = {
   searchableByHandle: true,
   requestPolicy: "everyone",
@@ -102,6 +110,7 @@ export class SocialStore {
   private readonly accounts: GatewayAccounts;
   private readonly writer: JsonPersistQueue;
   private readonly logger?: GatewayLogger;
+  private readonly sqlite?: SqliteSocialStore;
   private presence: SocialPresenceProvider = { isOnline: () => false };
   private state: SocialState = {
     friendships: [],
@@ -113,14 +122,46 @@ export class SocialStore {
     privacy: {},
   };
 
-  constructor(dataDir: string, accounts: GatewayAccounts, logger?: GatewayLogger) {
+  constructor(
+    dataDir: string,
+    accounts: GatewayAccounts,
+    loggerOrOptions?: GatewayLogger | SocialStoreOptions | SqliteDatabase,
+    maybeOptions: SocialStoreOptions | SqliteDatabase | GatewayLogger = {},
+  ) {
+    let logger: GatewayLogger | undefined;
+    let options: SocialStoreOptions = {};
+    const consume = (
+      value: GatewayLogger | SocialStoreOptions | SqliteDatabase | undefined,
+    ): void => {
+      if (!value) return;
+      if (typeof value === "function") {
+        logger = value;
+        return;
+      }
+      if (value instanceof SqliteDatabase) {
+        options = { ...options, database: value };
+        return;
+      }
+      if (typeof value === "object") {
+        const { logger: optionLogger, ...rest } = value as SocialStoreOptions;
+        if (typeof optionLogger === "function") logger = optionLogger;
+        options = { ...options, ...rest };
+      }
+    };
+    consume(loggerOrOptions);
+    consume(maybeOptions);
+
     this.file = path.join(dataDir, "gateway-social.json");
     this.accounts = accounts;
     this.logger = logger;
     this.writer = new JsonPersistQueue(this.file, logger);
+    if (options.database) {
+      this.sqlite = new SqliteSocialStore(options.database, accounts);
+    }
   }
 
   async load(): Promise<void> {
+    if (this.sqlite) return this.sqlite.load();
     const loaded = await loadJsonState<Partial<SocialState>>(
       this.file,
       (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<SocialState>) : null),
@@ -143,19 +184,26 @@ export class SocialStore {
   }
 
   flush(): Promise<void> {
+    if (this.sqlite) return this.sqlite.flush();
     return this.writer.flush();
   }
 
   /** 注入在线状态查询（Gateway 服务启动时接真实 presence，未注入时默认离线） */
   setPresenceProvider(provider: SocialPresenceProvider): void {
+    if (this.sqlite) {
+      this.sqlite.setPresenceProvider(provider);
+      return;
+    }
     this.presence = provider;
   }
 
   privacyOf(userId: string): FriendPrivacyView {
+    if (this.sqlite) return this.sqlite.privacyOf(userId);
     return { ...DEFAULT_PRIVACY, ...(this.state.privacy[userId] ?? {}) };
   }
 
   async updatePrivacy(userId: string, patch: Partial<FriendPrivacyView>): Promise<FriendPrivacyView> {
+    if (this.sqlite) return this.sqlite.updatePrivacy(userId, patch);
     const next: FriendPrivacyView = { ...this.privacyOf(userId) };
     if (typeof patch.searchableByHandle === "boolean") next.searchableByHandle = patch.searchableByHandle;
     if (typeof patch.showOnline === "boolean") next.showOnline = patch.showOnline;
@@ -171,22 +219,26 @@ export class SocialStore {
   }
 
   areFriends(a: string, b: string): boolean {
+    if (this.sqlite) return this.sqlite.areFriends(a, b);
     const [x, y] = pairKey(a, b);
     return this.state.friendships.some((entry) => entry.userA === x && entry.userB === y);
   }
 
   hasBlocked(userId: string, blockedUserId: string): boolean {
+    if (this.sqlite) return this.sqlite.hasBlocked(userId, blockedUserId);
     return this.state.blocks.some(
       (entry) => entry.userId === userId && entry.blockedUserId === blockedUserId,
     );
   }
 
   isBlockedBetween(a: string, b: string): boolean {
+    if (this.sqlite) return this.sqlite.isBlockedBetween(a, b);
     return this.hasBlocked(a, b) || this.hasBlocked(b, a);
   }
 
   /** 按精确 handle 搜索用户；只返回满足对方隐私设置的用户 */
   searchByHandle(actorUserId: string, handle: string): User | null {
+    if (this.sqlite) return this.sqlite.searchByHandle(actorUserId, handle);
     const needle = handle.trim().replace(/^@/, "").toLowerCase();
     if (!needle) return null;
     const target = this.accounts.users
@@ -211,6 +263,7 @@ export class SocialStore {
   }
 
   listRequests(userId: string): { incoming: FriendRequestView[]; outgoing: FriendRequestView[] } {
+    if (this.sqlite) return this.sqlite.listRequests(userId);
     const map = (record: FriendRequestRecord) => this.toRequestView(record);
     return {
       incoming: this.state.requests
@@ -228,6 +281,7 @@ export class SocialStore {
     fromUserId: string,
     input: { userId?: string; handle?: string; message?: string },
   ): Promise<{ request: FriendRequestView; autoAccepted?: FriendContactView }> {
+    if (this.sqlite) return this.sqlite.sendRequest(fromUserId, input);
     const from = this.accounts.requireUserById(fromUserId);
     let target: User | undefined;
     if (input.userId) {
@@ -288,6 +342,7 @@ export class SocialStore {
   }
 
   async acceptRequest(userId: string, requestId: string): Promise<FriendContactView> {
+    if (this.sqlite) return this.sqlite.acceptRequest(userId, requestId);
     const record = this.state.requests.find((entry) => entry.id === requestId);
     if (!record) throw new HttpError(404, "REQUEST_NOT_FOUND", "好友请求不存在");
     if (record.toUserId !== userId) throw new HttpError(403, "FORBIDDEN", "只能处理发给自己的好友请求");
@@ -316,6 +371,7 @@ export class SocialStore {
   }
 
   async rejectRequest(userId: string, requestId: string): Promise<FriendRequestView> {
+    if (this.sqlite) return this.sqlite.rejectRequest(userId, requestId);
     const record = this.state.requests.find((entry) => entry.id === requestId);
     if (!record) throw new HttpError(404, "REQUEST_NOT_FOUND", "好友请求不存在");
     if (record.toUserId !== userId) throw new HttpError(403, "FORBIDDEN", "只能处理发给自己的好友请求");
@@ -327,6 +383,7 @@ export class SocialStore {
   }
 
   async cancelRequest(userId: string, requestId: string): Promise<FriendRequestView> {
+    if (this.sqlite) return this.sqlite.cancelRequest(userId, requestId);
     const record = this.state.requests.find((entry) => entry.id === requestId);
     if (!record) throw new HttpError(404, "REQUEST_NOT_FOUND", "好友请求不存在");
     if (record.fromUserId !== userId) throw new HttpError(403, "FORBIDDEN", "只能撤回自己的好友请求");
@@ -364,6 +421,7 @@ export class SocialStore {
 
   /** 某用户当前好友的 userId 列表（在线状态变更时用于定向推送） */
   friendUserIds(userId: string): string[] {
+    if (this.sqlite) return this.sqlite.friendUserIds(userId);
     const ids: string[] = [];
     for (const entry of this.state.friendships) {
       if (entry.userA === userId) ids.push(entry.userB);
@@ -373,6 +431,7 @@ export class SocialStore {
   }
 
   listFriends(userId: string): FriendContactView[] {
+    if (this.sqlite) return this.sqlite.listFriends(userId);
     return this.friendUserIds(userId)
       .map((id) => this.friendView(userId, id))
       .sort((a, b) => {
@@ -386,6 +445,7 @@ export class SocialStore {
   }
 
   async removeFriend(userId: string, friendUserId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.removeFriend(userId, friendUserId);
     const [a, b] = pairKey(userId, friendUserId);
     const before = this.state.friendships.length;
     this.state.friendships = this.state.friendships.filter(
@@ -405,6 +465,7 @@ export class SocialStore {
   }
 
   async blockUser(userId: string, targetUserId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.blockUser(userId, targetUserId);
     if (userId === targetUserId) throw new HttpError(422, "SELF_BLOCK", "不能拉黑自己");
     this.accounts.requireUserById(targetUserId);
     if (!this.hasBlocked(userId, targetUserId)) {
@@ -434,6 +495,7 @@ export class SocialStore {
   }
 
   async unblockUser(userId: string, targetUserId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.unblockUser(userId, targetUserId);
     this.state.blocks = this.state.blocks.filter(
       (entry) => !(entry.userId === userId && entry.blockedUserId === targetUserId),
     );
@@ -441,6 +503,7 @@ export class SocialStore {
   }
 
   listBlocks(userId: string): User[] {
+    if (this.sqlite) return this.sqlite.listBlocks(userId);
     return this.state.blocks
       .filter((entry) => entry.userId === userId)
       .map((entry) => this.accounts.user(entry.blockedUserId))
@@ -448,6 +511,7 @@ export class SocialStore {
   }
 
   listGroups(userId: string): FriendGroupView[] {
+    if (this.sqlite) return this.sqlite.listGroups(userId);
     return this.state.groups
       .filter((group) => group.ownerUserId === userId)
       .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)
@@ -475,6 +539,7 @@ export class SocialStore {
   }
 
   async createGroup(userId: string, name: string): Promise<FriendGroupView> {
+    if (this.sqlite) return this.sqlite.createGroup(userId, name);
     const value = this.validateGroupName(userId, name);
     const now = Date.now();
     const maxOrder = this.state.groups
@@ -506,6 +571,7 @@ export class SocialStore {
   }
 
   async renameGroup(userId: string, groupId: string, name: string): Promise<FriendGroupView> {
+    if (this.sqlite) return this.sqlite.renameGroup(userId, groupId, name);
     const group = this.ownGroup(userId, groupId);
     const next = this.validateGroupName(userId, name, groupId);
     group.name = next;
@@ -521,6 +587,7 @@ export class SocialStore {
   }
 
   async deleteGroup(userId: string, groupId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.deleteGroup(userId, groupId);
     this.ownGroup(userId, groupId);
     this.state.groups = this.state.groups.filter((entry) => entry.id !== groupId);
     // 分组里的好友回到“未分组”
@@ -534,6 +601,7 @@ export class SocialStore {
   }
 
   async reorderGroups(userId: string, groupIds: string[]): Promise<FriendGroupView[]> {
+    if (this.sqlite) return this.sqlite.reorderGroups(userId, groupIds);
     const own = this.state.groups.filter((group) => group.ownerUserId === userId);
     const ownIds = new Set(own.map((group) => group.id));
     if (groupIds.length !== own.length || groupIds.some((id) => !ownIds.has(id))) {
@@ -559,6 +627,7 @@ export class SocialStore {
       order?: number | null;
     },
   ): Promise<FriendContactView> {
+    if (this.sqlite) return this.sqlite.updateContact(userId, friendUserId, input);
     if (!this.areFriends(userId, friendUserId)) {
       throw new HttpError(404, "NOT_FRIENDS", "对方不是你的好友");
     }
@@ -595,6 +664,7 @@ export class SocialStore {
     userId: string,
     input: { expiresInMs?: number; maxUses?: number } = {},
   ): Promise<FriendInviteView> {
+    if (this.sqlite) return this.sqlite.createFriendInvite(userId, input);
     this.accounts.requireUserById(userId);
     const now = Date.now();
     // 清理过期/撤销超过 7 天的邀请，避免状态文件无限增长
@@ -660,6 +730,7 @@ export class SocialStore {
   }
 
   listFriendInvites(userId: string): FriendInviteSummary[] {
+    if (this.sqlite) return this.sqlite.listFriendInvites(userId);
     return this.state.friendInvites
       .filter((entry) => entry.ownerUserId === userId)
       .sort((a, b) => b.createdAt - a.createdAt)
@@ -667,6 +738,7 @@ export class SocialStore {
   }
 
   async revokeFriendInvite(userId: string, inviteId: string): Promise<FriendInviteSummary> {
+    if (this.sqlite) return this.sqlite.revokeFriendInvite(userId, inviteId);
     const invite = this.state.friendInvites.find(
       (entry) => entry.id === inviteId && entry.ownerUserId === userId,
     );
@@ -681,6 +753,7 @@ export class SocialStore {
 
   /** 接受好友邀请链接：绕过 requestPolicy=link-only 的直接请求限制，但仍受拉黑与 nobody 限制 */
   async acceptFriendInvite(userId: string, token: string): Promise<FriendContactView> {
+    if (this.sqlite) return this.sqlite.acceptFriendInvite(userId, token);
     const value = token.trim();
     if (!value || value.length > 256) throw new HttpError(404, "INVITE_NOT_FOUND", "邀请链接无效");
     const tokenHash = createHash("sha256").update(value).digest("hex");
@@ -726,6 +799,7 @@ export class SocialStore {
 
   /** 删除用户时清理所有社交关系（账号删除调用） */
   async cleanupUser(userId: string): Promise<void> {
+    if (this.sqlite) return this.sqlite.cleanupUser(userId);
     this.state.friendships = this.state.friendships.filter(
       (entry) => entry.userA !== userId && entry.userB !== userId,
     );

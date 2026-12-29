@@ -71,3 +71,12 @@ export {
   type LegacyDmImportResult,
   type SqliteDmStoreOptions,
 } from "./sqlite-dm.ts";
+export {
+  gatewaySocialMigrations,
+  socialRuntimeMigration,
+} from "./social-migrations.ts";
+export {
+  importLegacySocialJsonIfNeeded,
+  SqliteSocialStore,
+  type LegacySocialImportResult,
+} from "./sqlite-social.ts";
