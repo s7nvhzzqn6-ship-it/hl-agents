@@ -1,5 +1,5 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BotSummary, ConversationSnapshot, FriendContactView, SearchHit, TurnView, VoiceSettingsView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
+import type { BotSummary, ConversationSnapshot, FriendContactView, RoomSummary, RoomView, SearchHit, SharedRoomSummary, TurnView, VoiceSettingsView, WebMeta, WorkspaceInfoView } from "@hl/contracts";
 import { type BotAvatarStyle } from "@hl/contracts";
 import { api, ApiError, openConversationStream } from "../core/index.ts";
 import { BotAvatar } from "./bot-avatar.tsx";
@@ -70,6 +70,12 @@ import type { GatewayPanelView } from "./gateway-panel.tsx";
 import { useGatewaySocial } from "./app/use-gateway-social.ts";
 import { WindowControls } from "./app/window-controls.tsx";
 import { useRoute, navigate } from "./app/router.tsx";
+import { gatewayApi } from "../core/gateway-api.ts";
+import { CreateRoomDialog } from "./rooms/room-dialogs.tsx";
+import { RoomPage } from "./rooms/room-page.tsx";
+import { SharedRoomPage } from "./rooms/shared-room-page.tsx";
+import { CreateSharedRoomDialog, SharedInviteCenterDialog } from "./rooms/shared-room-dialogs.tsx";
+import { subscribeRoomHostEvents } from "./rooms/room-events.ts";
 const CheckpointPage = lazy(() =>
   import("./checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointPage })),
 );
@@ -307,6 +313,70 @@ export function App() {
   const [memoryFocus, setMemoryFocus] = useState<string | null>(null);
   /** 当前整屏页面；null 表示显示对话 */
   const [activePage, setActivePage] = useState<PageKey | null>(null);
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [activeRoomId, setActiveRoomIdState] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("hl.activeRoomId") || null;
+    } catch {
+      return null;
+    }
+  });
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const setActiveRoomId = useCallback((roomId: string | null) => {
+    setActiveRoomIdState(roomId);
+    try {
+      if (roomId) localStorage.setItem("hl.activeRoomId", roomId);
+      else localStorage.removeItem("hl.activeRoomId");
+    } catch {
+      // ignore
+    }
+  }, []);
+  // ── 共享群聊（Gateway 多人 + 各自主人的 Bot） ─────────────────────────────
+  const [sharedRooms, setSharedRooms] = useState<SharedRoomSummary[]>([]);
+  const [sharedInviteCount, setSharedInviteCount] = useState(0);
+  const [activeSharedRoomId, setActiveSharedRoomIdState] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("hl.activeSharedRoomId") || null;
+    } catch {
+      return null;
+    }
+  });
+  const [creatingSharedRoom, setCreatingSharedRoom] = useState(false);
+  const [sharedInviteCenterOpen, setSharedInviteCenterOpen] = useState(false);
+  const [pendingSharedAddBotRoomId, setPendingSharedAddBotRoomId] = useState<string | null>(null);
+  const setActiveSharedRoomId = useCallback((roomId: string | null) => {
+    setActiveSharedRoomIdState(roomId);
+    try {
+      if (roomId) localStorage.setItem("hl.activeSharedRoomId", roomId);
+      else localStorage.removeItem("hl.activeSharedRoomId");
+    } catch {
+      // ignore
+    }
+  }, []);
+  const refreshShared = useCallback(async (): Promise<void> => {
+    if (!gatewayEnabled) return;
+    try {
+      const [roomsResult, invitesResult] = await Promise.all([
+        gatewayApi.sharedRooms(),
+        gatewayApi.sharedRoomInvites(),
+      ]);
+      setSharedRooms(Array.isArray(roomsResult.rooms) ? roomsResult.rooms : []);
+      setSharedInviteCount(Array.isArray(invitesResult.incoming) ? invitesResult.incoming.length : 0);
+    } catch {
+      // 未登录/未配置 Gateway 时静默忽略；共享群聊不阻塞主界面
+    }
+  }, [gatewayEnabled]);
+  const refreshRooms = useCallback(async (): Promise<void> => {
+    try {
+      const result = await api.rooms();
+      setRooms(result.rooms);
+    } catch {
+      // 房间列表失败不阻塞主界面；打开群聊时 RoomPage 会单独报错
+    }
+  }, []);
+  const upsertRoomSummary = useCallback((room: RoomSummary) => {
+    setRooms((current) => [room, ...current.filter((item) => item.id !== room.id)]);
+  }, []);
   /** 打开过的页面常驻挂载，再次切换只切显隐，保留滚动位置与页内状态 */
   const [visitedPages, setVisitedPages] = useState<ReadonlySet<PageKey>>(() => new Set<PageKey>());
   const [vaultVersion, setVaultVersion] = useState(0);
@@ -349,8 +419,10 @@ export function App() {
   const onSwitchBot = useCallback((id: string) => {
     // 从好友/私聊面板切回 Bot 聊天时先收起面板，避免盖住聊天界面
     setGatewayPanel(null);
+    setActiveRoomId(null);
+    setActiveSharedRoomId(null);
     switchBotRef.current(id);
-  }, []);
+  }, [setActiveRoomId, setActiveSharedRoomId]);
   const onOpenBotSettings = useCallback((id: string) => openBotSettingsRef.current(id), []);
   const onOpenSettings = useCallback(() => openSettingsRef.current(), []);
   const onPrefetchBot = useCallback((id: string) => prefetchConversation(id), []);
@@ -706,6 +778,45 @@ export function App() {
       alive = false;
     };
   }, [botId, matterVersion, authRequired]);
+
+  useEffect(() => {
+    if (authRequired) return;
+    void refreshRooms();
+  }, [authRequired, refreshRooms]);
+
+  useEffect(() => {
+    if (!gatewayEnabled || authRequired || social.status !== "ready") return;
+    void refreshShared();
+  }, [gatewayEnabled, authRequired, social.status, social.eventVersion, refreshShared]);
+
+  useEffect(() => {
+    return subscribeRoomHostEvents((event) => {
+      if (event.type === "room.changed") {
+        if (event.roomId === "__resync__") {
+          void refreshRooms();
+          return;
+        }
+        if (event.action === "deleted") {
+          setRooms((current) => current.filter((item) => item.id !== event.roomId));
+          setActiveRoomIdState((current) => {
+            if (current !== event.roomId) return current;
+            try {
+              localStorage.removeItem("hl.activeRoomId");
+            } catch {
+              // ignore
+            }
+            return null;
+          });
+          return;
+        }
+        if (event.room) upsertRoomSummary(event.room);
+        return;
+      }
+      if (event.type === "room.timeline" && event.roomId === "__resync__") {
+        void refreshRooms();
+      }
+    });
+  }, [refreshRooms, upsertRoomSummary]);
 
   const composer = useComposer({
     botId,
@@ -1809,8 +1920,19 @@ export function App() {
     };
   }
 
+  function toggleRoomSidebar(): void {
+    if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
+      if (sidebar.drawerOpen) sidebar.closeDrawer();
+      else sidebar.openDrawer();
+      return;
+    }
+    sidebar.setCollapsed(!sidebar.collapsed);
+  }
+
   function switchBot(nextBotId: string): void {
     closePages();
+    setActiveRoomId(null);
+    setActiveSharedRoomId(null);
     if (nextBotId === botId) {
       sidebar.closeDrawer();
       return;
@@ -2212,6 +2334,37 @@ export function App() {
         sidebar={sidebar}
         bots={bots}
         botId={botId}
+        rooms={rooms}
+        activeRoomId={activePage === null && !checkpointOpen && !activeSharedRoomId ? activeRoomId : null}
+        onOpenRoom={(roomId) => {
+          setGatewayPanel(null);
+          closePages();
+          setActiveSharedRoomId(null);
+          setActiveRoomId(roomId);
+        }}
+        onCreateRoom={() => {
+          setGatewayPanel(null);
+          setActiveSharedRoomId(null);
+          setCreatingRoom(true);
+        }}
+        sharedRooms={sharedRooms}
+        activeSharedRoomId={activePage === null && !checkpointOpen ? activeSharedRoomId : null}
+        sharedInviteCount={sharedInviteCount}
+        onOpenSharedRoom={(roomId) => {
+          setGatewayPanel(null);
+          closePages();
+          setActiveRoomId(null);
+          setActiveSharedRoomId(roomId);
+        }}
+        onCreateSharedRoom={() => {
+          setGatewayPanel(null);
+          closePages();
+          setCreatingSharedRoom(true);
+        }}
+        onOpenSharedInviteCenter={() => {
+          sidebar.closeDrawer();
+          setSharedInviteCenterOpen(true);
+        }}
         connection={connection}
         onSwitchBot={onSwitchBot}
         onOpenBotSettings={onOpenBotSettings}
@@ -3027,7 +3180,90 @@ export function App() {
           />
           </Suspense>
         ) : null}
+        {activeSharedRoomId && activePage === null && !checkpointOpen ? (
+          <SharedRoomPage
+            key={activeSharedRoomId}
+            roomId={activeSharedRoomId}
+            friends={social.friends}
+            initialAddBotOpen={pendingSharedAddBotRoomId === activeSharedRoomId}
+            onAddBotOpened={() => setPendingSharedAddBotRoomId((current) => (current === activeSharedRoomId ? null : current))}
+            onClose={() => {
+              setActiveSharedRoomId(null);
+              onSwitchBot(botId);
+            }}
+            onOpenSidebar={() => sidebar.openDrawer()}
+            sidebarCollapsed={sidebar.rail}
+            onToggleSidebar={toggleRoomSidebar}
+            onOpenInviteCenter={() => setSharedInviteCenterOpen(true)}
+            onRemoved={() => {
+              const removedId = activeSharedRoomId;
+              setSharedRooms((current) => current.filter((item) => item.id !== removedId));
+              setActiveSharedRoomId(null);
+              onSwitchBot(botId);
+            }}
+          />
+        ) : null}
+        {activeRoomId && !activeSharedRoomId && activePage === null && !checkpointOpen ? (
+          <RoomPage
+            key={activeRoomId}
+            roomId={activeRoomId}
+            onClose={() => {
+              setActiveRoomId(null);
+              onSwitchBot(botId);
+            }}
+            onDeleted={(roomId) => {
+              setRooms((current) => current.filter((item) => item.id !== roomId));
+              setActiveRoomId(null);
+            }}
+            onOpenSidebar={() => sidebar.openDrawer()}
+            sidebarCollapsed={sidebar.rail}
+            onToggleSidebar={toggleRoomSidebar}
+            onPromoted={gatewayEnabled ? (sharedRoomId) => {
+              setActiveRoomId(null);
+              setActiveSharedRoomId(sharedRoomId);
+              void refreshShared();
+            } : undefined}
+          />
+        ) : null}
       </main>
+      {creatingRoom ? (
+        <CreateRoomDialog
+          onClose={() => setCreatingRoom(false)}
+          onCreated={(room: RoomView) => {
+            setCreatingRoom(false);
+            void refreshRooms();
+            setActiveSharedRoomId(null);
+            setActiveRoomId(room.id);
+          }}
+        />
+      ) : null}
+      {creatingSharedRoom ? (
+        <CreateSharedRoomDialog
+          friends={social.friends}
+          onClose={() => setCreatingSharedRoom(false)}
+          onCreated={(room) => {
+            setCreatingSharedRoom(false);
+            void refreshShared();
+            setActiveRoomId(null);
+            setActiveSharedRoomId(room.id);
+          }}
+        />
+      ) : null}
+      {sharedInviteCenterOpen ? (
+        <SharedInviteCenterDialog
+          onClose={() => setSharedInviteCenterOpen(false)}
+          onOpenRoom={(roomId, options) => {
+            if (options?.openMyBots) setPendingSharedAddBotRoomId(roomId);
+            setGatewayPanel(null);
+            closePages();
+            setActiveRoomId(null);
+            setActiveSharedRoomId(roomId);
+          }}
+          onChanged={() => {
+            void refreshShared();
+          }}
+        />
+      ) : null}
 
       {botPanelOpen ? (
         <Suspense fallback={null}>

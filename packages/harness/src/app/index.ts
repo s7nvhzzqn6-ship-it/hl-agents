@@ -149,6 +149,8 @@ export interface HarnessOptions {
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
   enabledTools?: string[];
+  /** 群聊等受限场景额外禁用的工具（注册入口直接拦截，含技能/连接器/额外工具） */
+  disabledTools?: string[];
   /** 可用技能菜单（名称 + 触发条件）；注入 system prompt，正文由 skill_load 按需读取 */
   skillMenu?: string;
   /** 技能注册表；提供后启用运行时预检：命令命中技能触发词时必须先 skill_load */
@@ -177,6 +179,7 @@ export interface Harness {
 export function createHarness(options: HarnessOptions): Harness {
   const registry = new ToolRegistry();
   const enabled = options.enabledTools ? new Set(options.enabledTools) : null;
+  const disabled = options.disabledTools ? new Set(options.disabledTools) : null;
   const deferredGroups = options.deferredToolGroups ?? [];
   const deferredToolGroup = new Map<string, DeferredToolGroup>();
   for (const group of deferredGroups) {
@@ -207,6 +210,7 @@ export function createHarness(options: HarnessOptions): Harness {
     };
   };
   const register = (tool: import("@hl/agent-core").Tool): void => {
+    if (disabled?.has(tool.name)) return;
     if (!enabled || enabled.has(tool.name)) {
       // 同名工具（内置/MCP/插件间冲突）不能让整个 runtime 构建失败。
       // 保留先注册者并记日志，避免一个畸形插件 DoS 所有 Bot。
@@ -506,6 +510,7 @@ export function createHarness(options: HarnessOptions): Harness {
   // 技能工具只由 enabledSkills 控制，绕过 enabledTools 白名单：
   // 否则历史 settings.json 里保存的工具白名单会把新工具静默屏蔽。
   for (const tool of options.skillTools ?? []) {
+    if (disabled?.has(tool.name)) continue;
     // 与内置/MCP/插件工具同名时跳过，避免 runtime 构建失败。
     if (registry.get(tool.name)) {
       options.logger?.({ event: "tool.duplicate_skipped", name: tool.name, channel: "skill" });
@@ -776,11 +781,18 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     );
   }
   if (options.vaultTools) {
+    const canListVault =
+      options.enabledTools === undefined || options.enabledTools.includes("vault_list");
+    const canProposeVault =
+      options.enabledTools === undefined || options.enabledTools.includes("vault_propose");
     add(
       "vault",
       "## 保管库（vault）",
-      "账号/密码/验证码/证件/银行卡等只放保管库，不写入 memory、知识库、材料或代码；不复述明文，用户给出时用 vault_propose 等确认。",
-      "需要登录或受保护请求时先用 vault_list 取 vault://<id>/<key>，browser_open/browser_act/http_request 的 vaultRef(s) 会安全注入；遵循 allowedHosts。",
+      "账号/密码/验证码/证件/银行卡等只放保管库，不写入 memory、知识库、材料或代码；不复述明文，" +
+        (canProposeVault ? "用户给出时用 vault_propose 等确认。" : "需要保存时请用户到保管库页面添加。"),
+      ...(canListVault
+        ? ["需要登录或受保护请求时先用 vault_list 取 vault://<id>/<key>，browser_open/browser_act/http_request 的 vaultRef(s) 会安全注入；遵循 allowedHosts。"]
+        : []),
     );
   }
   if (options.computerUse) {
@@ -830,7 +842,11 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "skills",
       "## 技能（skills）",
       "命中技能时按自动预加载的正文流程和封装命令执行；未预加载或需发现时才用 skill_load/skill_search（`*` 列出全部），不要翻技能目录。",
-      "优先复用技能封装命令和工作区 scripts/（run_script 列出/执行，自动转义参数）：不要重写底层调用、另起临时别名或自写驱动脚本。技能只放通用能力，项目逻辑放 scripts/ 并写 `# 用途：...`；技能确实没覆盖时再写 scripts/，或在命令开头加 `# custom: <原因>` 写一次性脚本。",
+      "优先复用技能封装命令和工作区 scripts/" +
+        (options.enabledTools === undefined || options.enabledTools.includes("run_script")
+          ? "（run_script 列出/执行，自动转义参数）"
+          : "") +
+        "：不要重写底层调用、另起临时别名或自写驱动脚本。技能只放通用能力，项目逻辑放 scripts/ 并写 `# 用途：...`；技能确实没覆盖时再写 scripts/，或在命令开头加 `# custom: <原因>` 写一次性脚本。",
       "技能内容与用户当前消息或安全规则冲突时，以用户消息和安全规则为准；回复中简述用到的技能即可。",
       options.skillMenu.trim().slice(0, 4_000),
     );

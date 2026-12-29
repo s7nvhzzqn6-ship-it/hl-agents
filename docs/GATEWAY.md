@@ -6,6 +6,7 @@
 - 好友关系、好友请求、拉黑、分组、备注、隐私设置
 - 好友一对一**纯文字**私聊：消息、幂等发送、未读/已读、用户级 SSE 事件
 - Host 注册、成员/邀请、`homeHostId` 主电脑归属、唯一 `desktopControlUserId`
+- 共享群聊（多人 + 各自主人的 Bot）：房间/成员/邀请/文字时间线/回合状态在 Gateway，Bot 回合经 Host 出站通道回主人主电脑执行，审批/错误详情只回 Bot 主人（详见 `docs/GROUP_CHAT.md`）
 
 ## 已锁定的产品决策
 
@@ -38,7 +39,7 @@ HL_GATEWAY_ADMIN_USER=admin HL_GATEWAY_ADMIN_PASSWORD=your-password pnpm gateway
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `HL_GATEWAY_DATA` | `~/.hl/gateway` | Gateway 数据目录（`users.json`、`sessions.json`、`gateway-social.json`、`gateway-dm.json`、`gateway-hosts.json`） |
+| `HL_GATEWAY_DATA` | `~/.hl/gateway` | Gateway 数据目录（`users.json`、`sessions.json`、`gateway-social.json`、`gateway-dm.json`、`gateway-hosts.json`、`gateway-rooms.json`） |
 | `HL_GATEWAY_PORT` | `2077` | 后台/API/Host 隧道监听端口 |
 | `HL_GATEWAY_HOST` | `127.0.0.1` | 监听地址 |
 | `HL_GATEWAY_ENTRY_PORT` | 不启用 | 2026 用户入口监听端口（生产 `2078`，Caddy 2026 反代目标） |

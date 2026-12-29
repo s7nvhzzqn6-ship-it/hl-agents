@@ -7,6 +7,7 @@ import type { EventOrigin } from "./envelope.ts";
 import type { UiFontSize, UiTheme } from "./_workspace.ts";
 import type { ConversationMeta } from "./_common.ts";
 import type { AttachmentView, MessageView, PlanView, TurnStatus, TurnView } from "./_conversation.ts";
+import type { RoomApprovalView, RoomNoticeView, RoomRootView, RoomSummary } from "./_room.ts";
 
 export interface WebMeta {
   apiVersion: number;
@@ -219,14 +220,50 @@ export type HostEvent =
       workflowRunId?: string;
       stepId?: string;
       context?: string;
+      /** 群聊回合触发的审批：只属于对应房间，不串到私聊 */
+      roomId?: string;
+      turnId?: string;
+      roomName?: string;
+      nickname?: string;
     }
-  | { type: "approval.resolved"; id: string; approved: boolean }
+  | { type: "approval.resolved"; id: string; approved: boolean; roomId?: string; turnId?: string }
   | {
       type: "task.changed";
       botId: string;
       taskId: string;
       action: "created" | "updated" | "done" | "cancelled";
       at: number;
+      roomId?: string;
+      roomName?: string;
+    }
+  | { type: "room.changed"; roomId: string; ownerUserId?: string; room?: RoomSummary; action: "created" | "updated" | "deleted" | "summary" }
+  | {
+      type: "room.timeline";
+      roomId: string;
+      ownerUserId?: string;
+      action: "post" | "turn" | "reply" | "notice" | "read" | "refresh" | "deleted";
+      seq?: number;
+      root?: RoomRootView;
+      notice?: RoomNoticeView;
+    }
+  | {
+      type: "room.turn.delta";
+      roomId: string;
+      ownerUserId?: string;
+      rootPostId: string;
+      turnId: string;
+      botId: string;
+      delta?: string;
+      thinking?: string;
+    }
+  | {
+      type: "room.approval";
+      roomId: string;
+      ownerUserId?: string;
+      action: "requested" | "resolved";
+      approval?: RoomApprovalView;
+      approvalId?: string;
+      approved?: boolean;
     }
   | {
       type: "matter.changed";

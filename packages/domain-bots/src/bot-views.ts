@@ -177,6 +177,26 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
       ? [{ name: "bash", risk: "destructive", description: "在 workspace 内执行命令" }]
       : []),
   ];
+  const profile = ctx.states.get(botId)?.profile;
+  const codeOnly = profile?.codeAgent?.codeOnly === true;
+  // 这些协作工具不在 Ctx 的 builder 集合里（或由其它域直接构造），但同样受 enabledTools 白名单控制；
+  // 列出来才能让设置页如实展示并在保存时保留它们，避免显式白名单把它们静默关掉。
+  const extraCollab: ToolSummary[] = [
+    { name: "bot_notify_main", risk: "write", description: "向主 Bot 收件箱发布需要用户注意的通知" },
+    { name: "memory_append", risk: "write", description: "把长期教训/偏好追加到本 Bot 的 MEMORY.md" },
+    { name: "vault_list", risk: "read", description: "查看保管库条目与字段引用（不含明文）" },
+    { name: "vault_propose", risk: "write", description: "提交待用户确认的保管库条目提案" },
+    { name: "web_job_create", risk: "read", description: "创建带步骤与检查点的持久化网页任务" },
+    { name: "web_job_update", risk: "write", description: "更新网页任务状态、步骤与检查点" },
+    { name: "web_job_list", risk: "read", description: "列出本 Bot 的持久化网页任务" },
+    { name: "web_job_cancel", risk: "write", description: "取消持久化网页任务" },
+    { name: "site_playbook_list", risk: "read", description: "查看已保存的站点操作手册" },
+    { name: "site_playbook_save", risk: "write", description: "保存站点登录方式与操作手册" },
+    { name: "document_list", risk: "read", description: "搜索个人文档工作区" },
+    { name: "document_read", risk: "read", description: "读取个人文档正文" },
+    { name: "document_save", risk: "write", description: "在个人文档工作区创建文档" },
+    { name: "document_update", risk: "write", description: "更新个人文档并保留旧版本" },
+  ];
   const collaboration = [
     ...ctx.buildDelegateTools(botId),
     ...(ctx.buildMatterTools ? ctx.buildMatterTools(botId) : []),
@@ -189,13 +209,14 @@ function availableToolsFor(ctx: Ctx, botId: string): ToolSummary[] {
     ...(botId === DEFAULT_BOT_ID ? ctx.buildDiagnosticsTools(botId) : []),
     ...(ctx.isPrimaryBot(botId) ? ctx.buildGatewayTools(botId) : []),
   ];
-  const extra = collaboration.map((tool) => ({
-    name: tool.name,
-    risk: tool.risk,
-    description: tool.description ?? "",
-  }));
-  const profile = ctx.states.get(botId)?.profile;
-  const codeOnly = profile?.codeAgent?.codeOnly === true;
+  const extra = [
+    ...collaboration.map((tool) => ({
+      name: tool.name,
+      risk: tool.risk,
+      description: tool.description ?? "",
+    })),
+    ...extraCollab,
+  ];
   return [
     ...core,
     ...extra,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { BotSummary, FriendContactView } from "@hl/contracts";
+import type { BotSummary, FriendContactView, RoomSummary, SharedRoomSummary } from "@hl/contracts";
 import type { GatewaySocialController } from "./use-gateway-social.ts";
 import { BotAvatar } from "../bot-avatar.tsx";
 import { BrandMark } from "../brand.tsx";
@@ -14,6 +14,8 @@ import {
 } from "../icons.tsx";
 import { OtherBotRow, UnreadBadge } from "./components.tsx";
 import { NavStrip } from "./shell/nav-rail.tsx";
+import { SidebarRoomsSection } from "../rooms/sidebar-rooms.tsx";
+import { SidebarSharedRoomsSection } from "../rooms/shared-rooms-sidebar.tsx";
 import type { NavDestination } from "./navigation.ts";
 import {
   botPresence,
@@ -62,7 +64,27 @@ export function Sidebar({
   destination,
   onNavigate,
   todayCount = 0,
+  rooms = [],
+  activeRoomId = null,
+  onOpenRoom,
+  onCreateRoom,
+  sharedRooms = [],
+  activeSharedRoomId = null,
+  sharedInviteCount = 0,
+  onOpenSharedRoom,
+  onCreateSharedRoom,
+  onOpenSharedInviteCenter,
 }: {
+  rooms?: RoomSummary[];
+  activeRoomId?: string | null;
+  onOpenRoom?: (roomId: string) => void;
+  onCreateRoom?: () => void;
+  sharedRooms?: SharedRoomSummary[];
+  activeSharedRoomId?: string | null;
+  sharedInviteCount?: number;
+  onOpenSharedRoom?: (roomId: string) => void;
+  onCreateSharedRoom?: () => void;
+  onOpenSharedInviteCenter?: () => void;
   mode?: "workspace" | "classic";
   destination?: NavDestination;
   onNavigate?: (destination: NavDestination) => void;
@@ -240,7 +262,7 @@ export function Sidebar({
                 }}
                 className={
                   "relative mx-auto mb-1 flex h-10 w-10 items-center justify-center rounded-2xl border border-black/[0.14] bg-black/[0.05] " +
-                  (mainBotEntry.id === botId ? "source-rail-active" : "")
+                  (!activeRoomId && mainBotEntry.id === botId ? "source-rail-active" : "")
                 }
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-full">
@@ -250,7 +272,7 @@ export function Sidebar({
                     avatar={mainBotEntry.avatar}
                     phase={mainPhase}
                     size={32}
-                    animated={shouldAnimateSidebarAvatar(mainBotEntry.id === botId, mainPhase)}
+                    animated={shouldAnimateSidebarAvatar(!activeRoomId && mainBotEntry.id === botId, mainPhase)}
                   />
                 </span>
                 <span
@@ -283,7 +305,7 @@ export function Sidebar({
                 }}
                 className={
                   "source-row group relative mb-1 w-full px-2.5 py-2 text-left transition " +
-                  (mainBotEntry.id === botId ? "source-row-active" : "")
+                  (!activeRoomId && mainBotEntry.id === botId ? "source-row-active" : "")
                 }
               >
                 <div className="relative flex items-center gap-2.5">
@@ -295,7 +317,7 @@ export function Sidebar({
                         avatar={mainBotEntry.avatar}
                         phase={mainPhase}
                         size={36}
-                        animated={shouldAnimateSidebarAvatar(mainBotEntry.id === botId, mainPhase)}
+                        animated={shouldAnimateSidebarAvatar(!activeRoomId && mainBotEntry.id === botId, mainPhase)}
                       />
                     </div>
                   </div>
@@ -368,6 +390,72 @@ export function Sidebar({
                 </div>
               </div>
             )
+          ) : null}
+
+          {!rail ? (
+            <div className="relative mb-2 px-1">
+              <SearchIcon
+                size={12}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
+              />
+              <input
+                value={botSearch}
+                onChange={(event) => setBotSearch(event.target.value)}
+                placeholder="搜索 Bot、群聊…"
+                aria-label="搜索 Bot 或群聊"
+                spellCheck={false}
+                className="field h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-8 pr-7 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
+              />
+              {botSearch ? (
+                <button
+                  type="button"
+                  onClick={() => setBotSearch("")}
+                  className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
+                  aria-label="清除搜索"
+                >
+                  <XIcon size={10} />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {gatewayEnabled && onOpenSharedRoom && onCreateSharedRoom && onOpenSharedInviteCenter ? (
+            <SidebarSharedRoomsSection
+              rooms={sharedRooms}
+              activeRoomId={activeSharedRoomId}
+              search={botSearch}
+              rail={rail}
+              inviteCount={sharedInviteCount}
+              onOpenRoom={(roomId) => {
+                closeDrawer();
+                onOpenSharedRoom(roomId);
+              }}
+              onCreateRoom={() => {
+                closeDrawer();
+                onCreateSharedRoom();
+              }}
+              onOpenInviteCenter={() => {
+                closeDrawer();
+                onOpenSharedInviteCenter();
+              }}
+            />
+          ) : null}
+
+          {onOpenRoom && onCreateRoom ? (
+            <SidebarRoomsSection
+              rooms={rooms}
+              activeRoomId={activeRoomId}
+              search={botSearch}
+              rail={rail}
+              onOpenRoom={(roomId) => {
+                closeDrawer();
+                onOpenRoom(roomId);
+              }}
+              onCreateRoom={() => {
+                closeDrawer();
+                onCreateRoom();
+              }}
+            />
           ) : null}
 
           {gatewayEnabled && !rail ? (() => {
@@ -583,38 +671,12 @@ export function Sidebar({
               </button>
             </div>
           ) : null}
-          {!rail && !otherCollapsed ? (
-            <div className="relative mb-2 px-1">
-              <SearchIcon
-                size={12}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
-              />
-              <input
-                value={botSearch}
-                onChange={(event) => setBotSearch(event.target.value)}
-                placeholder="搜索 Bot…"
-                aria-label="搜索 Bot"
-                spellCheck={false}
-                className="field h-8 w-full rounded-lg border border-black/[0.08] bg-white pl-8 pr-7 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
-              />
-              {botSearch ? (
-                <button
-                  type="button"
-                  onClick={() => setBotSearch("")}
-                  className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-zinc-400 transition hover:bg-black/[0.05] hover:text-zinc-700"
-                  aria-label="清除搜索"
-                >
-                  <XIcon size={10} />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
           {rail
             ? otherBots.map((item) => (
                 <OtherBotRow
                   key={item.id}
                   item={item}
-                  active={item.id === botId}
+                  active={!activeRoomId && item.id === botId}
                   phase={displayPhaseOf(item)}
                   presence={botPresence(item, connection)}
                   rail
@@ -664,7 +726,7 @@ export function Sidebar({
                                 <OtherBotRow
                                   key={item.id}
                                   item={item}
-                                  active={item.id === botId}
+                                  active={!activeRoomId && item.id === botId}
                                   phase={displayPhaseOf(item)}
                                   presence={botPresence(item, connection)}
                                   onSwitchBot={onSwitchBot}
@@ -686,7 +748,7 @@ export function Sidebar({
                       <OtherBotRow
                         key={item.id}
                         item={item}
-                        active={item.id === botId}
+                        active={!activeRoomId && item.id === botId}
                         phase={displayPhaseOf(item)}
                         presence={botPresence(item, connection)}
                         onSwitchBot={onSwitchBot}

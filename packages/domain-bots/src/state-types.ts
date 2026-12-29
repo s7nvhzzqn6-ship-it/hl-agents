@@ -155,6 +155,8 @@ export type RuntimeOptions = {
   workspaceEnv?: WorkspaceEnvironment;
   workspaceConnectionId?: string;
   skillRegistry?: SkillRegistry;
+  /** 群聊成员会话：禁用跨作用域/私有状态写入工具，不复用私聊 steer、不自动写记忆 */
+  roomMode?: boolean;
 };
 
 /** 排队等待执行的新任务 */
