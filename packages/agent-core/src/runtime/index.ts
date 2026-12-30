@@ -235,8 +235,14 @@ const DIRECT_EXEC_TOOL_NAMES = new Set([
   "browser_script",
   "image_generate",
 ]);
-/** 配置了执行子代理时，主模型单轮直接执行类工具的次数上限；超过后强制改用 delegate_task */
+/**
+ * 配置了执行子代理时，主模型单轮直接执行类操作的上限：
+ * 至少累计 4 次且耗时 ≥30 秒，或达到 6 次才强制改用 delegate_task；
+ * 少量快速只读检查（如查看文件/状态）不触发，避免误伤简单任务。
+ */
 const MAX_DIRECT_EXEC_CALLS = 4;
+const DIRECT_EXEC_MIN_MS = 30_000;
+const MAX_DIRECT_EXEC_HARD_CALLS = 6;
 const ACTION_COMMAND_RE =
   /(?:^|[;&|\n]\s*)(?:bash\s+scripts\/|python3?\b|node\b|npm\b|pnpm\b|npr\b(?!\s+--help)|mdrun\b|curl\b|wget\b|ssh\b|scp\b|tee\b|rm\s|mv\s|cp\s|mkdir\b|touch\b|chmod\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|apply|checkout|reset|add))/;
 
@@ -589,6 +595,7 @@ export class AgentRuntime {
   private frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
   /** 本轮主模型直接执行类工具（bash/edit/write 等）的次数与最近一次耗时，用于提示改用子代理 */
   private directExecCount = 0;
+  private directExecMs = 0;
   private lastDirectExecName = "";
   private lastLongExecMs = 0;
   /** 本批工具结果是否全部为重复熔断结果（用于连续无进展中止） */
@@ -937,6 +944,7 @@ export class AgentRuntime {
     this.frictionCalls.clear();
     this.frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
     this.directExecCount = 0;
+    this.directExecMs = 0;
     this.lastDirectExecName = "";
     this.lastLongExecMs = 0;
     const directRequested = options.mode === "direct";
@@ -1235,9 +1243,10 @@ export class AgentRuntime {
           : "";
       const frictionHint = this.buildFrictionHint();
       const delegateHint =
-        this.tools.get("delegate_task") && this.directExecCount >= 3
-          ? `【委派提示】本轮主模型已直接执行 ${this.directExecCount} 次操作（最近：${this.lastDirectExecName || "工具"}` +
-            `${this.lastLongExecMs > 0 ? `，其中单次最长约 ${Math.round(this.lastLongExecMs / 1000)}s` : ""}）。` +
+        this.tools.get("delegate_task") &&
+        (this.directExecCount >= 3 || (this.directExecCount >= 2 && this.directExecMs >= 15_000))
+          ? `【委派提示】本轮主模型已直接执行 ${this.directExecCount} 次执行类操作，累计约 ${Math.round(this.directExecMs / 1000)}s（最近：${this.lastDirectExecName || "工具"}` +
+            `${this.lastLongExecMs > 0 ? `，单次最长约 ${Math.round(this.lastLongExecMs / 1000)}s` : ""}）。` +
             "如果这是多步骤/批量/设备测试或还会继续很多命令，请立即改用 delegate_task(mode=\"execute\") 按阶段交给执行子代理完成" +
             "（主模型只看摘要、核对结果再安排下一步），避免继续逐条跑导致上下文污染和耗时；剩余简单收尾可继续直接做。"
           : "";
@@ -1760,6 +1769,7 @@ export class AgentRuntime {
       this.frictionCalls.clear();
       this.frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
       this.directExecCount = 0;
+      this.directExecMs = 0;
       this.lastDirectExecName = "";
       this.lastLongExecMs = 0;
     }
@@ -2107,40 +2117,52 @@ export class AgentRuntime {
     trackFriction = fromModel,
   ): Promise<ToolResult> {
     const delegateAvailable = Boolean(this.tools.get("delegate_task"));
-    // 直接执行预算硬上限：防止主模型无视提示，连续几十轮用 bash 自己跑完多步骤任务
-    if (
+    const isActionCall =
       fromModel &&
-      delegateAvailable &&
       DIRECT_EXEC_TOOL_NAMES.has(call.name) &&
-      this.directExecCount >= MAX_DIRECT_EXEC_CALLS
-    ) {
+      !isExplorationToolCall(call);
+    // 直接执行预算硬上限：防止主模型无视提示，连续几十轮用 bash 自己跑完多步骤任务。
+    // 仅统计真实执行类调用（只读查看/检索不计）；且需“次数 + 累计耗时”同时达标，避免误伤快速检查。
+    const budgetExceeded =
+      isActionCall &&
+      delegateAvailable &&
+      ((this.directExecCount >= MAX_DIRECT_EXEC_CALLS &&
+        this.directExecMs >= DIRECT_EXEC_MIN_MS) ||
+        this.directExecCount >= MAX_DIRECT_EXEC_HARD_CALLS);
+    if (budgetExceeded) {
       return {
         ok: false,
         content:
-          `DELEGATE_REQUIRED: 主模型本轮直接执行预算已用完（最多 ${MAX_DIRECT_EXEC_CALLS} 次执行类操作），` +
+          `DELEGATE_REQUIRED: 主模型本轮直接执行预算已用完（已直接执行 ${this.directExecCount} 次，累计约 ${Math.round(this.directExecMs / 1000)}s），` +
           `本次 ${call.name} 未执行。请立即调用 delegate_task(mode="execute") 把这一步及剩余步骤按阶段交给执行子代理完成，` +
-          "拿到摘要后再核对结果、安排下一步；不要重复直接调用执行类工具。",
+          "拿到摘要后再核对结果、安排下一步；不要再重复直接调用执行类工具。",
         error: {
           code: "DELEGATE_REQUIRED",
           message: "direct execution budget exceeded; use delegate_task",
           retryable: false,
         },
-        meta: { directExecLimit: MAX_DIRECT_EXEC_CALLS, tool: call.name },
+        meta: {
+          directExecCount: this.directExecCount,
+          directExecMs: this.directExecMs,
+          tool: call.name,
+        },
       };
     }
     const startedAt = Date.now();
     const result = await this.executeToolCore(call, ids, fromModel);
     if (trackFriction) this.recordFriction(call, result);
-    // 统计主模型直接执行类操作：次数多或单次耗时长时，通过 efficiencyHint 引导改用执行子代理
-    if (fromModel && DIRECT_EXEC_TOOL_NAMES.has(call.name)) {
-      this.directExecCount += 1;
-      this.lastDirectExecName = call.name;
+    // 统计主模型直接执行类操作：次数多或耗时长时，通过 efficiencyHint 引导改用执行子代理
+    if (isActionCall) {
       const durationMs = Date.now() - startedAt;
+      this.directExecCount += 1;
+      this.directExecMs += durationMs;
+      this.lastDirectExecName = call.name;
       if (durationMs >= 20_000) this.lastLongExecMs = Math.max(this.lastLongExecMs, durationMs);
     }
     // 委派成功后给主模型恢复一点小额直接操作预算（用于简单核对/收尾）
     if (fromModel && call.name === "delegate_task" && result.ok) {
       this.directExecCount = 0;
+      this.directExecMs = 0;
       this.lastLongExecMs = 0;
     }
     return result;
