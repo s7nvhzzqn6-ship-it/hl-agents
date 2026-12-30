@@ -72,12 +72,13 @@ export function PageHeader({
       ) : null}
       {leading}
       {icon ? <span className="desktop-no-drag shrink-0">{icon}</span> : null}
-      <div className="min-w-0 flex-1">
+      {/* 标题区域自身也声明 drag：避免子元素覆盖父级 drag 区域导致中间空白处无法拖动窗口 */}
+      <div className="desktop-drag min-w-0 flex-1 select-none">
         <div className="flex min-w-0 items-center gap-1.5">
-          <h1 className="truncate text-[14px] font-semibold tracking-tight text-[var(--text-1)]">{title}</h1>
+          <h1 className="desktop-drag truncate text-[14px] font-semibold tracking-tight text-[var(--text-1)]">{title}</h1>
           {badges}
         </div>
-        {subtitle ? <div className="truncate text-[11.5px] leading-4 text-[var(--text-3)]">{subtitle}</div> : null}
+        {subtitle ? <div className="desktop-drag truncate text-[11.5px] leading-4 text-[var(--text-3)]">{subtitle}</div> : null}
       </div>
       <div className="desktop-no-drag flex min-w-0 shrink-0 items-center gap-1">
         {shell.mobileStatus ? (
