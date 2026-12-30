@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import { Download, FileText, Pencil, RotateCcw, Save, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Download, FileText, RotateCcw, Save, Search, WrapText } from "lucide-react";
 import { api } from "../../../core/index.ts";
-import { Button, ErrorState, IconButton, LoadingState } from "../../../ui/kit/index.ts";
+import { Badge, Button, ErrorState, IconButton, LoadingState } from "../../../ui/kit/index.ts";
+import { ConfirmDialog } from "../../../ui/overlays/index.ts";
 import { MarkdownBody } from "../../../ui/patterns/index.ts";
 import { baseName, errorMessage, formatBytes, safeResourceUrl } from "../types.ts";
 import {
@@ -9,6 +10,15 @@ import {
   useWorkspaceText,
   type PreviewKind,
 } from "../hooks/use-artifact-preview.ts";
+import { useUnsavedWarning } from "../hooks/use-unsaved-warning.ts";
+import type { WorkspaceCodeEditorHandle } from "./WorkspaceCodeEditor.tsx";
+
+const WorkspaceCodeEditor = lazy(() =>
+  import("./WorkspaceCodeEditor.tsx").then((module) => ({ default: module.WorkspaceCodeEditor })),
+);
+
+const MAX_EDITABLE_BYTES = 1024 * 1024;
+const utf8Encoder = new TextEncoder();
 
 export interface ViewerFile {
   path: string;
@@ -93,44 +103,105 @@ function TextPreview({ text, markdown }: { text: string; markdown: boolean }) {
   );
 }
 
-/** 工作区 / 产物文件查看器：按扩展名选择预览、文本编辑保存与下载。 */
+/** 工作区 / 产物文件查看器：按扩展名选择预览、文本直接编辑保存与下载。 */
 export function WorkspaceFileViewer({
   botId,
   file,
   onSaved,
+  onDirtyChange,
   emptyText = "选择左侧文件查看或编辑",
 }: {
   botId: string;
   file: ViewerFile | null;
   onSaved?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   emptyText?: string;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const saveRef = useRef<() => void>(() => {});
-
   const kind = file ? previewKindOf(file.path, file.kindHint) : "text";
   const needsText = kind === "text" || kind === "markdown";
+  const isMarkdown = kind === "markdown";
   const textState = useWorkspaceText(botId, file && needsText ? file.path : null);
+  const fileKey = file ? `${botId}\0${file.path}` : "";
+  const fileKeyRef = useRef(fileKey);
+  fileKeyRef.current = fileKey;
 
+  const [baseline, setBaseline] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"source" | "preview">("source");
+  const [previewText, setPreviewText] = useState("");
+  const [lineWrapping, setLineWrapping] = useState(false);
+  const [editorVersion, setEditorVersion] = useState(0);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
+
+  const editorRef = useRef<WorkspaceCodeEditorHandle | null>(null);
+  const baselineRef = useRef<string | null>(null);
+  const draftRef = useRef("");
+  const dirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  const saveRef = useRef<() => void>(() => {});
+
+  const setDirtyFlag = useCallback((next: boolean) => {
+    if (dirtyRef.current === next) return;
+    dirtyRef.current = next;
+    setDirty(next);
+  }, []);
+
+  useUnsavedWarning(dirty, onDirtyChange);
+
+  // 切换文件或 Bot 时彻底重置编辑状态。
   useEffect(() => {
-    setEditing(false);
-    setDraft("");
+    baselineRef.current = null;
+    draftRef.current = "";
+    savingRef.current = false;
+    setBaseline(null);
+    setPreviewText("");
+    setDirtyFlag(false);
+    setSaving(false);
     setSaveError(null);
-  }, [file?.path]);
+    setViewMode("source");
+    setLineWrapping(false);
+    setEditorVersion((value) => value + 1);
+    setReloadConfirmOpen(false);
+  }, [botId, file?.path, setDirtyFlag]);
+
+  const applyText = useCallback(
+    (text: string) => {
+      baselineRef.current = text;
+      draftRef.current = text;
+      setBaseline(text);
+      setPreviewText(text);
+      setSaveError(null);
+      setDirtyFlag(false);
+    },
+    [setDirtyFlag],
+  );
+
+  // 仅在加载完成且没有未保存编辑时应用服务端文本；用户主动重载前已清除脏标记。
+  useEffect(() => {
+    if (textState.loading || textState.text === null) return;
+    if (dirtyRef.current) return;
+    applyText(textState.text);
+  }, [applyText, textState.loading, textState.text]);
+
+  const byteSize = useMemo(
+    () => (baseline === null ? 0 : utf8Encoder.encode(baseline).length),
+    [baseline],
+  );
+  const tooLarge = baseline !== null && byteSize > MAX_EDITABLE_BYTES;
+  const editable = needsText && baseline !== null && !tooLarge;
 
   useEffect(() => {
+    if (!editable) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
-      if (!editing) return;
       event.preventDefault();
       saveRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editing]);
+  }, [editable]);
 
   if (!file) {
     return (
@@ -145,26 +216,168 @@ export function WorkspaceFileViewer({
   const contentUrl = safeResourceUrl(api.workspaceContentUrl(botId, file.path));
   const downloadUrl = api.workspaceDownloadUrl(botId, file.path);
   const name = file.name ?? baseName(file.path);
-  const dirty = editing && textState.text !== null && draft !== textState.text;
+
+  function handleChange(value: string): void {
+    draftRef.current = value;
+    setDirtyFlag(value !== (baselineRef.current ?? ""));
+  }
 
   async function save(): Promise<void> {
-    if (!file || !dirty || saving) return;
+    if (!file || !editable || savingRef.current) return;
+    const value = editorRef.current?.getValue() ?? draftRef.current;
+    if (value === baselineRef.current) {
+      setDirtyFlag(false);
+      return;
+    }
+    const key = fileKey;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
-      await api.saveWorkspaceText(botId, file.path, draft);
-      setEditing(false);
-      textState.reload();
+      await api.saveWorkspaceText(botId, file.path, value);
+      if (fileKeyRef.current !== key) return;
+      baselineRef.current = value;
+      draftRef.current = value;
+      setBaseline(value);
+      setPreviewText(value);
+      setDirtyFlag(false);
       onSaved?.();
+      textState.reload();
     } catch (caught) {
-      setSaveError(errorMessage(caught));
+      if (fileKeyRef.current === key) setSaveError(errorMessage(caught));
     } finally {
-      setSaving(false);
+      if (fileKeyRef.current === key) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
   }
+
   saveRef.current = () => {
     void save();
   };
+
+  function performReload(): void {
+    setReloadConfirmOpen(false);
+    setSaveError(null);
+    if (dirtyRef.current) {
+      draftRef.current = baselineRef.current ?? "";
+      setPreviewText(baselineRef.current ?? "");
+      setDirtyFlag(false);
+      setEditorVersion((value) => value + 1);
+    }
+    textState.reload();
+  }
+
+  function requestReload(): void {
+    if (dirtyRef.current) {
+      setReloadConfirmOpen(true);
+      return;
+    }
+    performReload();
+  }
+
+  function switchMarkdownView(next: "source" | "preview"): void {
+    if (!isMarkdown || next === viewMode) return;
+    if (next === "preview") {
+      setPreviewText(editorRef.current?.getValue() ?? draftRef.current);
+      setViewMode("preview");
+      return;
+    }
+    setViewMode("source");
+    window.setTimeout(() => {
+      window.dispatchEvent(new Event("resize"));
+      editorRef.current?.focus();
+    }, 0);
+  }
+
+  function openSearch(): void {
+    if (isMarkdown && viewMode === "preview") {
+      setViewMode("source");
+      window.setTimeout(() => {
+        window.dispatchEvent(new Event("resize"));
+        editorRef.current?.openSearch();
+      }, 0);
+      return;
+    }
+    editorRef.current?.openSearch();
+  }
+
+  let body: ReactNode;
+  if (kind === "binary") {
+    body = (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+        <FileText size={26} className="text-[var(--text-3)]" />
+        <p className="text-[13px] font-medium text-[var(--text-1)]">此文件类型不支持预览</p>
+        <p className="text-[11.5px] text-[var(--text-3)]">可以下载到本地后使用对应应用打开。</p>
+      </div>
+    );
+  } else if (!needsText) {
+    body = contentUrl ? (
+      <PreviewFrame botId={botId} path={file.path} kind={kind} url={contentUrl} />
+    ) : (
+      <ErrorState title="预览地址不可用" message={file.path} className="my-auto" />
+    );
+  } else if (textState.error && textState.text === null) {
+    body = (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4">
+        <ErrorState
+          title="读取文件失败"
+          message={textState.error}
+          onRetry={textState.reload}
+        />
+        <a href={downloadUrl} download={name} className="text-[11.5px] text-[var(--link)] hover:underline">
+          下载文件
+        </a>
+      </div>
+    );
+  } else if (textState.text === null || baseline === null) {
+    body = <LoadingState label="正在读取文件…" className="h-full" />;
+  } else if (tooLarge) {
+    body = (
+      <>
+        <div
+          role="note"
+          className="flex shrink-0 items-center gap-1.5 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300"
+        >
+          <FileText size={12} className="shrink-0" />
+          文件超过 1 MB，仅支持预览和下载
+        </div>
+        <TextPreview text={baseline} markdown={isMarkdown} />
+      </>
+    );
+  } else {
+    const editorHidden = isMarkdown && viewMode === "preview";
+    body = (
+      <>
+        <div
+          className={
+            editorHidden
+              ? "hidden"
+              : "flex min-h-0 flex-1 flex-col overflow-hidden"
+          }
+        >
+          <Suspense fallback={<LoadingState label="正在加载编辑器…" className="h-full" />}>
+            <WorkspaceCodeEditor
+              key={editorVersion}
+              ref={editorRef}
+              value={baseline}
+              onChange={handleChange}
+              onSave={() => void save()}
+              path={file.path}
+              lineWrapping={lineWrapping}
+              ariaLabel={`编辑 ${name}`}
+            />
+          </Suspense>
+        </div>
+        {editorHidden ? (
+          <div className="thin-scroll min-h-0 flex-1 overflow-auto px-4 py-4">
+            <MarkdownBody text={previewText} />
+          </div>
+        ) : null}
+      </>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--surface-1)]">
@@ -176,48 +389,79 @@ export function WorkspaceFileViewer({
         {file.size !== undefined ? (
           <span className="shrink-0 text-[11px] text-[var(--text-3)]">{formatBytes(file.size)}</span>
         ) : null}
-        {needsText ? (
-          editing ? (
-            <>
-              <Button
-                size="xs"
-                variant="ghost"
-                icon={<X size={12} />}
-                onClick={() => {
-                  setEditing(false);
-                  setDraft(textState.text ?? "");
-                  setSaveError(null);
-                }}
-                disabled={saving}
-              >
-                取消
-              </Button>
-              <Button
-                size="xs"
-                variant="primary"
-                icon={<Save size={12} />}
-                loading={saving}
-                disabled={!dirty}
-                onClick={() => void save()}
-              >
-                保存
-              </Button>
-            </>
-          ) : (
+        {editable ? (
+          <>
+            <Badge tone={dirty ? "warning" : "neutral"} role="status" aria-live="polite">
+              {dirty ? "● 未保存" : "已保存"}
+            </Badge>
             <Button
               size="xs"
-              variant="secondary"
-              icon={<Pencil size={12} />}
-              disabled={textState.text === null || textState.loading}
-              onClick={() => {
-                setDraft(textState.text ?? "");
-                setEditing(true);
-                setSaveError(null);
-              }}
+              variant="primary"
+              icon={<Save size={12} />}
+              loading={saving}
+              disabled={!dirty}
+              onClick={() => void save()}
+              aria-label="保存"
+              title="保存 (Ctrl/Cmd+S)"
             >
-              编辑
+              保存
             </Button>
-          )
+            <IconButton
+              label="搜索"
+              tooltip="在文件中搜索"
+              size="sm"
+              onClick={openSearch}
+            >
+              <Search size={13} />
+            </IconButton>
+            <IconButton
+              label={lineWrapping ? "关闭自动换行" : "开启自动换行"}
+              tooltip="切换自动换行"
+              size="sm"
+              variant={lineWrapping ? "secondary" : "ghost"}
+              aria-pressed={lineWrapping}
+              onClick={() => setLineWrapping((value) => !value)}
+            >
+              <WrapText size={13} />
+            </IconButton>
+            {isMarkdown ? (
+              <div
+                role="group"
+                aria-label="Markdown 视图"
+                className="flex shrink-0 items-center rounded-lg border border-[var(--hairline)] p-0.5"
+              >
+                <Button
+                  size="xs"
+                  variant={viewMode === "source" ? "secondary" : "ghost"}
+                  className="h-6"
+                  aria-pressed={viewMode === "source"}
+                  onClick={() => switchMarkdownView("source")}
+                >
+                  源码
+                </Button>
+                <Button
+                  size="xs"
+                  variant={viewMode === "preview" ? "secondary" : "ghost"}
+                  className="h-6"
+                  aria-pressed={viewMode === "preview"}
+                  onClick={() => switchMarkdownView("preview")}
+                >
+                  预览
+                </Button>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+        {needsText && baseline !== null ? (
+          <IconButton
+            label="重新加载文件"
+            tooltip="重新加载文件"
+            size="sm"
+            onClick={requestReload}
+            disabled={textState.loading}
+          >
+            <RotateCcw size={13} />
+          </IconButton>
         ) : null}
         {contentUrl && kind !== "binary" ? (
           <a
@@ -248,54 +492,17 @@ export function WorkspaceFileViewer({
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {kind === "binary" ? (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-            <FileText size={26} className="text-[var(--text-3)]" />
-            <p className="text-[13px] font-medium text-[var(--text-1)]">此文件类型不支持预览</p>
-            <p className="text-[11.5px] text-[var(--text-3)]">可以下载到本地后使用对应应用打开。</p>
-          </div>
-        ) : !needsText ? (
-          contentUrl ? (
-            <PreviewFrame botId={botId} path={file.path} kind={kind} url={contentUrl} />
-          ) : (
-            <ErrorState title="预览地址不可用" message={file.path} className="my-auto" />
-          )
-        ) : textState.loading && textState.text === null ? (
-          <LoadingState label="正在读取文件…" />
-        ) : textState.error ? (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4">
-            <ErrorState
-              title="读取文件失败"
-              message={textState.error}
-              onRetry={textState.reload}
-            />
-            <a href={downloadUrl} download={name} className="text-[11.5px] text-[var(--link)] hover:underline">
-              下载文件
-            </a>
-          </div>
-        ) : editing ? (
-          <textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            spellCheck={false}
-            aria-label={`编辑 ${name}`}
-            className="thin-scroll min-h-0 flex-1 resize-none bg-[var(--surface-1)] px-4 py-3 font-mono text-[12px] leading-5 text-[var(--text-1)] outline-none"
-          />
-        ) : textState.text !== null ? (
-          <TextPreview text={textState.text} markdown={kind === "markdown"} />
-        ) : (
-          <div className="flex min-h-0 flex-1 items-center justify-center">
-            <IconButton
-              label="重新读取文件"
-              variant="secondary"
-              onClick={textState.reload}
-            >
-              <RotateCcw size={14} />
-            </IconButton>
-          </div>
-        )}
-      </div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{body}</div>
+
+      <ConfirmDialog
+        open={reloadConfirmOpen}
+        onOpenChange={setReloadConfirmOpen}
+        title="放弃未保存的修改？"
+        description="重新加载文件将丢弃当前尚未保存的修改。"
+        confirmLabel="放弃修改"
+        destructive
+        onConfirm={performReload}
+      />
     </div>
   );
 }
