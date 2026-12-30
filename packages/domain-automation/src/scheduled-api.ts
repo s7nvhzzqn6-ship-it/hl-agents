@@ -30,6 +30,21 @@ const TRIGGER_MIN_INTERVAL_MS = 2_000;
 const MAX_TRIGGER_PAYLOAD = 4_096;
 const notificationDispatcher = new NotificationDispatcher();
 
+/** 按 botId 稳定错开自动化任务分钟数（0–8），避免所有 Bot 在整点同时开跑压垮 Host */
+export function automationStaggerMinute(botId: string): number {
+  let hash = 0;
+  for (let index = 0; index < botId.length; index += 1) {
+    hash = (hash * 33 + botId.charCodeAt(index)) >>> 0;
+  }
+  return hash % 9;
+}
+
+function staggeredSeedCron(cron: string, botId: string): string {
+  if (!cron.startsWith("0 ")) return cron;
+  const minute = automationStaggerMinute(botId);
+  return minute === 0 ? cron : minute + cron.slice(1);
+}
+
 /** Bot 出场时绑定的两个默认自动化（只读巡视 + 夜间记忆维护） */
 export const BOT_AUTOMATION_SEEDS = [
   {
@@ -240,7 +255,7 @@ export const scheduledApi = {
         prompt: seed.prompt,
         botId,
         repeat: "cron",
-        cron: seed.cron,
+        cron: staggeredSeedCron(seed.cron, botId),
         enabled: true,
         silent: true,
         notifications: [],
@@ -249,7 +264,19 @@ export const scheduledApi = {
   },
 
   async startScheduler(this: Ctx, ): Promise<void> {
-    const tasks = await this.scheduledTasks.list();
+    let tasks = await this.scheduledTasks.list();
+    // 旧版种子任务都在整点同时触发：迁移成按 botId 错开的分钟，避免多 Bot 同时启动压垮 Host。
+    let staggered = false;
+    for (const task of tasks) {
+      if (!task.enabled || task.repeat !== "cron" || task.silent !== true || !task.botId) continue;
+      const seed = BOT_AUTOMATION_SEEDS.find((item) => item.name === task.name);
+      if (!seed || task.cron !== seed.cron) continue;
+      const nextCron = staggeredSeedCron(seed.cron, task.botId);
+      if (nextCron === task.cron) continue;
+      await this.scheduledTasks.update(task.id, { cron: nextCron }).catch(() => undefined);
+      staggered = true;
+    }
+    if (staggered) tasks = await this.scheduledTasks.list();
     if (!this.fileWatcher) {
       this.fileWatcher = new FileTriggerWatcher({
         roots: [this.workspace],

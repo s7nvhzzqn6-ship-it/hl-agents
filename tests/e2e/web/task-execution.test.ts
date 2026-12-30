@@ -172,31 +172,28 @@ test("web: 委派任务只回复文字不调用工具时判定未验证，退回
     });
     assert.equal(sent.status, 202);
 
-    let resultTurn:
-      | {
-          status: string;
-          errorCode?: string;
-          assistant?: { content: string };
-          forwardedTo?: string;
-        }
-      | undefined;
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      const snap = await conversation(server, headers);
-      resultTurn = (
-        snap.turns as Array<{
-          status: string;
-          errorCode?: string;
-          assistant?: { content: string };
-          forwardedTo?: string;
-        }>
-      ).find((turn) => turn.forwardedTo === "helper");
-      if (resultTurn && resultTurn.status !== "running") break;
+    // 委派结果自动挂到后台事项，最终验收失败写入 delegation_result（done=false）
+    let matterId: string | undefined;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const matters = await server.manager.matterList({ includeBackground: true, includeClosed: true });
+      matterId = matters.matters.find((item) => item.title.includes("看一下当前目录"))?.id;
+      if (matterId) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.ok(resultTurn, "delegation result should be backfilled");
-    assert.equal(resultTurn!.status, "failed");
-    assert.equal(resultTurn!.errorCode, "EXECUTION_UNVERIFIED");
-    assert.match(resultTurn!.assistant?.content ?? "", /没有实际调用|未验证/);
+    assert.ok(matterId, "delegation should create a background matter");
+    let delegationResult: { done?: boolean; summary?: string } | undefined;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const detail = await server.manager.matterDetail(matterId!);
+      const event = detail.events.find((item) => item.type === "delegation_result");
+      if (event?.data) {
+        delegationResult = event.data as { done?: boolean; summary?: string };
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(delegationResult, "delegation result should be recorded on the matter");
+    assert.equal(delegationResult!.done, false);
+    assert.match(delegationResult!.summary ?? "", /没有实际调用|未验证/);
 
     const helperSnap = await conversation(server, headers, "/api/bots/helper");
     const helperTurns = helperSnap.turns as Array<{ tools: unknown[] }>;

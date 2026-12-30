@@ -1215,12 +1215,23 @@ test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async () =
     };
     // 新方案：手动压缩同样只追加 fold 投影，不调用独立摘要模型覆盖原文
     assert.equal(record.summary, undefined);
-    assert.ok(
-      record.messages.some(
-        (message) =>
-          message.role === "assistant" && message.content.includes("上下文已手动压缩"),
-      ),
-    );
+    // 回合完成后 conversation.json 的落盘可能晚于内存快照（并发下 100ms 不够），轮询文件等待压缩记录落盘
+    await waitForFile(recordPath, "compacted conversation record", (text) => {
+      try {
+        const parsed = JSON.parse(text) as {
+          messages?: Array<{ role?: string; content?: string }>;
+        };
+        return Boolean(
+          parsed.messages?.some(
+            (message) =>
+              message.role === "assistant" &&
+              String(message.content ?? "").includes("上下文已手动压缩"),
+          ),
+        );
+      } catch {
+        return false;
+      }
+    });
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -2795,6 +2806,12 @@ test("web: only explicitly requested or delivered files become artifacts", async
           yield { type: "done", stopReason: "end" };
           return;
         }
+        // 后台复盘/记忆等维护调用不消耗脚本步骤
+        if (!system.startsWith("You are hl")) {
+          yield { type: "text", delta: "{}" };
+          yield { type: "done", stopReason: "end" };
+          return;
+        }
         this.step += 1;
         if (this.step === 1) {
           yield {
@@ -2809,7 +2826,7 @@ test("web: only explicitly requested or delivered files become artifacts", async
           return;
         }
         if (this.step === 2) {
-          yield { type: "text", delta: "邮箱已经整理好了" };
+          yield { type: "text", delta: "资料已经整理好了" };
           yield { type: "done", stopReason: "end" };
           return;
         }
@@ -2837,7 +2854,7 @@ test("web: only explicitly requested or delivered files become artifacts", async
     const first = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
-      body: JSON.stringify({ input: "帮我整理一下邮箱", clientTurnId: "ct-explicit-1" }),
+      body: JSON.stringify({ input: "帮我整理一下资料", clientTurnId: "ct-explicit-1" }),
     });
     assert.equal(first.status, 202);
     await waitForTurns(server, headers, 1);
@@ -3889,6 +3906,11 @@ test("web: delegation result is not dropped when the source bot is gone", async 
     assert.equal(first.status, 202);
     await waitForTurns(server, headers, 1);
 
+    // 委派自动挂到后台事项；记下事项 id 以便来源 Bot 消失后验证结果仍被持久化。
+    const matters = await server.manager.matterList({ includeBackground: true, includeClosed: true });
+    const matterId = matters.matters.find((item) => item.title.includes("完成后再找来源"))?.id;
+    assert.ok(matterId, "delegation should create a background matter");
+
     // 委派已在后台运行，此时来源 Bot 从注册表和内存里同时消失。
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const snap = (await (
@@ -3901,21 +3923,21 @@ test("web: delegation result is not dropped when the source bot is gone", async 
     (server.manager as unknown as { states: Map<string, unknown> }).states.delete("main");
 
     gateControl.release?.();
-    let entry: { botId: string; title: string; type: string; read: boolean } | undefined;
+    let result:
+      | { done?: boolean; summary?: string }
+      | undefined;
     for (let attempt = 0; attempt < 100; attempt += 1) {
-      const view = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
-        entries: Array<{ botId: string; title: string; type: string; read: boolean }>;
-      };
-      entry = view.entries.find(
-        (item) => item.botId === "main" && item.title.includes("orphan helper result"),
-      );
-      if (entry) break;
+      const detail = await server.manager.matterDetail(matterId!);
+      const event = detail.events.find((item) => item.type === "delegation_result");
+      if (event?.data) {
+        result = event.data as { done?: boolean; summary?: string };
+        break;
+      }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.ok(entry, "result must be persisted instead of silently dropped");
-    assert.equal(entry!.type, "reply");
-    assert.equal(entry!.read, false);
-    assert.match(entry!.title, /未能写回对话，已放进收件箱/);
+    assert.ok(result, "result must be persisted to the matter instead of silently dropped");
+    assert.equal(result!.done, true);
+    assert.match(result!.summary ?? "", /orphan helper result/);
   } finally {
     await server?.close().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

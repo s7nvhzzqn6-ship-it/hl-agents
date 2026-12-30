@@ -515,6 +515,8 @@ export const turnStart = {
       background?: boolean;
       silent?: boolean;
       forceNew?: boolean;
+      /** 仅供宿主在回合收尾/回填过程中调用：立即入队，等当前回合 finally 再启动 */
+      queueOnly?: boolean;
       steerTurnId?: string;
       resumeQueuedTurnId?: string;
       kind?: "notice" | "scheduled";
@@ -558,6 +560,8 @@ export const turnStart = {
       silent?: boolean;
       displayInput?: string;
       forceNew?: boolean;
+      /** 仅供宿主在回合收尾/回填过程中调用：立即入队，等当前回合 finally 再启动 */
+      queueOnly?: boolean;
       steerTurnId?: string;
       resumeQueuedTurnId?: string;
       channel?: "voice";
@@ -689,9 +693,10 @@ export const turnStart = {
     }
     // 委派/提及轮绝不能被当成普通插话（steer）混进目标当前轮：即使目标在检查后瞬间变忙也要排队。
     if (
-      runningTurn &&
-      (options.forceNew || options.forwardedBy || options.background || options.silent) &&
-      !resumeEntry
+      !resumeEntry &&
+      (options.queueOnly === true ||
+        (runningTurn &&
+          (options.forceNew || options.forwardedBy || options.background || options.silent)))
     ) {
       // 显式新任务：先建成独立任务块，等当前执行轮结束后再启动，避免同一个 runtime 被两轮同时改写。
       if (state.queuedTurns.length >= 8) {

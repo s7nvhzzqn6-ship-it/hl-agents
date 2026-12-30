@@ -4320,6 +4320,8 @@ export class BotManager {
               forwardedTask: pending.task,
               ...(pending.context ? { forwardedContext: pending.context } : {}),
               forceNew: true,
+              // 当前在目标回合的收尾/回填里调用：先入队，等 runTurn finally 释放执行权后再启动，避免自锁
+              queueOnly: true,
             },
           );
           const attempts = (pending.attempts ?? 0) + 1;

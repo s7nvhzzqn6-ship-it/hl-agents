@@ -8,7 +8,7 @@ import { INJECTED_CONTEXT_PREFIX } from "@hl/agent-core";
 import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { ServerEvent } from "@hl/contracts";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { FakeProvider, isScriptedTurnPrompt } from "../fixtures/fake-provider.ts";
 
 export const BOT = "/api/bots/main";
 
@@ -220,6 +220,12 @@ export class PhaseProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
+    // 后台记忆整理等维护调用不是脚本回合，不消耗脚本
+    if (!isScriptedTurnPrompt(system)) {
+      yield { type: "text", delta: "{}" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     this.calls += 1;
     if (this.calls === 1) {
       yield {
@@ -268,6 +274,11 @@ export class CompactProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
+    if (!isScriptedTurnPrompt(system)) {
+      yield { type: "text", delta: "{}" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     const turn = this.turns.shift();
     if (!turn) throw new Error("CompactProvider: no scripted turn left");
     for (const event of turn) yield event;
@@ -296,6 +307,11 @@ export class CheckpointProvider implements Provider {
           nextAction: "补 C1 测试",
         }),
       };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (!isScriptedTurnPrompt(system)) {
+      yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
     }
@@ -331,6 +347,11 @@ export class RebuildProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
+    if (!isScriptedTurnPrompt(system)) {
+      yield { type: "text", delta: "{}" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     const input = lastRealUser(request.messages)?.content ?? "";
     if (input.includes("接下来做什么")) {
       this.rebuiltSystem = request.messages.map((message) => message.content).join("\n");
@@ -363,6 +384,11 @@ export class RememberProvider implements Provider {
         facts.push({ key: "user.preferred_language", body: "中文", volatility: "persistent" });
       }
       yield { type: "text", delta: JSON.stringify({ facts }) };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    if (!isScriptedTurnPrompt(system)) {
+      yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
     }
@@ -419,6 +445,11 @@ export class HistoryProvider implements Provider {
       return;
     }
 
+    if (!isScriptedTurnPrompt(system)) {
+      yield { type: "text", delta: "{}" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     const last = lastRealMessage(request.messages);
     if (last?.role === "tool") {
       const content = last.content;
@@ -471,8 +502,15 @@ export class PrefixProvider implements Provider {
   }
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const requestSystem = request.messages.find((message) => message.role === "system")?.content ?? "";
+    // 后台维护调用不是 Bot 对话：不记录也不消耗脚本
+    if (!isScriptedTurnPrompt(requestSystem)) {
+      yield { type: "text", delta: "{}" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
     this.requests.push({
-      system: request.messages.find((message) => message.role === "system")?.content ?? "",
+      system: requestSystem,
       tools: JSON.stringify(request.tools),
       messages: request.messages.map((message) => ({
         role: message.role,

@@ -1,5 +1,14 @@
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 
+/** 正常对话、运行诊断与任务复盘都会消耗脚本回合；其余后台维护调用不消耗脚本。 */
+export function isScriptedTurnPrompt(system: string): boolean {
+  return (
+    system.startsWith("You are hl") ||
+    system.startsWith("你是 Agent 运行诊断员") ||
+    system.startsWith("你是任务复盘员")
+  );
+}
+
 export class FakeProvider implements Provider {
   readonly id = "fake";
   private readonly turns: ProviderEvent[][];
@@ -18,6 +27,12 @@ export class FakeProvider implements Provider {
     }
     if (system.includes("跨 Bot 委托")) {
       yield { type: "text", delta: "委托结论：已完成" };
+      yield { type: "done", stopReason: "end" };
+      return;
+    }
+    // 后台记忆整理、事实抽取、主动审核等维护调用不消耗脚本 turn
+    if (!isScriptedTurnPrompt(system)) {
+      yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
     }
