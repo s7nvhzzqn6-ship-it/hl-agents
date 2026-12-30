@@ -401,6 +401,11 @@ export interface ProjectContextOptions {
   protectIds?: readonly string[];
   /** token 估算器，默认按 4 字符≈1 token */
   estimateTokens?: (text: string) => number;
+  /**
+   * 单条消息在投影里的展示字符上限；超出时保留首尾并附 ctx:<id> 读回提示。
+   * 只截断投影视图，事件日志里的原始消息保持不变。
+   */
+  maxMessageChars?: number;
 }
 
 export function estimateContextTokens(text: string): number {
@@ -463,6 +468,16 @@ function assertToolPairsIntact(nodes: readonly ProjectionNode[], removedIds: Rea
       );
     }
   }
+}
+
+function truncateProjectedMessageText(text: string, id: string, maxChars: number): string {
+  const notice =
+    `\n\n…[本条消息超出上下文预算，已截断展示；原文完整保留，` +
+    `可按来源 ID 用 read({"path":"ctx:${id}"}) 读回]…\n\n`;
+  const room = Math.max(160, maxChars - notice.length);
+  const head = Math.ceil(room * 0.6);
+  const tail = Math.max(0, room - head);
+  return text.slice(0, head) + notice + (tail > 0 ? text.slice(-tail) : "");
 }
 
 function renderProjectedMessage(node: ProjectionNode): Message {
@@ -595,6 +610,18 @@ export function projectContext(
 
   const protectedIds = activeProtectedIds(nodes, options);
   for (const node of nodes) node.protected = protectedIds.has(node.id);
+  const maxMessageChars =
+    typeof options.maxMessageChars === "number" && Number.isFinite(options.maxMessageChars)
+      ? Math.floor(options.maxMessageChars)
+      : 0;
+  if (maxMessageChars > 0) {
+    for (const node of nodes) {
+      if (node.kind !== "message" || node.text.length <= maxMessageChars) continue;
+      node.text = truncateProjectedMessageText(node.text, node.id, maxMessageChars);
+      node.tokens = messageTokens(node, estimator);
+      node.title = messageTitle(node);
+    }
+  }
   const totalTokens = nodes.reduce((sum, node) => sum + node.tokens, 0);
   return {
     nodes,

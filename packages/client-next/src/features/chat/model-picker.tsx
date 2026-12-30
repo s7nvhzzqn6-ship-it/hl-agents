@@ -67,6 +67,27 @@ function errorMessage(caught: unknown): string {
   return caught instanceof Error ? caught.message : String(caught);
 }
 
+function compactionReasonLabel(reason: string): string {
+  switch (reason) {
+    case "auto_compact":
+      return "自动压缩";
+    case "manual_compact":
+      return "手动压缩";
+    case "hard_safety_valve":
+      return "触达上限自动折叠";
+    case "oversized_message":
+      return "超长消息已截断";
+    case "soft_ceiling":
+      return "接近上限";
+    case "hard_ceiling":
+      return "达到上限";
+    case "many_messages":
+      return "历史消息较多";
+    default:
+      return reason;
+  }
+}
+
 /**
  * 输入框模型选择器：切换当前 Bot 的模型、思考强度与上下文预算。
  * 与 Bot 设置共享 react-query 缓存，保存后立即回写并刷新 Bot 列表。
@@ -472,20 +493,33 @@ export function ContextUsageButton({
   const contextChars = settings?.contextChars ?? 0;
   const limit = contextUsage.ceiling ?? (contextChars > 0 ? contextChars : contextUsage.limit) ?? 0;
   const used = contextUsage.used ?? 0;
+  const breakdown = contextUsage.breakdown ?? { system: 0, tools: 0, messages: 0 };
+  const conversationBudget =
+    contextUsage.conversationBudget && contextUsage.conversationBudget > 0
+      ? contextUsage.conversationBudget
+      : limit;
+  const conversationUsed = breakdown.messages;
+  const fixedUsed = breakdown.system + breakdown.tools;
   const ratio = Math.max(
     0,
-    Math.min(1, contextUsage.ratio ?? (limit > 0 ? used / limit : 0)),
+    Math.min(
+      1,
+      contextUsage.ratio ??
+        (conversationBudget > 0
+          ? conversationUsed / conversationBudget
+          : limit > 0
+            ? used / limit
+            : 0),
+    ),
   );
   const percent = Math.round(ratio * 100);
   const ringColor =
     ratio >= 0.8 ? "var(--danger)" : ratio >= 0.5 ? "var(--warning)" : "var(--success)";
-  const breakdown = contextUsage.breakdown ?? { system: 0, tools: 0, messages: 0 };
   const rows = [
-    { label: "系统提示词", value: breakdown.system, color: "bg-emerald-400" },
-    { label: "工具及 MCP", value: breakdown.tools, color: "bg-amber-400" },
+    { label: "系统提示词（固定）", value: breakdown.system, color: "bg-emerald-400" },
+    { label: "工具及 MCP（固定）", value: breakdown.tools, color: "bg-amber-400" },
     { label: "对话消息", value: breakdown.messages, color: "bg-violet-400" },
   ];
-  const barTotal = Math.max(limit, used, 1);
   const budgetOptions = useMemo(() => {
     const list = [...CONTEXT_PRESETS];
     if (contextChars > 0 && !list.includes(contextChars)) list.push(contextChars);
@@ -517,7 +551,7 @@ export function ContextUsageButton({
           aria-label={`上下文用量 ${percent}%`}
           aria-haspopup="dialog"
           aria-expanded={open}
-          title={`上下文 ${percent}% · ${formatChars(used)} / ${formatChars(limit)} · 点击查看用量并调整预算`}
+          title={`上下文 ${percent}% · 对话 ${formatChars(conversationUsed)} / ${formatChars(conversationBudget)}（固定占用 ${formatChars(fixedUsed)}）· 点击查看用量并调整预算`}
           className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
         >
           <svg viewBox="0 0 22 22" className="h-[18px] w-[18px] -rotate-90" aria-hidden="true">
@@ -551,28 +585,23 @@ export function ContextUsageButton({
       >
         <div className="thin-scroll max-h-[min(70dvh,460px)] overflow-y-auto p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] font-semibold text-[var(--text-1)]">上下文用量</span>
+            <span className="text-[12.5px] font-semibold text-[var(--text-1)]">对话预算</span>
             <span className="text-[11.5px] tabular-nums text-[var(--text-3)]">
-              {formatChars(used)} / {formatChars(limit)}
+              {formatChars(conversationUsed)} / {formatChars(conversationBudget)}
             </span>
           </div>
           <div className="mt-1 flex items-baseline gap-1.5">
             <span className="text-[22px] font-semibold tabular-nums text-[var(--text-1)]">
               {percent}%
             </span>
-            <span className="text-[11.5px] text-[var(--text-3)]">已使用</span>
+            <span className="text-[11.5px] text-[var(--text-3)]">可用对话预算已使用</span>
           </div>
           <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-[var(--surface-3)]">
-            {rows.map((row) =>
-              row.value > 0 ? (
-                <div
-                  key={row.label}
-                  className={row.color}
-                  title={`${row.label} ${formatChars(row.value)}`}
-                  style={{ width: `${(row.value / barTotal) * 100}%` }}
-                />
-              ) : null,
-            )}
+            <div
+              className="h-full rounded-full transition-[width]"
+              title={`对话消息 ${formatChars(conversationUsed)} / ${formatChars(conversationBudget)}`}
+              style={{ width: `${ratio * 100}%`, background: ringColor }}
+            />
           </div>
           <div className="mt-2.5 space-y-1.5">
             {rows.map((row) => (
@@ -589,12 +618,14 @@ export function ContextUsageButton({
             <p className="mt-2 rounded-md bg-[color-mix(in_srgb,var(--success)_8%,transparent)] px-2 py-1.5 text-[11px] leading-4 text-[var(--success)]">
               上次压缩：{formatChars(contextUsage.lastCompaction.before)} →{" "}
               {formatChars(contextUsage.lastCompaction.after)}
-              {contextUsage.lastCompaction.reason ? `（${contextUsage.lastCompaction.reason}）` : ""}
+              {contextUsage.lastCompaction.reason
+                ? `（${compactionReasonLabel(contextUsage.lastCompaction.reason)}）`
+                : ""}
             </p>
           ) : null}
           {contextUsage.lastCompactionError ? (
             <p className="mt-2 rounded-md bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] px-2 py-1.5 text-[11px] leading-4 text-[var(--warning)]">
-              上次自动压缩未完成：{contextUsage.lastCompactionError.message}
+              上次自动压缩提示：{contextUsage.lastCompactionError.message}
             </p>
           ) : null}
           <div className="mt-3 border-t border-[var(--hairline)] pt-2.5">
@@ -618,7 +649,7 @@ export function ContextUsageButton({
               </select>
             </div>
             <p className="mt-1.5 text-[11px] leading-4 text-[var(--text-3)]">
-              到达 70% 自动摘要；预算只影响当前 Bot，圆环显示实时用量。
+              可用对话预算（已扣除系统提示词与工具固定占用）用到 70% 时自动压缩：优先由模型生成语义摘要，旧原文仍可按来源 ID 读回；单条超长消息会按预算截断展示。
             </p>
           </div>
         </div>

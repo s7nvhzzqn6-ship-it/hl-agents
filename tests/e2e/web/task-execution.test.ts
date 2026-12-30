@@ -441,7 +441,7 @@ test("web: 事件日志投影 + context_fold + 硬安全阀前原始内容可按
   }
 });
 
-test("web: 接近窗口硬上限时宿主自动折叠旧上下文，不调用模型摘要", async (testContext) => {
+test("web: 接近窗口硬上限时宿主自动折叠旧上下文，硬安全阀不依赖模型响应", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-context-valve-"));
   const dataDir = path.join(workspace, "web");
   let host: TestHost | null = null;
