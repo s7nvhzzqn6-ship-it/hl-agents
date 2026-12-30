@@ -256,12 +256,21 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
   // 有人占用时直接返回 DELEGATE_BUSY，而不是把新任务排队——避免主模型连续派发多个执行任务后
   // 互相排队占用主回合，也避免重复跑同一个测试。
   let activeExecute: { workerId: string; background: boolean } | null = null;
-  const executeBusyError = (): ToolResult =>
-    failWith(
-      "DELEGATE_BUSY",
-      `已有执行子任务 ${activeExecute?.workerId ?? "?"} 正在运行（${activeExecute?.background ? "后台" : "前台"}）。` +
-        "同一时间只允许一个 execute 子任务；请等待它的结果返回（后台任务会自动写回对话），不要重复派发相同任务。",
-    );
+  // 已有执行任务时重复派发属于良性拦截：返回可继续执行的结果而不是红色失败异常，
+  // 避免主模型在等待后台任务期间因为重复调用 delegate_task 制造无意义异常记录。
+  const executeBusyNotice = (): ToolResult => ({
+    ok: true,
+    content:
+      `已有执行子任务 ${activeExecute?.workerId ?? "?"} 正在运行（${activeExecute?.background ? "后台" : "前台"}），本次重复派发已忽略。` +
+      "无需再次调用 delegate_task 或 job_* 查询；本轮会自动等待它完成后继续处理，请先简短告知用户任务正在执行中。",
+    meta: {
+      delegate: {
+        workerId: activeExecute?.workerId,
+        status: "running",
+        existing: true,
+      },
+    },
+  });
   const acquireExecuteSlot = async (): Promise<void> => {};
   const releaseExecuteSlot = (): void => {};
 
@@ -519,7 +528,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         if (rawTier !== undefined && parseTier(rawTier) !== tier) {
           return failWith("INVALID_ARGS", "继续已有子代理时不能修改 tier；请新建任务。");
         }
-        if (mode === "execute" && activeExecute) return executeBusyError();
+        if (mode === "execute" && activeExecute) return executeBusyNotice();
         if (session.turns - 1 >= DELEGATE_MAX_CONTINUATIONS) {
           return failWith(
             "DELEGATE_CONTINUATION_LIMIT",
@@ -530,7 +539,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
       } else {
         mode = parseMode(rawMode);
         tier = parseTier(rawTier);
-        if (mode === "execute" && activeExecute) return executeBusyError();
+        if (mode === "execute" && activeExecute) return executeBusyNotice();
         const model = tier === "strong" ? options.strong : options.execution;
         const workerId = `w-${randomBytes(5).toString("hex")}`;
         const systemPrompt = buildDelegateSystemPrompt({

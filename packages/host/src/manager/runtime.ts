@@ -322,6 +322,8 @@ function splitMainToolAllowed(tool: Tool): boolean {
   // parallel 的描述与用法偏向批量 bash/读写子调用；主从分工时主模型应直接 delegate_task，
   // 保留会让模型尝试 parallel→bash 并得到 Unknown tool 的首步失败。
   if (tool.name === "parallel") return false;
+  // job_* 后台命令任务属于执行侧工具，主模型统一通过 delegate_task 委派，避免误用 job_list/job_status 查询子代理
+  if (tool.name.startsWith("job_")) return false;
   if (tool.risk === "read") return true;
   // 隐藏的 computer_* 只供用户手动输入的行命令本地执行，不暴露给主模型
   if (tool.hidden === true && tool.name.startsWith("computer_")) return true;

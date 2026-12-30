@@ -194,7 +194,7 @@ test("delegate_task: background 立即返回 workerId，完成后回调结果并
   }
 });
 
-test("delegate_task: execute 子任务运行中再次派发返回 DELEGATE_BUSY，不排队堆积", async () => {
+test("delegate_task: execute 子任务运行中再次派发被良性忽略，不排队堆积也不报异常", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
   try {
     let release!: () => void;
@@ -248,14 +248,14 @@ test("delegate_task: execute 子任务运行中再次派发返回 DELEGATE_BUSY�
     const meta = first.meta?.delegate as { workerId?: string; status?: string };
     assert.equal(meta.status, "running");
     assert.ok(meta.workerId);
-    // 同一个 execute 运行中时再派发 execute 应直接 BUSY，而不是排队
+    // 同一个 execute 运行中时再派发 execute 会被良性忽略（不排队、也不制造失败异常）
     const second = await tool.run({ task: "重复任务", mode: "execute", background: true }, ctx);
-    assert.equal(second.ok, false);
-    assert.equal(second.error?.code, "DELEGATE_BUSY");
+    assert.equal(second.ok, true);
     assert.ok(second.content.includes(meta.workerId!));
+    assert.equal((second.meta?.delegate as { existing?: boolean } | undefined)?.existing, true);
     const third = await tool.run({ task: "前台重复任务", mode: "execute" }, ctx);
-    assert.equal(third.ok, false);
-    assert.equal(third.error?.code, "DELEGATE_BUSY");
+    assert.equal(third.ok, true);
+    assert.ok(third.content.includes(meta.workerId!));
     // 只读调研不受 execute 占用影响
     const research = await tool.run({ task: "只读任务", mode: "research" }, ctx);
     assert.equal(research.ok, true);
