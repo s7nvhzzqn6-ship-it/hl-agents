@@ -70,7 +70,7 @@ function Meta({ label, value }: { label: string; value?: string }) {
 
 export function TemplatesPage() {
   const queryClient = useQueryClient();
-  const { bots, botId, setBotId } = useActiveBot();
+  const { bots, bot, botId, setBotId } = useActiveBot();
   const [tab, setTab] = useState<"bot" | "deploy">("bot");
   const [detail, setDetail] = useState<DetailState | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
