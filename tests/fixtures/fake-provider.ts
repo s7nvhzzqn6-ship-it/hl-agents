@@ -1,20 +1,25 @@
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 
-/** 正常对话、运行诊断与任务复盘都会消耗脚本回合；其余后台维护调用不消耗脚本。 */
-export function isScriptedTurnPrompt(system: string): boolean {
+/** 后台诊断、复盘、记忆整理与主动审核等维护调用默认返回空结果，不消耗脚本回合。 */
+export function isBackgroundMaintenancePrompt(system: string): boolean {
   return (
-    system.startsWith("You are hl") ||
     system.startsWith("你是 Agent 运行诊断员") ||
-    system.startsWith("你是任务复盘员")
+    system.startsWith("你是任务复盘员") ||
+    system.includes("长期记忆整理器") ||
+    system.includes("主动审核环节") ||
+    system.includes("structured session state") ||
+    system.includes("You maintain the long-term summary")
   );
 }
 
 export class FakeProvider implements Provider {
   readonly id = "fake";
   private readonly turns: ProviderEvent[][];
+  private readonly scriptedMaintenance: boolean;
 
-  constructor(turns: ProviderEvent[][]) {
+  constructor(turns: ProviderEvent[][], options: { scriptedMaintenance?: boolean } = {}) {
     this.turns = turns.map((turn) => [...turn]);
+    this.scriptedMaintenance = options.scriptedMaintenance === true;
   }
 
   async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
@@ -30,8 +35,7 @@ export class FakeProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    // 后台记忆整理、事实抽取、主动审核等维护调用不消耗脚本 turn
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system) && !this.scriptedMaintenance) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;

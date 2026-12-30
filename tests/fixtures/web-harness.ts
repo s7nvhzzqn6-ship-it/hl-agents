@@ -8,7 +8,7 @@ import { INJECTED_CONTEXT_PREFIX } from "@hl/agent-core";
 import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { ServerEvent } from "@hl/contracts";
-import { FakeProvider, isScriptedTurnPrompt } from "../fixtures/fake-provider.ts";
+import { FakeProvider, isBackgroundMaintenancePrompt } from "../fixtures/fake-provider.ts";
 
 export const BOT = "/api/bots/main";
 
@@ -221,7 +221,7 @@ export class PhaseProvider implements Provider {
       return;
     }
     // 后台记忆整理等维护调用不是脚本回合，不消耗脚本
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
@@ -274,7 +274,7 @@ export class CompactProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
@@ -310,7 +310,7 @@ export class CheckpointProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
@@ -347,7 +347,7 @@ export class RebuildProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
@@ -387,7 +387,7 @@ export class RememberProvider implements Provider {
       yield { type: "done", stopReason: "end" };
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
@@ -445,7 +445,7 @@ export class HistoryProvider implements Provider {
       return;
     }
 
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
@@ -504,7 +504,7 @@ export class PrefixProvider implements Provider {
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const requestSystem = request.messages.find((message) => message.role === "system")?.content ?? "";
     // 后台维护调用不是 Bot 对话：不记录也不消耗脚本
-    if (!isScriptedTurnPrompt(requestSystem)) {
+    if (isBackgroundMaintenancePrompt(requestSystem)) {
       yield { type: "text", delta: "{}" };
       yield { type: "done", stopReason: "end" };
       return;
