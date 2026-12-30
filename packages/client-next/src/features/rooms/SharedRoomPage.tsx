@@ -4,6 +4,7 @@ import type {
   SharedRoomPostView,
   SharedRoomTimelineView,
   SharedRoomTurnView,
+  SharedRoomView,
 } from "@hl/contracts";
 import { Bot, ChevronDown, Lock, LogOut, RotateCcw, Send, Settings, Square, Users } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -26,6 +27,15 @@ import {
   SharedMyBotsModal,
   SharedRoomSettingsModal,
 } from "./SharedRoomDialogs.tsx";
+import {
+  filterMentionCandidates,
+  findMentionTrigger,
+  hasAllMention,
+  hasMentionToken,
+  insertMention,
+  type MentionCandidate,
+  type MentionTrigger,
+} from "./mentions.ts";
 import { errorMessage, hhmm, newId } from "./util.ts";
 
 function itemSeq(item: SharedRoomTimelineView["items"][number]): number {
@@ -45,6 +55,65 @@ function collectTurns(view: SharedRoomTimelineView | null): SharedRoomTurnView[]
   return turns;
 }
 
+function sharedMentionCandidates(room: SharedRoomView | null): MentionCandidate[] {
+  if (!room) return [];
+  const candidates: MentionCandidate[] = [];
+  for (const member of room.members) {
+    if (member.kind === "user") {
+      if (member.isMe) continue;
+      candidates.push({
+        key: `user:${member.id}`,
+        kind: "user",
+        label: member.nickname,
+        insert: member.nickname,
+        detail: member.role === "owner" ? "群主" : "成员",
+        online: member.online,
+      });
+      continue;
+    }
+    const mode = member.respondTo === "mention_only" ? "仅被 @ 时回答" : "按群规则回答";
+    candidates.push({
+      key: `bot:${member.id}`,
+      kind: "bot",
+      label: member.nickname,
+      insert: member.nickname,
+      detail: `${member.ownerName} 的 Bot · ${mode}${member.isMine ? " · 我的 Bot" : ""}`,
+      online: member.online,
+    });
+  }
+  candidates.push({
+    key: "all",
+    kind: "all",
+    label: "所有人",
+    insert: "所有人",
+    detail: "提醒所有成员，不唤醒 Bot",
+    online: true,
+  });
+  return candidates;
+}
+
+function sharedRoomReplyHint(text: string, room: SharedRoomView | null): string {
+  if (!room) return "";
+  const bots = room.members.filter((member) => member.kind === "bot");
+  const mentioned = bots.filter((bot) => hasMentionToken(text, bot.nickname));
+  if (mentioned.length > 0) {
+    const offline = mentioned.filter((bot) => !bot.online).length;
+    return `将询问 ${mentioned.map((bot) => `@${bot.nickname}`).join("、")}${offline > 0 ? `（${offline} 个离线，将跳过）` : ""}`;
+  }
+  if (hasAllMention(text)) return "将提醒所有成员，不唤醒 Bot";
+  const mode = room.replyMode;
+  if (mode.kind === "bot") {
+    const defaultBotId = mode.botMemberId;
+    const target = bots.find((bot) => bot.id === defaultBotId && bot.respondTo === "room_rules");
+    return target ? `默认由 @${target.nickname} 回答` : "当前默认 Bot 不可用，请 @ 其他 Bot";
+  }
+  if (mode.kind === "all") {
+    const count = bots.filter((bot) => bot.respondTo === "room_rules").length;
+    return count > 0 ? `群内按规则回答的 Bot 将回应（${count} 个）` : "当前没有按群规则回答的 Bot，请 @ 指定 Bot";
+  }
+  return text.trim() ? "当前仅 @ Bot 时回答 · 输入 @ 选择 Bot" : "仅 @ Bot 时回答 · 输入 @ 选择成员或 Bot";
+}
+
 export function SharedRoomPage() {
   const { roomId = "" } = useParams();
   const navigate = useNavigate();
@@ -53,6 +122,8 @@ export function SharedRoomPage() {
   const [error, setError] = useState<string | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [text, setText] = useState("");
+  const [mention, setMention] = useState<MentionTrigger | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [deltas, setDeltas] = useState<Record<string, string>>({});
@@ -65,6 +136,7 @@ export function SharedRoomPage() {
   const [now, setNow] = useState(() => Date.now());
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pinnedRef = useRef(true);
   const viewRef = useRef<SharedRoomTimelineView | null>(null);
   viewRef.current = view;
@@ -130,6 +202,8 @@ export function SharedRoomPage() {
     setLoading(true);
     setError(null);
     setText("");
+    setMention(null);
+    setMentionIndex(0);
     setComposerError(null);
     setDeltas({});
     lastReadRef.current = 0;
@@ -251,6 +325,8 @@ export function SharedRoomPage() {
     setSending(true);
     setComposerError(null);
     setText("");
+    setMention(null);
+    setMentionIndex(0);
     try {
       await gatewayApi.postSharedRoomMessage(roomId, body, newId());
       pinnedRef.current = true;
@@ -357,7 +433,36 @@ export function SharedRoomPage() {
   const room = view?.room ?? null;
   const users = room ? room.members.filter((member) => member.kind === "user") : [];
   const bots = room ? room.members.filter((member) => member.kind === "bot") : [];
-  const myBotsCount = bots.filter((member) => member.kind === "bot" && member.isMine).length;
+  const mentionCandidates = useMemo(() => sharedMentionCandidates(room), [room]);
+  const mentionMatches = useMemo(
+    () => (mention ? filterMentionCandidates(mentionCandidates, mention.query) : []),
+    [mention, mentionCandidates],
+  );
+  const activeMentionIndex = mentionMatches.length > 0 ? Math.min(mentionIndex, mentionMatches.length - 1) : 0;
+  const composerHint = useMemo(() => sharedRoomReplyHint(text, room), [text, room]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mention?.start, mention?.query]);
+
+  function syncMention(value: string, caret: number | null): void {
+    setMention(findMentionTrigger(value, caret ?? value.length));
+  }
+
+  function acceptMention(candidate: MentionCandidate): void {
+    if (!mention) return;
+    const inserted = insertMention(text, mention, candidate.insert);
+    setText(inserted.text);
+    setMention(null);
+    setMentionIndex(0);
+    setComposerError(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(inserted.caret, inserted.caret);
+    });
+  }
 
   const headerSubtitle = useMemo(() => {
     if (!room) return loading ? "正在加载…" : "共享群聊";
@@ -400,14 +505,7 @@ export function SharedRoomPage() {
                   </Button>
                 ) : null}
                 <IconButton label="我的 Bot 在群里" className="hidden sm:inline-flex" onClick={() => setMyBotsOpen(true)}>
-                  <span className="relative inline-flex">
-                    <Bot size={15} />
-                    {myBotsCount > 0 ? (
-                      <span className="absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--accent)] px-0.5 text-[9px] font-semibold text-[var(--accent-text)]">
-                        {myBotsCount}
-                      </span>
-                    ) : null}
-                  </span>
+                  <Bot size={15} />
                 </IconButton>
                 <Popover open={membersOpen} onOpenChange={setMembersOpen}>
                   <PopoverTrigger asChild>
@@ -560,27 +658,132 @@ export function SharedRoomPage() {
               </div>
             ) : null}
             <div className="rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-1)] p-2 shadow-[var(--shadow-1)] focus-within:border-[color-mix(in_srgb,var(--accent)_55%,var(--hairline-strong))]">
-              <Textarea
-                value={text}
-                rows={1}
-                onChange={(event) => {
-                  setText(event.target.value);
-                  setComposerError(null);
-                }}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    void submit();
-                  }
-                }}
-                placeholder="发消息… 输入 @ 提及成员或 Bot（@所有人 只提醒不唤醒 Bot）"
-                aria-label="共享群聊输入框"
-                className="max-h-48 min-h-[28px] resize-none border-0 bg-transparent px-1.5 py-1 text-[14px] leading-6 shadow-none focus:ring-0"
-              />
-              <div className="mt-1 flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate pl-1 text-[11px] text-[var(--text-3)]">
-                  仅支持文字消息 · 其他成员的 Bot 默认安全模式、仅被 @ 时回答
+              <div className="relative">
+                {mention ? (
+                  <div
+                    role="listbox"
+                    aria-label="提及成员"
+                    className="thin-scroll absolute bottom-full left-0 z-40 mb-2 max-h-64 w-full overflow-y-auto rounded-xl border border-[var(--hairline-strong)] bg-[var(--elevated)] p-1 shadow-[var(--shadow-2)]"
+                  >
+                    {mentionMatches.length > 0 ? (
+                      mentionMatches.map((candidate, index) => {
+                        const active = index === activeMentionIndex;
+                        return (
+                          <button
+                            key={candidate.key}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                              acceptMention(candidate);
+                            }}
+                            onMouseEnter={() => setMentionIndex(index)}
+                            className={`flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                              active
+                                ? "bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface-1))]"
+                                : "hover:bg-[var(--surface-2)]"
+                            }`}
+                          >
+                            {candidate.kind === "all" ? (
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--text-2)]">
+                                <Users size={12} />
+                              </span>
+                            ) : (
+                              <Avatar name={candidate.label} seed={candidate.key} size={24} />
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate text-[12.5px] font-medium text-[var(--text-1)]">
+                                  @{candidate.label}
+                                </span>
+                                {candidate.kind !== "all" ? (
+                                  <span
+                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                      candidate.online ? "bg-[var(--success)]" : "bg-[var(--text-3)]"
+                                    }`}
+                                    title={candidate.online ? "在线" : "离线"}
+                                  />
+                                ) : null}
+                              </span>
+                              <span className="block truncate text-[10.5px] text-[var(--text-3)]">
+                                {candidate.detail}
+                                {candidate.kind !== "all" && !candidate.online ? " · 离线" : ""}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <div className="px-2.5 py-2 text-[11.5px] text-[var(--text-3)]">
+                        没有匹配的成员，继续输入完整称呼，或选择 @所有人
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+                <Textarea
+                  ref={textareaRef}
+                  value={text}
+                  rows={1}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setText(next);
+                    syncMention(next, event.target.selectionStart);
+                    setComposerError(null);
+                  }}
+                  onClick={(event) => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+                  onSelect={(event) => {
+                    if (event.currentTarget.value === text) {
+                      syncMention(event.currentTarget.value, event.currentTarget.selectionStart);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (mention) {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setMention(null);
+                        return;
+                      }
+                      if (mentionMatches.length > 0) {
+                        if (event.key === "ArrowDown") {
+                          event.preventDefault();
+                          setMentionIndex((activeMentionIndex + 1) % mentionMatches.length);
+                          return;
+                        }
+                        if (event.key === "ArrowUp") {
+                          event.preventDefault();
+                          setMentionIndex((activeMentionIndex - 1 + mentionMatches.length) % mentionMatches.length);
+                          return;
+                        }
+                        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                          event.preventDefault();
+                          acceptMention(mentionMatches[activeMentionIndex]!);
+                          return;
+                        }
+                      } else if (event.key === "Tab") {
+                        event.preventDefault();
+                        setMention(null);
+                        return;
+                      } else if (event.key === "Enter" && !event.shiftKey) {
+                        setMention(null);
+                      }
+                    }
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void submit();
+                    }
+                  }}
+                  placeholder="发消息… 输入 @ 提及成员或 Bot"
+                  aria-label="共享群聊输入框"
+                  aria-autocomplete="list"
+                  aria-expanded={Boolean(mention)}
+                  className="max-h-48 min-h-[28px] resize-none border-0 bg-transparent px-1.5 py-1 text-[14px] leading-6 shadow-none focus:ring-0"
+                />
+              </div>
+              <div className="mt-1 flex items-start gap-2">
+                <span className="min-w-0 flex-1 break-words pl-1 pt-1 text-[11px] leading-4 text-[var(--text-3)]">
+                  仅支持文字消息 · {composerHint}
                 </span>
                 <button
                   type="button"
@@ -654,37 +857,69 @@ function SharedPostCard({
   const author = post.author;
   const authorName = author.kind === "user" ? author.name : author.botName;
   const authorSeed = author.kind === "user" ? author.userId : author.botId;
+  const ownMessage = author.kind === "user" && author.isMe;
+  const turns = post.turns.map((turn) => {
+    const approval = approvals?.find((entry) => entry.turnId === turn.id);
+    return (
+      <SharedTurnItem
+        key={turn.id}
+        turn={turn}
+        approval={approval}
+        now={now}
+        delta={deltas[turn.id]}
+        approvalBusy={resolvingId === approval?.id}
+        onResolveApproval={onResolveApproval}
+        onStop={onStop}
+        onRetry={onRetry}
+      />
+    );
+  });
+
   return (
-    <div className="min-w-0 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5 shadow-[var(--shadow-1)]">
-      <div className="flex min-w-0 items-center gap-2">
-        <Avatar name={authorName} seed={authorSeed} size={26} />
-        <span className="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-1)]">{authorName}</span>
-        {author.kind === "user" && author.isOwner ? <Badge tone="warning">群主</Badge> : null}
-        {author.kind === "user" && author.isMe ? <span className="shrink-0 text-[11px] text-[var(--text-3)]">我</span> : null}
-        {author.kind === "bot" ? (
-          <span className="min-w-0 truncate text-[11px] text-[var(--text-3)]">{author.ownerName} 的 Bot</span>
-        ) : null}
-        <span className="ml-auto shrink-0 text-[11px] text-[var(--text-3)]">{hhmm(post.createdAt)}</span>
-      </div>
-      <div className="mt-1.5 min-w-0 sm:pl-9">
-        <MarkdownBody text={post.text} className="text-[14px] leading-7" />
-        {post.turns.map((turn) => {
-          const approval = approvals?.find((entry) => entry.turnId === turn.id);
-          return (
-            <SharedTurnItem
-              key={turn.id}
-              turn={turn}
-              approval={approval}
-              now={now}
-              delta={deltas[turn.id]}
-              approvalBusy={resolvingId === approval?.id}
-              onResolveApproval={onResolveApproval}
-              onStop={onStop}
-              onRetry={onRetry}
-            />
-          );
-        })}
-      </div>
+    <div className="flex min-w-0 flex-col gap-2" data-message-own={ownMessage ? "true" : "false"}>
+      {ownMessage ? (
+        <div className="flex min-w-0 justify-end">
+          <div className="flex min-w-0 max-w-[88%] items-start justify-end gap-2 sm:max-w-[78%]">
+            <div className="flex min-w-0 flex-col items-end">
+              <div className="mb-1 flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-[10.5px] text-[var(--text-3)]">
+                {author.isOwner ? <Badge tone="warning">群主</Badge> : null}
+                <span>我</span>
+                <span>{hhmm(post.createdAt)}</span>
+              </div>
+              <div
+                data-message-bubble="true"
+                className="min-w-0 rounded-2xl rounded-tr-sm border border-[color-mix(in_srgb,var(--accent)_35%,var(--hairline))] bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface-1))] px-3 py-2 text-[var(--text-1)] shadow-[var(--shadow-1)]"
+              >
+                <MarkdownBody text={post.text} className="text-[14px] leading-7" />
+              </div>
+            </div>
+            <Avatar name={authorName} seed={authorSeed} size={28} className="mt-4 shrink-0" />
+          </div>
+        </div>
+      ) : (
+        <div className="flex min-w-0 items-start gap-2">
+          <Avatar name={authorName} seed={authorSeed} size={28} className="mt-0.5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="mb-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-3)]">
+              <span className="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-1)]">{authorName}</span>
+              {author.kind === "user" && author.isOwner ? <Badge tone="warning">群主</Badge> : null}
+              {author.kind === "bot" ? (
+                <span className="min-w-0 truncate text-[11px] text-[var(--text-3)]">{author.ownerName} 的 Bot</span>
+              ) : null}
+              <span>{hhmm(post.createdAt)}</span>
+            </div>
+            <div
+              data-message-bubble="true"
+              className="inline-block max-w-[92%] min-w-0 rounded-2xl rounded-tl-sm border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2 text-[var(--text-1)] shadow-[var(--shadow-1)]"
+            >
+              <MarkdownBody text={post.text} className="text-[14px] leading-7" />
+            </div>
+          </div>
+        </div>
+      )}
+      {turns.length > 0 ? (
+        <div className={`flex min-w-0 flex-col gap-2 ${ownMessage ? "sm:pl-9" : "sm:pl-10"}`}>{turns}</div>
+      ) : null}
     </div>
   );
 }
@@ -731,106 +966,101 @@ function SharedTurnItem({
   })();
 
   return (
-    <div
-      className={
-        "mt-2 min-w-0 rounded-xl border px-3 py-2 " +
-        (turn.isMine
-          ? "border-[var(--hairline)] bg-[var(--surface-2)]/60"
-          : "border-transparent bg-[var(--surface-2)]/35")
-      }
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Avatar name={turn.nickname} seed={turn.botId} size={20} />
-        <span className="min-w-0 break-words text-[12.5px] font-semibold text-[var(--text-1)]">{turn.nickname}</span>
-        {turn.isMine ? (
-          <Badge tone="brand">我的 Bot</Badge>
-        ) : (
-          <span className="min-w-0 break-words text-[11px] text-[var(--text-3)]">{ownerName} 的 Bot</span>
-        )}
-        {turn.status === "running" || turn.status === "queued" ? (
-          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-3)]">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
-            {turn.status === "queued" ? "排队中" : "处理中"}
-          </span>
-        ) : null}
-        <span className="ml-auto text-[11px] text-[var(--text-3)]">{hhmm(turn.createdAt)}</span>
-        {turn.canStop ? (
-          <button
-            type="button"
-            onClick={() => onStop(turn.id)}
-            title="停止该回合"
-            className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-2)] transition hover:bg-rose-50 hover:text-rose-700"
-          >
-            <Square size={10} />
-            停止
-          </button>
-        ) : null}
-        {turn.canRetry ? (
-          <button
-            type="button"
-            onClick={() => onRetry(turn.id)}
-            className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
-          >
-            <RotateCcw size={10} />
-            重试
-          </button>
-        ) : null}
-      </div>
+    <div className="flex min-w-0 items-start gap-2" data-turn-status={turn.status}>
+      <Avatar name={turn.nickname} seed={turn.botId} size={24} className="mt-0.5 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-3)]">
+          <span className="min-w-0 break-words text-[12.5px] font-semibold text-[var(--text-1)]">{turn.nickname}</span>
+          {turn.isMine ? (
+            <Badge tone="brand">我的 Bot</Badge>
+          ) : (
+            <span className="min-w-0 break-words text-[11px] text-[var(--text-3)]">{ownerName} 的 Bot</span>
+          )}
+          {turn.status === "running" || turn.status === "queued" ? (
+            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-3)]">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
+              {turn.status === "queued" ? "排队中" : "处理中"}
+            </span>
+          ) : null}
+          <span>{hhmm(turn.createdAt)}</span>
+          {turn.canStop ? (
+            <button
+              type="button"
+              onClick={() => onStop(turn.id)}
+              title="停止该回合"
+              className="inline-flex h-5 items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-1.5 text-[10.5px] text-[var(--text-2)] transition hover:bg-rose-50 hover:text-rose-700"
+            >
+              <Square size={9} />
+              停止
+            </button>
+          ) : null}
+          {turn.canRetry ? (
+            <button
+              type="button"
+              onClick={() => onRetry(turn.id)}
+              className="inline-flex h-5 items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-1.5 text-[10.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)]"
+            >
+              <RotateCcw size={9} />
+              重试
+            </button>
+          ) : null}
+        </div>
 
-      {statusLine ? (
-        <div
-          className={
-            "mt-1 break-words text-[11.5px] " +
-            (pendingApproval && !turn.isMine
-              ? "text-amber-700"
-              : pendingApproval
+        {statusLine ? (
+          <div
+            className={
+              "mt-1 break-words text-[11.5px] " +
+              (pendingApproval
                 ? "text-amber-700"
                 : turn.status === "failed" || turn.status === "interrupted"
                   ? "text-rose-700"
                   : "text-[var(--text-3)]")
-          }
-        >
-          {pendingApproval && !turn.isMine ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5">
-              <Lock size={10} />
-              {statusLine}
-            </span>
-          ) : (
-            statusLine
-          )}
-        </div>
-      ) : null}
-
-      {turn.isMine && turn.errorMessage && (turn.status === "failed" || turn.status === "interrupted") ? (
-        <div className="mt-2 break-words rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-2 text-[12px] text-rose-800">
-          {turn.errorMessage}
-        </div>
-      ) : null}
-
-      {approval ? (
-        <SharedApprovalCard
-          approval={approval}
-          now={now}
-          busy={approvalBusy}
-          onResolve={onResolveApproval}
-        />
-      ) : null}
-
-      {showBody ? (
-        <div className="mt-1.5 min-w-0">
-          <MarkdownBody
-            text={liveText}
-            streaming={Boolean(delta && !turn.text && turn.status === "running")}
-            className={
-              "text-[13.5px] leading-6 " + (turn.status === "stopped" ? "opacity-70" : "")
             }
-          />
-        </div>
-      ) : null}
+          >
+            {pendingApproval && !turn.isMine ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5">
+                <Lock size={10} />
+                {statusLine}
+              </span>
+            ) : (
+              statusLine
+            )}
+          </div>
+        ) : null}
 
-      {turn.isMine && turn.status === "skipped" ? (
-        <div className="mt-1 text-[11.5px] text-[var(--text-3)]">你的主电脑或 Bot 当前离线，可上线后点击重试。</div>
-      ) : null}
+        {turn.isMine && turn.errorMessage && (turn.status === "failed" || turn.status === "interrupted") ? (
+          <div className="mt-2 max-w-[95%] break-words rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 py-2 text-[12px] text-rose-800">
+            {turn.errorMessage}
+          </div>
+        ) : null}
+
+        {approval ? (
+          <div className="max-w-[95%]">
+            <SharedApprovalCard
+              approval={approval}
+              now={now}
+              busy={approvalBusy}
+              onResolve={onResolveApproval}
+            />
+          </div>
+        ) : null}
+
+        {showBody ? (
+          <div className="mt-1.5 inline-block max-w-[95%] min-w-0 rounded-2xl rounded-tl-sm border border-[var(--hairline)] bg-[var(--surface-2)]/70 px-3 py-2 text-[var(--text-1)] shadow-[var(--shadow-1)]">
+            <MarkdownBody
+              text={liveText}
+              streaming={Boolean(delta && !turn.text && turn.status === "running")}
+              className={
+                "text-[13.5px] leading-6 " + (turn.status === "stopped" ? "opacity-70" : "")
+              }
+            />
+          </div>
+        ) : null}
+
+        {turn.isMine && turn.status === "skipped" ? (
+          <div className="mt-1 text-[11.5px] text-[var(--text-3)]">你的主电脑或 Bot 当前离线，可上线后点击重试。</div>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -174,9 +174,31 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
     await page.getByText("共享群历史消息").first().waitFor({ timeout: 10_000 });
     const composer = page.getByLabel("共享群聊输入框");
     await composer.waitFor({ timeout: 10_000 });
+    // @ 候选：输入前缀显示成员/Bot，Enter 选中后写入完整 @称呼，并显示回答对象提示。
+    await composer.fill("请 @小明B");
+    const mentionList = page.getByRole("listbox", { name: "提及成员" });
+    await mentionList.waitFor({ state: "visible", timeout: 5_000 });
+    await mentionList.getByRole("option", { name: /小明Bot/ }).waitFor({ timeout: 5_000 });
+    await composer.press("Enter");
+    assert.equal(await composer.inputValue(), "请 @小明Bot ");
+    await page.getByText("将询问 @小明Bot").waitFor({ state: "visible", timeout: 5_000 });
+    // 机器人入口不能显示未读/数量气泡。
+    assert.equal((await page.getByRole("button", { name: "我的 Bot 在群里" }).innerText()).trim(), "");
+
     await composer.fill("共享群点击测试");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("共享群点击测试").first().waitFor({ timeout: 10_000 });
+    const ownMessage = page.locator('[data-message-own="true"]').filter({ hasText: "共享群点击测试" });
+    await ownMessage.waitFor({ state: "visible", timeout: 5_000 });
+    // IM 式左右气泡：别人的消息靠左，自己的消息靠右。
+    const ownBox = await ownMessage.locator('[data-message-bubble="true"]').boundingBox();
+    const otherBox = await page
+      .locator('[data-message-own="false"]')
+      .filter({ hasText: "共享群历史消息" })
+      .locator('[data-message-bubble="true"]')
+      .boundingBox();
+    assert.ok(ownBox && otherBox, "消息气泡应有布局盒子");
+    assert.ok(ownBox.x > otherBox.x + 100, `自己的消息应靠右：own=${ownBox.x}, other=${otherBox.x}`);
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/connections/, { timeout: 10_000 });
 
