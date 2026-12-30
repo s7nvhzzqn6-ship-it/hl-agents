@@ -319,6 +319,9 @@ const SPLIT_MAIN_ALLOWED_WRITE = new Set([
  */
 function splitMainToolAllowed(tool: Tool): boolean {
   if (tool.name === DELEGATE_TASK_TOOL_NAME) return true;
+  // parallel 的描述与用法偏向批量 bash/读写子调用；主从分工时主模型应直接 delegate_task，
+  // 保留会让模型尝试 parallel→bash 并得到 Unknown tool 的首步失败。
+  if (tool.name === "parallel") return false;
   if (tool.risk === "read") return true;
   // 隐藏的 computer_* 只供用户手动输入的行命令本地执行，不暴露给主模型
   if (tool.hidden === true && tool.name.startsWith("computer_")) return true;
@@ -961,8 +964,13 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     // system prompt 里宣传对应的工具组（否则模型会尝试 tool_load 一个空组）。
     const allowedTool = (name: string): boolean =>
       toolWhitelist === undefined || toolWhitelist.includes(name);
-    const allowedNames = (tools: Array<{ name: string }>): string[] =>
-      tools.map((tool) => tool.name).filter(allowedTool);
+    // 延迟工具组也必须遵守主从分工过滤：不要把已被过滤掉的执行类工具组继续写进 prompt
+    const deferredToolPassesSplit = (tool: Tool): boolean =>
+      !splitEnabled || splitMainToolAllowed(tool);
+    const allowedNames = (tools: Tool[]): string[] =>
+      tools
+        .filter((tool) => allowedTool(tool.name) && deferredToolPassesSplit(tool))
+        .map((tool) => tool.name);
     if (!codeOnly) {
       const browserNames = allowedNames(browserTools);
       if (browserNames.length > 0) {
@@ -981,7 +989,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           tools: pluginNames,
         });
       }
-      if (imageGenerate && allowedTool("image_generate")) {
+      // image_generate 属于写类执行工具：主从分工时由执行子代理使用，主模型不宣传该工具组
+      if (imageGenerate && allowedTool("image_generate") && !splitEnabled) {
         deferredToolGroups.push({
           id: "image",
           description: "生成图片（image_generate）",
