@@ -148,6 +148,19 @@ function artifactPathOf(name: string, rawArgs: string): string | undefined {
   }
 }
 
+function followUpGuidance(status: WorkerOutcome["status"]): string {
+  if (status === "budget") {
+    return "（任务尚未完成：请立即调整并继续——优先用 continueWorker 继续该子任务完成剩余部分，或把剩余工作拆成更小任务重新派发；不要就此结束或声称任务完成。）";
+  }
+  if (status === "blocked") {
+    return '（任务受阻：请分析卡点并自动调整方案继续，例如改用 mode="execute"、tier="strong"、补齐前置信息或拆分任务；只有确实需要用户授权/决定/外部信息时才向用户说明。）';
+  }
+  if (status === "error") {
+    return '（任务执行失败：请分析原因并自动重试或换方案（可升级 tier="strong" 或把任务拆小），不要第一次失败就停下来；只有多次尝试仍无法推进时再向用户说明。）';
+  }
+  return "（请核对结果是否满足验收标准，并继续处理后续步骤或给出最终结论。）";
+}
+
 function truncateSummary(text: string, max = DELEGATE_MAX_SUMMARY_CHARS): string {
   const trimmed = text.trim();
   if (trimmed.length <= max) return trimmed;
@@ -629,21 +642,26 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         if (outcome.errorCode && outcome.status === "error") {
           const prefix = outcome.summary ? outcome.summary + "\n\n" : "";
           const content =
-            outcome.errorCode === "DELEGATE_TASK_ABORTED" ||
+            (outcome.errorCode === "DELEGATE_TASK_ABORTED" ||
             outcome.errorCode === "DELEGATE_TIMEOUT"
               ? outcome.errorMessage ?? "子代理执行中止"
-              : `${prefix}子代理执行失败（${outcome.errorCode}）：${outcome.errorMessage ?? "未知错误"}`;
+              : `${prefix}子代理执行失败（${outcome.errorCode}）：${outcome.errorMessage ?? "未知错误"}`) +
+            "\n\n" +
+            followUpGuidance("error");
           return failWith(outcome.errorCode, content, meta);
         }
         if (outcome.status === "budget") {
           const content =
             (outcome.summary ? outcome.summary + "\n\n" : "") +
-            `（子代理达到预算上限停止：${outcome.steps} 步 / ${outcome.toolCalls} 次工具调用；可缩小任务范围、拆成小任务或续聊继续。）`;
+            `（子代理达到预算上限停止：${outcome.steps} 步 / ${outcome.toolCalls} 次工具调用。）` +
+            "\n" +
+            followUpGuidance("budget");
           return { ok: true, content, meta };
         }
         const content =
-          outcome.summary ||
-          `子代理已完成（${outcome.steps} 步 / ${outcome.toolCalls} 次工具调用），但没有返回文字总结。`;
+          (outcome.summary ||
+            `子代理已完成（${outcome.steps} 步 / ${outcome.toolCalls} 次工具调用），但没有返回文字总结。`) +
+          (outcome.status === "blocked" ? "\n\n" + followUpGuidance("blocked") : "");
         return { ok: true, content, meta };
       };
 
@@ -690,6 +708,8 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
               "结果摘要：",
               outcome.summary || "（无文字总结）",
               ...(outcome.artifacts.length > 0 ? [`产物：${outcome.artifacts.join("、")}`] : []),
+              "",
+              followUpGuidance(outcome.status),
             ];
             pending.resultText = lines.join("\n");
             if (!awaitInTurn) {
