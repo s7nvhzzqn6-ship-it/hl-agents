@@ -1234,7 +1234,7 @@ test("web: /compact 接口按需压缩上下文", async (testContext) => {
       workspace: workspace,
       dataDir: dataDir,
       provider: provider,
-      overrides: { maxContextChars: 100_000 },
+      overrides: { maxContextChars: 300_000 },
       cleanupWorkspace: true,
     });
     server = host!.server;
@@ -1250,7 +1250,7 @@ test("web: /compact 接口按需压缩上下文", async (testContext) => {
       return record.messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0);
     };
 
-    // 累积到明显超过压缩保留阈值（10% × 100k）；若自动压缩先触发，循环会继续补足
+    // 累积到明显超过压缩保留阈值；预算留出余量，避免累积阶段先触发 70% 自动压缩
     for (let index = 1; index <= 40; index += 1) {
       const response = await fetch(server.url + BOT + "/turns", {
         method: "POST",
@@ -1312,7 +1312,7 @@ test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async (tes
       workspace: workspace,
       dataDir: dataDir,
       provider: provider,
-      overrides: { maxContextChars: 100_000 },
+      overrides: { maxContextChars: 300_000 },
       cleanupWorkspace: true,
     });
     server = host!.server;

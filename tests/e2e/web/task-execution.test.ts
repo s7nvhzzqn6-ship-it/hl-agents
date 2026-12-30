@@ -441,7 +441,7 @@ test("web: 事件日志投影 + context_fold + 硬安全阀前原始内容可按
   }
 });
 
-test("web: 接近窗口硬上限时宿主自动安全阀折叠，不调用模型摘要", async (testContext) => {
+test("web: 接近窗口硬上限时宿主自动折叠旧上下文，不调用模型摘要", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-context-valve-"));
   const dataDir = path.join(workspace, "web");
   let host: TestHost | null = null;
@@ -507,16 +507,20 @@ test("web: 接近窗口硬上限时宿主自动安全阀折叠，不调用模型
       .split("\n")
       .map((line) => JSON.parse(line) as { type: string; reason?: string });
     assert.equal(
-      events.some((event) => event.type === "fold" && event.reason === "hard_safety_valve"),
+      events.some(
+        (event) =>
+          event.type === "fold" &&
+          (event.reason === "auto_compact" || event.reason === "hard_safety_valve"),
+      ),
       true,
-      "窗口超限应由宿主硬安全阀折叠，不依赖模型响应",
+      "窗口超限应由宿主自动折叠旧上下文，必要时硬安全阀兜底，不依赖模型响应",
     );
     const thirdRequest = requests.filter((request) =>
       request.messages.some((message) => String(message.content).includes("再继续")),
     ).at(-1);
     assert.ok(thirdRequest);
     const text = JSON.stringify(thirdRequest!.messages);
-    assert.match(text, /窗口硬上限安全阀/);
+    assert.match(text, /上下文已自动压缩|窗口硬上限安全阀/);
     assert.equal(text.includes("X".repeat(9_000)), false);
   } finally {
     await host?.dispose().catch(() => undefined);
