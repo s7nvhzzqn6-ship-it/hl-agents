@@ -75,9 +75,9 @@ export interface DelegateTaskToolOptions {
   onBackgroundUsage?: (call: UsageCall) => void;
 }
 
-export const DELEGATE_WORKER_MAX_STEPS = 20;
-export const DELEGATE_WORKER_MAX_TOOL_CALLS = 40;
-export const DELEGATE_WORKER_MAX_DURATION_MS = 10 * 60_000;
+export const DELEGATE_WORKER_MAX_STEPS = 40;
+export const DELEGATE_WORKER_MAX_TOOL_CALLS = 80;
+export const DELEGATE_WORKER_MAX_DURATION_MS = 15 * 60_000;
 export const DELEGATE_WORKER_MAX_CONTEXT_CHARS = 120_000;
 export const DELEGATE_MAX_CONCURRENT_RESEARCH = 3;
 export const DELEGATE_MAX_CONTINUATIONS = 3;
@@ -222,24 +222,18 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
     if (next) next();
   };
 
-  // 写执行子代理全局串行：同一时刻只允许一个 execute worker（防止经 parallel 等嵌套路径并发写）
-  let executeBusy = false;
-  const executeWaiters: Array<() => void> = [];
-  const acquireExecuteSlot = async (): Promise<void> => {
-    if (!executeBusy) {
-      executeBusy = true;
-      return;
-    }
-    await new Promise<void>((resolve) => executeWaiters.push(resolve));
-  };
-  const releaseExecuteSlot = (): void => {
-    const next = executeWaiters.shift();
-    if (next) {
-      next();
-      return;
-    }
-    executeBusy = false;
-  };
+  // 写执行子代理全局串行：同一时刻只允许一个 execute worker（防止经 parallel 等嵌套路径并发写）。
+  // 有人占用时直接返回 DELEGATE_BUSY，而不是把新任务排队——避免主模型连续派发多个执行任务后
+  // 互相排队占用主回合，也避免重复跑同一个测试。
+  let activeExecute: { workerId: string; background: boolean } | null = null;
+  const executeBusyError = (): ToolResult =>
+    failWith(
+      "DELEGATE_BUSY",
+      `已有执行子任务 ${activeExecute?.workerId ?? "?"} 正在运行（${activeExecute?.background ? "后台" : "前台"}）。` +
+        "同一时间只允许一个 execute 子任务；请等待它的结果返回（后台任务会自动写回对话），不要重复派发相同任务。",
+    );
+  const acquireExecuteSlot = async (): Promise<void> => {};
+  const releaseExecuteSlot = (): void => {};
 
   const pruneSessions = (turnId: string): void => {
     const now = Date.now();
@@ -495,6 +489,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
         if (rawTier !== undefined && parseTier(rawTier) !== tier) {
           return failWith("INVALID_ARGS", "继续已有子代理时不能修改 tier；请新建任务。");
         }
+        if (mode === "execute" && activeExecute) return executeBusyError();
         if (session.turns - 1 >= DELEGATE_MAX_CONTINUATIONS) {
           return failWith(
             "DELEGATE_CONTINUATION_LIMIT",
@@ -505,6 +500,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
       } else {
         mode = parseMode(rawMode);
         tier = parseTier(rawTier);
+        if (mode === "execute" && activeExecute) return executeBusyError();
         const model = tier === "strong" ? options.strong : options.execution;
         const workerId = `w-${randomBytes(5).toString("hex")}`;
         const systemPrompt = buildDelegateSystemPrompt({
@@ -638,6 +634,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
       if (background) {
         session.running = true;
         session.background = true;
+        if (mode === "execute") activeExecute = { workerId, background: true };
         const useResearchSlot = !isContinuation && mode === "research";
         const backgroundSession = session;
         void (async () => {
@@ -645,6 +642,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
             useResearchSlot,
           });
           backgroundSession.running = false;
+          if (activeExecute?.workerId === workerId) activeExecute = null;
           finishLog(outcome, outcome.status, 0);
           try {
             await options.onBackgroundResult?.({
@@ -668,6 +666,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           }
         })().catch((error: unknown) => {
           backgroundSession.running = false;
+          if (activeExecute?.workerId === workerId) activeExecute = null;
           options.logger?.({
             event: "subagent.background_failed",
             ...(options.botId ? { botId: options.botId } : {}),
@@ -687,11 +686,17 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
 
       // 前台模式：等待子代理完成并返回摘要。
       session.running = true;
-      const outcome = await runSession(session, prompt, {
-        parentSignal: ctx.signal,
-        useResearchSlot: !isContinuation && mode === "research",
-      });
-      session.running = false;
+      if (mode === "execute") activeExecute = { workerId, background: false };
+      let outcome: WorkerOutcome;
+      try {
+        outcome = await runSession(session, prompt, {
+          parentSignal: ctx.signal,
+          useResearchSlot: !isContinuation && mode === "research",
+        });
+      } finally {
+        session.running = false;
+        if (activeExecute?.workerId === workerId) activeExecute = null;
+      }
       finishLog(outcome, outcome.status, 0);
       if (
         outcome.status === "error" &&

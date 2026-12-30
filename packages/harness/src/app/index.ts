@@ -623,16 +623,16 @@ export function createHarness(options: HarnessOptions): Harness {
   // PTC 风格并行工具：把多个独立子调用并发执行；执行器在 runtime 创建后回填，
   // 子调用仍走 runtime 统一入口（权限、日志、结果裁剪一致）。
   let runtimeRef: AgentRuntime | undefined;
-  registry.register(
-    createParallelTool({
-      runTool: async (name, input, ctx) => {
-        if (!runtimeRef) {
-          return { ok: false, content: "runtime not ready", error: { code: "INTERNAL", message: "runtime not ready", retryable: false } };
-        }
-        return await runtimeRef.runNestedTool(name, input, ctx);
-      },
-    }),
-  );
+  const parallelTool = createParallelTool({
+    runTool: async (name, input, ctx) => {
+      if (!runtimeRef) {
+        return { ok: false, content: "runtime not ready", error: { code: "INTERNAL", message: "runtime not ready", retryable: false } };
+      }
+      return await runtimeRef.runNestedTool(name, input, ctx);
+    },
+  });
+  // 注意：parallel 走直接 registry.register，也必须遵守 toolFilter（主从分工时主模型不提供）
+  if (!toolFilter || toolFilter(parallelTool)) registry.register(parallelTool);
 
   // ── 延迟工具组：只暴露、加载后生效；记录命中关键词自动加载 ──
   const loadToolGroup = (group: DeferredToolGroup, trigger: string): string => {

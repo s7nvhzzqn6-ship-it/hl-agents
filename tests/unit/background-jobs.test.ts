@@ -52,7 +52,7 @@ test("job_start / job_wait：后台命令异步运行，完成后返回退出码
     assert.equal(listed.ok, true);
     assert.ok(listed.content.includes(jobId));
   } finally {
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }
 });
 
@@ -76,6 +76,6 @@ test("job_wait：失败命令返回非零退出码和错误", async () => {
     assert.equal(waited.error?.code, "EXIT_3");
     assert.ok(waited.content.includes("boom"));
   } finally {
-    await rm(workspace, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }
 });

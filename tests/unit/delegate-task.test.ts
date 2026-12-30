@@ -193,6 +193,83 @@ test("delegate_task: background 立即返回 workerId，完成后回调结果并
   }
 });
 
+test("delegate_task: execute 子任务运行中再次派发返回 DELEGATE_BUSY，不排队堆积", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowExec: Provider = {
+      id: "slow",
+      async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+        const system = request.messages.find((message) => message.role === "system")?.content;
+        const research = typeof system === "string" && system.includes("只读调研模式");
+        if (!research) await gate;
+        yield { type: "text", delta: research ? "只读完成" : "执行完成" };
+        yield { type: "done", stopReason: "end" };
+      },
+    };
+    let resolveBg!: (result: DelegateBackgroundResult) => void;
+    const backgroundDone = new Promise<DelegateBackgroundResult>((resolve) => {
+      resolveBg = resolve;
+    });
+    const backgroundErrors: string[] = [];
+    const harness = createHarness({
+      config: config(workspace),
+      provider: slowExec,
+      modelName: "main-model",
+      allowBash: true,
+      toolFilter: (tool) => tool.name === DELEGATE_TASK_TOOL_NAME || tool.risk === "read",
+      delegate: {
+        execution: { provider: slowExec, model: "flash-model", modelName: "flash" },
+        strong: { provider: slowExec, model: "main-model", modelName: "main-model" },
+        onBackgroundResult: (result) => {
+          resolveBg(result);
+        },
+        onBackgroundUsage: () => {},
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const ctx = {
+      turnId: "turn-busy",
+      runId: "run-busy",
+      workspace,
+      signal: new AbortController().signal,
+      log: () => {},
+      budget: { maxSteps: 8, maxToolCalls: 16 },
+      callId: "call-busy",
+    };
+    const first = await tool.run({ task: "长任务", mode: "execute", background: true }, ctx);
+    assert.equal(first.ok, true);
+    const meta = first.meta?.delegate as { workerId?: string; status?: string };
+    assert.equal(meta.status, "running");
+    assert.ok(meta.workerId);
+    // 同一个 execute 运行中时再派发 execute 应直接 BUSY，而不是排队
+    const second = await tool.run({ task: "重复任务", mode: "execute", background: true }, ctx);
+    assert.equal(second.ok, false);
+    assert.equal(second.error?.code, "DELEGATE_BUSY");
+    assert.ok(second.content.includes(meta.workerId!));
+    const third = await tool.run({ task: "前台重复任务", mode: "execute" }, ctx);
+    assert.equal(third.ok, false);
+    assert.equal(third.error?.code, "DELEGATE_BUSY");
+    // 只读调研不受 execute 占用影响
+    const research = await tool.run({ task: "只读任务", mode: "research" }, ctx);
+    assert.equal(research.ok, true);
+    release();
+    const done = await backgroundDone;
+    assert.equal(done.workerId, meta.workerId);
+    assert.equal(done.status, "done");
+    assert.equal(backgroundErrors.length, 0);
+    // 完成后释放占用，可以继续派发 execute
+    const after = await tool.run({ task: "新任务", mode: "execute" }, ctx);
+    assert.equal(after.ok, true);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
 test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且不暴露嵌套委派", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
   try {
