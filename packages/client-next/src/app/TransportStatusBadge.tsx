@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Link2, ShieldAlert } from "lucide-react";
 import {
   getClientTransportSnapshot,
   subscribeClientTransport,
@@ -43,50 +42,41 @@ function resolveMode(snapshot: TransportManagerSnapshot): Mode {
   return snapshot.state === "failed" || snapshot.state === "closed" ? "offline" : "idle";
 }
 
-const MODE_META: Record<
-  Mode,
-  { label: string; dot: string; text: string; title: string }
-> = {
+const MODE_META: Record<Mode, { label: string; dot: string; title: string }> = {
   local: {
     label: "本机直连",
     dot: "bg-emerald-500",
-    text: "text-[var(--text-2)]",
     title: "当前直接访问本机内嵌 Host，不经过 Gateway",
   },
   p2p: {
     label: "P2P 直连",
     dot: "bg-emerald-500",
-    text: "text-emerald-600 dark:text-emerald-400",
     title: "当前通过 P2P 直连访问电脑，业务数据不经过 Gateway 中转",
   },
   relay: {
     label: "中继连接",
     dot: "bg-amber-500",
-    text: "text-amber-600 dark:text-amber-400",
     title: "当前通过 Gateway 中继访问电脑（P2P 不可用或已关闭）",
   },
   connecting: {
     label: "连接中…",
     dot: "bg-sky-500 animate-pulse",
-    text: "text-[var(--text-2)]",
     title: "正在尝试 P2P 直连，失败会自动回退中继",
   },
   offline: {
     label: "连接断开",
     dot: "bg-rose-500",
-    text: "text-rose-600 dark:text-rose-400",
     title: "传输连接已断开",
   },
   idle: {
     label: "未连接",
     dot: "bg-zinc-400",
-    text: "text-[var(--text-3)]",
     title: "传输尚未启动",
   },
 };
 
-/** 侧栏底部连接方式指示：手机/浏览器可一眼确认当前是 P2P 直连还是中继。 */
-export function TransportStatusBadge() {
+/** 顶部极简连接方式指示：只显示一个很小的圆点，悬停查看当前连接详情。 */
+export function TransportStatusBadge({ className = "" }: { className?: string }) {
   const [snapshot, setSnapshot] = useState<TransportManagerSnapshot | null>(() =>
     getClientTransportSnapshot(),
   );
@@ -107,33 +97,16 @@ export function TransportStatusBadge() {
       : meta.title;
 
   return (
-    <div
-      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--hairline)] bg-[color-mix(in_srgb,var(--surface-1)_70%,transparent)] px-2.5 py-1.5"
-      title={title}
+    <span
+      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full ${className}`}
+      title={`${meta.label} · ${title}`}
       data-testid="transport-status-badge"
       data-transport-mode={mode}
       role="status"
+      aria-label={`连接方式：${meta.label}。${title}`}
       aria-live="polite"
     >
-      <span className="flex min-w-0 items-center gap-1.5">
-        {mode === "p2p" ? (
-          <Link2 size={12} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
-        ) : mode === "offline" ? (
-          <ShieldAlert size={12} className="shrink-0 text-rose-500" />
-        ) : mode === "local" ? (
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
-        ) : (
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
-        )}
-        <span className={`truncate text-[11px] font-medium ${meta.text}`}>{meta.label}</span>
-      </span>
-      {mode === "p2p" ? (
-        <span className="shrink-0 text-[10px] text-[var(--text-3)]">省流量</span>
-      ) : mode === "relay" && p2pUnsupported ? (
-        <span className="shrink-0 text-[10px] text-[var(--text-3)]">该电脑不支持 P2P</span>
-      ) : mode === "relay" && fallbackCount > 0 ? (
-        <span className="shrink-0 text-[10px] text-[var(--text-3)]">已回退 {fallbackCount} 次</span>
-      ) : null}
-    </div>
+      <span className={`block h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+    </span>
   );
 }
