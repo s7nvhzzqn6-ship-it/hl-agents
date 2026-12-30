@@ -21,6 +21,7 @@ export type TransportErrorCode =
   | "unsupported"
   | "request-failed"
   | "p2p-disabled"
+  | "p2p-unsupported"
   | "p2p-timeout"
   | "p2p-failed"
   | "p2p-session-not-found"

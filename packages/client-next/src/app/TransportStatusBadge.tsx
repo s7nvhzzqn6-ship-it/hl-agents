@@ -98,8 +98,11 @@ export function TransportStatusBadge() {
   const mode: Mode = snapshot ? resolveMode(snapshot) : "local";
   const meta = MODE_META[mode];
   const fallbackCount = snapshot?.counts.fallbacks ?? 0;
-  const title =
-    fallbackCount > 0 && mode === "relay"
+  const lastErrorCode = (snapshot?.lastError as { code?: string } | null | undefined)?.code;
+  const p2pUnsupported = mode === "relay" && lastErrorCode === "p2p-unsupported";
+  const title = p2pUnsupported
+    ? `${meta.title}（该电脑未启用 P2P 直连，可能是无界面 Host 或开关关闭）`
+    : fallbackCount > 0 && mode === "relay"
       ? `${meta.title}（已回退 ${fallbackCount} 次）`
       : meta.title;
 
@@ -126,6 +129,8 @@ export function TransportStatusBadge() {
       </span>
       {mode === "p2p" ? (
         <span className="shrink-0 text-[10px] text-[var(--text-3)]">省流量</span>
+      ) : mode === "relay" && p2pUnsupported ? (
+        <span className="shrink-0 text-[10px] text-[var(--text-3)]">该电脑不支持 P2P</span>
       ) : mode === "relay" && fallbackCount > 0 ? (
         <span className="shrink-0 text-[10px] text-[var(--text-3)]">已回退 {fallbackCount} 次</span>
       ) : null}

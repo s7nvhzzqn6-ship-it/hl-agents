@@ -195,6 +195,41 @@ test("transport P2P routes: disabled returns 409 before authentication on main",
   assert.equal(state.responses.length, 0);
 });
 
+test("transport P2P routes: host without P2P capability fails fast with P2P_UNSUPPORTED", async () => {
+  const { ctx, state, user } = createTestContext({
+    hosts: {
+      listHosts(userId) {
+        if (userId !== user.id) return [];
+        return [
+          {
+            id: "host-1",
+            role: "owner",
+            desktopControlUserId: user.id,
+            transport: { versions: [1, 2], p2p: false },
+          },
+        ];
+      },
+      homeHostId(userId) {
+        return userId === user.id ? "host-1" : undefined;
+      },
+      isHomeHost(userId, hostId) {
+        return userId === user.id && hostId === "host-1";
+      },
+    },
+  });
+  state.nextBody = { hostId: "host-1", deviceId: "dev-1" };
+  await assert.rejects(
+    () =>
+      invoke(ctx, "POST", "/api/transport/p2p/sessions", {
+        scope: "entry",
+        knownUser: user,
+      }),
+    (error: unknown) =>
+      error instanceof HttpError && error.status === 409 && error.code === "P2P_UNSUPPORTED",
+  );
+  assert.equal(ctx.signaling?.snapshot().created ?? 0, 0);
+});
+
 test("transport P2P routes: auth errors, entry scope and CSRF checks", async () => {
   const { ctx, state, user } = createTestContext();
   await assert.rejects(

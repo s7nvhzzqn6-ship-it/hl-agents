@@ -6,7 +6,7 @@
  * the small context passed in by `server.ts`.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { User } from "@hl/contracts";
+import type { HostTransportCapabilityView, User } from "@hl/contracts";
 import { HttpError, isGlobalAdminUser } from "@hl/contracts";
 import type { AuditInput } from "../../audit.ts";
 import {
@@ -30,6 +30,8 @@ export interface TransportP2PHostView {
   id: string;
   role: string;
   desktopControlUserId: string;
+  /** Host 心跳上报的传输能力；旧 Host/测试可能缺省 */
+  transport?: HostTransportCapabilityView;
 }
 
 export type TransportRuntimeFlag = boolean | (() => boolean);
@@ -235,6 +237,15 @@ export function createTransportP2PRoutes(ctx: TransportP2PRouteContext): Transpo
       const hostView = ctx.hosts.listHosts(user.id).find((entry) => entry.id === hostId);
       if (!hostView) throw new HttpError(403, "FORBIDDEN", "无权访问该电脑");
       if (!ctx.hostOnline(hostId)) throw new HttpError(409, "HOST_OFFLINE", "该电脑不在线，需要电脑登录才能连接");
+      // Host 心跳明确上报不支持 P2P（无界面 Host / 开关关闭 / 旧版）时立即拒绝，
+      // 让客户端直接回退中继，避免空等 P2P 建链超时。
+      if (hostView.transport && hostView.transport.p2p !== true) {
+        throw new HttpError(
+          409,
+          "P2P_UNSUPPORTED",
+          "该电脑未启用 P2P 直连（可能是无界面 Host 或 P2P 开关关闭），请使用中继连接",
+        );
+      }
       const deviceId =
         typeof body.deviceId === "string" && body.deviceId.trim()
           ? body.deviceId.trim().slice(0, 64)

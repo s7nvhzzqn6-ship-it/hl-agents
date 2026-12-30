@@ -1387,6 +1387,7 @@ export class P2PTransport implements Transport {
       mappedCode === "closed" ||
       mappedCode === "superseded" ||
       mappedCode === "p2p-disabled" ||
+      mappedCode === "p2p-unsupported" ||
       mappedCode === "p2p-timeout" ||
       mappedCode === "p2p-failed" ||
       mappedCode === "p2p-session-not-found" ||

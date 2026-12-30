@@ -183,6 +183,8 @@ function normalizeServerErrorCode(rawCode: string | undefined, status: number): 
     switch (normalized) {
       case "P2P_DISABLED":
         return "p2p-disabled";
+      case "P2P_UNSUPPORTED":
+        return "p2p-unsupported";
       case "P2P_TIMEOUT":
         return "p2p-timeout";
       case "P2P_FAILED":
