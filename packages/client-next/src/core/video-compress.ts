@@ -168,6 +168,10 @@ export async function compressVideo(
 
   try {
     await waitForMetadata(video);
+    // HTMLVideoElement 没有 VideoFrame 的 coded/display 双尺寸；浏览器解码时已按
+    // MP4/MOV 旋转元数据（例如竖拍 MOV 的 −90° tkhd matrix）处理方向，
+    // video.videoWidth/videoHeight 返回旋转后的展示尺寸，下面的 drawImage(video, …)
+    // 也按同一展示方向绘制，所以无需再手工 rotate，也不需要读取旋转元数据。
     const sourceWidth = video.videoWidth;
     const sourceHeight = video.videoHeight;
     if (!sourceWidth || !sourceHeight) {
@@ -278,6 +282,7 @@ export async function compressVideo(
       const draw = (): void => {
         if (video.ended) return;
         if (video.readyState >= 2) {
+          // 目标画布已是旋转后的展示宽高，直接按展示帧缩放绘制，不能再叠加旋转。
           context.drawImage(video, 0, 0, targetWidth, targetHeight);
           onProgress?.(Math.min(0.99, video.currentTime / duration));
         }
