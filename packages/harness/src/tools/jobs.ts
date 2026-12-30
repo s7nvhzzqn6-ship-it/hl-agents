@@ -73,7 +73,11 @@ function toForwardSlashes(value: string): string {
 
 function validateJobId(raw: unknown): string {
   const id = typeof raw === "string" ? raw.trim() : "";
-  if (!JOB_ID_RE.test(id)) throw new Error("invalid jobId");
+  if (!JOB_ID_RE.test(id)) {
+    throw new Error(
+      "invalid jobId：必须是 job_start 返回的 job-... 格式；delegate_task 的后台子任务不是 shell job，不能用 job_status/job_wait 查询",
+    );
+  }
   return id;
 }
 
@@ -340,7 +344,9 @@ export function createJobTools(options: JobToolsOptions): Tool[] {
 
   const statusTool: Tool = {
     name: JOB_STATUS_TOOL_NAME,
-    description: "查看后台任务状态（运行中/已完成/失败、退出码、输出末尾片段）。",
+    description:
+      "查看由 job_start 启动的后台命令任务状态（运行中/已完成/失败、退出码、输出末尾片段）。" +
+      "只能查询 job_start 返回的 job-... id；delegate_task 的后台子代理结果会自动返回，不能用本工具查询。",
     risk: "read",
     idempotent: true,
     inputSchema: {

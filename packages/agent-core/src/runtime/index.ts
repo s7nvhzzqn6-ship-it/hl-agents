@@ -2048,10 +2048,21 @@ export class AgentRuntime {
   ): Promise<ToolResult> {
     const tool = this.tools.get(call.name);
     if (!tool) {
+      // 模型常凭历史惯性调用已被移除/未提供的工具：明确说明不可用并给出当前可用工具，
+      // 避免反复尝试同一名字、也让主从分工/只读子代理知道该改走 delegate_task 或返回 BLOCKED。
+      const available = this.tools
+        .schemas()
+        .map((schema) => schema.name)
+        .slice(0, 30)
+        .join(", ");
       return {
         ok: false,
-        content: `Unknown tool: ${call.name}`,
+        content:
+          `Unknown tool: ${call.name}（当前对话未提供该工具，不要重复调用）。` +
+          "若你是主助手：执行类工作请改用 delegate_task（只读调研 research / 读写命令 execute，需要运行 bash 等命令必须用 execute）；" +
+          "若你是只读调研子代理：请用只读工具，或直接返回 BLOCKED 说明需要执行命令。",
         error: { code: "NOT_FOUND", message: "unknown tool", retryable: false },
+        ...(available ? { meta: { availableTools: available } } : {}),
       };
     }
     // hidden 工具不出现在给模型的 schema 里，模型也不该按名字直接调用。

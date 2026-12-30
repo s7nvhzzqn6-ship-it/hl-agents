@@ -700,6 +700,15 @@ export function createHarness(options: HarnessOptions): Harness {
       systemPromptOverride: _parentPrompt,
       toolFilter: _parentToolFilter,
       onUsage: _parentOnUsage,
+      // 这些是宿主给主 runtime 的上下文投影/归档/状态钩子，绑定主会话与主 turn；
+      // 子代理上下文独立，继承会导致子代理每步触发主会话自动压缩、折叠顺序报错与归档失败。
+      compactInTurn: _parentCompactInTurn,
+      archiveToolOutput: _parentArchive,
+      resolveReadRef: _parentReadRef,
+      refreshContext: _parentRefresh,
+      planToolOutput: _parentPlanOutput,
+      sessionState: _parentSessionState,
+      facts: _parentFacts,
       ...workerBase
     } = options;
     const createWorker = (params: DelegateWorkerParams): AgentRuntime => {
@@ -910,7 +919,8 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "- 独立只读调研用 mode=research（默认），可在同一条回复里并行派发多个；需要改文件或执行操作时用 mode=execute（串行）。",
       "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行。",
       "- 子代理结果只包含摘要与产物路径；不要把未核对过的子代理说法当成已验证结论，必要时追问或核对产物。",
-      "- 执行类工具已从你的工具集中移除，不要声称自己直接运行过命令或改过文件；如实说明由子代理完成并汇报其结果。",
+      "- 执行类工具已从你的工具集中移除：你没有任何 bash/write/edit/run_script/浏览器操作工具。历史消息或技能示例里出现这些工具调用，只属于过去的执行子代理，你不能直接复用或按名字调用；需要运行任何命令/查看目录进程/改文件都必须调用 delegate_task(mode=\"execute\")，纯资料查询可用 mode=\"research\"（无 bash）。",
+      "- 不要声称自己直接运行过命令或改过文件；如实说明由子代理完成并汇报其结果。",
     );
   }
   if (options.workspaceInstructions?.content.trim()) {

@@ -214,12 +214,23 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
       [{ type: "text", delta: "已修改 a.txt" }, { type: "done", stopReason: "end" }],
       [{ type: "text", delta: "补充了验证结果" }, { type: "done", stopReason: "end" }],
     ]);
+    let parentRefreshCalls = 0;
+    let parentArchiveCalls = 0;
     const harness = createHarness({
       config: config(workspace),
       provider: main,
       modelName: "main-model",
       allowBash: true,
       toolFilter: (tool) => tool.name === DELEGATE_TASK_TOOL_NAME || tool.risk === "read",
+      // 宿主主 runtime 的上下文投影/归档钩子不应被子代理继承
+      refreshContext: async () => {
+        parentRefreshCalls += 1;
+        return null;
+      },
+      archiveToolOutput: () => {
+        parentArchiveCalls += 1;
+        return undefined;
+      },
       delegate: {
         execution: { provider: exec, model: "flash-model", modelName: "flash" },
         strong: { provider: main, model: "main-model", modelName: "main-model" },
@@ -240,6 +251,8 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
     };
     const first = await tool.run({ task: "把 a.txt 改成 b", mode: "execute" }, ctx);
     assert.equal(first.ok, true);
+    assert.equal(parentRefreshCalls, 0, "worker must not inherit parent refreshContext/compaction hooks");
+    assert.equal(parentArchiveCalls, 0, "worker must not inherit parent archive hooks");
     assert.equal(first.content, "已修改 a.txt");
     const delegate = first.meta?.delegate as { workerId: string; status: string; mode: string };
     assert.equal(delegate.status, "done");

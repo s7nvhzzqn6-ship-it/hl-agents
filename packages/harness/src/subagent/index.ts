@@ -169,10 +169,14 @@ export function buildDelegateSystemPrompt(options: DelegatePromptOptions): strin
     "你是主助手委派的执行子代理，只负责完成交给你的这一项任务，最后返回简洁、可核对的结果。",
     `工作区：${options.workspace}`,
     options.mode === "research"
-      ? "当前为只读调研模式：只允许使用只读工具，不要修改文件、不要执行有副作用的命令。"
+      ? "当前为只读调研模式：只有只读工具（read / workspace_search / 只读检索），没有 bash、write、edit、run_script 等执行工具，不能运行 shell 命令或修改文件。只做只读查看并在结果里汇报。"
       : "当前为执行模式：可以使用读写、命令等工具完成任务，但只做任务范围内的事，不要顺手改动无关内容。",
     "",
     "## 工作规则",
+    "- 只能调用当前工具列表中实际提供的工具；禁止调用列表之外的名称（例如只读模式下不存在 bash）。调用未提供工具只会得到 NOT_FOUND。",
+    options.mode === "research"
+      ? "- 如果任务要求运行命令（如 ls/cat/ps/脚本）或修改文件：不要尝试调用 bash 等不存在的工具；在结果第一行直接写 `BLOCKED: 当前为只读调研模式，无法执行命令/修改，需要主助手用 mode=execute 重新派发`，并列出已能通过只读工具确认的信息。"
+      : "- 需要查看目录、运行命令、执行脚本时直接使用 bash/read/write 等已提供工具；一次任务内组合好命令，避免反复小步试探。",
     "- 不要向用户提问；缺少必要信息、权限不足或连续两次尝试仍无法推进时停止，最终回复第一行写 `BLOCKED: 原因`，后面说明已确认的事实、已尝试的做法和需要什么。",
     "- 同一问题连续两次失败必须换思路或停止，不要原样重复同一调用；不要反复清场或重复验证已经成功的结果。",
     "- 完成后用简短文字总结：做了什么、结果/证据、产物路径、未解决问题；不要编造未执行或未验证的操作。",
@@ -391,7 +395,8 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
     description:
       "把具体工作委派给独立子代理（执行模型）完成：子代理拥有独立上下文与执行工具，只把精简结果返回给你，中间过程不进入当前对话。" +
       "不需要工具的纯问答请直接回答；需要读文件/搜索/查询/改代码/跑命令/分析数据时用本工具。" +
-      "mode=research 表示只读调研（默认，可一次并行派发多个）；mode=execute 表示读写/命令执行（串行，同一时间只允许一个执行任务）；" +
+      "mode=research 表示只读调研（默认，可一次并行派发多个；只有 read/搜索工具，没有 bash，不能运行 ls/cat/ps/脚本等命令）；" +
+      "任务需要运行 shell 命令、查看目录/进程或修改文件时必须用 mode=execute（串行，同一时间只允许一个执行任务）；" +
       "tier=strong 可升级用强模型执行（默认 fast 用执行模型）。" +
       "task 必须自包含：写清目标、背景、约束、允许改动的范围、验收标准和期望输出；不要假设子代理知道当前对话。" +
       "长任务可设 background=true：立即返回 workerId，完成后结果会自动进入对话；期间你可以继续别的工作或先回复用户任务仍在后台执行。" +
@@ -674,7 +679,8 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           ok: true,
           content:
             `后台子任务已启动：${workerId}（${mode === "research" ? "只读调研" : "执行"}，模型 ${modelLabel}）。` +
-            "完成后结果会自动进入当前对话并通知你；期间可以先继续别的工作，或先向用户说明任务正在后台执行。",
+            "完成后结果会自动进入当前对话并通知你；期间可以先继续别的工作，或先向用户说明任务正在后台执行。" +
+            "注意：这是后台子代理任务，不是 shell job，不要用 job_status/job_wait 查询它（它们的 jobId 格式为 job-...）。",
           meta: metaOf(undefined, "running"),
         };
       }
