@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { chromium } from "playwright";
-import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀请中心、共享群聊页", async (t) => {
   const staticDir = path.resolve("apps/web/dist");
@@ -14,28 +12,14 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
     t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
     return;
   }
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-gw-interact-"));
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
+  const host = await createTestHost({
+    provider: new FakeProvider([]),
+    allowBash: false,
+    overrides: { maxSteps: 2, maxToolCalls: 2 },
+    extraServerOptions: { staticDir },
+  });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 2,
-        maxToolCalls: 2,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots-registry"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      staticDir,
-    });
     try {
       browser = await chromium.launch({ headless: true });
     } catch (error) {
@@ -163,7 +147,7 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
       return json({ ok: true });
     });
 
-    await page.goto(server.url + "/connections", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/connections", { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "好友与私聊", level: 1 }).waitFor({ timeout: 15_000 });
     // 侧栏好友按分组显示
     await page.getByText("同事").first().waitFor({ timeout: 10_000 });
@@ -200,7 +184,5 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
     await context.close();
   } finally {
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

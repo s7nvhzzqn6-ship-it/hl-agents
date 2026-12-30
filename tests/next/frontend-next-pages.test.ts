@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { chromium } from "playwright";
-import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 async function json<T>(response: Response): Promise<T> {
   const text = await response.text();
@@ -20,38 +18,24 @@ test("新前端页面基线：所有路由可达、统一 PageHeader、无运行
     t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
     return;
   }
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-pages-"));
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
+  const host = await createTestHost({
+    provider: new FakeProvider([[{ type: "text", delta: "新前端测试回复" }, { type: "done", stopReason: "end" }]]),
+    allowBash: false,
+    overrides: { maxSteps: 3, maxToolCalls: 3 },
+    extraServerOptions: { staticDir },
+  });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 3,
-        maxToolCalls: 3,
-        configPath: null,
-      },
-      provider: new FakeProvider([[{ type: "text", delta: "新前端测试回复" }, { type: "done", stopReason: "end" }]]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots-registry"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      staticDir,
-    });
     const headers = { "Content-Type": "application/json" };
     const createdBot = await json<{ id: string; name: string }>(
-      await fetch(server.url + "/api/bots", {
+      await fetch(host.baseUrl + "/api/bots", {
         method: "POST",
         headers,
         body: JSON.stringify({ name: "测试助手", purpose: "端到端测试" }),
       }),
     );
     const secondBot = await json<{ id: string; name: string }>(
-      await fetch(server.url + "/api/bots", {
+      await fetch(host.baseUrl + "/api/bots", {
         method: "POST",
         headers,
         body: JSON.stringify({ name: "第二位助手", purpose: "端到端测试" }),
@@ -59,7 +43,7 @@ test("新前端页面基线：所有路由可达、统一 PageHeader、无运行
     );
     const botId = createdBot.id;
     const createdRoom = await json<{ room: { id: string } }>(
-      await fetch(server.url + "/api/rooms", {
+      await fetch(host.baseUrl + "/api/rooms", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -116,7 +100,7 @@ test("新前端页面基线：所有路由可达、统一 PageHeader、无运行
       "/ui-kit",
     ];
     for (const route of routes) {
-      await page.goto(server.url + route, { waitUntil: "domcontentloaded" });
+      await page.goto(host.baseUrl + route, { waitUntil: "domcontentloaded" });
       try {
         await page.getByRole("button", { name: /^(关闭页面|关闭窗口)$/ }).first().waitFor({ timeout: 15_000 });
       } catch (error) {
@@ -128,8 +112,6 @@ test("新前端页面基线：所有路由可达、统一 PageHeader、无运行
     await context.close();
   } finally {
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true });
   }
 });
 

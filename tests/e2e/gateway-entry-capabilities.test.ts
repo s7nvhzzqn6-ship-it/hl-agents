@@ -5,8 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -41,38 +40,9 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
   throw new Error("waitFor timeout");
 }
 
-async function startHost(
-  dir: string,
-  gateway: { url: string; hostId?: string; hostSecret?: string },
-): Promise<RunningWebServer> {
-  return startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace: path.join(dir, "workspace"),
-      maxSteps: 4,
-      maxToolCalls: 4,
-      configPath: null,
-    },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    gatewayUrl: gateway.url,
-    ...(gateway.hostId && gateway.hostSecret
-      ? { gateway: { url: gateway.url, hostId: gateway.hostId, hostSecret: gateway.hostSecret } }
-      : {}),
-  });
-}
-
 test("2026 入口能力：多电脑选择、共享电脑、WebSocket 隧道、流式大请求与 Push 状态", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gateway-cap-"));
   let gateway: RunningGateway | undefined;
-  let hostA: RunningWebServer | undefined;
-  let hostB: RunningWebServer | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -94,10 +64,11 @@ test("2026 入口能力：多电脑选择、共享电脑、WebSocket 隧道、�
       cookie: adminCookieGw,
       body: { id: "admin-pc", name: "管理员的电脑", platform: "win32" },
     });
-    hostA = await startHost(path.join(dir, "host-a"), {
-      url: gwBase,
-      hostId: "admin-pc",
-      hostSecret: reg.body.hostSecret,
+    await createTestHost({
+      extraServerOptions: {
+        gatewayUrl: gwBase,
+        gateway: { url: gwBase, hostId: "admin-pc", hostSecret: reg.body.hostSecret },
+      },
     });
 
     // 管理员 / alice 通过入口登录
@@ -112,8 +83,8 @@ test("2026 入口能力：多电脑选择、共享电脑、WebSocket 隧道、�
     assert.equal(aliceEntry.body.online, false);
 
     // alice 自己的电脑启动并自动绑定 → 成为 her home host
-    hostB = await startHost(path.join(dir, "host-b"), { url: gwBase });
-    const aliceHostLogin = await api(hostB.url.replace(/\/$/, ""), "POST", "/api/auth/login", {
+    const hostB = await createTestHost({ extraServerOptions: { gatewayUrl: gwBase } });
+    const aliceHostLogin = await api(hostB.baseUrl, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-pass" },
     });
     assert.equal(aliceHostLogin.status, 200);
@@ -216,8 +187,6 @@ test("2026 入口能力：多电脑选择、共享电脑、WebSocket 隧道、�
     assert.equal(unsub.status, 200);
     assert.equal(unsub.body.subscriptionCount, 0);
   } finally {
-    await hostB?.close().catch(() => undefined);
-    await hostA?.close().catch(() => undefined);
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,10 +1,9 @@
 import { test, describe } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { RunningWebServer } from "@hl/host";
 import type {
   WorkspaceGitDiffView,
   WorkspaceGitStatusView,
@@ -13,10 +12,11 @@ import type {
   WorkspaceTreeView,
 } from "@hl/contracts";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
-import { authCookie, BOT, start } from "../../fixtures/web-harness.ts";
+import { createTestHost, type TestHost } from "../../fixtures/test-host.ts";
+import { BOT } from "../../fixtures/web-harness.ts";
 
 describe("workspace panel api", () => {
-  test("tree lists one directory on demand and skips noisy entries", async () => {
+  test("tree lists one directory on demand and skips noisy entries", async (testContext) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "hl-ws-tree-"));
     const workspace = path.join(root, "workspace");
     const dataDir = path.join(root, "data");
@@ -29,11 +29,17 @@ describe("workspace panel api", () => {
     await writeFile(path.join(workspace, "release", "huge.dll"), "binary");
     await writeFile(path.join(workspace, "app.exe"), "binary");
 
-    let server: RunningWebServer | null = null;
+    let host: TestHost | null = null;
     try {
-      server = await start(workspace, dataDir, new FakeProvider([]));
-      const cookie = await authCookie(server);
-      const headers = { Cookie: cookie };
+      host = await createTestHost({
+        testContext,
+        workspace,
+        dataDir,
+        provider: new FakeProvider([]),
+        cleanupWorkspace: true,
+      });
+      const server = host.server;
+      const headers = { Cookie: host.cookie };
 
       // 工作区概要返回真实目录名
       const infoRes = await fetch(server.url + BOT + "/workspace/info", { headers });
@@ -100,11 +106,12 @@ describe("workspace panel api", () => {
       );
       assert.equal(fileAsDirRes.status, 404);
     } finally {
-      await server?.close();
+      await host?.dispose().catch(() => undefined);
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
-  test("git status and diff reflect real working-tree changes", async () => {
+  test("git status and diff reflect real working-tree changes", async (testContext) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "hl-ws-git-"));
     const workspace = path.join(root, "workspace");
     const dataDir = path.join(root, "data");
@@ -118,11 +125,17 @@ describe("workspace panel api", () => {
     await writeFile(path.join(workspace, "README.md"), "# title\n\noriginal\nchanged\n");
     await writeFile(path.join(workspace, "new.txt"), "brand new\n");
 
-    let server: RunningWebServer | null = null;
+    let host: TestHost | null = null;
     try {
-      server = await start(workspace, dataDir, new FakeProvider([]));
-      const cookie = await authCookie(server);
-      const headers = { Cookie: cookie };
+      host = await createTestHost({
+        testContext,
+        workspace,
+        dataDir,
+        provider: new FakeProvider([]),
+        cleanupWorkspace: true,
+      });
+      const server = host.server;
+      const headers = { Cookie: host.cookie };
 
       const statusResponse = await fetch(server.url + BOT + "/workspace/git-status", { headers });
       assert.equal(statusResponse.status, 200);
@@ -146,7 +159,8 @@ describe("workspace panel api", () => {
       assert.ok(diff.patch.includes("+changed"), "diff 应包含新增行");
       assert.equal(diff.truncated, false);
     } finally {
-      await server?.close();
+      await host?.dispose().catch(() => undefined);
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 });

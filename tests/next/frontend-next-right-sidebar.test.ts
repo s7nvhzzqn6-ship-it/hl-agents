@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright";
-import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 async function sidebarWidth(page: Page): Promise<number> {
   const box = await page.getByTestId("right-sidebar").boundingBox();
@@ -43,31 +41,16 @@ test("新前端右侧多标签侧边栏：桌面打开/新建/关闭/拖拽持�
     t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
     return;
   }
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-right-sidebar-"));
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
+  const host = await createTestHost({
+    provider: new FakeProvider([]),
+    allowBash: false,
+    overrides: { maxSteps: 3, maxToolCalls: 3 },
+    extraServerOptions: { staticDir },
+  });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   let desktopContext: BrowserContext | undefined;
   let mobileContext: BrowserContext | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 3,
-        maxToolCalls: 3,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots-registry"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      staticDir,
-    });
-
     try {
       browser = await chromium.launch({ headless: true });
     } catch (error) {
@@ -85,7 +68,7 @@ test("新前端右侧多标签侧边栏：桌面打开/新建/关闭/拖拽持�
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
-    await page.goto(server.url + "/chats", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/chats", { waitUntil: "domcontentloaded" });
     await page.getByLabel("输入消息").waitFor({ timeout: 15_000 });
 
     // 1. 点击头部按钮打开右侧边栏，位置在主区右侧、全高，默认生成并激活“文件”标签
@@ -233,7 +216,7 @@ test("新前端右侧多标签侧边栏：桌面打开/新建/关闭/拖拽持�
     const mobileErrors: string[] = [];
     mobilePage.on("pageerror", (error) => mobileErrors.push(error.message));
 
-    await mobilePage.goto(server.url + "/chats", { waitUntil: "domcontentloaded" });
+    await mobilePage.goto(host.baseUrl + "/chats", { waitUntil: "domcontentloaded" });
     await mobilePage.getByLabel("输入消息").waitFor({ timeout: 15_000 });
     await mobilePage.getByRole("button", { name: "更多操作" }).click();
     await mobilePage.getByRole("menuitem", { name: "工作区" }).click();
@@ -266,7 +249,5 @@ test("新前端右侧多标签侧边栏：桌面打开/新建/关闭/拖拽持�
     await desktopContext?.close().catch(() => undefined);
     await mobileContext?.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

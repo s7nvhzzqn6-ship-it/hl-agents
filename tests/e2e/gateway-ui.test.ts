@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Browser, type BrowserContext } from "playwright";
 import { startGateway, type RunningGateway } from "@hl/gateway";
 
 function cookieOf(res: Response): string {
@@ -183,7 +183,9 @@ test("Gateway 控制台：独立静态资源命名空间、CSP 与主机邀请�
 test("Gateway 控制台 UI：主题化工作台、用户/主机/运维/隐私/好友私聊与 2026 入口", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gateway-ui-e2e-"));
   let gateway: RunningGateway | undefined;
-  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let browser: Browser | undefined;
+  let context: BrowserContext | undefined;
+  let entryContext: BrowserContext | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -214,7 +216,7 @@ test("Gateway 控制台 UI：主题化工作台、用户/主机/运维/隐私/�
       t.skip("Playwright Chromium 不可用：" + (error instanceof Error ? error.message : String(error)));
       return;
     }
-    const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+    context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
     const page = await context.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -351,9 +353,10 @@ test("Gateway 控制台 UI：主题化工作台、用户/主机/运维/隐私/�
     await page.waitForFunction(() => (globalThis as any).document.querySelector(".msg-bubble")?.textContent?.includes("你好 bob"));
     assert.equal(pageErrors.length, 0, pageErrors.join("\n"));
     await context.close();
+    context = undefined;
 
     // 2026 入口：未绑定电脑的账号登录后显示等待提示
-    const entryContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    entryContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const entryPage = await entryContext.newPage();
     const entryErrors: string[] = [];
     entryPage.on("pageerror", (error) => entryErrors.push(error.message));
@@ -367,7 +370,10 @@ test("Gateway 控制台 UI：主题化工作台、用户/主机/运维/隐私/�
     );
     assert.equal(entryErrors.length, 0, entryErrors.join("\n"));
     await entryContext.close();
+    entryContext = undefined;
   } finally {
+    if (entryContext) await entryContext.close().catch(() => undefined);
+    if (context) await context.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

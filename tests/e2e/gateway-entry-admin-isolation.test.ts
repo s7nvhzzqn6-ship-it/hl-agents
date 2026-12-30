@@ -4,8 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -48,7 +47,6 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
 test("全局 admin 在 2026 入口不会自动进入其他用户的唯一在线电脑", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-admin-entry-isolation-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -70,25 +68,10 @@ test("全局 admin 在 2026 入口不会自动进入其他用户的唯一在线�
     });
     assert.equal(alice.status, 201);
 
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "alice-host-data"),
-      botsDir: path.join(dir, "alice-host-bots"),
-      skillsDir: path.join(dir, "alice-host-skills"),
-      port: 0,
-      gatewayUrl: gwBase,
+    const host = await createTestHost({
+      extraServerOptions: { gatewayUrl: gwBase },
     });
-    const hostLogin = await api(host.url.replace(/\/$/, ""), "POST", "/api/auth/login", {
+    const hostLogin = await api(host.baseUrl, "POST", "/api/auth/login", {
       body: { username: "haoqihan", password: "alice-pass" },
     });
     assert.equal(hostLogin.status, 200);
@@ -144,7 +127,6 @@ test("全局 admin 在 2026 入口不会自动进入其他用户的唯一在线�
       ),
     );
   } finally {
-    await host?.close().catch(() => undefined);
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }

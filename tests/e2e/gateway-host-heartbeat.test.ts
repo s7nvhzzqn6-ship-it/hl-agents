@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -48,7 +47,6 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
 test("Host 心跳超时：隧道仍残留但心跳停止时，控制台与 2026 入口都判定离线", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gw-heartbeat-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
   try {
     const gw = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -73,23 +71,10 @@ test("Host 心跳超时：隧道仍残留但心跳停止时，控制台与 2026 
     const hostId = registered.body.host.id as string;
     const hostSecret = registered.body.hostSecret as string;
 
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
+    const host = await createTestHost({
+      extraServerOptions: {
+        gateway: { url: base, hostId, hostSecret, heartbeatMs: 2000 },
       },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      gateway: { url: base, hostId, hostSecret, heartbeatMs: 2000 },
     });
     const entryLogin = await api(entry, "POST", "/portal-api/login", {
       body: { username: "admin", password: "admin-pass" },
@@ -105,7 +90,7 @@ test("Host 心跳超时：隧道仍残留但心跳停止时，控制台与 2026 
     });
 
     // 只停掉心跳/事件流，模拟 Host 休眠或断网但旧隧道尚未立刻关闭
-    host.gatewayLink?.stop();
+    host.server.gatewayLink?.stop();
     assert.equal(gw.tunnel.has(hostId), true);
 
     await waitFor(async () => {
@@ -127,7 +112,6 @@ test("Host 心跳超时：隧道仍残留但心跳停止时，控制台与 2026 
     const adminHostsAfter = await api(base, "GET", "/api/admin/hosts", { cookie: adminGwCookie });
     assert.equal(adminHostsAfter.body.hosts.find((item: any) => item.id === hostId)?.status, "offline");
   } finally {
-    await host?.close().catch(() => undefined);
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

@@ -4,8 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -54,7 +54,7 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
 test("admin 从 Gateway 控制台直接进入任意在线电脑的 Bot 界面（无需再次登录）", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-admin-host-entry-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -79,25 +79,12 @@ test("admin 从 Gateway 控制台直接进入任意在线电脑的 Bot 界面（
     const aliceId = created.body.user.id as string;
 
     // Alice 在自己电脑启动 Host 并通过 Gateway 账号登录，自动绑定 Host 与出站隧道
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
+    host = await createTestHost({
       provider: new FakeProvider([]),
       allowBash: false,
-      dataDir: path.join(dir, "alice-host-data"),
-      botsDir: path.join(dir, "alice-host-bots"),
-      skillsDir: path.join(dir, "alice-host-skills"),
-      port: 0,
-      gatewayUrl: gwBase,
+      extraServerOptions: { gatewayUrl: gwBase },
     });
-    const hostBase = host.url.replace(/\/$/, "");
+    const hostBase = host.baseUrl;
     const aliceHostLogin = await api(hostBase, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-pass" },
     });
@@ -179,7 +166,7 @@ test("admin 从 Gateway 控制台直接进入任意在线电脑的 Bot 界面（
     assert.equal(audit.status, 200);
     assert.ok((audit.body.entries ?? []).some((entry: any) => entry.targetId === hostId));
   } finally {
-    await host?.close().catch(() => undefined);
+    await host?.dispose();
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
   }

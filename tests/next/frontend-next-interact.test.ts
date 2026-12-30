@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { chromium, type Page } from "playwright";
-import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 async function createBot(serverUrl: string, input: Record<string, unknown>): Promise<{ id: string; name: string }> {
   const response = await fetch(serverUrl + "/api/bots", {
@@ -34,34 +32,20 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
     return;
   }
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-interact-"));
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
+  const host = await createTestHost({
+    provider: new FakeProvider([
+      [{ type: "text", delta: "交互回复1" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", delta: "交互回复2" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", delta: "交互回复3" }, { type: "done", stopReason: "end" }],
+    ]),
+    allowBash: false,
+    overrides: { maxSteps: 3, maxToolCalls: 3 },
+    extraServerOptions: { staticDir },
+  });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 3,
-        maxToolCalls: 3,
-        configPath: null,
-      },
-      provider: new FakeProvider([
-        [{ type: "text", delta: "交互回复1" }, { type: "done", stopReason: "end" }],
-        [{ type: "text", delta: "交互回复2" }, { type: "done", stopReason: "end" }],
-        [{ type: "text", delta: "交互回复3" }, { type: "done", stopReason: "end" }],
-      ]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots-registry"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      staticDir,
-    });
-    const dev = await createBot(server.url, { name: "开发助手", purpose: "开发", group: "开发组" });
-    await createBot(server.url, { name: "运营助手", purpose: "运营", group: "运营组" });
+    const dev = await createBot(host.baseUrl, { name: "开发助手", purpose: "开发", group: "开发组" });
+    await createBot(host.baseUrl, { name: "运营助手", purpose: "运营", group: "运营组" });
 
     try {
       browser = await chromium.launch({ headless: true });
@@ -75,7 +59,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
     // ── 对话：侧栏点击 Bot、发送消息、分组折叠/搜索 ───────────────────────
-    await page.goto(server.url + "/", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/", { waitUntil: "domcontentloaded" });
     await page.waitForURL(/\/chats/, { timeout: 10_000 });
     await page.getByRole("button", { name: "打开 Bot 开发助手" }).waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: "打开 Bot 开发助手" }).click();
@@ -267,7 +251,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     );
 
     // ── UI Kit：弹窗/确认/命令面板/Toast/Tabs 人机点击 ───────────────────
-    await page.goto(server.url + "/ui-kit", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/ui-kit", { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "UI Kit" }).waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: "打开 Modal" }).click();
     await page.getByRole("dialog").waitFor();
@@ -309,7 +293,5 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await context.close();
   } finally {
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

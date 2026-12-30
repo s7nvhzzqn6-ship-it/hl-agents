@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import type { RunningWebServer } from "@hl/host";
-import { BOT, authCookie, conversation, start, waitForTurns } from "../../fixtures/web-harness.ts";
+import { BOT, conversation, waitForTurns } from "../../fixtures/web-harness.ts";
+import { createTestHost, type TestHost } from "../../fixtures/test-host.ts";
 
 class OrganizeProvider implements Provider {
   readonly id = "organize-fake";
@@ -54,13 +55,21 @@ async function json<T>(response: Response): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-test("web: memory organize, timeline, batch, history undo", async () => {
+test("web: memory organize, timeline, batch, history undo", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-memory-organize-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new OrganizeProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new OrganizeProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -290,7 +299,7 @@ test("web: memory organize, timeline, batch, history undo", async () => {
       "preferences",
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

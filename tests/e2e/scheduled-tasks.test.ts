@@ -1,40 +1,11 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { ScheduledTasksView } from "@hl/contracts";
-
-function config(workspace: string) {
-  return {
-    apiKey: "fake",
-    baseUrl: "http://fake",
-    model: "fake",
-    workspace,
-    maxSteps: 4,
-    maxToolCalls: 4,
-    maxContextChars: 200_000,
-    configPath: null,
-  };
-}
-
-async function start(workspace: string, dataDir: string, provider: Provider): Promise<RunningWebServer> {
-  return await startWebServer({
-    config: config(workspace),
-    provider,
-    allowBash: false,
-    dataDir,
-    botsDir: path.join(dataDir, "bots-registry"),
-    port: 0,
-  });
-}
-
-async function authCookie(_server: RunningWebServer): Promise<string> {
-  return "";
-}
+import { createTestHost } from "../fixtures/test-host.ts";
 
 async function writeBot(
   botsDir: string,
@@ -60,6 +31,10 @@ async function seedBots(botsDir: string): Promise<void> {
     purpose: "健康提醒",
     status: "active",
   });
+}
+
+async function seedWorkspaceBots(_workspace: string, dataDir: string): Promise<void> {
+  await seedBots(path.join(dataDir, "bots-registry"));
 }
 
 class ScheduleProvider implements Provider {
@@ -128,14 +103,24 @@ async function waitRun(
   throw new Error("scheduled run did not finish: " + taskId);
 }
 
+const scheduleOverrides = {
+  maxSteps: 4,
+  maxToolCalls: 4,
+  maxContextChars: 200_000,
+};
+
 test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-ws-"));
-  const dataDir = path.join(workspace, "web");
-  let server: RunningWebServer | null = null;
+  const first = await createTestHost({
+    provider: new ScheduleProvider(),
+    overrides: scheduleOverrides,
+    prepareWorkspace: seedWorkspaceBots,
+    autoCleanup: false,
+  });
+  let server = first.server;
+  const cookie = first.cookie;
+  let firstPhaseError: unknown;
+  let missedId = "";
   try {
-    await seedBots(path.join(dataDir, "bots-registry"));
-    server = await start(workspace, dataDir, new ScheduleProvider());
-    const cookie = await authCookie(server);
     // 清掉出场自动绑定的巡视/记忆维护，避免模拟到点 tick 时触发无关种子任务。
     for (const seed of (await view(server, cookie)).tasks) {
       if (seed.name === "巡视" || seed.name === "记忆维护") {
@@ -273,7 +258,7 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
       repeat: "daily",
       time: missedTime,
     });
-    const missedId = missedTask.json.id as string;
+    missedId = missedTask.json.id as string;
     const missedBefore = (await view(server, cookie)).tasks.find((task) => task.id === missedId)!;
     await (server as RunningWebServer).manager.runSchedulerTick(
       missedBefore.nextRunAt + 25 * 60 * 60 * 1000,
@@ -292,196 +277,193 @@ test("scheduled: CRUD, bot options, run-now and tick execution", async () => {
     assert.equal(invalid.status, 422);
     assert.equal(invalid.json.error.code, "SCHEDULE_INVALID");
 
-    await server.close();
-    server = await start(workspace, dataDir, new ScheduleProvider());
-    const restarted = await view(server, await authCookie(server));
-    assert.equal(
-      restarted.tasks.filter((task) => task.name !== "巡视" && task.name !== "记忆维护").length,
-      4,
-    );
-    assert.equal(
-      restarted.runs.filter((run) => run.taskId === missedId && run.status === "missed").length,
-      1,
-      "补跑窗口外的错过记录应跨重启保留",
-    );
-    assert.ok(restarted.runs.every((run) => run.status !== "running"));
-  } finally {
-    if (server) await server.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    await first.close();
+  } catch (error) {
+    firstPhaseError = error;
   }
+  if (firstPhaseError !== undefined) {
+    await first.dispose();
+    throw firstPhaseError;
+  }
+  const restartedHost = await createTestHost({
+    workspace: first.workspace,
+    cleanupWorkspace: true,
+    provider: new ScheduleProvider(),
+    overrides: scheduleOverrides,
+  });
+  server = restartedHost.server;
+  const restarted = await view(server, restartedHost.cookie);
+  assert.equal(
+    restarted.tasks.filter((task) => task.name !== "巡视" && task.name !== "记忆维护").length,
+    4,
+  );
+  assert.equal(
+    restarted.runs.filter((run) => run.taskId === missedId && run.status === "missed").length,
+    1,
+    "补跑窗口外的错过记录应跨重启保留",
+  );
+  assert.ok(restarted.runs.every((run) => run.status !== "running"));
 });
 
 test("scheduled: cron 预览与创建", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-cron-"));
-  const dataDir = path.join(workspace, "web");
-  let server: RunningWebServer | null = null;
-  try {
-    await seedBots(path.join(dataDir, "bots-registry"));
-    server = await start(workspace, dataDir, new ScheduleProvider());
-    const cookie = await authCookie(server);
+  const host = await createTestHost({
+    provider: new ScheduleProvider(),
+    overrides: scheduleOverrides,
+    prepareWorkspace: seedWorkspaceBots,
+  });
+  const server = host.server;
+  const cookie = host.cookie;
 
-    const preview = await call(server, cookie, "/api/scheduled-tasks/preview", "POST", {
-      repeat: "cron",
-      cron: "0 9 * * 1-5",
-    });
-    assert.equal(preview.status, 200);
-    const times = preview.json.nextRunAt as number[];
-    assert.equal(times.length, 3);
-    assert.ok(times.every((time) => time > Date.now()));
-    assert.ok(times.every((time) => new Date(time).getHours() === 9));
+  const preview = await call(server, cookie, "/api/scheduled-tasks/preview", "POST", {
+    repeat: "cron",
+    cron: "0 9 * * 1-5",
+  });
+  assert.equal(preview.status, 200);
+  const times = preview.json.nextRunAt as number[];
+  assert.equal(times.length, 3);
+  assert.ok(times.every((time) => time > Date.now()));
+  assert.ok(times.every((time) => new Date(time).getHours() === 9));
 
-    const created = await call(server, cookie, "/api/scheduled-tasks", "POST", {
-      name: "Cron 任务",
-      prompt: "工作日早上检查",
-      botId: "main",
-      repeat: "cron",
-      cron: "0 9 * * 1-5",
-    });
-    assert.equal(created.status, 201);
-    assert.equal(created.json.repeat, "cron");
-    assert.ok(created.json.nextRunAt > Date.now());
+  const created = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+    name: "Cron 任务",
+    prompt: "工作日早上检查",
+    botId: "main",
+    repeat: "cron",
+    cron: "0 9 * * 1-5",
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.repeat, "cron");
+  assert.ok(created.json.nextRunAt > Date.now());
 
-    const invalid = await call(server, cookie, "/api/scheduled-tasks", "POST", {
-      name: "坏 Cron",
-      prompt: "x",
-      botId: "main",
-      repeat: "cron",
-      cron: "bad expression",
-    });
-    assert.equal(invalid.status, 422);
-  } finally {
-    if (server) await server.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-  }
+  const invalid = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+    name: "坏 Cron",
+    prompt: "x",
+    botId: "main",
+    repeat: "cron",
+    cron: "bad expression",
+  });
+  assert.equal(invalid.status, 422);
 });
 
 test("scheduled: webhook trigger 鉴权、去重与执行", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-webhook-"));
-  const dataDir = path.join(workspace, "web");
-  let server: RunningWebServer | null = null;
-  try {
-    await seedBots(path.join(dataDir, "bots-registry"));
-    server = await start(workspace, dataDir, new ScheduleProvider());
-    const cookie = await authCookie(server);
-    const created = await call(server, cookie, "/api/scheduled-tasks", "POST", {
-      name: "Webhook 任务",
-      prompt: "处理事件 {{event.payload}}",
-      botId: "main",
-      repeat: "daily",
-      time: "09:00",
-      trigger: { type: "webhook", description: "测试" },
-    });
-    assert.equal(created.status, 201);
-    const id = created.json.id as string;
-    const token = created.json.webhookToken as string;
-    assert.ok(token);
+  const host = await createTestHost({
+    provider: new ScheduleProvider(),
+    overrides: scheduleOverrides,
+    prepareWorkspace: seedWorkspaceBots,
+  });
+  const server = host.server;
+  const cookie = host.cookie;
+  const created = await call(server, cookie, "/api/scheduled-tasks", "POST", {
+    name: "Webhook 任务",
+    prompt: "处理事件 {{event.payload}}",
+    botId: "main",
+    repeat: "daily",
+    time: "09:00",
+    trigger: { type: "webhook", description: "测试" },
+  });
+  assert.equal(created.status, 201);
+  const id = created.json.id as string;
+  const token = created.json.webhookToken as string;
+  assert.ok(token);
 
-    const malformed = await fetch(server.url + "/api/triggers/webhook/%ZZ", {
+  const malformed = await fetch(server.url + "/api/triggers/webhook/%ZZ", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(malformed.status, 400);
+
+  const unauthorized = await fetch(
+    server.url + "/api/triggers/webhook/" + id,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+  );
+  assert.equal(unauthorized.status, 401);
+
+  const post = (eventId: string): Promise<Response> =>
+    fetch(server.url + "/api/triggers/webhook/" + id, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
+      headers: {
+        "Content-Type": "application/json",
+        "X-HL-Trigger-Token": token,
+        "X-HL-Event-Id": eventId,
+      },
+      body: JSON.stringify({ subject: "新邮件" }),
     });
-    assert.equal(malformed.status, 400);
+  const first = await post("event-1");
+  assert.equal(first.status, 200);
+  assert.equal(((await first.json()) as { accepted: boolean }).accepted, true);
+  const replay = await post("event-1");
+  assert.equal(((await replay.json()) as { accepted: boolean }).accepted, false);
 
-    const unauthorized = await fetch(
-      server.url + "/api/triggers/webhook/" + id,
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
-    );
-    assert.equal(unauthorized.status, 401);
+  const run = await waitRun(server, cookie, id);
+  assert.equal(run.trigger?.kind, "webhook");
+  const inbox = (await call(server, cookie, "/api/inbox")).json as {
+    entries: Array<{ title: string; detail?: string; sourceType?: string }>;
+  };
+  assert.ok(
+    inbox.entries.some(
+      (entry) => entry.title.includes("Webhook 任务") && entry.detail?.includes("主 Bot 定时执行完毕"),
+    ),
+    "webhook 后台任务结果应进收件箱而不是主对话",
+  );
 
-    const post = (eventId: string): Promise<Response> =>
-      fetch(server!.url + "/api/triggers/webhook/" + id, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-HL-Trigger-Token": token,
-          "X-HL-Event-Id": eventId,
-        },
-        body: JSON.stringify({ subject: "新邮件" }),
-      });
-    const first = await post("event-1");
-    assert.equal(first.status, 200);
-    assert.equal(((await first.json()) as { accepted: boolean }).accepted, true);
-    const replay = await post("event-1");
-    assert.equal(((await replay.json()) as { accepted: boolean }).accepted, false);
-
-    const run = await waitRun(server, cookie, id);
-    assert.equal(run.trigger?.kind, "webhook");
-    const inbox = (await call(server, cookie, "/api/inbox")).json as {
-      entries: Array<{ title: string; detail?: string; sourceType?: string }>;
-    };
-    assert.ok(
-      inbox.entries.some(
-        (entry) => entry.title.includes("Webhook 任务") && entry.detail?.includes("主 Bot 定时执行完毕"),
-      ),
-      "webhook 后台任务结果应进收件箱而不是主对话",
-    );
-
-    const rotated = await call(server, cookie, "/api/scheduled-tasks/" + id + "/webhook-token", "POST");
-    assert.equal(rotated.status, 200);
-    assert.notEqual(rotated.json.webhookToken, token);
-  } finally {
-    if (server) await server.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-  }
+  const rotated = await call(server, cookie, "/api/scheduled-tasks/" + id + "/webhook-token", "POST");
+  assert.equal(rotated.status, 200);
+  assert.notEqual(rotated.json.webhookToken, token);
 });
 
 test("scheduled: 拒绝非法输入、未知任务与非 GET 列表请求", async () => {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-sched-edge-"));
-  const dataDir = path.join(workspace, "web");
-  let server: RunningWebServer | null = null;
-  try {
-    server = await start(workspace, dataDir, new ScheduleProvider());
-    const cookie = await authCookie(server);
-    const base = {
-      name: "提醒任务",
-      prompt: "提醒我喝水",
-      botId: "main",
-      repeat: "daily",
-      time: "09:00",
-    };
-    const invalid: Array<Record<string, unknown>> = [
-      {},
-      { ...base, name: "" },
-      { ...base, name: "x".repeat(41) },
-      { ...base, prompt: "p".repeat(2_001) },
-      { ...base, botId: ".." },
-      { ...base, repeat: "monthly" },
-      { ...base, time: "25:00" },
-      { ...base, repeat: "weekly" },
-      { ...base, repeat: "weekly", weekday: 7 },
-    ];
-    for (const body of invalid) {
-      const response = await call(server, cookie, "/api/scheduled-tasks", "POST", body);
-      assert.equal(response.status, 422, JSON.stringify(body));
-      assert.equal(response.json.error.code, "SCHEDULE_INVALID", JSON.stringify(body));
-    }
-
-    assert.equal(
-      (await call(server, cookie, "/api/scheduled-tasks/missing", "PATCH", { name: "x" })).status,
-      404,
-    );
-    assert.equal((await call(server, cookie, "/api/scheduled-tasks/missing", "DELETE")).status, 404);
-    assert.equal(
-      (await call(server, cookie, "/api/scheduled-tasks/missing/run", "POST")).status,
-      404,
-    );
-    assert.equal((await call(server, cookie, "/api/scheduled-tasks", "PUT")).status, 405);
-    assert.equal((await call(server, cookie, "/api/scheduled-tasks/bots", "POST")).status, 405);
-
-    const bots = await call(server, cookie, "/api/scheduled-tasks/bots");
-    assert.equal(bots.status, 200);
-    assert.ok(Array.isArray(bots.json));
-    const list = await call(server, cookie, "/api/scheduled-tasks");
-    assert.equal(list.status, 200);
-    assert.deepEqual(
-      list.json.tasks.filter(
-        (task: { name: string }) => task.name !== "巡视" && task.name !== "记忆维护",
-      ),
-      [],
-    );
-  } finally {
-    if (server) await server.close().catch(() => undefined);
-    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  const host = await createTestHost({
+    provider: new ScheduleProvider(),
+    overrides: scheduleOverrides,
+  });
+  const server = host.server;
+  const cookie = host.cookie;
+  const base = {
+    name: "提醒任务",
+    prompt: "提醒我喝水",
+    botId: "main",
+    repeat: "daily",
+    time: "09:00",
+  };
+  const invalid: Array<Record<string, unknown>> = [
+    {},
+    { ...base, name: "" },
+    { ...base, name: "x".repeat(41) },
+    { ...base, prompt: "p".repeat(2_001) },
+    { ...base, botId: ".." },
+    { ...base, repeat: "monthly" },
+    { ...base, time: "25:00" },
+    { ...base, repeat: "weekly" },
+    { ...base, repeat: "weekly", weekday: 7 },
+  ];
+  for (const body of invalid) {
+    const response = await call(server, cookie, "/api/scheduled-tasks", "POST", body);
+    assert.equal(response.status, 422, JSON.stringify(body));
+    assert.equal(response.json.error.code, "SCHEDULE_INVALID", JSON.stringify(body));
   }
+
+  assert.equal(
+    (await call(server, cookie, "/api/scheduled-tasks/missing", "PATCH", { name: "x" })).status,
+    404,
+  );
+  assert.equal((await call(server, cookie, "/api/scheduled-tasks/missing", "DELETE")).status, 404);
+  assert.equal(
+    (await call(server, cookie, "/api/scheduled-tasks/missing/run", "POST")).status,
+    404,
+  );
+  assert.equal((await call(server, cookie, "/api/scheduled-tasks", "PUT")).status, 405);
+  assert.equal((await call(server, cookie, "/api/scheduled-tasks/bots", "POST")).status, 405);
+
+  const bots = await call(server, cookie, "/api/scheduled-tasks/bots");
+  assert.equal(bots.status, 200);
+  assert.ok(Array.isArray(bots.json));
+  const list = await call(server, cookie, "/api/scheduled-tasks");
+  assert.equal(list.status, 200);
+  assert.deepEqual(
+    list.json.tasks.filter(
+      (task: { name: string }) => task.name !== "巡视" && task.name !== "记忆维护",
+    ),
+    [],
+  );
 });

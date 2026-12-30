@@ -3,46 +3,33 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 import { createGatewayUser, gatewayLogin, inviteGatewayUserToHost, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
-async function start(dir: string, gatewayUrl: string): Promise<RunningWebServer> {
-  return startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    gatewayUrl,
-  });
-}
-
 test("SSE 隔离：viewer 访问 owner 的 bot 事件端点返回 403", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-sse-iso-"));
+  const gatewayDir = await mkdtemp(path.join(os.tmpdir(), "hl-sse-iso-"));
   let gateway: TestGateway | undefined;
-  let server: RunningWebServer | undefined;
   try {
-    gateway = await startTestGateway(dir);
+    gateway = await startTestGateway(gatewayDir);
     const gwBase = gateway.gwBase;
     const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
     await createGatewayUser(gwBase, adminGatewayCookie, "viewer1", "viewer1-pass", "viewer");
-    server = await start(dir, gwBase);
-    const base = server.url.replace(/\/$/, "");
+    const host = await createTestHost({
+      extraServerOptions: { gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
     const login = async (u: string, p: string) => {
-      const r = await fetch(base + "/api/auth/login", {
-        method: "POST", headers: { "content-type": "application/json" },
+      const r = await host.request("/api/auth/login", {
+        method: "POST",
         body: JSON.stringify({ username: u, password: p }),
       });
       assert.equal(r.status, 200);
       return r.headers.get("set-cookie")?.split(";")[0] ?? "";
     };
     const owner = await login("root", "rootpass");
-    const cr = await fetch(base + "/api/bots", {
-      method: "POST", headers: { cookie: owner, "content-type": "application/json" },
+    const cr = await host.request("/api/bots", {
+      method: "POST",
+      headers: { cookie: owner, "content-type": "application/json" },
       body: JSON.stringify({ name: "SecretBot" }),
     });
     assert.equal(cr.status, 201);
@@ -61,8 +48,7 @@ test("SSE 隔离：viewer 访问 owner 的 bot 事件端点返回 403", async ()
     assert.equal(ownerSse.status, 200);
     ctrl.abort();
   } finally {
-    await server?.close();
     await gateway?.gateway.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(gatewayDir, { recursive: true, force: true });
   }
 });

@@ -4,8 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 import { createGatewayUser } from "../fixtures/gateway-auth.ts";
 
 function cookieOf(res: Response): string {
@@ -33,7 +32,7 @@ async function api(
 test("账号模式：本机 Host 登录只允许这台电脑的成员（owner + 受邀成员）", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-host-member-gate-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -48,25 +47,14 @@ test("账号模式：本机 Host 登录只允许这台电脑的成员（owner + 
     );
     await createGatewayUser(gwBase, gwAdminCookie, "alice", "alice-pass", "member");
 
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
+    host = await createTestHost({
+      workspace: path.join(dir, "workspace"),
       dataDir: path.join(dir, "data"),
       botsDir: path.join(dir, "bots"),
       skillsDir: path.join(dir, "skills"),
-      port: 0,
-      gatewayUrl: gwBase,
+      extraServerOptions: { gatewayUrl: gwBase },
     });
-    const base = host.url.replace(/\/$/, "");
+    const base = host.baseUrl;
 
     // owner 登录本机 Host：成功并自动绑定 Host
     const adminLogin = await api(base, "POST", "/api/auth/login", {
@@ -115,7 +103,7 @@ test("账号模式：本机 Host 登录只允许这台电脑的成员（owner + 
     const aliceBots = await api(base, "GET", "/api/bots", { cookie: aliceCookie });
     assert.equal(aliceBots.status, 200);
   } finally {
-    await host?.close();
+    await host?.dispose();
     await gateway?.close();
     await rm(dir, { recursive: true, force: true });
   }

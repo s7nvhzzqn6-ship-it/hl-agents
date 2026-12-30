@@ -1,11 +1,9 @@
-import { test , type TestContext } from "vitest";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
-import os from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { startWebServer, type RunningWebServer } from "@hl/host";
 import type {
   CompletionRequest,
   Provider,
@@ -17,6 +15,7 @@ import type {
   VoiceServerMessage,
 } from "@hl/contracts";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -255,73 +254,29 @@ class FakeRealtimeServer {
   }
 }
 
-interface HostHarness {
-  dir: string;
-  dataDir: string;
-  server: RunningWebServer;
-  cookie: string;
-  botId: string;
-  base: string;
-  call: (route: string, method?: string, body?: unknown) => Promise<{ status: number; json: any }>;
-  cleanup: () => Promise<void>;
+async function api(
+  host: TestHost,
+  route: string,
+  method = "GET",
+  body?: unknown,
+): Promise<{ status: number; json: any }> {
+  const res = await host.request(route, {
+    method,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await res.text();
+  return { status: res.status, json: text ? JSON.parse(text) : null };
 }
 
-async function startHost(
-  t: TestContext,
-  provider: Provider,
-  voice?: unknown,
-): Promise<HostHarness> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-voice-e2e-"));
-  const workspace = path.join(dir, "workspace");
-  await mkdir(workspace, { recursive: true });
-  const dataDir = path.join(dir, "data");
-  const server = await startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace,
-      maxSteps: 4,
-      maxToolCalls: 4,
-      maxContextChars: 200_000,
-      configPath: null,
-    },
-    provider,
-    allowBash: false,
-    dataDir,
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-  });
-  let cleaned = false;
-  const cleanup = async (): Promise<void> => {
-    if (cleaned) return;
-    cleaned = true;
-    await server.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
-      () => undefined,
-    );
-  };
-  t.onTestFinished(cleanup);
+async function botIdOf(host: TestHost): Promise<string> {
+  const response = await host.request("/api/bots");
+  const bots = (await response.json()) as Array<{ id: string }>;
+  return bots[0]?.id ?? "main";
+}
 
-  const cookie = "";
-  const base = server.url.replace(/\/$/, "");
-  const call = async (route: string, method = "GET", body?: unknown) => {
-    const res = await fetch(base + route, {
-      method,
-      headers: { cookie, "Content-Type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const text = await res.text();
-    return { status: res.status, json: text ? JSON.parse(text) : null };
-  };
-  const bots = (await call("/api/bots")).json as Array<{ id: string }>;
-  const botId = bots[0]?.id ?? "main";
-  if (voice !== undefined) {
-    const saved = await call("/api/settings", "PATCH", { voice });
-    assert.equal(saved.status, 200, JSON.stringify(saved.json));
-  }
-  return { dir, dataDir, server, cookie, botId, base, call, cleanup };
+async function configureVoice(host: TestHost, voice: unknown): Promise<void> {
+  const saved = await api(host, "/api/settings", "PATCH", { voice });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
 }
 
 function cascadeVoicePatch(
@@ -612,10 +567,11 @@ class DelegationProvider implements Provider {
   }
 }
 
-test("voice WS：Origin/Bot 校验、CALL_BUSY 与挂断释放（本地设备模式 loopback 自动 owner）", async (t) => {
-  const host = await startHost(t, new FakeProvider([]));
-  try {
-    const url = voiceCallUrl(host.base, host.botId);
+test("voice WS：Origin/Bot 校验、CALL_BUSY 与挂断释放（本地设备模式 loopback 自动 owner）", async () => {
+  const host = await createTestHost({ provider: new FakeProvider([]) });
+  const botId = await botIdOf(host);
+  {
+    const url = voiceCallUrl(host.baseUrl, botId);
 
     // 本地设备模式不再要求 cookie（仅 loopback 自动为本机 owner）；Gateway 模式未登录 401 见 security-tenant
     const badOrigin = await expectOpenFailure(url, {
@@ -625,13 +581,13 @@ test("voice WS：Origin/Bot 校验、CALL_BUSY 与挂断释放（本地设备模
     assert.match(badOrigin, /403|Unexpected server response/i);
 
     const badBot = await expectOpenFailure(
-      voiceCallUrl(host.base, "../x"),
-      { cookie: host.cookie, origin: host.base },
+      voiceCallUrl(host.baseUrl, "../x"),
+      { cookie: host.cookie, origin: host.baseUrl },
     );
     assert.match(badBot, /404|Unexpected server response/i);
 
-    const first = await openVoiceCall(url, { cookie: host.cookie, origin: host.base });
-    const second = await openVoiceCall(url, { cookie: host.cookie, origin: host.base });
+    const first = await openVoiceCall(url, { cookie: host.cookie, origin: host.baseUrl });
+    const second = await openVoiceCall(url, { cookie: host.cookie, origin: host.baseUrl });
     await waitMessage(second, "error", (message) => message.code === "CALL_BUSY", "call busy");
     await waitMessage(second, "ended", (message) => message.reason === "call_busy", "call busy ended");
     const secondClosed = await waitClosed(second);
@@ -641,7 +597,7 @@ test("voice WS：Origin/Bot 校验、CALL_BUSY 与挂断释放（本地设备模
     await waitClosed(first);
     await sleep(100);
 
-    const third = await openVoiceCall(url, { cookie: host.cookie, origin: host.base });
+    const third = await openVoiceCall(url, { cookie: host.cookie, origin: host.baseUrl });
     third.send({ type: "start" });
     await waitMessage(
       third,
@@ -651,12 +607,10 @@ test("voice WS：Origin/Bot 校验、CALL_BUSY 与挂断释放（本地设备模
     );
     await waitMessage(third, "ended", (message) => message.reason === "not_configured");
     await waitClosed(third);
-  } finally {
-    await host.cleanup();
   }
 });
 
-test("级联语音：批量 STT → 流式 TTS SSE → 语音 Turn 落盘与挂断", async (t) => {
+test("级联语音：批量 STT → 流式 TTS SSE → 语音 Turn 落盘与挂断", async () => {
   const upstream = await FakeVoiceHttp.start();
   upstream.sttText = "请检查一下服务状态";
   upstream.holdTts = true;
@@ -667,18 +621,20 @@ test("级联语音：批量 STT → 流式 TTS SSE → 语音 Turn 落盘与挂�
       { type: "done", stopReason: "end" },
     ],
   ]);
-  const host = await startHost(t, provider, cascadeVoicePatch(upstream.url));
+  const host = await createTestHost({ provider });
+  const botId = await botIdOf(host);
+  await configureVoice(host, cascadeVoicePatch(upstream.url));
   try {
-    const call = await openVoiceCall(voiceCallUrl(host.base, host.botId), {
+    const call = await openVoiceCall(voiceCallUrl(host.baseUrl, botId), {
       cookie: host.cookie,
-      origin: host.base,
+      origin: host.baseUrl,
     });
     call.send({ type: "start" });
     const ready = await waitMessage(call, "ready", () => true, "ready");
     assert.equal(ready.engine, "cascade");
     assert.equal(ready.inputSampleRate, 24000);
     assert.equal(ready.outputSampleRate, 24000);
-    assert.equal(ready.bot.id, host.botId);
+    assert.equal(ready.bot.id, botId);
     await waitMessage(call, "state", (message) => message.state === "listening", "listening");
 
     call.sendAudio(Buffer.alloc(2400, 1));
@@ -745,7 +701,7 @@ test("级联语音：批量 STT → 流式 TTS SSE → 语音 Turn 落盘与挂�
     assert.equal(ttsRequests[0]!.json?.input, "你好，语音通话已经连接。");
 
     const snapshot = await waitFor(async () => {
-      const conv = (await host.call(`/api/bots/${host.botId}/conversation`)).json as ConversationSnapshot;
+      const conv = (await api(host, `/api/bots/${botId}/conversation`)).json as ConversationSnapshot;
       const turn = conv.turns.find((entry) => entry.channel === "voice");
       return turn && turn.status === "done" ? conv : null;
     }, 8_000, "voice turn persisted");
@@ -756,14 +712,14 @@ test("级联语音：批量 STT → 流式 TTS SSE → 语音 Turn 落盘与挂�
 
     // 设置页试听/试识别接口复用宿主保存的配置
     upstream.holdTts = false;
-    const ttsTest = await host.call("/api/voice/test/tts", "POST", { text: "测试语音" });
+    const ttsTest = await api(host, "/api/voice/test/tts", "POST", { text: "测试语音" });
     assert.equal(ttsTest.status, 200);
     assert.equal(ttsTest.json.mime, "audio/pcm");
     assert.deepEqual(
       [...Buffer.from(ttsTest.json.audioBase64 as string, "base64")],
       [...Buffer.concat(upstream.ttsChunks)],
     );
-    const sttTest = await host.call("/api/voice/test/stt", "POST", {
+    const sttTest = await api(host, "/api/voice/test/stt", "POST", {
       audioBase64: Buffer.from("RIFF0000WAVE").toString("base64"),
       mime: "audio/wav",
     });
@@ -776,9 +732,9 @@ test("级联语音：批量 STT → 流式 TTS SSE → 语音 Turn 落盘与挂�
     await sleep(100);
 
     // 挂断后同一 Bot 可以立即再次发起通话
-    const again = await openVoiceCall(voiceCallUrl(host.base, host.botId), {
+    const again = await openVoiceCall(voiceCallUrl(host.baseUrl, botId), {
       cookie: host.cookie,
-      origin: host.base,
+      origin: host.baseUrl,
     });
     again.send({ type: "start" });
     await waitMessage(again, "ready", () => true, "second ready");
@@ -786,12 +742,11 @@ test("级联语音：批量 STT → 流式 TTS SSE → 语音 Turn 落盘与挂�
     again.send({ type: "end" });
     await waitClosed(again);
   } finally {
-    await host.cleanup();
     await upstream.close();
   }
 });
 
-test("级联语音：流式 STT 连接失败时回退批量 STT", async (t) => {
+test("级联语音：流式 STT 连接失败时回退批量 STT", async () => {
   const upstream = await FakeVoiceHttp.start();
   upstream.sttText = "批量转写成功";
   const refusing = await startRefusingHttp();
@@ -801,18 +756,19 @@ test("级联语音：流式 STT 连接失败时回退批量 STT", async (t) => {
       { type: "done", stopReason: "end" },
     ],
   ]);
-  const host = await startHost(
-    t,
-    provider,
+  const host = await createTestHost({ provider });
+  const botId = await botIdOf(host);
+  await configureVoice(
+    host,
     cascadeVoicePatch(upstream.url, {
       sttMode: "realtime",
       wsUrl: `ws://127.0.0.1:${new URL(refusing.url).port}/realtime`,
     }),
   );
   try {
-    const call = await openVoiceCall(voiceCallUrl(host.base, host.botId), {
+    const call = await openVoiceCall(voiceCallUrl(host.baseUrl, botId), {
       cookie: host.cookie,
-      origin: host.base,
+      origin: host.baseUrl,
     });
     call.send({ type: "start" });
     await waitMessage(call, "ready", (message) => message.engine === "cascade", "ready");
@@ -839,22 +795,23 @@ test("级联语音：流式 STT 连接失败时回退批量 STT", async (t) => {
     call.send({ type: "end" });
     await waitClosed(call);
   } finally {
-    await host.cleanup();
     await upstream.close();
     await refusing.close();
   }
 });
 
-test("级联语音：barge-in 干净中断且无迟到音频；手动 interrupt 不触发新用户回合", async (t) => {
+test("级联语音：barge-in 干净中断且无迟到音频；手动 interrupt 不触发新用户回合", async () => {
   const upstream = await FakeVoiceHttp.start();
   upstream.sttText = "第一句提问";
   upstream.holdTts = true;
   const provider = new HangingProvider();
-  const host = await startHost(t, provider, cascadeVoicePatch(upstream.url));
+  const host = await createTestHost({ provider });
+  const botId = await botIdOf(host);
+  await configureVoice(host, cascadeVoicePatch(upstream.url));
   try {
-    const call = await openVoiceCall(voiceCallUrl(host.base, host.botId), {
+    const call = await openVoiceCall(voiceCallUrl(host.baseUrl, botId), {
       cookie: host.cookie,
-      origin: host.base,
+      origin: host.baseUrl,
     });
     call.send({ type: "start" });
     await waitMessage(call, "ready", () => true, "ready");
@@ -885,11 +842,11 @@ test("级联语音：barge-in 干净中断且无迟到音频；手动 interrupt 
     );
 
     const firstTurn = await waitFor(async () => {
-      const conv = (await host.call(`/api/bots/${host.botId}/conversation`)).json as ConversationSnapshot;
+      const conv = (await api(host, `/api/bots/${botId}/conversation`)).json as ConversationSnapshot;
       const turn = conv.turns.find((entry) => entry.channel === "voice");
       if (!turn || turn.status === "running") return null;
       const raw = JSON.parse(
-        await readFile(path.join(host.dataDir, "bots", host.botId, "conversation.json"), "utf8"),
+        await readFile(path.join(host.dataDir, "bots", botId, "conversation.json"), "utf8"),
       ) as { turns: Array<{ id: string; status: string }> };
       const saved = raw.turns.find((entry) => entry.id === turn.id);
       return saved?.status === "interrupted" ? turn : null;
@@ -899,7 +856,7 @@ test("级联语音：barge-in 干净中断且无迟到音频；手动 interrupt 
     assert.equal(firstTurn.assistant?.deliveryStatus, "delivered");
     assert.equal(firstTurn.errorCode, undefined);
     const rawAfterBarge = JSON.parse(
-      await readFile(path.join(host.dataDir, "bots", host.botId, "conversation.json"), "utf8"),
+      await readFile(path.join(host.dataDir, "bots", botId, "conversation.json"), "utf8"),
     ) as { messages: Array<{ role: string; content: string }> };
     const messagesAfterBarge = rawAfterBarge.messages.filter((message) => message.role !== "system");
     assert.deepEqual(messagesAfterBarge, [
@@ -957,7 +914,7 @@ test("级联语音：barge-in 干净中断且无迟到音频；手动 interrupt 
     );
 
     const twoTurns = await waitFor(async () => {
-      const conv = (await host.call(`/api/bots/${host.botId}/conversation`)).json as ConversationSnapshot;
+      const conv = (await api(host, `/api/bots/${botId}/conversation`)).json as ConversationSnapshot;
       const turns = conv.turns.filter((entry) => entry.channel === "voice");
       if (turns.length < 2) return null;
       if (turns.some((entry) => entry.status === "running")) return null;
@@ -976,7 +933,7 @@ test("级联语音：barge-in 干净中断且无迟到音频；手动 interrupt 
     );
     assert.equal(sttCount, 2);
     assert.equal(userFinals.length, 2);
-    const finalSnapshot = (await host.call(`/api/bots/${host.botId}/conversation`))
+    const finalSnapshot = (await api(host, `/api/bots/${botId}/conversation`))
       .json as ConversationSnapshot;
     assert.equal(finalSnapshot.turns.filter((entry) => entry.channel === "voice").length, 2);
 
@@ -984,19 +941,20 @@ test("级联语音：barge-in 干净中断且无迟到音频；手动 interrupt 
     call.send({ type: "end" });
     await waitClosed(call);
   } finally {
-    await host.cleanup();
     await upstream.close();
   }
 });
 
-test("实时语音：音频桥接、打断 cancel/truncate、委托不被 barge-in 取消、挂断清理", async (t) => {
+test("实时语音：音频桥接、打断 cancel/truncate、委托不被 barge-in 取消、挂断清理", async () => {
   const upstream = await FakeRealtimeServer.start();
   const provider = new DelegationProvider();
-  const host = await startHost(t, provider, realtimeVoicePatch(upstream.url));
+  const host = await createTestHost({ provider });
+  const botId = await botIdOf(host);
+  await configureVoice(host, realtimeVoicePatch(upstream.url));
   try {
-    const call = await openVoiceCall(voiceCallUrl(host.base, host.botId), {
+    const call = await openVoiceCall(voiceCallUrl(host.baseUrl, botId), {
       cookie: host.cookie,
-      origin: host.base,
+      origin: host.baseUrl,
     });
     call.send({ type: "start" });
     const ready = await waitMessage(call, "ready", () => true, "realtime ready");
@@ -1124,7 +1082,7 @@ test("实时语音：音频桥接、打断 cancel/truncate、委托不被 barge-
       "interrupted assistant final",
     );
     const recorded = await waitFor(async () => {
-      const conv = (await host.call(`/api/bots/${host.botId}/conversation`))
+      const conv = (await api(host, `/api/bots/${botId}/conversation`))
         .json as ConversationSnapshot;
       const turn = conv.turns.find((entry) => entry.channel === "voice");
       return turn && turn.status === "interrupted" ? turn : null;
@@ -1206,7 +1164,7 @@ test("实时语音：音频桥接、打断 cancel/truncate、委托不被 barge-
     );
     const savedDelegation = await waitFor(async () => {
       const raw = JSON.parse(
-        await readFile(path.join(host.dataDir, "bots", host.botId, "conversation.json"), "utf8"),
+        await readFile(path.join(host.dataDir, "bots", botId, "conversation.json"), "utf8"),
       ) as { turns: Array<{ status: string; user?: { content: string }; channel?: string }> };
       const turn = raw.turns.find(
         (entry) => entry.user?.content === "挂断取消任务" && entry.status === "interrupted",
@@ -1215,7 +1173,6 @@ test("实时语音：音频桥接、打断 cancel/truncate、委托不被 barge-
     }, 8_000, "delegation turn interrupted on disk");
     assert.equal(savedDelegation.channel, "voice");
   } finally {
-    await host.cleanup();
     await upstream.close();
   }
 });

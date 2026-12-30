@@ -3,23 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
 import { createGatewayUser, gatewayLogin, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
-
-async function start(dir: string, gatewayUrl: string): Promise<RunningWebServer> {
-  return startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    gatewayUrl,
-  });
-}
+import { createTestHost } from "../fixtures/test-host.ts";
 
 async function loginHost(base: string, username: string, password: string): Promise<string> {
   const res = await fetch(base + "/api/auth/login", {
@@ -53,11 +38,12 @@ async function inviteMemberToHost(gwBase: string, adminCookie: string, memberCoo
 test("伪造/未登录 cookie 在 Gateway 模式下不能访问全局端点", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-security-"));
   let gateway: TestGateway | undefined;
-  let server: RunningWebServer | undefined;
   try {
     gateway = await startTestGateway(dir);
-    server = await start(dir, gateway.gwBase);
-    const base = server.url.replace(/\/$/, "");
+    const host = await createTestHost({
+      extraServerOptions: { gatewayUrl: gateway.gwBase },
+    });
+    const base = host.baseUrl;
     const endpoints = ["/api/settings", "/api/inbox", "/api/search?q=x", "/api/usage", "/api/diagnostics", "/api/remote-connections"];
     for (const endpoint of endpoints) {
       const forged = await fetch(base + endpoint, { headers: { cookie: "hl_session=forged-token" } });
@@ -66,7 +52,6 @@ test("伪造/未登录 cookie 在 Gateway 模式下不能访问全局端点", as
       assert.equal(anon.status, 401, endpoint + " must reject anonymous");
     }
   } finally {
-    await server?.close();
     await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
@@ -75,14 +60,15 @@ test("伪造/未登录 cookie 在 Gateway 模式下不能访问全局端点", as
 test("多租户隔离：搜索/收件箱/委派目标都限定在当前用户", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-security-tenant-"));
   let gateway: TestGateway | undefined;
-  let server: RunningWebServer | undefined;
   try {
     gateway = await startTestGateway(dir);
     const gwBase = gateway.gwBase;
     const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
     await createGatewayUser(gwBase, adminGatewayCookie, "member1", "member1-pass", "member");
-    server = await start(dir, gwBase);
-    const base = server.url.replace(/\/$/, "");
+    const host = await createTestHost({
+      extraServerOptions: { gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
     const owner = await loginHost(base, "root", "rootpass");
     const memberGatewayCookie = await gatewayLogin(gwBase, "member1", "member1-pass");
     await inviteMemberToHost(gwBase, adminGatewayCookie, memberGatewayCookie);
@@ -123,7 +109,6 @@ test("多租户隔离：搜索/收件箱/委派目标都限定在当前用户", 
       assert.equal(res.status, 403, endpoint);
     }
   } finally {
-    await server?.close();
     await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }

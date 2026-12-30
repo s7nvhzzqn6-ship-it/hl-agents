@@ -3,29 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 import type { NodeDeployer } from "../../packages/host/src/node-deployer.ts";
 import { createGatewayUser, gatewayLogin, inviteGatewayUserToHost, startTestGateway, type TestGateway } from "../fixtures/gateway-auth.ts";
 
-async function start(dir: string, deployer: NodeDeployer, gatewayUrl: string) {
-  return startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    nodeDeployer: deployer,
-    gatewayUrl,
-  });
-}
-
 test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-deploy-api-"));
-  let server: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   let gateway: TestGateway | undefined;
   try {
     const calls: Array<{ botId: string; connectionId: string; instanceId: string; credential: string }> = [];
@@ -38,8 +23,11 @@ test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async (
     gateway = await startTestGateway(dir);
     const gwBase = gateway.gwBase;
     await gatewayLogin(gwBase, "root", "rootpass");
-    server = await start(dir, fakeDeployer, gwBase);
-    const base = server.url.replace(/\/$/, "");
+    host = await createTestHost({
+      provider: new FakeProvider([]),
+      extraServerOptions: { nodeDeployer: fakeDeployer, gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
     const loginRes = await fetch(base + "/api/auth/login", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ username: "root", password: "rootpass" }),
@@ -73,7 +61,7 @@ test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async (
     assert.equal(view.deployment.connectionId, "conn-1");
     assert.equal(view.nodeOnline, false);
   } finally {
-    await server?.close();
+    await host?.dispose();
     await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
@@ -81,7 +69,7 @@ test("SSH 部署 API：deploy 下发 → deployment 状态反映归属", async (
 
 test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权限", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-deploy-bind-"));
-  let server: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   let gateway: TestGateway | undefined;
   try {
     const fakeDeployer = { deploy: async () => { throw new Error("should not deploy via SSH"); } } as unknown as NodeDeployer;
@@ -89,8 +77,11 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     const gwBase = gateway.gwBase;
     const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
     await createGatewayUser(gwBase, adminGatewayCookie, "member1", "member1-pass", "member");
-    server = await start(dir, fakeDeployer, gwBase);
-    const base = server.url.replace(/\/$/, "");
+    host = await createTestHost({
+      provider: new FakeProvider([]),
+      extraServerOptions: { nodeDeployer: fakeDeployer, gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
     const login = async (username: string, password: string) => {
       const res = await fetch(base + "/api/auth/login", {
         method: "POST", headers: { "content-type": "application/json" },
@@ -162,7 +153,7 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
     const memberUndeploy = await fetch(base + "/api/bots/" + bot.id + "/undeploy", { method: "POST", headers: { cookie: memberCookie } });
     assert.equal(memberUndeploy.status, 403);
   } finally {
-    await server?.close();
+    await host?.dispose();
     await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }
@@ -170,7 +161,7 @@ test("绑定已有远端 Bot 实例：实例列表 → 绑定 → 撤回 → 权
 
 test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败清理与权限", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-deploy-"));
-  let server: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   let gateway: TestGateway | undefined;
   try {
     const calls: Array<{ connectionId: string; instanceId: string; port: number; credential: string }> = [];
@@ -194,8 +185,11 @@ test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败�
     const gwBase = gateway.gwBase;
     const adminGatewayCookie = await gatewayLogin(gwBase, "root", "rootpass");
     await createGatewayUser(gwBase, adminGatewayCookie, "member2", "member2-pass", "member");
-    server = await start(dir, fakeDeployer, gwBase);
-    const base = server.url.replace(/\/$/, "");
+    host = await createTestHost({
+      provider: new FakeProvider([]),
+      extraServerOptions: { nodeDeployer: fakeDeployer, gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
     const login = async (username: string, password: string) => {
       const res = await fetch(base + "/api/auth/login", {
         method: "POST", headers: { "content-type": "application/json" },
@@ -278,7 +272,7 @@ test("新增远端实例 API：选 SSH 主机部署 → 实例登记 → 失败�
     });
     assert.equal(memberDeploy.status, 403);
   } finally {
-    await server?.close();
+    await host?.dispose();
     await gateway?.gateway.close();
     await rm(dir, { recursive: true, force: true });
   }

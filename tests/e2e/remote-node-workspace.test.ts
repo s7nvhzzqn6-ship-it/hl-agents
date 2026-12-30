@@ -1,12 +1,9 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { startWebServer } from "@hl/host";
 import type { NodeDeployer } from "../../packages/host/src/node-deployer.ts";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 interface FakeNode {
   server: http.Server;
@@ -78,62 +75,53 @@ async function startFakeNode(): Promise<FakeNode> {
   return { server, port: typeof address === "object" && address ? address.port : 0, calls };
 }
 
-test("远端部署 Bot：workspace API 与 git 状态经节点执行器访问远端目录", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-ws-"));
+test("远端部署 Bot：workspace API 与 git 状态经节点执行器访问远端目录", async () => {
   const node = await startFakeNode();
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await new Promise<void>((resolve) => node.server.close(() => resolve()));
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  const fakeDeployer = {
-    deploy: async (target: { botId: string; instanceId: string; port: number }) => ({
-      ok: true, botId: target.botId, instanceId: target.instanceId,
-      remoteHome: "/x", remoteHost: "127.0.0.1",
-      endpoint: `http://127.0.0.1:${node.port}`, started: true,
-    }),
-  } as unknown as NodeDeployer;
-  server = await startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    nodeDeployer: fakeDeployer,
-  });
-  const base = server.url.replace(/\/$/, "");
-  const cookie = "";
-  const headers = { cookie, "content-type": "application/json", origin: base };
-  const created = await fetch(base + "/api/bots", {
-    method: "POST", headers,
-    body: JSON.stringify({ id: "remote-ws-bot", name: "Remote WS Bot" }),
-  });
-  assert.equal(created.status, 201);
-  const deployed = await fetch(base + "/api/bots/remote-ws-bot/deploy", {
-    method: "POST", headers,
-    body: JSON.stringify({ connectionId: "conn-ws", instanceId: "node-ws", port: node.port, workspace: "/remote-ws", templateId: "full" }),
-  });
-  assert.equal(deployed.status, 200, await deployed.clone().text());
+  try {
+    const fakeDeployer = {
+      deploy: async (target: { botId: string; instanceId: string; port: number }) => ({
+        ok: true, botId: target.botId, instanceId: target.instanceId,
+        remoteHome: "/x", remoteHost: "127.0.0.1",
+        endpoint: `http://127.0.0.1:${node.port}`, started: true,
+      }),
+    } as unknown as NodeDeployer;
+    const host = await createTestHost({
+      provider: new FakeProvider([]),
+      extraServerOptions: { nodeDeployer: fakeDeployer },
+    });
+    const base = host.baseUrl;
+    const cookie = host.cookie;
+    const headers = { cookie, "content-type": "application/json", origin: base };
+    const created = await fetch(base + "/api/bots", {
+      method: "POST", headers,
+      body: JSON.stringify({ id: "remote-ws-bot", name: "Remote WS Bot" }),
+    });
+    assert.equal(created.status, 201);
+    const deployed = await fetch(base + "/api/bots/remote-ws-bot/deploy", {
+      method: "POST", headers,
+      body: JSON.stringify({ connectionId: "conn-ws", instanceId: "node-ws", port: node.port, workspace: "/remote-ws", templateId: "full" }),
+    });
+    assert.equal(deployed.status, 200, await deployed.clone().text());
 
-  const info = await (await fetch(base + "/api/bots/remote-ws-bot/workspace/info", { headers: { cookie } })).json() as { root: string; available: boolean };
-  assert.deepEqual(info, { root: "remote-ws", available: true });
-  const tree = await (await fetch(base + "/api/bots/remote-ws-bot/workspace/tree", { headers: { cookie } })).json() as {
-    root: string; entries: Array<{ name: string; path: string; kind: string; size?: number }>;
-  };
-  assert.equal(tree.root, "remote-ws");
-  assert.deepEqual(tree.entries, [{ name: "hello.txt", path: "hello.txt", kind: "file", size: 6 }]);
-  const download = await fetch(base + "/api/bots/remote-ws-bot/workspace/file?path=hello.txt", { headers: { cookie } });
-  assert.equal(download.status, 200);
-  assert.equal(await download.text(), "hello\n");
-  const git = await (await fetch(base + "/api/bots/remote-ws-bot/workspace/git-status", { headers: { cookie } })).json() as {
-    available: boolean; branch: string; changes: Array<{ path: string; mark: string }>;
-  };
-  assert.equal(git.available, true);
-  assert.equal(git.branch, "main");
-  assert.equal(git.changes[0]?.path, "hello.txt");
-  // git 状态必须经节点 /exec（远端工作区），不是宿主本地 git
-  assert.ok(node.calls.some((call) => call.path.endsWith("/exec") && String(call.body.command ?? "").includes("git")));
+    const info = await (await fetch(base + "/api/bots/remote-ws-bot/workspace/info", { headers: { cookie } })).json() as { root: string; available: boolean };
+    assert.deepEqual(info, { root: "remote-ws", available: true });
+    const tree = await (await fetch(base + "/api/bots/remote-ws-bot/workspace/tree", { headers: { cookie } })).json() as {
+      root: string; entries: Array<{ name: string; path: string; kind: string; size?: number }>;
+    };
+    assert.equal(tree.root, "remote-ws");
+    assert.deepEqual(tree.entries, [{ name: "hello.txt", path: "hello.txt", kind: "file", size: 6 }]);
+    const download = await fetch(base + "/api/bots/remote-ws-bot/workspace/file?path=hello.txt", { headers: { cookie } });
+    assert.equal(download.status, 200);
+    assert.equal(await download.text(), "hello\n");
+    const git = await (await fetch(base + "/api/bots/remote-ws-bot/workspace/git-status", { headers: { cookie } })).json() as {
+      available: boolean; branch: string; changes: Array<{ path: string; mark: string }>;
+    };
+    assert.equal(git.available, true);
+    assert.equal(git.branch, "main");
+    assert.equal(git.changes[0]?.path, "hello.txt");
+    // git 状态必须经节点 /exec（远端工作区），不是宿主本地 git
+    assert.ok(node.calls.some((call) => call.path.endsWith("/exec") && String(call.body.command ?? "").includes("git")));
+  } finally {
+    await new Promise<void>((resolve) => node.server.close(() => resolve()));
+  }
 });

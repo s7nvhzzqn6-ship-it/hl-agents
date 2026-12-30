@@ -4,8 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function cookieJar(res: Response, jar = new Map<string, string>()): Map<string, string> {
   const rawList =
@@ -68,40 +67,9 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
   throw new Error("waitFor timeout" + (lastError ? ": " + String(lastError) : ""));
 }
 
-async function startHost(
-  dir: string,
-  gateway: { url: string; hostId: string; hostSecret: string },
-): Promise<RunningWebServer> {
-  return startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace: path.join(dir, "workspace"),
-      maxSteps: 4,
-      maxToolCalls: 4,
-      configPath: null,
-    },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    gatewayUrl: gateway.url,
-    gateway: {
-      url: gateway.url,
-      hostId: gateway.hostId,
-      hostSecret: gateway.hostSecret,
-    },
-  });
-}
-
 test("2026 用户入口：选中的非主电脑离线时不会回退到主电脑执行操作", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gateway-remote-client-"));
   let gateway: RunningGateway | undefined;
-  let hostA: RunningWebServer | undefined;
-  let hostB: RunningWebServer | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -129,15 +97,17 @@ test("2026 用户入口：选中的非主电脑离线时不会回退到主电脑
       hostSecrets[id] = registered.body.hostSecret as string;
     }
 
-    hostA = await startHost(path.join(dir, "host-a"), {
-      url: gwBase,
-      hostId: "pc-a",
-      hostSecret: hostSecrets["pc-a"]!,
+    const hostA = await createTestHost({
+      extraServerOptions: {
+        gatewayUrl: gwBase,
+        gateway: { url: gwBase, hostId: "pc-a", hostSecret: hostSecrets["pc-a"]! },
+      },
     });
-    hostB = await startHost(path.join(dir, "host-b"), {
-      url: gwBase,
-      hostId: "pc-b",
-      hostSecret: hostSecrets["pc-b"]!,
+    const hostB = await createTestHost({
+      extraServerOptions: {
+        gatewayUrl: gwBase,
+        gateway: { url: gwBase, hostId: "pc-b", hostSecret: hostSecrets["pc-b"]! },
+      },
     });
 
     const jar = cookieJar(
@@ -171,17 +141,16 @@ test("2026 用户入口：选中的非主电脑离线时不会回退到主电脑
 
     // Bot 确实落在 B，而不是主电脑 A。
     const adminCookieHeader = jarHeader(adminGwCookie);
-    const botsB = await api(hostB.url.replace(/\/$/, ""), "GET", "/api/bots", { cookie: adminCookieHeader });
+    const botsB = await api(hostB.baseUrl, "GET", "/api/bots", { cookie: adminCookieHeader });
     assert.equal(botsB.status, 200);
     assert.ok(botsB.body.some((bot: any) => bot.id === createdId));
-    const botsA = await api(hostA.url.replace(/\/$/, ""), "GET", "/api/bots", { cookie: adminCookieHeader });
+    const botsA = await api(hostA.baseUrl, "GET", "/api/bots", { cookie: adminCookieHeader });
     assert.equal(botsA.status, 200);
     assert.ok(!botsA.body.some((bot: any) => bot.id === createdId));
     const aCountBefore = botsA.body.length;
 
     // B 离线后，选择 B 的 cookie 不能静默路由到仍在线的 A。
     await hostB.close();
-    hostB = undefined;
     await waitFor(async () => {
       const state = await api(entry, "GET", "/portal-api/state", { cookie: jarHeader(jar) });
       const host = Array.isArray(state.body?.hosts)
@@ -201,13 +170,11 @@ test("2026 用户入口：选中的非主电脑离线时不会回退到主电脑
     });
     assert.equal(blockedCreate.status, 409);
 
-    const botsAAfter = await api(hostA.url.replace(/\/$/, ""), "GET", "/api/bots", { cookie: adminCookieHeader });
+    const botsAAfter = await api(hostA.baseUrl, "GET", "/api/bots", { cookie: adminCookieHeader });
     assert.equal(botsAAfter.status, 200);
     assert.equal(botsAAfter.body.length, aCountBefore);
     assert.ok(!botsAAfter.body.some((bot: any) => bot.name === "WrongHostBot"));
   } finally {
-    await hostB?.close().catch(() => undefined);
-    await hostA?.close().catch(() => undefined);
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

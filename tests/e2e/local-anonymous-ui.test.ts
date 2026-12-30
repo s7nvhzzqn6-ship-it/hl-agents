@@ -3,31 +3,21 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { chromium } from "playwright";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { chromium, type Browser, type BrowserContext } from "playwright";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
 test("本地匿名模式 UI：不登录、不显示 Gateway/好友入口，也不请求 Gateway 接口", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-local-ui-"));
-  let server: RunningWebServer | undefined;
-  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let host: TestHost | undefined;
+  let browser: Browser | undefined;
+  let context: BrowserContext | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 2,
-        maxToolCalls: 2,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
+    host = await createTestHost({
+      workspace: path.join(dir, "workspace"),
       dataDir: path.join(dir, "data"),
       botsDir: path.join(dir, "bots"),
       skillsDir: path.join(dir, "skills"),
-      port: 0,
+      overrides: { maxSteps: 2, maxToolCalls: 2 },
     });
     try {
       browser = await chromium.launch({ headless: true });
@@ -37,7 +27,7 @@ test("本地匿名模式 UI：不登录、不显示 Gateway/好友入口，也�
     }
     const pageErrors: string[] = [];
     const gatewayRequests: string[] = [];
-    const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+    context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
     const page = await context.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.message));
     page.on("request", (request) => {
@@ -47,7 +37,7 @@ test("本地匿名模式 UI：不登录、不显示 Gateway/好友入口，也�
       }
     });
 
-    await page.goto(server.url + "/", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/", { waitUntil: "domcontentloaded" });
     await page.waitForSelector("textarea", { timeout: 15_000 });
     const text = await page.locator("body").innerText();
     assert.doesNotMatch(text, /需要登录 Gateway|登录后继续|好友管理|尚未连接 Gateway/);
@@ -69,9 +59,11 @@ test("本地匿名模式 UI：不登录、不显示 Gateway/好友入口，也�
     assert.deepEqual(gatewayRequests, [], "本地匿名模式不应请求 Gateway 接口：" + gatewayRequests.join(", "));
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();
+    context = undefined;
   } finally {
+    if (context) await context.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
+    await host?.dispose();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
