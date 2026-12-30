@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type {
+  CapabilityGapView,
   DiagnosisView,
   LearningAuditView,
   LearningDeadLetterView,
@@ -70,6 +71,46 @@ const IMPROVEMENT_LABEL: Record<string, string> = {
   rejected: "已拒绝",
   rolled_back: "已回滚",
 };
+
+export function LearningCapabilityGaps({ items }: { items: CapabilityGapView[] }) {
+  const open = items.filter((item) => item.status === "open");
+  return (
+    <SectionCard
+      title="能力缺口"
+      hint="复盘发现反复失败或绕行时缺少的可复用能力；可据此补齐技能或工具"
+      count={open.length}
+    >
+      {open.length === 0 ? (
+        <EmptyLine text="暂未发现能力缺口。反复失败或被迫写一次性脚本时，复盘会记录下来。" />
+      ) : (
+        <div className="space-y-1.5">
+          {open.map((gap) => (
+            <div
+              key={gap.id}
+              className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 break-words text-[12px] font-medium text-[var(--text-1)]">
+                  {gap.summary}
+                </span>
+                {gap.suggestedSkill ? (
+                  <Badge tone="info">技能建议 {gap.suggestedSkill}</Badge>
+                ) : null}
+              </div>
+              <div className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-2)]">
+                缺少：{gap.missingCapability}
+              </div>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-[var(--text-3)]">
+                <span>出现 {gap.count} 次</span>
+                <span>最近 {formatDateTime(gap.lastSeenAt)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </SectionCard>
+  );
+}
 
 export function LearningImprovements({ items }: { items: LearningImprovementView[] }) {
   return (

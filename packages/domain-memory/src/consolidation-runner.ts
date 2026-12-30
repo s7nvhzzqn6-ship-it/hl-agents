@@ -737,6 +737,24 @@ async function applyReflectItemInner(
         trace,
       );
       usage = mergeUsage(usage, result.usage);
+      if (result.capabilityGaps.length > 0) {
+        try {
+          await ctx.learning.recordCapabilityGaps(botId, turnId, result.capabilityGaps);
+          ctx.logger?.({
+            event: "web.learning.capability_gaps",
+            botId,
+            turnId,
+            count: result.capabilityGaps.length,
+          });
+        } catch (error) {
+          ctx.logger?.({
+            event: "web.learning.capability_gaps_error",
+            botId,
+            turnId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       // 深度复盘没有任何写入 → 降级为轻度记录，避免坏经验污染。
       const final = finalizeDepth({ routed: "deep", wrote: result.written.length > 0 || result.rules.length > 0 || result.preferences.length > 0 });
       if (final.route) routes.push(final.route);

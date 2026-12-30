@@ -796,6 +796,13 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               "video_frames",
               "video_open",
               "video_transcribe",
+              // 后台命令任务与 bash 同属执行基础设施，避免历史 enabledTools 白名单把它静默挡掉
+              "job_start",
+              "job_status",
+              "job_output",
+              "job_wait",
+              "job_stop",
+              "job_list",
               // 思考/执行分工时委派工具常驻，避免历史 enabledTools 白名单把它挡掉
               ...(splitEnabled ? [DELEGATE_TASK_TOOL_NAME] : []),
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，

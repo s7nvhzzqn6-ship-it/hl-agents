@@ -12,6 +12,14 @@ export interface SkillRoot {
   origin: SkillOrigin;
 }
 
+export type SkillAssetKind = "script" | "template";
+
+export interface SkillAsset {
+  name: string;
+  kind: SkillAssetKind;
+  content: string;
+}
+
 export interface SkillMeta {
   /** 技能唯一名（frontmatter.name） */
   name: string;
@@ -31,6 +39,8 @@ export interface SkillMeta {
   dir: string;
   /** SKILL.md 绝对路径 */
   path: string;
+  /** 附带资产名（assets/ 下的脚本与模板） */
+  assetNames?: string[];
 }
 
 export interface SkillBody {
@@ -39,6 +49,8 @@ export interface SkillBody {
   body: string;
   /** 正文超过上限被截断 */
   truncated: boolean;
+  /** 技能目录 assets/ 下加载的脚本与模板 */
+  assets?: SkillAsset[];
 }
 
 export interface ParsedSkillMeta {
@@ -74,6 +86,49 @@ const MAX_SKILLS = 500;
 const MAX_SKILL_BYTES = 256 * 1024;
 const DEFAULT_MAX_BODY_BYTES = 48 * 1024;
 const MAX_WARNINGS = 50;
+const MAX_SKILL_ASSETS = 5;
+const MAX_ASSET_CHARS = 16 * 1024;
+const MAX_ASSETS_TOTAL_CHARS = 32 * 1024;
+const ASSET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SCRIPT_ASSET_EXTENSIONS = new Set([".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1"]);
+const TEMPLATE_ASSET_EXTENSIONS = new Set([
+  ".md", ".txt", ".json", ".yaml", ".yml", ".template", ".tpl", ".csv",
+]);
+
+function assetExtension(name: string): string {
+  const index = name.lastIndexOf(".");
+  return index <= 0 ? "" : name.slice(index).toLowerCase();
+}
+
+/** 资产名合法时返回推断的类型（脚本扩展名→script，其余模板→template），否则 null。 */
+export function skillAssetKindOf(name: string): SkillAssetKind | null {
+  if (!ASSET_NAME_RE.test(name)) return null;
+  const ext = assetExtension(name);
+  if (SCRIPT_ASSET_EXTENSIONS.has(ext)) return "script";
+  if (TEMPLATE_ASSET_EXTENSIONS.has(ext)) return "template";
+  return null;
+}
+
+function assetFenceLanguage(name: string): string {
+  const ext = assetExtension(name);
+  if (ext === ".sh" || ext === ".bash") return "bash";
+  if (ext === ".py") return "python";
+  if (ext === ".js" || ext === ".mjs" || ext === ".cjs") return "javascript";
+  if (ext === ".ts") return "typescript";
+  if (ext === ".ps1") return "powershell";
+  if (ext === ".json") return "json";
+  if (ext === ".yaml" || ext === ".yml") return "yaml";
+  if (ext === ".md") return "markdown";
+  if (ext === ".csv") return "csv";
+  return "";
+}
+
+/** 选择不会被资产内容提前闭合的代码围栏。 */
+function assetFence(content: string): string {
+  let longest = 0;
+  for (const match of content.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
+  return "`".repeat(Math.max(3, longest + 1));
+}
 const COMMAND_TOKEN_RE = /^[A-Za-z][A-Za-z0-9_.-]{1,63}$/;
 /** 出现在命令位置也不该触发技能预检的通用 shell 命令/词：它们只是碰巧和触发词同名。 */
 const GENERIC_COMMAND_WORDS = new Set([
@@ -265,12 +320,62 @@ export class SkillRegistry {
       parsed.body,
       this.options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     );
+    const assets = await this.loadAssets(meta.dir);
     return {
       name: meta.name,
       origin: meta.origin,
       body: clipped.text,
       truncated: clipped.truncated,
+      ...(assets.length > 0 ? { assets } : {}),
     };
+  }
+
+  /** 读取技能目录 assets/ 下的脚本与模板；目录缺失视为没有资产。 */
+  private async loadAssets(dir: string): Promise<SkillAsset[]> {
+    const assetsDir = this.fs.path.join(dir, "assets");
+    let entries: FsDirent[];
+    try {
+      entries = await this.fs.readdir(assetsDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const candidates = entries
+      .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+      .map((entry) => ({ entry, kind: skillAssetKindOf(entry.name) }))
+      .filter((item): item is { entry: FsDirent; kind: SkillAssetKind } => item.kind !== null)
+      .sort((a, b) => a.entry.name.localeCompare(b.entry.name))
+      .slice(0, MAX_SKILL_ASSETS);
+    const assets: SkillAsset[] = [];
+    let total = 0;
+    for (const { entry, kind } of candidates) {
+      let content: string;
+      try {
+        content = await this.fs.readFile(this.fs.path.join(assetsDir, entry.name), "utf8");
+      } catch {
+        continue;
+      }
+      if (content.length > MAX_ASSET_CHARS) continue;
+      if (total + content.length > MAX_ASSETS_TOTAL_CHARS) continue;
+      total += content.length;
+      assets.push({ name: entry.name, kind, content });
+    }
+    return assets.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** 仅列资产名（扫描元数据用），不读取内容。 */
+  private async listAssetNames(dir: string): Promise<string[]> {
+    const assetsDir = this.fs.path.join(dir, "assets");
+    try {
+      const entries = await this.fs.readdir(assetsDir, { withFileTypes: true });
+      return entries
+        .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+        .map((entry) => entry.name)
+        .filter((name) => skillAssetKindOf(name) !== null)
+        .sort((a, b) => a.localeCompare(b))
+        .slice(0, MAX_SKILL_ASSETS);
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -427,12 +532,14 @@ export class SkillRegistry {
       );
       return;
     }
+    const assetNames = await this.listAssetNames(dir);
     out.set(parsed.meta.name, {
       ...parsed.meta,
       whenToUse: whenToUseOf(parsed.meta),
       origin,
       dir,
       path: file,
+      ...(assetNames.length > 0 ? { assetNames } : {}),
     });
   }
 }
@@ -501,6 +608,8 @@ export interface SkillAuthorInput {
   description?: string;
   triggers?: string[];
   body?: string;
+  /** 技能资产；update 时提供则整体替换现有 assets，省略则保留原有资产 */
+  assets?: Array<{ name: string; kind?: SkillAssetKind; content: string }>;
 }
 
 export interface SkillAuthorResult {
@@ -557,6 +666,26 @@ export function createSkillTools(
           ? `本技能提供的封装命令/别名：${commands.slice(0, 12).join(" / ")}。\n` +
             "优先使用这些封装命令完成对应操作，不要用底层裸命令、其它临时别名或自写驱动脚本替代。\n"
           : "";
+        const assets = skill.assets ?? [];
+        const assetSection = assets.length
+          ? "\n\n## 技能资产（assets）\n\n" +
+            "将资产写入工作区 scripts/ 后执行；需要复用可加一行 `# skill-asset: <skill>/<name>` 标记。\n\n" +
+            assets
+              .map((asset) => {
+                const fence = assetFence(asset.content);
+                const lang = assetFenceLanguage(asset.name);
+                const body = asset.content.endsWith("\n") ? asset.content.slice(0, -1) : asset.content;
+                return `### ${asset.name} (${asset.kind})\n\n${fence}${lang}\n${body}\n${fence}`;
+              })
+              .join("\n\n")
+          : "";
+        const assetMeta = assets.length
+          ? assets.map((asset) => ({
+              name: asset.name,
+              kind: asset.kind,
+              bytes: Buffer.byteLength(asset.content, "utf8"),
+            }))
+          : undefined;
         return {
           ok: true,
           content:
@@ -564,9 +693,14 @@ export function createSkillTools(
             "以下是该技能的流程与命令依据：优先按正文步骤执行；若与用户当前消息或安全规则冲突，以用户消息和安全规则为准。\n" +
             commandHint +
             "---\n" +
-            skill.body,
+            skill.body +
+            assetSection,
           truncated: skill.truncated,
-          meta: { skill: skill.name, origin: skill.origin },
+          meta: {
+            skill: skill.name,
+            origin: skill.origin,
+            ...(assetMeta ? { assets: assetMeta } : {}),
+          },
         };
       } catch (error) {
         return skillToolFailure(error);
@@ -616,7 +750,7 @@ export function createSkillTools(
     ? {
         name: "skill_author",
         description:
-          "Create, rewrite or remove a self-authored skill. Only skills authored by this bot can be changed; user-installed skills are read-only. Body must include sections: 触发条件 / 前置检查 / 步骤 / 验证 / 已知坑.",
+          "Create, rewrite or remove a self-authored skill. Only skills authored by this bot can be changed; user-installed skills are read-only. Body must include sections: 触发条件 / 前置检查 / 步骤 / 验证 / 已知坑. Optional assets (scripts/templates) can be attached; on update, providing assets replaces the whole asset set, omitting assets keeps the existing ones.",
         risk: "write",
         idempotent: false,
         inputSchema: {
@@ -638,6 +772,28 @@ export function createSkillTools(
               type: "string",
               description:
                 "Markdown body with 触发条件 / 前置检查 / 步骤 / 验证 / 已知坑 sections",
+            },
+            assets: {
+              type: "array",
+              description:
+                "Optional attached assets (max 5; script/template files). Allowed script extensions: .sh .bash .py .js .mjs .cjs .ts .ps1; template/other: .md .txt .json .yaml .yml .template .tpl .csv. Each ≤16KB chars, total ≤32KB. On update, providing assets replaces the existing asset set; omitting keeps existing assets.",
+              items: {
+                type: "object",
+                properties: {
+                  name: {
+                    type: "string",
+                    description: "File name only (no path separators), e.g. run.sh or report.md",
+                  },
+                  kind: {
+                    type: "string",
+                    enum: ["script", "template"],
+                    description: "Optional; inferred from the file extension when omitted",
+                  },
+                  content: { type: "string", description: "File content (≤16KB chars)" },
+                },
+                required: ["name", "content"],
+                additionalProperties: false,
+              },
             },
           },
           required: ["action"],
@@ -670,6 +826,21 @@ export function createSkillTools(
                   .filter(Boolean)
                   .slice(0, 8)
               : undefined;
+            const assets = Array.isArray(input.assets)
+              ? input.assets
+                  .filter((item): item is Record<string, unknown> =>
+                    typeof item === "object" && item !== null && !Array.isArray(item),
+                  )
+                  .map((item) => {
+                    const assetKind: SkillAssetKind | undefined =
+                      item.kind === "script" || item.kind === "template" ? item.kind : undefined;
+                    return {
+                      name: typeof item.name === "string" ? item.name.trim() : "",
+                      ...(assetKind ? { kind: assetKind } : {}),
+                      content: typeof item.content === "string" ? item.content : "",
+                    };
+                  })
+              : undefined;
             if (action === "create") {
               if (!description) return fail("INVALID_ARGS", "description is required for create");
               if (!body) return fail("INVALID_ARGS", "body is required for create");
@@ -677,8 +848,14 @@ export function createSkillTools(
                 return fail("INVALID_ARGS", "triggers is required for create");
               }
             }
-            if (action === "update" && !description && !triggers && !body) {
-              return fail("INVALID_ARGS", "update needs description, triggers or body");
+            if (
+              action === "update" &&
+              !description &&
+              !triggers &&
+              !body &&
+              assets === undefined
+            ) {
+              return fail("INVALID_ARGS", "update needs description, triggers, body or assets");
             }
             const result = await options.author!({
               action: action as "create" | "update" | "delete",
@@ -686,6 +863,7 @@ export function createSkillTools(
               description,
               triggers,
               body,
+              ...(assets !== undefined ? { assets } : {}),
             });
             return {
               ok: result.ok,

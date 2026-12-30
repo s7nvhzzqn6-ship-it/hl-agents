@@ -22,6 +22,7 @@ import {
 } from "../hooks/useLearning.ts";
 import {
   LearningAudit,
+  LearningCapabilityGaps,
   LearningDeadLetters,
   LearningDiagnosis,
   LearningImprovements,
@@ -289,6 +290,7 @@ export function LearningSection({ botId, models }: { botId: string; models: stri
         </CardContent>
       </Card>
 
+      <LearningCapabilityGaps items={view.capabilityGaps ?? []} />
       <LearningImprovements items={view.improvements} />
       <LearningDiagnosis items={view.diagnosis} />
       <LearningRules

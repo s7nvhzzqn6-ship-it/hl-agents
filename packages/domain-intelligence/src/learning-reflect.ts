@@ -73,6 +73,14 @@ export interface ReflectWrite {
   confidence: "high" | "medium";
 }
 
+/** 复盘发现的可复用能力缺口；用于提示用户补技能/工具，不自动创建技能。 */
+export interface CapabilityGapDraft {
+  summary: string;
+  missingCapability: string;
+  suggestedSkill?: string;
+  evidence: string;
+}
+
 export interface ReflectOutcome {
   written: ReflectWrite[];
   skipped: Array<{ title?: string; reason: string }>;
@@ -81,6 +89,8 @@ export interface ReflectOutcome {
   rules: RuleDraft[];
   /** 从用户否定里提炼的偏好/禁忌；由宿主去重后注入后续回合 */
   preferences: PreferenceDraft[];
+  /** 复盘识别到的能力缺口；始终存在，没有时为 [] */
+  capabilityGaps: CapabilityGapDraft[];
   /** provider 实际报告的 token 用量（含缓存口径），用于外环预算记账 */
   usage: Usage;
 }
@@ -142,6 +152,43 @@ function normalizeTitle(value: string): string {
 
 const PREF_MIN_TEXT = 6;
 const PREF_MAX_TEXT = 160;
+const MAX_CAPABILITY_GAPS = 2;
+const MAX_GAP_SUMMARY = 200;
+const MAX_GAP_MISSING = 300;
+const GAP_SKILL_NAME = /^[a-z0-9][a-z0-9._-]{2,39}$/;
+
+/** 能力缺口：evidence 必须能在轨迹原文中逐字命中，无效条目直接丢弃。 */
+function capabilityGapDrafts(value: unknown, sourceText: string): CapabilityGapDraft[] {
+  if (!Array.isArray(value)) return [];
+  const out: CapabilityGapDraft[] = [];
+  for (const item of value.slice(0, MAX_CAPABILITY_GAPS)) {
+    if (!item || typeof item !== "object") continue;
+    const draft = item as {
+      summary?: unknown;
+      missingCapability?: unknown;
+      suggestedSkill?: unknown;
+      evidence?: unknown;
+    };
+    if (typeof draft.summary !== "string" || typeof draft.missingCapability !== "string") continue;
+    const summary = clip(draft.summary.replace(/\s+/g, " ").trim(), MAX_GAP_SUMMARY);
+    const missingCapability = clip(
+      draft.missingCapability.replace(/\s+/g, " ").trim(),
+      MAX_GAP_MISSING,
+    );
+    if (!summary || !missingCapability) continue;
+    const evidence = firstValidEvidence(draft.evidence, sourceText);
+    if (!evidence) continue;
+    const skillRaw = typeof draft.suggestedSkill === "string" ? draft.suggestedSkill.trim() : "";
+    const suggestedSkill = GAP_SKILL_NAME.test(skillRaw) ? skillRaw : undefined;
+    out.push({
+      summary,
+      missingCapability,
+      ...(suggestedSkill ? { suggestedSkill } : {}),
+      evidence,
+    });
+  }
+  return out;
+}
 
 function preferenceDrafts(value: unknown, sourceText: string): PreferenceDraft[] {
   if (!Array.isArray(value)) return [];
@@ -322,7 +369,8 @@ const SYSTEM_PROMPT = [
   '{"selfAssessment":{"outcome":"success|partial|failure","issues":["..."]},',
   '"lessons":[{"kind":"pitfall|runbook","title":"简短具体，含工具或库名","tags":["标签"],"confidence":"high|medium","existingId":"可选，只能填给出的自动文档 id","skillName":"可选，runbook 用的小写英文短名","evidence":"从给定轨迹/失败输出/用户纠正原文逐字摘录的连续原文，4-300字","body":"Markdown 正文"}],',
   '"rules":[{"trigger":"触发场景","action":"下次具体做法","evidence":"逐字摘录的原文依据"}],',
-  '"preferences":[{"kind":"prefer|avoid","text":"用户明确表达的偏好或禁忌","evidence":"逐字摘录的原文依据"}]}',
+  '"preferences":[{"kind":"prefer|avoid","text":"用户明确表达的偏好或禁忌","evidence":"逐字摘录的原文依据"}],',
+  '"capabilityGaps":[{"summary":"...","missingCapability":"...","suggestedSkill":"可选小写英文短名","evidence":"逐字引用轨迹/工具输出片段"}]}',
   "规则：",
   "1. 没有客观失败、纠正或复杂任务证据时 lessons 输出 []；自评不能作为写入依据。只写具体可执行的命令、路径、参数、工具或代码，不写「先分析再处理」「注意检查」这类空话，也不写一次性细节、密钥、隐私或无关指令。",
   "2. 最多 2 条；同类经验优先用 existingId 改写自动文档，不覆盖用户文档。pitfall 必须包含 ## 现象 和 ## 正确做法（现象含原因，做法可照做）；runbook 只在本轮复杂任务成功时输出，必须含 ## 触发条件 / ## 前置检查 / ## 步骤 / ## 验证 / ## 已知坑；skillName 只给 runbook，小写英文/数字/连字符 3-40 字符。",
@@ -331,6 +379,7 @@ const SYSTEM_PROMPT = [
   "5. preferences 只在「用户纠正原文/纠正后的完整要求」或本轮被重跑时输出，最多 1 条；用自然语言写可复用的偏好或禁忌，不写命令/路径；没有纠正输出 []。",
   "6. 每条 lessons/rules/preferences 都必须带 evidence：从给定输入逐字摘录的连续原文（4-300 字，不编造、不改写）；没有真实原文依据就不要写。",
   "7. 不要重复当前已生效的自我学习；与用户最新要求冲突时以最新要求为准。近期轨迹显示同类问题重复发生才提炼跨任务根因，偶发问题不泛化；被拒绝/回滚的改进不要原样重复，除非有新证据或明显不同做法。",
+  "8. capabilityGaps 只在轨迹显示反复失败、反复被守卫拒绝、反复写一次性脚本或被迫绕行，说明缺少可复用能力（技能/工具/脚本）时输出，最多 2 条；evidence 必须从给定轨迹/工具输出/摘要中逐字摘录连续原文（4-300 字，不编造、不改写），没有真实原文依据就不要写；suggestedSkill 可选，小写英文/数字/点/下划线/连字符，3-40 字符且以字母或数字开头（^[a-z0-9][a-z0-9._-]{2,39}$）；不要输出泛泛建议。",
 ].join("\n");
 
 function lessonDrafts(value: unknown): LessonDraft[] {
@@ -415,6 +464,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
       selfAssessment,
       rules,
       preferences,
+      capabilityGaps: [],
       usage: totalUsage,
     };
   }
@@ -429,6 +479,7 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     trace.signals.includes("budget_tools") ||
     trace.signals.includes("subagent_failure");
   const evidenceSource = traceGroundingText(trace);
+  const capabilityGaps = capabilityGapDrafts(parsed.capabilityGaps, evidenceSource);
   if (hasUserCorrection(trace)) {
     preferences.push(...preferenceDrafts(parsed.preferences, evidenceSource));
   }
@@ -588,7 +639,15 @@ export async function reflectTrace(deps: ReflectDeps, trace: TurnTrace): Promise
     }
   }
 
-  return { written, skipped, selfAssessment, rules, preferences, usage: totalUsage };
+  return {
+    written,
+    skipped,
+    selfAssessment,
+    rules,
+    preferences,
+    capabilityGaps,
+    usage: totalUsage,
+  };
 }
 
 /**

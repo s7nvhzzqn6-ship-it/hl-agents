@@ -38,6 +38,14 @@ export type {
 } from "./connectors/index.ts";
 export {
   createBashTool,
+  createJobTools,
+  JOB_LIST_TOOL_NAME,
+  JOB_OUTPUT_TOOL_NAME,
+  JOB_START_TOOL_NAME,
+  JOB_STATUS_TOOL_NAME,
+  JOB_STOP_TOOL_NAME,
+  JOB_WAIT_TOOL_NAME,
+  type JobToolsOptions,
   createRunScriptTool,
   createBrowserRuntime,
   createBrowserTool,
@@ -211,6 +219,8 @@ export {
 export type {
   ParsedSkill,
   ParsedSkillMeta,
+  SkillAsset,
+  SkillAssetKind,
   SkillAuthor,
   SkillAuthorInput,
   SkillAuthorResult,

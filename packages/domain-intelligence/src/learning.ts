@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { redactSecrets } from "@hl/harness";
 import type { TurnView } from "@hl/contracts";
 import { negativeFeedbackOf } from "./learning-guard.ts";
 import { extractVerificationFromTools, type LearningVerification } from "./learning-outcome.ts";
+import type { CapabilityGapDraft } from "./learning-reflect.ts";
 import { atomicWriteJson } from "@hl/harness";
 
 /** 每个 Bot 每天允许外环复盘的默认次数与 token 上限；-1 表示不限。 */
@@ -194,7 +196,35 @@ export interface CorrectionFixturesFile {
   updatedAt: string;
 }
 
+export type CapabilityGapStatus = "open" | "dismissed";
+
+/** 复盘沉淀的能力缺口记录；同一缺口重复出现时累加 count 并刷新 lastSeenAt。 */
+export interface CapabilityGapRecord {
+  id: string;
+  summary: string;
+  missingCapability: string;
+  suggestedSkill?: string;
+  evidence: string;
+  turnId: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  count: number;
+  status: CapabilityGapStatus;
+}
+
+export interface CapabilityGapsFile {
+  version: 1;
+  gaps: CapabilityGapRecord[];
+  updatedAt: string;
+}
+
 const MAX_FIXTURES = 40;
+const MAX_CAPABILITY_GAPS_TOTAL = 100;
+const CAPABILITY_GAP_SKILL_NAME = /^[a-z0-9][a-z0-9._-]{2,39}$/;
+
+function normalizeGapKey(value: string): string {
+  return value.replace(/\s+/g, " ").trim().toLowerCase();
+}
 
 const SAFE_ID = /^[A-Za-z0-9._:-]+$/;
 const MAX_USER_CHARS = 8_000;
@@ -420,6 +450,154 @@ export class LearningStore {
 
   fixturesPath(botId: string): string {
     return path.join(this.learningDir(botId), "fixtures.json");
+  }
+
+  capabilityGapsPath(botId: string): string {
+    return path.join(this.learningDir(botId), "capability-gaps.json");
+  }
+
+  private async readCapabilityGaps(botId: string): Promise<CapabilityGapsFile> {
+    try {
+      const raw = JSON.parse(
+        await readFile(this.capabilityGapsPath(botId), "utf8"),
+      ) as Partial<CapabilityGapsFile>;
+      if (raw && raw.version === 1 && Array.isArray(raw.gaps)) {
+        const gaps: CapabilityGapRecord[] = [];
+        for (const item of raw.gaps) {
+          if (!item || typeof item !== "object") continue;
+          const gap = item as Partial<CapabilityGapRecord>;
+          if (
+            typeof gap.id !== "string" ||
+            typeof gap.summary !== "string" ||
+            typeof gap.missingCapability !== "string" ||
+            typeof gap.evidence !== "string" ||
+            typeof gap.turnId !== "string" ||
+            typeof gap.firstSeenAt !== "string" ||
+            typeof gap.lastSeenAt !== "string" ||
+            typeof gap.count !== "number" ||
+            (gap.status !== "open" && gap.status !== "dismissed")
+          ) {
+            continue;
+          }
+          gaps.push({
+            id: gap.id,
+            summary: gap.summary,
+            missingCapability: gap.missingCapability,
+            ...(typeof gap.suggestedSkill === "string" && gap.suggestedSkill
+              ? { suggestedSkill: gap.suggestedSkill }
+              : {}),
+            evidence: gap.evidence,
+            turnId: gap.turnId,
+            firstSeenAt: gap.firstSeenAt,
+            lastSeenAt: gap.lastSeenAt,
+            count: Math.max(1, Math.floor(gap.count)),
+            status: gap.status,
+          });
+        }
+        return {
+          version: 1,
+          gaps,
+          updatedAt:
+            typeof raw.updatedAt === "string" ? raw.updatedAt : this.now().toISOString(),
+        };
+      }
+    } catch {
+      // 首次或损坏：从空集合开始
+    }
+    return { version: 1, gaps: [], updatedAt: this.now().toISOString() };
+  }
+
+  /** 记录复盘识别到的能力缺口；相同 missingCapability/summary 累加次数并刷新最近出现时间。 */
+  async recordCapabilityGaps(
+    botId: string,
+    turnId: string,
+    drafts: readonly CapabilityGapDraft[],
+  ): Promise<CapabilityGapRecord[]> {
+    assertSafe(botId, "bot id");
+    assertSafe(turnId, "turn id");
+    if (drafts.length === 0) return [];
+    return await this.serial(botId, async () => {
+      const file = await this.readCapabilityGaps(botId);
+      const at = this.now().toISOString();
+      const touched: CapabilityGapRecord[] = [];
+      for (const draft of drafts) {
+        const summary = safeClip(draft.summary.replace(/\s+/g, " ").trim(), 200);
+        const missingCapability = safeClip(
+          draft.missingCapability.replace(/\s+/g, " ").trim(),
+          300,
+        );
+        const evidence = safeClip(draft.evidence.replace(/\s+/g, " ").trim(), 300);
+        if (!summary || !missingCapability || !evidence) continue;
+        const skillRaw = typeof draft.suggestedSkill === "string" ? draft.suggestedSkill.trim() : "";
+        const suggestedSkill = CAPABILITY_GAP_SKILL_NAME.test(skillRaw) ? skillRaw : undefined;
+        const key = normalizeGapKey(missingCapability) + "\0" + normalizeGapKey(summary);
+        const existing = file.gaps.find(
+          (gap) =>
+            normalizeGapKey(gap.missingCapability) + "\0" + normalizeGapKey(gap.summary) === key,
+        );
+        if (existing) {
+          existing.summary = summary;
+          existing.missingCapability = missingCapability;
+          if (suggestedSkill) existing.suggestedSkill = suggestedSkill;
+          existing.evidence = evidence;
+          existing.turnId = turnId;
+          existing.lastSeenAt = at;
+          existing.count += 1;
+          touched.push(existing);
+          continue;
+        }
+        const record: CapabilityGapRecord = {
+          id: "gap-" + createHash("sha256").update(key).digest("hex").slice(0, 12),
+          summary,
+          missingCapability,
+          ...(suggestedSkill ? { suggestedSkill } : {}),
+          evidence,
+          turnId,
+          firstSeenAt: at,
+          lastSeenAt: at,
+          count: 1,
+          status: "open",
+        };
+        file.gaps.push(record);
+        touched.push(record);
+      }
+      if (touched.length > 0) {
+        file.gaps = file.gaps
+          .sort((left, right) => right.lastSeenAt.localeCompare(left.lastSeenAt))
+          .slice(0, MAX_CAPABILITY_GAPS_TOTAL);
+        file.updatedAt = at;
+        await atomicWriteJson(this.capabilityGapsPath(botId), file);
+      }
+      return touched.map((gap) => ({ ...gap }));
+    });
+  }
+
+  /** 能力缺口列表；按最近出现时间倒序。 */
+  async listCapabilityGaps(botId: string, limit = 30): Promise<CapabilityGapRecord[]> {
+    const file = await this.readCapabilityGaps(botId);
+    return [...file.gaps]
+      .sort((left, right) => right.lastSeenAt.localeCompare(left.lastSeenAt))
+      .slice(0, Math.max(0, Math.floor(limit)))
+      .map((gap) => ({ ...gap }));
+  }
+
+  /** 忽略某条能力缺口；不删除记录，保留历史供排查。 */
+  async dismissCapabilityGap(
+    botId: string,
+    id: string,
+  ): Promise<CapabilityGapRecord | null> {
+    assertSafe(botId, "bot id");
+    return await this.serial(botId, async () => {
+      const file = await this.readCapabilityGaps(botId);
+      const gap = file.gaps.find((item) => item.id === id);
+      if (!gap) return null;
+      if (gap.status !== "dismissed") {
+        gap.status = "dismissed";
+        file.updatedAt = this.now().toISOString();
+        await atomicWriteJson(this.capabilityGapsPath(botId), file);
+      }
+      return { ...gap };
+    });
   }
 
   /** 自动积累的纠正回放样本（最近在前）；旧数据迁移时为空，新纠正会持续写入。 */

@@ -238,6 +238,66 @@ test("learning store: computer_task 子代理内部撤销/超批量被拒产生 
   }
 });
 
+test("learning store: records, dedupes, lists and dismisses capability gaps", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-gaps-"));
+  try {
+    let now = Date.parse("2026-02-01T00:00:00.000Z");
+    const store = new LearningStore(root, { now: () => new Date(now) });
+    const first = await store.recordCapabilityGaps("main", "turn-1", [
+      {
+        summary: "反复写一次性日志解析脚本",
+        missingCapability: "可复用的日志解析技能",
+        suggestedSkill: "log-parser",
+        evidence: "Cannot find module",
+      },
+    ]);
+    assert.equal(first.length, 1);
+    assert.equal(first[0]?.count, 1);
+    assert.equal(first[0]?.status, "open");
+    const id = first[0]!.id;
+
+    now += 60_000;
+    await store.recordCapabilityGaps("main", "turn-2", [
+      {
+        summary: "  反复写一次性日志解析脚本 ",
+        missingCapability: "可复用的日志解析技能",
+        evidence: "node app.js",
+      },
+    ]);
+    now += 60_000;
+    await store.recordCapabilityGaps("main", "turn-3", [
+      {
+        summary: "读取表格缺少解析工具",
+        missingCapability: "xlsx 读取能力",
+        evidence: "跑 node 脚本失败",
+      },
+    ]);
+
+    const list = await store.listCapabilityGaps("main");
+    assert.equal(list.length, 2);
+    assert.equal(list[0]?.missingCapability, "xlsx 读取能力");
+    const deduped = list.find((gap) => gap.id === id);
+    assert.ok(deduped);
+    assert.equal(deduped.count, 2);
+    assert.equal(deduped.turnId, "turn-2");
+    assert.equal(deduped.firstSeenAt, "2026-02-01T00:00:00.000Z");
+    assert.equal(deduped.lastSeenAt, "2026-02-01T00:01:00.000Z");
+    assert.equal(deduped.suggestedSkill, "log-parser");
+    assert.equal((await store.listCapabilityGaps("main", 1)).length, 1);
+
+    const dismissed = await store.dismissCapabilityGap("main", id);
+    assert.equal(dismissed?.status, "dismissed");
+    assert.equal(
+      (await store.listCapabilityGaps("main")).find((gap) => gap.id === id)?.status,
+      "dismissed",
+    );
+    assert.equal(await store.dismissCapabilityGap("main", "missing"), null);
+    assert.deepEqual(await store.recordCapabilityGaps("main", "turn-4", []), []);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
 test("子代理步骤分析：识别反复 snapshot 找工具却从不 drag 的卡点", () => {
   const steps = [
     { state: "done", summary: "snapshot --grep 椭圆" },

@@ -4,6 +4,7 @@
 .hl/config.yml
 .hl/uploads/
 .hl/video/
+.hl/jobs/
 .hl/screenshots/
 .hl/test-live/
 .env.*

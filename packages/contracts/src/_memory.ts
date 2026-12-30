@@ -544,6 +544,20 @@ export interface LearningImprovementView {
   };
 }
 
+/** 复盘识别到的能力缺口（缺少可复用技能/工具/脚本），用于在学习页提示补齐。 */
+export interface CapabilityGapView {
+  id: string;
+  summary: string;
+  missingCapability: string;
+  suggestedSkill?: string;
+  evidence?: string;
+  turnId: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  count: number;
+  status: "open" | "dismissed";
+}
+
 export interface LearningView {
   config: LearningConfigView;
   budget: LearningBudgetView;
@@ -557,6 +571,8 @@ export interface LearningView {
   traces: LearningTraceView[];
   audit: LearningAuditView[];
   deadLetters: LearningDeadLetterView[];
+  /** 最近的能力缺口；可选以兼容旧视图构造方 */
+  capabilityGaps?: CapabilityGapView[];
   /** 最近的 AI 诊断记录，供设置页排查判定与验证状态 */
   diagnosis: DiagnosisView[];
 }

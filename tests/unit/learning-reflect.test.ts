@@ -100,6 +100,7 @@ test("reflect: writes a concrete pitfall as draft with evidence", async () => {
       trace(),
     );
     assert.equal(outcome.written.length, 1);
+    assert.deepEqual(outcome.capabilityGaps, []);
     const written = outcome.written[0]!;
     assert.equal(written.kind, "pitfall");
     const doc = await knowledge.read("main", written.id);
@@ -568,6 +569,99 @@ test("reflect: usage 保留缓存口径并回调实际模型条目名与调用�
     assert.equal(calls[0]?.model, "reflect-model");
     assert.ok((calls[0]?.at ?? 0) > 0);
     assert.deepEqual(calls[0]?.usage, outcome.usage);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("reflect: parses grounded capability gaps, drops invented evidence and caps at 2", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-reflect-gaps-"));
+  try {
+    const knowledge = new KnowledgeStore(root);
+    const signal = new AbortController().signal;
+    const providerFor = (gaps: unknown[]) =>
+      new FakeProvider(
+        [
+          [
+            {
+              type: "text",
+              delta: JSON.stringify({
+                selfAssessment: { outcome: "failure", issues: [] },
+                lessons: [],
+                rules: [],
+                preferences: [],
+                capabilityGaps: gaps,
+              }),
+            },
+            { type: "done", stopReason: "end" },
+          ],
+        ],
+        { scriptedMaintenance: true },
+      );
+    const first = await reflectTrace(
+      {
+        botId: "main",
+        provider: providerFor([
+          {
+            summary: "反复写一次性日志解析脚本",
+            missingCapability: "可复用的日志解析技能",
+            suggestedSkill: "log-parser",
+            evidence: "Cannot find module",
+          },
+          {
+            summary: "编造的能力缺口",
+            missingCapability: "不存在的工具",
+            evidence: "这段证据不在轨迹里",
+          },
+        ]),
+        model: "fake",
+        knowledge,
+        signal,
+        toolOutput: async () => "Cannot find module",
+      },
+      trace(),
+    );
+    assert.deepEqual(first.capabilityGaps, [
+      {
+        summary: "反复写一次性日志解析脚本",
+        missingCapability: "可复用的日志解析技能",
+        suggestedSkill: "log-parser",
+        evidence: "Cannot find module",
+      },
+    ]);
+
+    const capped = await reflectTrace(
+      {
+        botId: "main",
+        provider: providerFor([
+          {
+            summary: "缺口一",
+            missingCapability: "能力一",
+            suggestedSkill: "Bad Skill!",
+            evidence: "跑 node 脚本失败",
+          },
+          {
+            summary: "缺口二",
+            missingCapability: "能力二",
+            evidence: "node app.js",
+          },
+          {
+            summary: "缺口三",
+            missingCapability: "能力三",
+            evidence: "Cannot find module",
+          },
+        ]),
+        model: "fake",
+        knowledge,
+        signal,
+        toolOutput: async () => null,
+      },
+      trace({ turnId: "turn-gaps-2" }),
+    );
+    assert.equal(capped.capabilityGaps.length, 2);
+    assert.equal(capped.capabilityGaps[0]?.suggestedSkill, undefined);
+    assert.equal(capped.capabilityGaps[1]?.summary, "缺口二");
+    assert.equal(capped.capabilityGaps[1]?.evidence, "node app.js");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

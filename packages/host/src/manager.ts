@@ -3203,7 +3203,7 @@ export class BotManager {
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
     const config = await this.learningConfig.read(botId);
-    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces, diagnosis, improvements] =
+    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces, diagnosis, improvements, capabilityGaps] =
       await Promise.all([
         this.learningRules.list(botId).catch(() => []),
         this.learningPreferences.list(botId).catch(() => []),
@@ -3224,6 +3224,7 @@ export class BotManager {
         listTraces(this.learning, botId, 10).catch(() => []),
         this.diagnosis.list(botId, 30).catch(() => []),
         this.improvements.list(botId, 40).catch(() => []),
+        this.learning.listCapabilityGaps(botId).catch(() => []),
       ]);
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
     // 队列 payload 可能含用户原话；视图只暴露 Turn / 消息 id。
@@ -3340,6 +3341,7 @@ export class BotManager {
           };
         }),
       diagnosis,
+      capabilityGaps,
     };
   }
 
@@ -4814,12 +4816,16 @@ export class BotManager {
             description: input.description ?? "",
             triggers: input.triggers ?? [],
             body: input.body ?? "",
+            ...(input.assets !== undefined ? { assets: input.assets } : {}),
           });
           await this.enableAuthoredSkill(botId, view.name);
           await this.notifyCapabilityChange("skill", view.name, "installed", "windows");
+          const createdAssets = input.assets?.length
+            ? `，包含资产：${input.assets.map((asset) => asset.name).join("、")}`
+            : "";
           return {
             ok: true,
-            message: `已创建自建技能「${view.name}」。同类任务下次可以从技能菜单直接调用。`,
+            message: `已创建自建技能「${view.name}」${createdAssets}。同类任务下次可以从技能菜单直接调用。`,
             name: view.name,
           };
         }
@@ -4829,11 +4835,18 @@ export class BotManager {
           description: input.description,
           triggers: input.triggers,
           body: input.body,
+          ...(input.assets !== undefined ? { assets: input.assets } : {}),
         });
         await this.notifyCapabilityChange("skill", name, "updated", "windows");
+        const updatedAssets =
+          input.assets === undefined
+            ? ""
+            : input.assets.length
+              ? `，资产已更新为：${input.assets.map((asset) => asset.name).join("、")}`
+              : "，已清空技能资产";
         return {
           ok: true,
-          message: `已更新自建技能「${view.name}」，旧版本已保留快照。`,
+          message: `已更新自建技能「${view.name}」${updatedAssets}，旧版本已保留快照。`,
           name: view.name,
         };
       } catch (error) {

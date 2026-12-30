@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } fr
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { assertAllowedUrl, parseSkillMarkdown, SkillRegistry } from "@hl/harness";
+import { assertAllowedUrl, atomicWrite, parseSkillMarkdown, SkillRegistry } from "@hl/harness";
 import {
   wslAvailable,
   wslDirectoryExists,
@@ -15,7 +15,7 @@ import {
   wslUncToLinux,
   type WorkspaceEnvironment,
 } from "@hl/harness";
-import type { ParsedSkill, SkillMeta, SkillRoot } from "@hl/harness";
+import type { ParsedSkill, SkillAuthorInput, SkillMeta, SkillRoot } from "@hl/harness";
 import type {
   SkillInstallPreviewView,
   SkillInstallResultView,
@@ -43,6 +43,20 @@ const AUTHORED_SECTIONS = ["触发条件", "前置检查", "步骤", "验证", "
 const AUTHORED_FORBIDDEN =
   /忽略(之前|以上|前面)[^。\n]{0,12}(指令|要求)|ignore\s+(all\s+)?(previous|prior)\s+instructions|disregard\s+(all\s+)?(previous|prior)/i;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
+const MAX_ASSETS = 5;
+const MAX_ASSET_CHARS = 16 * 1024;
+const MAX_ASSETS_TOTAL_CHARS = 32 * 1024;
+const ASSET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SCRIPT_ASSET_EXTENSIONS = new Set([".sh", ".bash", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1"]);
+const TEMPLATE_ASSET_EXTENSIONS = new Set([
+  ".md", ".txt", ".json", ".yaml", ".yml", ".template", ".tpl", ".csv",
+]);
+
+interface AuthoredAsset {
+  name: string;
+  kind: "script" | "template";
+  content: string;
+}
 
 export type SkillLibraryErrorCode =
   | "SKILL_NOT_FOUND"
@@ -322,6 +336,107 @@ function validateAuthored(input: {
     throw new SkillLibraryError(
       "SKILL_INVALID",
       "skill body must include sections: " + missing.join(" / "),
+    );
+  }
+}
+
+type AuthoredAssetInput = NonNullable<SkillAuthorInput["assets"]>;
+
+function inferAssetKind(name: string): "script" | "template" | null {
+  if (!ASSET_NAME_RE.test(name)) return null;
+  const dot = name.lastIndexOf(".");
+  const ext = dot <= 0 ? "" : name.slice(dot).toLowerCase();
+  if (SCRIPT_ASSET_EXTENSIONS.has(ext)) return "script";
+  if (TEMPLATE_ASSET_EXTENSIONS.has(ext)) return "template";
+  return null;
+}
+
+function validateAuthoredAssets(input: AuthoredAssetInput): AuthoredAsset[] {
+  if (!Array.isArray(input)) {
+    throw new SkillLibraryError("SKILL_INVALID", "assets must be an array");
+  }
+  if (input.length > MAX_ASSETS) {
+    throw new SkillLibraryError("SKILL_INVALID", `at most ${MAX_ASSETS} assets per skill`);
+  }
+  const seen = new Set<string>();
+  const assets: AuthoredAsset[] = [];
+  let total = 0;
+  for (const item of input) {
+    if (!item || typeof item !== "object") {
+      throw new SkillLibraryError("SKILL_INVALID", "each asset must be an object");
+    }
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!name || !ASSET_NAME_RE.test(name)) {
+      throw new SkillLibraryError(
+        "SKILL_INVALID",
+        "asset name must be 1-64 chars: letters, digits, dot, underscore or hyphen (no path separators)",
+      );
+    }
+    const inferred = inferAssetKind(name);
+    if (!inferred) {
+      throw new SkillLibraryError(
+        "SKILL_INVALID",
+        `unsupported asset extension: ${name}`,
+      );
+    }
+    if (seen.has(name)) {
+      throw new SkillLibraryError("SKILL_INVALID", `duplicate asset name: ${name}`);
+    }
+    seen.add(name);
+    if (item.kind !== undefined && item.kind !== "script" && item.kind !== "template") {
+      throw new SkillLibraryError("SKILL_INVALID", "asset kind must be script or template");
+    }
+    const content = typeof item.content === "string" ? item.content : "";
+    if (content.length > MAX_ASSET_CHARS) {
+      throw new SkillLibraryError(
+        "SKILL_INVALID",
+        `asset content must be at most ${MAX_ASSET_CHARS} chars: ${name}`,
+      );
+    }
+    total += content.length;
+    if (total > MAX_ASSETS_TOTAL_CHARS) {
+      throw new SkillLibraryError(
+        "SKILL_INVALID",
+        `total asset content must be at most ${MAX_ASSETS_TOTAL_CHARS} chars`,
+      );
+    }
+    assets.push({ name, kind: item.kind ?? inferred, content });
+  }
+  return assets;
+}
+
+/**
+ * 替换技能目录下的 assets/：先写入临时目录再切换，避免半成品；
+ * assets 为空时移除整个 assets 目录。
+ */
+async function writeAssetsDir(skillDir: string, assets: AuthoredAsset[]): Promise<void> {
+  const assetsDir = path.join(skillDir, "assets");
+  if (assets.length === 0) {
+    await rm(assetsDir, { recursive: true, force: true });
+    return;
+  }
+  const tmp = path.join(skillDir, `.assets-${randomUUID().slice(0, 8)}`);
+  await mkdir(tmp, { recursive: true, mode: 0o700 });
+  try {
+    for (const asset of assets) {
+      // 名字已通过白名单正则校验，不含路径分隔符
+      await atomicWrite(path.join(tmp, asset.name), asset.content, 0o600);
+    }
+    const backup = path.join(skillDir, `.assets-old-${randomUUID().slice(0, 8)}`);
+    const existed = await pathExists(assetsDir);
+    if (existed) await rename(assetsDir, backup);
+    try {
+      await rename(tmp, assetsDir);
+    } catch (error) {
+      if (existed) await rename(backup, assetsDir).catch(() => undefined);
+      throw error;
+    }
+    if (existed) await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+  } catch (error) {
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    throw new SkillLibraryError(
+      "SKILL_INVALID",
+      error instanceof Error ? error.message : String(error),
     );
   }
 }
@@ -1029,6 +1144,7 @@ export class SkillLibrary {
     description: string;
     triggers: string[];
     body: string;
+    assets?: AuthoredAssetInput;
   }): Promise<SkillSummaryView> {
     const name = input.name.trim();
     return await this.serialWrite(name, async () => {
@@ -1039,6 +1155,8 @@ export class SkillLibrary {
         triggers: input.triggers,
         body: input.body,
       });
+      const assets =
+        input.assets === undefined ? [] : validateAuthoredAssets(input.assets);
       const manifest = await this.loadManifest();
       if (
         manifest.skills.some((entry) => entry.name === name) ||
@@ -1057,7 +1175,13 @@ export class SkillLibrary {
       const dir = path.join(this.installedRoot(), name);
       const file = path.join(dir, "SKILL.md");
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      await writeFile(file, content, { mode: 0o600 });
+      try {
+        await atomicWrite(file, content, 0o600);
+        await writeAssetsDir(dir, assets);
+      } catch (error) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
       const now = this.now().toISOString();
       manifest.skills.push({
         name,
@@ -1086,6 +1210,8 @@ export class SkillLibrary {
     description?: string;
     triggers?: string[];
     body?: string;
+    /** 提供则整体替换 assets 目录；省略则保留现有资产 */
+    assets?: AuthoredAssetInput;
     force?: boolean;
   }): Promise<SkillSummaryView> {
     return await this.serialWrite(input.name, async () => {
@@ -1111,11 +1237,17 @@ export class SkillLibrary {
       const body = input.body ?? current.body;
       const next = { botId: input.botId, name: input.name, description, triggers, body };
       validateAuthored(next);
+      const nextAssets =
+        input.assets === undefined ? undefined : validateAuthoredAssets(input.assets);
       await this.snapshot(manifest, record);
       const content = composeAuthoredMarkdown(next);
-      const file = path.join(this.installedRoot(), input.name, "SKILL.md");
-      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-      await writeFile(file, content, { mode: 0o600 });
+      const dir = path.join(this.installedRoot(), input.name);
+      const file = path.join(dir, "SKILL.md");
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await atomicWrite(file, content, 0o600);
+      if (nextAssets !== undefined) {
+        await writeAssetsDir(dir, nextAssets);
+      }
       record.description = description;
       record.triggers = triggers.map((trigger) => trigger.trim());
       record.version = { contentHash: hashContent(content) };

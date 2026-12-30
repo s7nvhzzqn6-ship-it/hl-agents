@@ -14,6 +14,7 @@ import {
 } from "../subagent/index.ts";
 import {
   createBashTool,
+  createJobTools,
   createBrowserTool,
   createEditTool,
   createHttpTool,
@@ -277,13 +278,28 @@ export function createHarness(options: HarnessOptions): Harness {
   const gateEnabled = Boolean(gateRegistry && gateSkillTools);
   let gateTurnId = "";
   const loadedSkills = new Set<string>();
+  /** 本轮已加载技能自带的可执行资产：允许命令里用 `# skill-asset: <skill>/<name>` 显式放行 */
+  const loadedSkillAssets = new Map<string, Set<string>>();
+  const recordLoadedSkillAssets = (
+    skillName: string,
+    assets: ReadonlyArray<{ name?: unknown }> | undefined,
+  ): void => {
+    if (!assets || assets.length === 0) return;
+    const names = new Set<string>();
+    for (const asset of assets) {
+      if (typeof asset.name === "string" && asset.name.trim()) names.add(asset.name.trim());
+    }
+    if (names.size > 0) loadedSkillAssets.set(skillName, names);
+  };
   const syncGateTurn = (turnId: string): void => {
     if (turnId !== gateTurnId) {
       gateTurnId = turnId;
       loadedSkills.clear();
+      loadedSkillAssets.clear();
     }
   };
   const CUSTOM_BYPASS_RE = /(^|\n)\s*#\s*custom\s*:/i;
+  const SKILL_ASSET_MARKER_RE = /#\s*skill-asset:\s*([a-z0-9][a-z0-9._-]*)\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})/;
   const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const commandPositionRe = (name: string): RegExp =>
     new RegExp(`(^|[\\n;&|(])\\s*${escapeRegExp(name)}(?=$|[\\s;&|)])`, "i");
@@ -355,7 +371,13 @@ export function createHarness(options: HarnessOptions): Harness {
             ? (input as { command: string }).command
             : "";
         if (!command) return await tool.run(input, ctx);
-        const bypass = CUSTOM_BYPASS_RE.test(command);
+        // 技能资产自带的脚本/模板：命令显式标注 `# skill-asset: <skill>/<name>` 且该技能本轮已加载时放行
+        const assetMarker = SKILL_ASSET_MARKER_RE.exec(command);
+        const assetBypass = Boolean(
+          assetMarker &&
+            loadedSkillAssets.get(assetMarker[1] ?? "")?.has(assetMarker[2] ?? ""),
+        );
+        const bypass = CUSTOM_BYPASS_RE.test(command) || assetBypass;
         const matches = gateRegistry.matchCommand(command, options.enabledSkills ?? null);
         let autoLoaded: { name: string; attachment: string } | undefined;
         const autoLoadedAttachment = (): string => autoLoaded?.attachment ?? "";
@@ -367,6 +389,7 @@ export function createHarness(options: HarnessOptions): Harness {
           try {
             const skill = await gateRegistry.load(target.name, options.enabledSkills ?? null);
             loadedSkills.add(target.name);
+            recordLoadedSkillAssets(target.name, skill.assets);
             const commands = target.commands ?? [];
             const origin =
               skill.origin === "managed" ? "已安装" : skill.origin === "local" ? "本地只读" : "内置";
@@ -510,6 +533,14 @@ export function createHarness(options: HarnessOptions): Harness {
     execRemote: options.execRemote,
   });
   register(withSkillPreflight(rawBashTool));
+  for (const tool of createJobTools({
+    workspace: options.config.workspace,
+    ...(options.workspaceEnv ? { workspaceEnv: options.workspaceEnv } : {}),
+    ...(options.wslDistro ? { wslDistro: options.wslDistro } : {}),
+    allowBash: options.allowBash,
+  })) {
+    register(tool);
+  }
   register(
     createRunScriptTool({
       workspace: options.config.workspace,
@@ -565,6 +596,10 @@ export function createHarness(options: HarnessOptions): Harness {
                 if (loaded) {
                   syncGateTurn(ctx.turnId);
                   loadedSkills.add(loaded);
+                  const resultAssets = Array.isArray(result.meta?.assets)
+                    ? (result.meta?.assets as Array<{ name?: unknown }>)
+                    : undefined;
+                  recordLoadedSkillAssets(loaded, resultAssets);
                   const meta = gateRegistry?.menu(options.enabledSkills ?? null).find((item) => item.name === loaded);
                   const commands = meta?.commands ?? [];
                   const hint = commands.length
@@ -776,6 +811,7 @@ export function createHarness(options: HarnessOptions): Harness {
             const skill = await gateRegistry.load(match.name, options.enabledSkills ?? null);
             if (skill.body.length > 6_000 || skill.body.length > budget) continue;
             loadedSkills.add(match.name);
+            recordLoadedSkillAssets(match.name, skill.assets);
             budget -= skill.body.length;
             const commands = match.commands ?? [];
             runtimeRef?.appendTransientPromptContext(
