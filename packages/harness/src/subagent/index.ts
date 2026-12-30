@@ -73,6 +73,16 @@ export interface DelegateTaskToolOptions {
   onBackgroundResult?: (result: DelegateBackgroundResult) => void | Promise<void>;
   /** 后台子代理用量回调：宿主直接记账（主回合可能已经结束） */
   onBackgroundUsage?: (call: UsageCall) => void;
+  /**
+   * true 时后台结果不通过 onBackgroundResult 唤醒新回合，而是留在工具内部，
+   * 由主 runtime 在准备结束前通过 waitForBackground 等待并注入同一回合继续处理（默认 false）。
+   */
+  awaitInTurn?: boolean;
+}
+
+export interface DelegateTaskTool extends Tool {
+  /** 等待所有后台子任务结束并返回聚合结果文本；没有待处理任务返回 null */
+  waitForBackground(signal: AbortSignal): Promise<string | null>;
 }
 
 export const DELEGATE_WORKER_MAX_STEPS = 40;
@@ -195,7 +205,7 @@ export function buildDelegateSystemPrompt(options: DelegatePromptOptions): strin
   return lines.join("\n");
 }
 
-export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
+export function createDelegateTaskTool(options: DelegateTaskToolOptions): DelegateTaskTool {
   const maxSteps = Math.max(1, Math.floor(options.maxSteps ?? DELEGATE_WORKER_MAX_STEPS));
   const maxToolCalls = Math.max(1, Math.floor(options.maxToolCalls ?? DELEGATE_WORKER_MAX_TOOL_CALLS));
   const maxContextChars = Math.max(
@@ -204,6 +214,13 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
   );
   const maxDurationMs = Math.max(30_000, Math.floor(options.maxDurationMs ?? DELEGATE_WORKER_MAX_DURATION_MS));
   const sessions = new Map<string, WorkerSession>();
+  interface PendingBackground {
+    workerId: string;
+    controller: AbortController;
+    done: Promise<void>;
+    resultText?: string;
+  }
+  const pendingBackground = new Set<PendingBackground>();
 
   // 只读调研并发上限
   let activeResearch = 0;
@@ -630,56 +647,100 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
         return { ok: true, content, meta };
       };
 
-      // 后台模式：立即返回，不阻塞主模型；完成后由宿主唤醒对话。
+      // 后台模式：立即返回给主模型继续其它步骤；但结果留在本次回合内等待（awaitInTurn），
+      // 主模型在准备结束前会等待后台任务完成并继续处理，不会提前结束回合或声称完成。
       if (background) {
+        const awaitInTurn = options.awaitInTurn === true;
         session.running = true;
         session.background = true;
         if (mode === "execute") activeExecute = { workerId, background: true };
         const useResearchSlot = !isContinuation && mode === "research";
         const backgroundSession = session;
-        void (async () => {
-          const outcome = await runSession(backgroundSession, prompt, {
-            useResearchSlot,
-          });
-          backgroundSession.running = false;
-          if (activeExecute?.workerId === workerId) activeExecute = null;
-          finishLog(outcome, outcome.status, 0);
+        const bgController = new AbortController();
+        const onMainAbort = (): void => bgController.abort();
+        if (ctx.signal.aborted) bgController.abort();
+        else ctx.signal.addEventListener("abort", onMainAbort, { once: true });
+        const pending: PendingBackground = {
+          workerId,
+          controller: bgController,
+          done: Promise.resolve(),
+        };
+        const statusText = (status: WorkerOutcome["status"]): string =>
+          status === "done"
+            ? "已完成"
+            : status === "blocked"
+              ? "受阻"
+              : status === "budget"
+                ? "达到预算上限"
+                : "执行失败";
+        pending.done = (async () => {
           try {
-            await options.onBackgroundResult?.({
-              workerId,
-              mode,
-              tier,
-              model: modelLabel,
-              status: outcome.status,
-              summary: outcome.summary,
-              ...(outcome.artifacts.length > 0 ? { artifacts: outcome.artifacts } : {}),
-              ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
-              ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}),
+            const outcome = await runSession(backgroundSession, prompt, {
+              parentSignal: bgController.signal,
+              useResearchSlot,
             });
+            backgroundSession.running = false;
+            if (activeExecute?.workerId === workerId) activeExecute = null;
+            finishLog(outcome, outcome.status, 0);
+            const lines = [
+              `[后台子任务结果] 子任务 ${workerId}（${mode === "research" ? "只读调研" : "执行"}，模型 ${modelLabel}）${statusText(outcome.status)}` +
+                (outcome.errorCode ? `（${outcome.errorCode}）` : "") +
+                "。",
+              ...(outcome.errorMessage ? [`说明：${outcome.errorMessage}`] : []),
+              "结果摘要：",
+              outcome.summary || "（无文字总结）",
+              ...(outcome.artifacts.length > 0 ? [`产物：${outcome.artifacts.join("、")}`] : []),
+            ];
+            pending.resultText = lines.join("\n");
+            if (!awaitInTurn) {
+              pendingBackground.delete(pending);
+              try {
+                await options.onBackgroundResult?.({
+                  workerId,
+                  mode,
+                  tier,
+                  model: modelLabel,
+                  status: outcome.status,
+                  summary: outcome.summary,
+                  ...(outcome.artifacts.length > 0 ? { artifacts: outcome.artifacts } : {}),
+                  ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+                  ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}),
+                });
+              } catch (error) {
+                options.logger?.({
+                  event: "subagent.background_deliver_failed",
+                  ...(options.botId ? { botId: options.botId } : {}),
+                  workerId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
+            }
           } catch (error) {
+            backgroundSession.running = false;
+            if (activeExecute?.workerId === workerId) activeExecute = null;
+            pending.resultText =
+              `[后台子任务结果] 子任务 ${workerId} 执行失败：` +
+              (error instanceof Error ? error.message : String(error));
             options.logger?.({
-              event: "subagent.background_deliver_failed",
+              event: "subagent.background_failed",
               ...(options.botId ? { botId: options.botId } : {}),
               workerId,
               error: error instanceof Error ? error.message : String(error),
             });
+            if (!awaitInTurn) pendingBackground.delete(pending);
+          } finally {
+            ctx.signal.removeEventListener("abort", onMainAbort);
           }
-        })().catch((error: unknown) => {
-          backgroundSession.running = false;
-          if (activeExecute?.workerId === workerId) activeExecute = null;
-          options.logger?.({
-            event: "subagent.background_failed",
-            ...(options.botId ? { botId: options.botId } : {}),
-            workerId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
+        })();
+        pendingBackground.add(pending);
         return {
           ok: true,
           content:
             `后台子任务已启动：${workerId}（${mode === "research" ? "只读调研" : "执行"}，模型 ${modelLabel}）。` +
-            "完成后结果会自动进入当前对话并通知你；期间可以先继续别的工作，或先向用户说明任务正在后台执行。" +
-            "重要：后台启动不等于任务完成——不要向用户声称任务已完成、测试已通过或结果已确认；只说明已启动、完成后会自动继续汇报。" +
+            (awaitInTurn
+              ? "任务仍在后台执行；在它完成前本轮不会结束，完成后会继续处理并给出最终结果。请先简短告知用户任务正在执行，不要声称已完成或已通过。"
+              : "完成后结果会自动进入当前对话并通知你；期间可以先继续别的工作，或先向用户说明任务正在后台执行。" +
+                "重要：后台启动不等于任务完成——不要向用户声称任务已完成、测试已通过或结果已确认；只说明已启动、完成后会自动继续汇报。") +
             "注意：这是后台子代理任务，不是 shell job，不要用 job_status/job_wait 查询它（它们的 jobId 格式为 job-...）。",
           meta: metaOf(undefined, "running"),
         };
@@ -706,6 +767,37 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
         sessions.delete(workerId);
       }
       return formatOutcome(outcome);
+    },
+    async waitForBackground(signal: AbortSignal): Promise<string | null> {
+      if (pendingBackground.size === 0) return null;
+      const batch = [...pendingBackground];
+      if (signal.aborted) {
+        for (const item of batch) {
+          item.controller.abort();
+          pendingBackground.delete(item);
+        }
+        return null;
+      }
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<void>((resolve) => {
+        onAbort = () => resolve();
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      await Promise.race([Promise.all(batch.map((item) => item.done)), aborted]);
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) {
+        for (const item of batch) {
+          item.controller.abort();
+          pendingBackground.delete(item);
+        }
+        return null;
+      }
+      const texts: string[] = [];
+      for (const item of batch) {
+        pendingBackground.delete(item);
+        if (item.resultText) texts.push(item.resultText);
+      }
+      return texts.length > 0 ? texts.join("\n\n") : null;
     },
   };
 }

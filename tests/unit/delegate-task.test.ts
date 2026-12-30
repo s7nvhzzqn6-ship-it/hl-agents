@@ -146,6 +146,7 @@ test("delegate_task: background 立即返回 workerId，完成后回调结果并
       delegate: {
         execution: { provider: exec, model: "flash-model", modelName: "flash" },
         strong: { provider: main, model: "main-model", modelName: "main-model" },
+        awaitInTurn: false,
         onBackgroundUsage: (call) => usage.push(call),
         onBackgroundResult: (result) => {
           resolveBg(result);
@@ -224,6 +225,7 @@ test("delegate_task: execute 子任务运行中再次派发返回 DELEGATE_BUSY�
       delegate: {
         execution: { provider: slowExec, model: "flash-model", modelName: "flash" },
         strong: { provider: slowExec, model: "main-model", modelName: "main-model" },
+        awaitInTurn: false,
         onBackgroundResult: (result) => {
           resolveBg(result);
         },
@@ -265,6 +267,66 @@ test("delegate_task: execute 子任务运行中再次派发返回 DELEGATE_BUSY�
     // 完成后释放占用，可以继续派发 execute
     const after = await tool.run({ task: "新任务", mode: "execute" }, ctx);
     assert.equal(after.ok, true);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: 后台任务未完成前主回合不结束，结果注入同一回合继续处理", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_bg_1",
+            name: DELEGATE_TASK_TOOL_NAME,
+            arguments: JSON.stringify({ task: "后台跑测试", mode: "execute", background: true }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      // 主模型以为可以收尾，但后台任务尚未完成：runtime 应等待并注入结果后继续
+      [{ type: "text", delta: "任务已在后台启动。" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", delta: "最终汇总：测试全部 PASS。" }, { type: "done", stopReason: "end" }],
+    ]);
+    const exec = new ScriptedProvider([
+      [
+        { type: "text", delta: "测试全部 PASS（来自后台子代理）" },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    let backgroundCallbackCalls = 0;
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      toolFilter: (tool) => tool.name === DELEGATE_TASK_TOOL_NAME || tool.risk === "read",
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        onBackgroundResult: () => {
+          backgroundCallbackCalls += 1;
+        },
+      },
+    });
+    const events = [];
+    for await (const event of harness.runtime.run("执行测试", new AbortController().signal)) {
+      events.push(event);
+    }
+    assert.ok(events.some((event) => event.type === "done"), "main run finishes after result arrives");
+    assert.equal(main.requests.length, 3, "main continues after background result instead of ending early");
+    assert.equal(backgroundCallbackCalls, 0, "awaited background result must not wake a separate turn");
+    const thirdRequest = JSON.stringify(main.requests[2]!.messages);
+    assert.ok(thirdRequest.includes("后台任务结果"), "background result injected into same turn");
+    assert.ok(thirdRequest.includes("测试全部 PASS（来自后台子代理）"));
+    const finalText = events
+      .filter((event) => event.type === "text")
+      .map((event) => (event as { delta: string }).delta)
+      .join("");
+    assert.ok(finalText.includes("最终汇总：测试全部 PASS"));
   } finally {
     await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }

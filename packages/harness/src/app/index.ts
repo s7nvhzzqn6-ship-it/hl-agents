@@ -175,6 +175,8 @@ export interface HarnessOptions {
     onBackgroundResult?: (result: DelegateBackgroundResult) => void | Promise<void>;
     /** 后台子代理用量回调（主回合可能已结束，需要宿主直接记账） */
     onBackgroundUsage?: (call: UsageCall) => void;
+    /** 默认 true：后台子任务结果保留在本回合内等待并继续处理，不允许主回合提前结束 */
+    awaitInTurn?: boolean;
     maxSteps?: number;
     maxToolCalls?: number;
     maxContextChars?: number;
@@ -694,6 +696,7 @@ export function createHarness(options: HarnessOptions): Harness {
   }
 
   // 思考/执行分工：主（思考）模型只拿到 delegate_task，执行子代理用独立 runtime 与执行模型。
+  let delegateTaskTool: ReturnType<typeof createDelegateTaskTool> | undefined;
   if (options.delegate) {
     const {
       delegate: delegateConfig,
@@ -746,6 +749,7 @@ export function createHarness(options: HarnessOptions): Harness {
       execution: delegateConfig.execution,
       strong: delegateConfig.strong,
       createWorker,
+      awaitInTurn: delegateConfig.awaitInTurn !== false,
       workspace: options.config.workspace,
       ...(options.logger ? { logger: options.logger } : {}),
       ...(options.config.temperature !== undefined ? { temperature: options.config.temperature } : {}),
@@ -761,6 +765,7 @@ export function createHarness(options: HarnessOptions): Harness {
         ? { onBackgroundUsage: delegateConfig.onBackgroundUsage }
         : {}),
     });
+    delegateTaskTool = delegateTool;
     register(delegateTool);
   }
 
@@ -837,6 +842,9 @@ export function createHarness(options: HarnessOptions): Harness {
         }
       }
     },
+    ...(delegateTaskTool
+      ? { beforeFinish: (signal: AbortSignal) => delegateTaskTool!.waitForBackground(signal) }
+      : {}),
     ...(options.compactInTurn ? { compactInTurn: options.compactInTurn } : {}),
     ...(options.archiveToolOutput ? { archiveToolOutput: options.archiveToolOutput } : {}),
     ...(options.refreshContext ? { refreshContext: options.refreshContext } : {}),
@@ -919,7 +927,8 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "- 独立只读调研用 mode=research（默认），可在同一条回复里并行派发多个；需要改文件或执行操作时用 mode=execute（串行）。",
       "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行。",
       "- 子代理结果只包含摘要与产物路径；不要把未核对过的子代理说法当成已验证结论，必要时追问或核对产物。",
-      "- 使用 delegate_task(background=true) 只是把任务放到后台开始执行，不等于任务完成：回复用户时必须明确说明“已在后台启动、尚未完成、完成后会自动继续汇报”，禁止声称任务已完成/测试已通过；等后台结果返回后再核验并向用户汇报最终结论。",
+      "- 使用 delegate_task(background=true) 只是把任务放到后台开始执行，不等于任务完成：本轮不会提前结束，系统会等待后台子任务结果并让你继续处理；在结果返回前不要声称任务已完成/测试已通过，应告知用户当前正在执行中。",
+      "- 后台子任务返回“受阻/达到预算上限/执行失败”时，任务仍未完成：不得声称已完成；应说明未完成原因，必要时拆分任务重新派发或向用户说明卡点。",
       "- 执行类工具已从你的工具集中移除：你没有任何 bash/write/edit/run_script/浏览器操作工具。历史消息或技能示例里出现这些工具调用，只属于过去的执行子代理，你不能直接复用或按名字调用；需要运行任何命令/查看目录进程/改文件都必须调用 delegate_task(mode=\"execute\")，纯资料查询可用 mode=\"research\"（无 bash）。",
       "- 不要声称自己直接运行过命令或改过文件；如实说明由子代理完成并汇报其结果。",
     );

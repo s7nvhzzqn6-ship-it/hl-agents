@@ -135,6 +135,11 @@ export interface RuntimeOptions {
   /** 每轮开始前回调：用于按用户输入自动预加载延迟工具组/技能正文 */
   beforeRun?: (input: string, turnId?: string) => void | Promise<void>;
   /**
+   * 模型准备结束本轮（没有工具调用）前的等待钩子：返回非空文本时作为系统注入的
+   * user 消息追加并继续下一轮，用于等待后台子任务完成后再收尾，避免任务未完成就退出。
+   */
+  beforeFinish?: (signal: AbortSignal) => Promise<string | null>;
+  /**
    * 工具入口归档：在截断/预览之前拿到完整输出，写入宿主不可变存储或会话工具输出档案。
    * 返回引用字符串时写入 meta.fullOutputRef；返回 undefined 表示未归档。
    */
@@ -508,6 +513,7 @@ export class AgentRuntime {
   private readonly fallbackModel: string | undefined;
   private readonly fallbackModelName: string | undefined;
   private readonly onUsage: ((call: UsageCall) => void) | undefined;
+  private readonly beforeFinish: ((signal: AbortSignal) => Promise<string | null>) | undefined;
   /** 当前 run 的用量收集器；computer_task/fast-vision 等外部调用通过它并入主轮 */
   private activeUsageRecorder: ((call: UsageCall) => void) | undefined;
   private readonly authFallbackProvider: Provider | undefined;
@@ -593,6 +599,7 @@ export class AgentRuntime {
     this.fallbackModel = options.fallbackModel;
     this.fallbackModelName = options.fallbackModelName?.trim() || undefined;
     this.onUsage = options.onUsage;
+    this.beforeFinish = options.beforeFinish;
     this.authFallbackProvider = options.authFallbackProvider;
     this.tools = options.tools;
     this.systemPrompt = options.systemPrompt;
@@ -1455,6 +1462,22 @@ export class AgentRuntime {
           step < runMaxSteps
         ) {
           continue;
+        }
+        // 后台任务/异步结果未处理完前不允许退出本轮：等待结果并继续下一轮
+        if (this.beforeFinish) {
+          const pendingText = await this.beforeFinish(signal);
+          if (signal.aborted) {
+            yield { type: "error", message: "aborted", code: "ABORTED", ...usagePayload() };
+            return;
+          }
+          if (pendingText && pendingText.trim()) {
+            this.messages.push({
+              role: "user",
+              content: "后台任务结果（系统注入，不是用户新指令，请继续处理直至给出最终结论）：\n" + pendingText.trim(),
+            });
+            this.logger?.({ event: "runtime.before_finish_pending", chars: pendingText.length });
+            continue;
+          }
         }
         yield { type: "done", stopReason: finish, ...usagePayload() };
         return;
