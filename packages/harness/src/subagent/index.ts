@@ -102,8 +102,10 @@ export interface DelegateTaskTool extends Tool {
   waitForBackground(signal: AbortSignal): Promise<string | null>;
 }
 
-export const DELEGATE_WORKER_MAX_STEPS = 40;
-export const DELEGATE_WORKER_MAX_TOOL_CALLS = 80;
+// 子代理一次只做一个可验收阶段，完成后把结果交回主模型决定下一步；预算不宜过大，
+// 避免主模型把整个多阶段流程丢给子代理后长时间脱离掌控。
+export const DELEGATE_WORKER_MAX_STEPS = 12;
+export const DELEGATE_WORKER_MAX_TOOL_CALLS = 32;
 export const DELEGATE_WORKER_MAX_DURATION_MS = 15 * 60_000;
 export const DELEGATE_WORKER_MAX_CONTEXT_CHARS = 120_000;
 export const DELEGATE_MAX_CONCURRENT_RESEARCH = 3;
@@ -482,8 +484,9 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
       "任务需要运行 shell 命令、查看目录/进程或修改文件时必须用 mode=execute（串行，同一时间只允许一个执行任务）；" +
       "tier=strong 可升级用强模型执行（默认 fast 用执行模型）。" +
       "task 必须自包含：写清目标、背景、约束、允许改动的范围、验收标准和期望输出；不要假设子代理知道当前对话。" +
-      "长任务可设 background=true：立即返回 workerId，完成后结果会自动进入对话；期间你可以继续别的工作或先回复用户任务仍在后台执行。" +
-      "子代理返回后先核对验收标准；不通过或需补充时用 continueWorker 带具体反馈打回重做；无法推进或预算耗尽时如实告知用户。",
+      "按阶段指挥：每次 delegate_task 只派发一个能独立验收的清晰阶段（例如清场、跑一个用户/一组表、排查某个失败、收尾），子代理完成后返回结果，你再根据结果思考和安排下一步；不要把整个多阶段长流程塞进一个 task 让子代理自己跑完。" +
+      "常规阶段用前台调用（等该阶段结果回来再继续）；只有确实需要并行或用户明确要求后台时才用 background=true。" +
+      "子代理返回后先核对验收标准；不通过或需补充时用 continueWorker 带具体反馈打回重做，或按结果派发下一阶段；无法推进或预算耗尽时自动调整继续，不要谎称完成。",
     risk: "read",
     idempotent: false,
     parallelSafeForInput: (input) => parseMode((input as { mode?: unknown } | null)?.mode) !== "execute",
