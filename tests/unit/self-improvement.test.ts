@@ -91,7 +91,7 @@ test("知识候选也过纠正回放门禁：与来源纠正无关的经验不�
     const outcome = await reflectTrace(
       {
         botId: "main",
-        provider: new FakeProvider([events]),
+        provider: new FakeProvider([events], { scriptedMaintenance: true }),
         model: "fake",
         knowledge,
         signal: new AbortController().signal,
@@ -680,3 +680,4 @@ test("后台 Worker：无新对话时会把未复盘的失败轨迹加入队列�
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+

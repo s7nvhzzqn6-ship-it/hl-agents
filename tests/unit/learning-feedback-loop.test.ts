@@ -144,7 +144,7 @@ test("重跑改写即使没有否定词也保存完整纠正指令，并允许�
     const outcome = await reflectTrace(
       {
         botId: "main",
-        provider: new FakeProvider([events]),
+        provider: new FakeProvider([events], { scriptedMaintenance: true }),
         model: "fake",
         knowledge: new KnowledgeStore(root),
         signal: new AbortController().signal,
@@ -445,7 +445,7 @@ test("复盘从负反馈提炼偏好，按任务相关性注入，无效偏好�
     const outcome = await reflectTrace(
       {
         botId: "main",
-        provider: new FakeProvider([events]),
+        provider: new FakeProvider([events], { scriptedMaintenance: true }),
         model: "fake",
         knowledge,
         signal: new AbortController().signal,
@@ -528,7 +528,7 @@ test("技能失败：记录使用结果、定向生成 pitfall、退役技能停
     const result = await reflectTrace(
       {
         botId: "main",
-        provider: new FakeProvider([events]),
+        provider: new FakeProvider([events], { scriptedMaintenance: true }),
         model: "fake",
         knowledge,
         signal: new AbortController().signal,
@@ -543,3 +543,4 @@ test("技能失败：记录使用结果、定向生成 pitfall、退役技能停
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+

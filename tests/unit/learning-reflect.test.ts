@@ -74,7 +74,7 @@ function reflectProvider(lesson: Record<string, unknown>): FakeProvider {
     },
     { type: "done", stopReason: "end" },
   ];
-  return new FakeProvider([events]);
+  return new FakeProvider([events], { scriptedMaintenance: true });
 }
 
 test("reflect: writes a concrete pitfall as draft with evidence", async () => {
@@ -399,7 +399,7 @@ test("reflect: trial rule needs objective failure; runbook carries an ASCII skil
         },
         { type: "done", stopReason: "end" },
       ],
-    ]);
+    ], { scriptedMaintenance: true });
     const ruleOutcome = await reflectTrace(
       {
         botId: "main",
@@ -447,7 +447,7 @@ test("reflect: trial rule needs objective failure; runbook carries an ASCII skil
         },
         { type: "done", stopReason: "end" },
       ],
-    ]);
+    ], { scriptedMaintenance: true });
     const success = await reflectTrace(
       {
         botId: "main",
@@ -543,7 +543,7 @@ test("reflect: usage 保留缓存口径并回调实际模型条目名与调用�
         },
         { type: "done", stopReason: "end" },
       ],
-    ]);
+    ], { scriptedMaintenance: true });
     const calls: Array<{ model: string; at: number; usage: unknown }> = [];
     const outcome = await reflectTrace(
       {
@@ -589,3 +589,4 @@ test("shouldReflect: chat is skipped, failures and complex tasks are not", () =>
     true,
   );
 });
+
