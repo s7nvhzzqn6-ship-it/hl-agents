@@ -29,12 +29,10 @@ export interface ViewerFile {
 }
 
 function PreviewFrame({
-  botId,
   path,
   kind,
   url,
 }: {
-  botId: string;
   path: string;
   kind: PreviewKind;
   url: string;
@@ -314,7 +312,7 @@ export function WorkspaceFileViewer({
     );
   } else if (!needsText) {
     body = contentUrl ? (
-      <PreviewFrame botId={botId} path={file.path} kind={kind} url={contentUrl} />
+      <PreviewFrame path={file.path} kind={kind} url={contentUrl} />
     ) : (
       <ErrorState title="预览地址不可用" message={file.path} className="my-auto" />
     );
