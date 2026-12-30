@@ -282,10 +282,21 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.getByRole("heading", { name: "人机交互测试群" }).waitFor({ timeout: 15_000 });
     const roomInput = page.getByLabel("群聊输入框");
     await roomInput.waitFor({ timeout: 10_000 });
+    // 本地群聊输入框同样支持 @ 候选列表
+    await roomInput.fill("@开");
+    const localMentionList = page.getByRole("listbox", { name: "提及成员" });
+    await localMentionList.waitFor({ state: "visible", timeout: 5_000 });
+    await localMentionList.getByRole("option", { name: /开发助手/ }).waitFor({ timeout: 5_000 });
+    await roomInput.press("Escape");
     await roomInput.fill("@开发助手 群聊交互测试");
+    await page.getByText("将询问 @开发助手").waitFor({ state: "visible", timeout: 5_000 });
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("群聊交互测试").first().waitFor({ timeout: 10_000 });
     await page.getByText("交互回复2").first().waitFor({ timeout: 20_000 });
+    // 本地群聊设置提供升级为共享群聊入口
+    await page.getByRole("button", { name: "群设置" }).click();
+    await page.getByRole("button", { name: "升级为共享群聊…" }).waitFor({ state: "visible", timeout: 5_000 });
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/ui-kit/, { timeout: 10_000 });
 

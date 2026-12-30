@@ -5,6 +5,7 @@ import {
   hasAllMention,
   hasMentionToken,
   insertMention,
+  splitMentionSegments,
   type MentionCandidate,
 } from "./mentions.ts";
 
@@ -53,5 +54,23 @@ describe("room mention helpers", () => {
     expect(hasAllMention("请 @everyone")).toBe(true);
     expect(hasAllMention("请 @all")).toBe(true);
     expect(hasAllMention("请 @ally")).toBe(false);
+  });
+
+  it("splits text into mention and plain segments with the same boundaries", () => {
+    expect(splitMentionSegments("你好 @小助手 请看 @所有人 和 @小明", ["小助手", "小明"])).toEqual([
+      { text: "你好 ", mention: false },
+      { text: "@小助手", mention: true },
+      { text: " 请看 ", mention: false },
+      { text: "@所有人", mention: true },
+      { text: " 和 ", mention: false },
+      { text: "@小明", mention: true },
+    ]);
+    expect(splitMentionSegments("mail a@小助手 和 @小助手abc", ["小助手"])).toEqual([
+      { text: "mail a@小助手 和 @小助手abc", mention: false },
+    ]);
+    expect(splitMentionSegments("@小助手，你好", ["小助手"])).toEqual([
+      { text: "@小助手", mention: true },
+      { text: "，你好", mention: false },
+    ]);
   });
 });

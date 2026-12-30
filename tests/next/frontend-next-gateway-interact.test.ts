@@ -55,7 +55,7 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
       room,
       items: [
         { kind: "notice", notice: { id: "n1", seq: 1, text: "测试用户 加入了群聊", createdAt: now - 4000 } },
-        { kind: "post", post: { id: "p1", seq: 2, author: { kind: "user", userId: "f1", name: "小明", isOwner: true, isMe: false }, text: "共享群历史消息", createdAt: now, turns: [] } },
+        { kind: "post", post: { id: "p1", seq: 2, author: { kind: "user", userId: "f1", name: "小明", isOwner: true, isMe: false }, text: "共享群历史消息 @测试用户", createdAt: now, turns: [] } },
       ],
       hasMore: false,
       lastSeq: 2,
@@ -68,12 +68,20 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
       const body = (await original.json()) as Record<string, unknown>;
       await route.fulfill({ json: { ...body, gatewayMode: true } });
     });
+    const uploadedAttachment = { id: "att1", name: "note.txt", mime: "text/plain", size: 5, kind: "file" as const };
+    let lastPostPayload: any = null;
     await page.route("**/gateway-api/api/**", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
       const pathname = url.pathname.replace(/^\/gateway-api/, "");
       const method = request.method();
       const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
+      const findPost = (postId: string) => {
+        for (const item of timeline.items) {
+          if (item.kind === "post" && item.post && item.post.id === postId) return item.post as any;
+        }
+        return null;
+      };
       if (pathname === "/api/auth/me") {
         return json({ user: { id: "me", name: "测试用户", role: "member" }, privacy: { searchableByHandle: true, requestPolicy: "everyone", showOnline: true } });
       }
@@ -127,21 +135,75 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
         });
       }
       if (pathname === "/api/rooms/sroom-1/timeline") return json(timeline);
+      if (pathname === "/api/rooms/search") {
+        const q = url.searchParams.get("q") ?? "";
+        return json({
+          query: q,
+          hits: q
+            ? [
+                {
+                  roomId: "sroom-1",
+                  roomName: "共享测试群",
+                  postId: "p1",
+                  seq: 2,
+                  kind: "post",
+                  authorName: "小明",
+                  text: "共享群历史消息 @测试用户",
+                  snippet: "共享群历史消息 @测试用户",
+                  createdAt: now,
+                },
+              ]
+            : [],
+        });
+      }
+      if (pathname === "/api/rooms/sroom-1/typing" && method === "POST") return json({ ok: true }, 202);
+      if (pathname === "/api/rooms/sroom-1/uploads" && method === "POST") return json({ attachment: uploadedAttachment }, 201);
       if (pathname === "/api/rooms/sroom-1/read" && method === "POST") return json({ room });
       if (pathname === "/api/rooms/sroom-1/posts" && method === "POST") {
-        const posted = JSON.parse(request.postData() ?? "{}") as { text?: string };
+        const posted = JSON.parse(request.postData() ?? "{}") as {
+          text?: string;
+          attachments?: Array<{ id: string }>;
+          replyToPostId?: string;
+        };
+        lastPostPayload = posted;
+        const nextSeq = timeline.lastSeq + 1;
         const post = {
-          id: "p2",
-          seq: 3,
+          id: "p-" + nextSeq,
+          seq: nextSeq,
           author: { kind: "user" as const, userId: "me", name: "测试用户", isOwner: false, isMe: true },
           text: posted.text ?? "",
-          createdAt: now + 1,
+          createdAt: now + nextSeq,
           turns: [],
+          ...(posted.attachments?.length ? { attachments: [uploadedAttachment] } : {}),
+          canEdit: true,
+          canDelete: true,
         };
-        room.lastSeq = 3;
-        timeline.lastSeq = 3;
+        room.lastSeq = nextSeq;
+        timeline.lastSeq = nextSeq;
         timeline.items.push({ kind: "post", post } as (typeof timeline.items)[number]);
         return json({ room, post });
+      }
+      const postAction = /^\/api\/rooms\/sroom-1\/posts\/([^/]+)(\/reactions)?$/.exec(pathname);
+      if (postAction) {
+        const post = findPost(decodeURIComponent(postAction[1]!));
+        if (!post) return json({ error: { code: "POST_NOT_FOUND", message: "missing" } }, 404);
+        if (postAction[2] === "/reactions" && method === "POST") {
+          const body = JSON.parse(request.postData() ?? "{}") as { emoji?: string };
+          post.reactions = [{ emoji: body.emoji ?? "👍", userIds: ["me"], names: ["测试用户"], mine: true }];
+          return json({ post });
+        }
+        if (method === "PATCH") {
+          const body = JSON.parse(request.postData() ?? "{}") as { text?: string };
+          post.text = body.text ?? post.text;
+          post.editedAt = now + 100;
+          return json({ post });
+        }
+        if (method === "DELETE") {
+          post.deleted = true;
+          post.text = "";
+          post.turns = [];
+          return json({ post });
+        }
       }
       if (pathname === "/api/rooms/sroom-1") return json({ room });
       return json({ ok: true });
@@ -185,11 +247,17 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
     // 机器人入口不能显示未读/数量气泡。
     assert.equal((await page.getByRole("button", { name: "我的 Bot 在群里" }).innerText()).trim(), "");
 
-    await composer.fill("共享群点击测试");
+    // 仅 @ 模式：没有有效 @ 时发送按钮禁用，并给出提示
+    await composer.fill("没有提及的消息");
+    assert.equal(await page.getByRole("button", { name: "发送", exact: true }).isDisabled(), true);
+    await composer.fill("共享群点击测试 @小明");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("共享群点击测试").first().waitFor({ timeout: 10_000 });
     const ownMessage = page.locator('[data-message-own="true"]').filter({ hasText: "共享群点击测试" });
     await ownMessage.waitFor({ state: "visible", timeout: 5_000 });
+    // @ 提及在自己的气泡中高亮
+    await ownMessage.locator('[data-mention="true"]').first().waitFor({ state: "visible", timeout: 5_000 });
+    await page.locator('[data-mention="self"]').first().waitFor({ state: "visible", timeout: 5_000 });
     // IM 式左右气泡：别人的消息靠左，自己的消息靠右。
     const ownBox = await ownMessage.locator('[data-message-bubble="true"]').boundingBox();
     const otherBox = await page
@@ -199,6 +267,58 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
       .boundingBox();
     assert.ok(ownBox && otherBox, "消息气泡应有布局盒子");
     assert.ok(ownBox.x > otherBox.x + 100, `自己的消息应靠右：own=${ownBox.x}, other=${otherBox.x}`);
+
+    // 引用回复：显示引用预览，可取消
+    const otherMessage = page.locator('[data-message-own="false"]').filter({ hasText: "共享群历史消息" });
+    await otherMessage.getByRole("button", { name: "引用回复" }).click();
+    await page.getByText("回复 小明").waitFor({ state: "visible", timeout: 5_000 });
+    await page.getByRole("button", { name: "取消回复" }).click();
+    await page.getByText("回复 小明").waitFor({ state: "detached", timeout: 5_000 });
+
+    // 表情回应
+    await otherMessage.getByRole("button", { name: "表情回应" }).click();
+    await page.getByRole("button", { name: "回应 👍" }).click();
+    await page.getByRole("button", { name: "👍 1" }).waitFor({ state: "visible", timeout: 5_000 });
+
+    // 附件上传与发送
+    await page.getByLabel("选择附件").setInputFiles({
+      name: "note.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("hello"),
+    });
+    await page.getByText("note.txt").first().waitFor({ state: "visible", timeout: 5_000 });
+    await composer.fill("@小明 看附件");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    const attachmentMessage = page.locator('[data-message-own="true"]').filter({ hasText: "看附件" });
+    await attachmentMessage.waitFor({ state: "visible", timeout: 5_000 });
+    await attachmentMessage.getByText("note.txt").waitFor({ state: "visible", timeout: 5_000 });
+    assert.deepEqual(lastPostPayload?.attachments, [{ id: "att1" }]);
+
+    // 编辑消息
+    await ownMessage.getByRole("button", { name: "编辑消息" }).click();
+    const editBox = page.getByRole("textbox", { name: "编辑消息" });
+    await editBox.fill("共享群点击测试（已改） @小明");
+    await page.getByRole("button", { name: "保存" }).click();
+    await page.getByText("共享群点击测试（已改）").first().waitFor({ state: "visible", timeout: 5_000 });
+    await page.getByText("已编辑").first().waitFor({ state: "visible", timeout: 5_000 });
+
+    // 撤回消息
+    await page
+      .locator('[data-message-own="true"]')
+      .filter({ hasText: "已改" })
+      .getByRole("button", { name: "撤回消息" })
+      .click();
+    await page.getByRole("button", { name: "确认撤回" }).click();
+    await page.getByText("你撤回了一条消息").waitFor({ state: "visible", timeout: 5_000 });
+
+    // 群内搜索：打开弹窗、搜索并点击结果回到消息
+    await page.getByRole("button", { name: "搜索消息" }).click();
+    const searchDialog = page.getByRole("dialog", { name: "搜索群聊消息" });
+    await searchDialog.waitFor({ state: "visible", timeout: 5_000 });
+    await searchDialog.getByRole("textbox", { name: "搜索消息" }).fill("历史");
+    await searchDialog.getByRole("button", { name: /共享群历史消息/ }).waitFor({ state: "visible", timeout: 5_000 });
+    await searchDialog.getByRole("button", { name: /共享群历史消息/ }).click();
+    await searchDialog.waitFor({ state: "detached", timeout: 5_000 });
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/connections/, { timeout: 10_000 });
 

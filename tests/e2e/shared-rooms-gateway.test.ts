@@ -187,7 +187,7 @@ test("共享群聊：邀请/加入边界、主人邀请自己的 Bot、主机执
     // 加入前消息：新成员不可见（API / timeline / Bot transcript 边界）
     const beforeJoin = await api(base, "POST", `/api/rooms/${roomId}/posts`, {
       cookie: alice,
-      body: { clientPostId: "p0", text: "加入之前的秘密消息" },
+      body: { clientPostId: "p0", text: "@Alice 加入之前的秘密消息" },
     });
     assert.equal(beforeJoin.status, 201);
     assert.equal(beforeJoin.body.post.turns.length, 0);
@@ -219,15 +219,15 @@ test("共享群聊：邀请/加入边界、主人邀请自己的 Bot、主机执
     assert.equal(bobTimeline0.status, 200);
     assert.ok(bobTimeline0.body.room.myJoinedSeq > 0);
     const bobTexts0 = bobTimeline0.body.items.filter((i: any) => i.kind === "post").map((i: any) => i.post.text);
-    assert.ok(!bobTexts0.includes("加入之前的秘密消息"), "加入前消息不能泄露给新成员");
+    assert.ok(!bobTexts0.includes("@Alice 加入之前的秘密消息"), "加入前消息不能泄露给新成员");
     const bobPost = await api(base, "POST", `/api/rooms/${roomId}/posts`, {
       cookie: bob,
-      body: { clientPostId: "p1", text: "我加入后的第一条消息" },
+      body: { clientPostId: "p1", text: "@Alice 我加入后的第一条消息" },
     });
     assert.equal(bobPost.status, 201, JSON.stringify(bobPost.body));
     const aliceTimeline1 = await api(base, "GET", `/api/rooms/${roomId}/timeline`, { cookie: alice });
-    assert.ok(aliceTimeline1.body.items.some((i: any) => i.kind === "post" && i.post.text === "加入之前的秘密消息"));
-    assert.ok(aliceTimeline1.body.items.some((i: any) => i.kind === "post" && i.post.text === "我加入后的第一条消息"));
+    assert.ok(aliceTimeline1.body.items.some((i: any) => i.kind === "post" && i.post.text === "@Alice 加入之前的秘密消息"));
+    assert.ok(aliceTimeline1.body.items.some((i: any) => i.kind === "post" && i.post.text === "@Alice 我加入后的第一条消息"));
 
     // Bot 只能由主人邀请自己的
     const bobOwnBots = await api(base, "GET", `/api/rooms/my-bots?roomId=${roomId}`, { cookie: bob });
@@ -563,6 +563,108 @@ test("共享群聊：邀请/加入边界、主人邀请自己的 Bot、主机执
     assert.equal(importAgain.status, 409);
     assert.equal(importAgain.body.error.code, "ROOM_NOT_EMPTY");
     assert.equal((await api(base, "POST", `/api/rooms/${importRoomId}/dissolve`, { cookie: alice })).status, 200);
+
+    // 共享群聊消息能力：附件上传/读取、仅 @ 校验、引用、编辑、撤回、表情回应、搜索、输入状态与已读游标
+    const featureRoom = await api(base, "POST", "/api/rooms", {
+      cookie: alice,
+      body: { name: "消息功能群", botIds: ["a-bot"], replyMode: "mentions" },
+    });
+    assert.equal(featureRoom.status, 201, JSON.stringify(featureRoom.body));
+    const featureRoomId = featureRoom.body.room.id as string;
+    const featureInvite = await api(base, "POST", `/api/rooms/${featureRoomId}/invite-users`, {
+      cookie: alice,
+      body: { userIds: [bobMe.id] },
+    });
+    assert.equal(featureInvite.status, 200);
+    const featureInviteId = featureInvite.body.invites[0].id as string;
+    const uploadRes = await fetch(base + `/api/rooms/${featureRoomId}/uploads?name=notes.txt`, {
+      method: "POST",
+      headers: { cookie: alice, "content-type": "text/plain" },
+      body: "hello attachment",
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploadBody = (await uploadRes.json()) as any;
+    const attachmentId = uploadBody.attachment.id as string;
+    assert.equal(uploadBody.attachment.kind, "file");
+    assert.equal((await fetch(base + `/api/rooms/${featureRoomId}/uploads/${attachmentId}`, { headers: { cookie: bob } })).status, 403);
+    const missingMention = await api(base, "POST", `/api/rooms/${featureRoomId}/posts`, {
+      cookie: alice,
+      body: { clientPostId: "m0", text: "没有提及" },
+    });
+    assert.equal(missingMention.status, 422);
+    assert.equal(missingMention.body.error.code, "MENTION_REQUIRED");
+    assert.equal((await api(base, "POST", `/api/rooms/invites/${featureInviteId}/accept`, { cookie: bob })).status, 200);
+    const uploadedGet = await fetch(base + `/api/rooms/${featureRoomId}/uploads/${attachmentId}`, { headers: { cookie: bob } });
+    assert.equal(uploadedGet.status, 200);
+    assert.equal(uploadedGet.headers.get("content-type"), "text/plain");
+    assert.equal(await uploadedGet.text(), "hello attachment");
+    const attachmentPost = await api(base, "POST", `/api/rooms/${featureRoomId}/posts`, {
+      cookie: alice,
+      body: {
+        clientPostId: "m1",
+        text: "@Bob 看附件",
+        attachments: [{ id: attachmentId }],
+        mentionIds: [],
+      },
+    });
+    assert.equal(attachmentPost.status, 201, JSON.stringify(attachmentPost.body));
+    assert.equal(attachmentPost.body.post.attachments[0].name, "notes.txt");
+    assert.equal(attachmentPost.body.post.attachments[0].kind, "file");
+    const featureReply = await api(base, "POST", `/api/rooms/${featureRoomId}/posts`, {
+      cookie: bob,
+      body: { clientPostId: "m2", text: "@Alice 收到", replyToPostId: attachmentPost.body.post.id },
+    });
+    assert.equal(featureReply.status, 201, JSON.stringify(featureReply.body));
+    assert.equal(featureReply.body.post.replyTo.id, attachmentPost.body.post.id);
+    assert.equal(featureReply.body.post.replyTo.authorName, "alice");
+    const editForbidden = await api(base, "PATCH", `/api/rooms/${featureRoomId}/posts/${featureReply.body.post.id}`, {
+      cookie: alice,
+      body: { text: "改别人的" },
+    });
+    assert.equal(editForbidden.status, 403);
+    const editedReply = await api(base, "PATCH", `/api/rooms/${featureRoomId}/posts/${featureReply.body.post.id}`, {
+      cookie: bob,
+      body: { text: "@Alice 收到并修改" },
+    });
+    assert.equal(editedReply.status, 200);
+    assert.equal(editedReply.body.post.text, "@Alice 收到并修改");
+    assert.ok(editedReply.body.post.editedAt > 0);
+    const reacted = await api(base, "POST", `/api/rooms/${featureRoomId}/posts/${featureReply.body.post.id}/reactions`, {
+      cookie: alice,
+      body: { emoji: "👍" },
+    });
+    assert.equal(reacted.status, 200);
+    assert.deepEqual(reacted.body.post.reactions[0].userIds, [aliceMe.id]);
+    const searchRes = await api(base, "GET", `/api/rooms/search?q=${encodeURIComponent("收到并修改")}`, { cookie: bob });
+    assert.equal(searchRes.status, 200);
+    assert.equal(searchRes.body.hits.length, 1);
+    assert.equal(searchRes.body.hits[0].roomId, featureRoomId);
+    assert.equal(searchRes.body.hits[0].kind, "post");
+    const typingRes = await api(base, "POST", `/api/rooms/${featureRoomId}/typing`, { cookie: alice, body: {} });
+    assert.equal(typingRes.status, 202);
+    const latestFeature = await api(base, "GET", `/api/rooms/${featureRoomId}/timeline`, { cookie: bob });
+    const latestSeq = latestFeature.body.lastSeq as number;
+    const readMark = await api(base, "POST", `/api/rooms/${featureRoomId}/read`, {
+      cookie: bob,
+      body: { throughSeq: latestSeq },
+    });
+    assert.equal(readMark.status, 200);
+    const featureTimeline = await api(base, "GET", `/api/rooms/${featureRoomId}/timeline`, { cookie: alice });
+    const bobReadState = featureTimeline.body.room.readStates.find((entry: any) => entry.userId === bobMe.id);
+    assert.ok(bobReadState && bobReadState.lastReadSeq >= latestSeq);
+    const deletedReply = await api(base, "DELETE", `/api/rooms/${featureRoomId}/posts/${featureReply.body.post.id}`, {
+      cookie: bob,
+    });
+    assert.equal(deletedReply.status, 200);
+    assert.equal(deletedReply.body.post.deleted, true);
+    assert.equal(deletedReply.body.post.text, "");
+    const replyToDeleted = await api(base, "POST", `/api/rooms/${featureRoomId}/posts`, {
+      cookie: alice,
+      body: { clientPostId: "m3", text: "@Bob 回复撤回消息", replyToPostId: featureReply.body.post.id },
+    });
+    assert.equal(replyToDeleted.status, 409);
+    assert.equal(replyToDeleted.body.error.code, "POST_DELETED");
+    assert.equal((await api(base, "POST", `/api/rooms/${featureRoomId}/dissolve`, { cookie: alice })).status, 200);
 
     const dissolve = await api(base, "POST", `/api/rooms/${roomId}/dissolve`, { cookie: alice });
     assert.equal(dissolve.status, 200);

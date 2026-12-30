@@ -7,10 +7,11 @@ import type {
   RoomTimelineView,
   RoomTurnView,
   RoomView,
+  SharedRoomImportItem,
 } from "@hl/contracts";
 import { ChevronDown, Lock, RotateCcw, Send, Settings, Square, Users } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, useHostEvent } from "../../core/index.ts";
+import { api, gatewayApi, useHostEvent } from "../../core/index.ts";
 import {
   Avatar,
   Badge,
@@ -25,6 +26,16 @@ import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import { Popover, PopoverContent, PopoverTrigger, toast } from "../../ui/overlays/index.ts";
 import { MarkdownBody } from "../../ui/patterns/index.ts";
 import { LocalRoomSettingsModal } from "./LocalRoomSettingsModal.tsx";
+import { MentionText } from "./MentionText.tsx";
+import {
+  filterMentionCandidates,
+  findMentionTrigger,
+  hasAllMention,
+  hasMentionToken,
+  insertMention,
+  type MentionCandidate,
+  type MentionTrigger,
+} from "./mentions.ts";
 import { asAvatar, clock, durationText, errorMessage, friendlyTool, hhmm, newId, usedTimeText } from "./util.ts";
 
 function triggerLabel(turn: RoomTurnView): string {
@@ -56,6 +67,46 @@ function collectTurns(view: RoomTimelineView | null): RoomTurnView[] {
   return turns;
 }
 
+function localMentionCandidates(members: RoomMemberView[]): MentionCandidate[] {
+  const candidates: MentionCandidate[] = members
+    .filter((member) => member.state === "active")
+    .map((member) => ({
+      key: `bot:${member.botId}`,
+      kind: "bot" as const,
+      label: member.nickname,
+      insert: member.nickname,
+      detail: `${member.bot?.name ?? "Bot"}${member.bot?.purpose ? ` · ${member.bot.purpose}` : ""}${member.bot?.available === false ? " · 不可用" : ""}`,
+      online: member.bot?.available !== false,
+    }));
+  candidates.push({
+    key: "all",
+    kind: "all",
+    label: "所有人",
+    insert: "所有人",
+    detail: "唤醒所有可用成员",
+    online: true,
+  });
+  return candidates;
+}
+
+function localRoomReplyHint(text: string, room: RoomView | null, members: RoomMemberView[]): string {
+  if (!room) return "";
+  const available = members.filter((member) => member.state === "active" && member.bot?.available !== false);
+  if (hasAllMention(text)) return `将询问所有可用成员（${available.length} 个）`;
+  const mentioned = members.filter((member) => member.state === "active" && hasMentionToken(text, member.nickname));
+  if (mentioned.length > 0) {
+    const unavailable = mentioned.filter((member) => member.bot?.available === false).length;
+    return `将询问 ${mentioned.map((member) => `@${member.nickname}`).join("、")}${unavailable > 0 ? `（${unavailable} 个不可用）` : ""}`;
+  }
+  const mode = room.replyMode;
+  if (mode.kind === "bot") {
+    const member = members.find((entry) => entry.botId === mode.botId);
+    return member ? `默认由 @${member.nickname} 回答` : "当前默认回答者不可用，请重新设置";
+  }
+  if (mode.kind === "all") return `全部可用成员将回答（${available.length} 个）`;
+  return text.trim() ? "当前仅 @ 成员时回答 · 输入 @ 选择成员" : "输入 @ 选择成员开始对话";
+}
+
 export function LocalRoomPage() {
   const { roomId = "" } = useParams();
   const navigate = useNavigate();
@@ -65,6 +116,8 @@ export function LocalRoomPage() {
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [text, setText] = useState("");
+  const [mention, setMention] = useState<MentionTrigger | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
@@ -72,6 +125,7 @@ export function LocalRoomPage() {
   const [now, setNow] = useState(() => Date.now());
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pinnedRef = useRef(true);
   const viewRef = useRef<RoomTimelineView | null>(null);
   viewRef.current = view;
@@ -128,6 +182,8 @@ export function LocalRoomPage() {
     pinnedRef.current = true;
     setView(null);
     setText("");
+    setMention(null);
+    setMentionIndex(0);
     setError(null);
     setHistoryError(null);
     setComposerError(null);
@@ -253,24 +309,86 @@ export function LocalRoomPage() {
     const body = text.trim();
     if (!body || sending || !view) return;
     const room = view.room;
-    if (room.replyMode.kind === "mentions" && !body.includes("@")) {
+    const activeMembers = room.members.filter((member) => member.state === "active");
+    const hasValidMention =
+      hasAllMention(body) || activeMembers.some((member) => hasMentionToken(body, member.nickname));
+    if (room.replyMode.kind === "mentions" && !hasValidMention) {
       setComposerError("当前群聊仅在被 @ 时回答，请 @ 一位成员");
       return;
     }
     setSending(true);
     setComposerError(null);
+    setText("");
+    setMention(null);
+    setMentionIndex(0);
     try {
       await api.postRoomMessage(roomId, { clientPostId: newId(), text: body });
-      setText("");
       pinnedRef.current = true;
       scheduleRefresh();
     } catch (caught) {
       const message = errorMessage(caught);
+      setText(body);
       setComposerError(message);
       toast.error(message);
     } finally {
       setSending(false);
     }
+  };
+
+  const upgradeToSharedRoom = async (): Promise<void> => {
+    if (!view || !room) return;
+    let items = [...view.items];
+    let hasMore = view.hasMore;
+    let oldestSeq = view.oldestSeq;
+    let guard = 0;
+    while (hasMore && oldestSeq !== undefined && guard < 30) {
+      const older = await api.roomTimeline(roomId, oldestSeq, 60);
+      const seen = new Set(items.map((item) => `${item.kind}:${item.seq}`));
+      items = [...older.items.filter((item) => !seen.has(`${item.kind}:${item.seq}`)), ...items];
+      hasMore = older.hasMore;
+      oldestSeq = older.oldestSeq;
+      guard += 1;
+    }
+    const myBots = await gatewayApi.sharedRoomMyBots();
+    const localBotIds = new Set(room.members.filter((member) => member.state === "active").map((member) => member.botId));
+    const botIds = myBots.bots.filter((bot) => bot.online && localBotIds.has(bot.botId)).map((bot) => bot.botId);
+    const defaultBotId =
+      room.replyMode.kind === "bot" && botIds.includes(room.replyMode.botId) ? room.replyMode.botId : undefined;
+    const replyMode = defaultBotId ? "bot" : room.replyMode.kind === "mentions" ? "mentions" : "all";
+    const created = await gatewayApi.createSharedRoom({
+      name: room.name,
+      ...(botIds.length > 0 ? { botIds } : {}),
+      replyMode,
+      ...(defaultBotId ? { defaultBotId } : {}),
+    });
+    const importItems: SharedRoomImportItem[] = [];
+    for (const item of items) {
+      if (item.kind === "notice" && item.notice) {
+        importItems.push({ kind: "notice", text: item.notice.text, createdAt: item.notice.createdAt });
+        continue;
+      }
+      if (item.kind !== "root" || !item.root) continue;
+      const root = item.root.root;
+      const replies = root.turns
+        .filter((turn) => turn.status === "done" && turn.text.trim())
+        .map((turn) => ({
+          botId: turn.botId,
+          text: turn.text,
+          createdAt: turn.endedAt ?? turn.startedAt ?? turn.queuedAt,
+        }));
+      importItems.push({
+        kind: "post",
+        text: root.text,
+        createdAt: root.createdAt,
+        ...(replies.length > 0 ? { replies } : {}),
+      });
+    }
+    if (importItems.length > 0) {
+      await gatewayApi.importSharedRoomTimeline(created.room.id, { items: importItems });
+    }
+    toast.success("已升级为共享群聊");
+    setSettingsOpen(false);
+    void navigate(`/rooms/shared/${created.room.id}`, { replace: true });
   };
 
   const stopTurn = async (turnId: string): Promise<void> => {
@@ -325,6 +443,40 @@ export function LocalRoomPage() {
 
   const room = view?.room ?? null;
   const members = room ? room.members.filter((member) => member.state === "active") : [];
+  const mentionCandidates = useMemo(() => localMentionCandidates(members), [members]);
+  const mentionMatches = useMemo(
+    () => (mention ? filterMentionCandidates(mentionCandidates, mention.query) : []),
+    [mention, mentionCandidates],
+  );
+  const activeMentionIndex = mentionMatches.length > 0 ? Math.min(mentionIndex, mentionMatches.length - 1) : 0;
+  const composerHint = useMemo(() => localRoomReplyHint(text, room, members), [text, room, members]);
+  const hasValidMention = useMemo(
+    () => hasAllMention(text) || members.some((member) => hasMentionToken(text, member.nickname)),
+    [text, members],
+  );
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mention?.start, mention?.query]);
+
+  function syncMention(value: string, caret: number | null): void {
+    setMention(findMentionTrigger(value, caret ?? value.length));
+  }
+
+  function acceptMention(candidate: MentionCandidate): void {
+    if (!mention) return;
+    const inserted = insertMention(text, mention, candidate.insert);
+    setText(inserted.text);
+    setMention(null);
+    setMentionIndex(0);
+    setComposerError(null);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(inserted.caret, inserted.caret);
+    });
+  }
 
   const headerSubtitle = useMemo(() => {
     if (!room) return loading ? "正在加载…" : "群聊";
@@ -341,7 +493,7 @@ export function LocalRoomPage() {
   }, [loading, members.length, room, view]);
 
   const mentionMode = room?.replyMode.kind === "mentions";
-  const canSend = Boolean(text.trim()) && !sending && !(mentionMode && !text.includes("@"));
+  const canSend = Boolean(text.trim()) && !sending && !(mentionMode && !hasValidMention);
 
   return (
     <PageLayout
@@ -518,41 +670,142 @@ export function LocalRoomPage() {
               </div>
             ) : null}
             <div className="rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-1)] p-2.5 shadow-[var(--shadow-1)] focus-within:border-[color-mix(in_srgb,var(--accent)_55%,var(--hairline-strong))]">
-              <Textarea
-                value={text}
-                rows={1}
-                onChange={(event) => {
-                  setText(event.target.value);
-                  setComposerError(null);
-                }}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    void submit();
+              <div className="relative">
+                {mention ? (
+                  <div
+                    role="listbox"
+                    aria-label="提及成员"
+                    className="thin-scroll absolute bottom-full left-0 z-40 mb-2 max-h-64 w-full overflow-y-auto rounded-xl border border-[var(--hairline-strong)] bg-[var(--elevated)] p-1 shadow-[var(--shadow-2)]"
+                  >
+                    {mentionMatches.length > 0 ? (
+                      mentionMatches.map((candidate, index) => {
+                        const active = index === activeMentionIndex;
+                        return (
+                          <button
+                            key={candidate.key}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onMouseDown={(event) => {
+                              event.preventDefault();
+                              acceptMention(candidate);
+                            }}
+                            onMouseEnter={() => setMentionIndex(index)}
+                            className={`flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                              active
+                                ? "bg-[color-mix(in_srgb,var(--accent)_12%,var(--surface-1))]"
+                                : "hover:bg-[var(--surface-2)]"
+                            }`}
+                          >
+                            {candidate.kind === "all" ? (
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--text-2)]">
+                                <Users size={12} />
+                              </span>
+                            ) : (
+                              <Avatar name={candidate.label} seed={candidate.key} size={24} />
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate text-[12.5px] font-medium text-[var(--text-1)]">
+                                  @{candidate.label}
+                                </span>
+                                <span
+                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                    candidate.online ? "bg-[var(--success)]" : "bg-[var(--text-3)]"
+                                  }`}
+                                  title={candidate.online ? "可用" : "不可用"}
+                                />
+                              </span>
+                              <span className="block truncate text-[10.5px] text-[var(--text-3)]">
+                                {candidate.detail}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <div className="px-2.5 py-2 text-[11.5px] text-[var(--text-3)]">
+                        没有匹配的成员，继续输入完整称呼，或选择 @所有人
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+                <Textarea
+                  ref={textareaRef}
+                  value={text}
+                  rows={1}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setText(next);
+                    syncMention(next, event.target.selectionStart);
+                    setComposerError(null);
+                  }}
+                  onClick={(event) => syncMention(event.currentTarget.value, event.currentTarget.selectionStart)}
+                  onSelect={(event) => {
+                    if (event.currentTarget.value === text) {
+                      syncMention(event.currentTarget.value, event.currentTarget.selectionStart);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (mention) {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setMention(null);
+                        return;
+                      }
+                      if (mentionMatches.length > 0) {
+                        if (event.key === "ArrowDown") {
+                          event.preventDefault();
+                          setMentionIndex((activeMentionIndex + 1) % mentionMatches.length);
+                          return;
+                        }
+                        if (event.key === "ArrowUp") {
+                          event.preventDefault();
+                          setMentionIndex((activeMentionIndex - 1 + mentionMatches.length) % mentionMatches.length);
+                          return;
+                        }
+                        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                          event.preventDefault();
+                          acceptMention(mentionMatches[activeMentionIndex]!);
+                          return;
+                        }
+                      } else if (event.key === "Tab") {
+                        event.preventDefault();
+                        setMention(null);
+                        return;
+                      } else if (event.key === "Enter" && !event.shiftKey) {
+                        setMention(null);
+                      }
+                    }
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      void submit();
+                    }
+                  }}
+                  placeholder={
+                    room.replyMode.kind === "mentions"
+                      ? "输入 @ 选择成员开始对话…"
+                      : room.replyMode.kind === "all"
+                        ? "发消息，所有可用成员都会回答…"
+                        : "给群聊发消息，@ 成员指定回答…"
                   }
-                }}
-                placeholder={
-                  room.replyMode.kind === "mentions"
-                    ? "输入 @ 选择成员开始对话…"
-                    : room.replyMode.kind === "all"
-                      ? "发消息，所有可用成员都会回答…"
-                      : "给群聊发消息，@ 成员指定回答…"
-                }
-                aria-label="群聊输入框"
-                className="max-h-48 min-h-[28px] resize-none border-0 bg-transparent px-1 py-1 text-[14px] leading-6 shadow-none focus:ring-0"
-              />
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate pl-1 text-[11px] text-[var(--text-3)]">
-                  Enter 发送 · Shift+Enter 换行
-                  {room.replyMode.kind === "mentions" ? " · 当前仅 @ 成员时回答" : ""}
+                  aria-label="群聊输入框"
+                  aria-autocomplete="list"
+                  aria-expanded={Boolean(mention)}
+                  className="max-h-48 min-h-[28px] resize-none border-0 bg-transparent px-1 py-1 text-[14px] leading-6 shadow-none focus:ring-0"
+                />
+              </div>
+              <div className="mt-1.5 flex items-start gap-2">
+                <span className="min-w-0 flex-1 break-words pl-1 pt-1 text-[11px] leading-4 text-[var(--text-3)]">
+                  Enter 发送 · Shift+Enter 换行 · {composerHint}
                 </span>
                 <button
                   type="button"
                   disabled={!canSend}
                   onClick={() => void submit()}
                   aria-label="发送"
-                  title={mentionMode && !text.includes("@") ? "请先 @ 一位成员" : "发送（Enter）"}
+                  title={mentionMode && !hasValidMention ? "请先 @ 一位成员" : "发送（Enter）"}
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-text)] transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
                 >
                   <Send size={15} />
@@ -577,6 +830,7 @@ export function LocalRoomPage() {
             setSettingsOpen(false);
             void navigate("/chats", { replace: true });
           }}
+          onUpgrade={upgradeToSharedRoom}
         />
       ) : null}
     </PageLayout>
@@ -645,9 +899,11 @@ function LocalTimelineItem({
           <span className="font-medium text-[var(--text-2)]">你</span>
           <span>· {hhmm(post.createdAt)}</span>
         </div>
-        <div className="mt-1.5 whitespace-pre-wrap break-words text-[14px] leading-6 text-[var(--text-1)]">
-          {post.text}
-        </div>
+        <MentionText
+          text={post.text}
+          labels={["所有人", ...room.members.map((member) => member.nickname)]}
+          className="mt-1.5 text-[14px] leading-6 text-[var(--text-1)]"
+        />
         {post.attachments && post.attachments.length > 0 ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {post.attachments.map((attachment) => (

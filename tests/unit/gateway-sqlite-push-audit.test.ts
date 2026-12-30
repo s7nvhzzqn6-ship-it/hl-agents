@@ -35,18 +35,18 @@ const SUBSCRIPTION_B = {
   keys: { p256dh: "p256dh-b", auth: "auth-b" },
 };
 
-test("sqlite push/audit: migration 7 applies after 1-6", () => {
+test("sqlite push/audit: migration 7 applies after 1-6 (rooms message extras is 8)", () => {
   assert.equal(pushAuditRuntimeMigration.version, 7);
 
   const fresh = new SqliteDatabase(":memory:");
   const afterSix = new SqliteDatabase(":memory:");
   try {
     const applied = new MigrationRunner(fresh, gatewayPushAuditMigrations).migrate();
-    assert.deepEqual(applied, [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(applied, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.deepEqual(new MigrationRunner(fresh, gatewayPushAuditMigrations).migrate(), []);
 
-    assert.deepEqual(new MigrationRunner(afterSix, gatewayRoomsMigrations).migrate(), [1, 2, 3, 4, 5, 6]);
-    assert.deepEqual(new MigrationRunner(afterSix, gatewayPushAuditMigrations).migrate(), [7]);
+    assert.deepEqual(new MigrationRunner(afterSix, gatewayRoomsMigrations).migrate(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.deepEqual(new MigrationRunner(afterSix, gatewayPushAuditMigrations).migrate(), []);
 
     for (const db of [fresh, afterSix]) {
       const columns = (table: string) =>

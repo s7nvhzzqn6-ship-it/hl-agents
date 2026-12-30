@@ -383,6 +383,7 @@ export type GatewayEvent =
   | { type: "room.timeline"; roomId: string; seq: number }
   | { type: "room.turn"; roomId: string; postId: string; turn: SharedRoomTurnView }
   | { type: "room.turn.delta"; roomId: string; turnId: string; delta: string }
+  | { type: "room.typing"; roomId: string; userId: string; name: string; at: number }
   | { type: "room.approval"; roomId: string; approval?: SharedRoomApprovalView; approvalId?: string; resolved?: boolean; approved?: boolean };
 
 /** Gateway → 主电脑 Host 的事件（Host 通过 /api/host/events SSE 订阅） */

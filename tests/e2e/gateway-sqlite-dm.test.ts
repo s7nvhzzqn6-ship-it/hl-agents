@@ -167,7 +167,7 @@ test("Gateway SQLite DM runtime: legacy dm.json + hosts import, operations, rest
     const appliedVersions = gateway.database
       .all<{ version: number | bigint }>("SELECT version FROM schema_migrations ORDER BY version ASC")
       .map((row) => Number(row.version));
-    assert.deepEqual(appliedVersions, [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(appliedVersions, [1, 2, 3, 4, 5, 6, 7, 8]);
 
     const dmImported = logs.find((event) => event.event === "gateway.storage.legacy_dm_imported");
     assert.ok(dmImported, "expected legacy dm import log");

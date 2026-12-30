@@ -11,12 +11,14 @@ export function LocalRoomSettingsModal({
   onClose,
   onSaved,
   onDeleted,
+  onUpgrade,
 }: {
   room: RoomView;
   open: boolean;
   onClose: () => void;
   onSaved: (room: RoomView) => void;
   onDeleted: (roomId: string) => void;
+  onUpgrade?: () => Promise<void>;
 }) {
   const [name, setName] = useState(room.name);
   const [replyKind, setReplyKind] = useState<RoomReplyMode["kind"]>(room.replyMode.kind);
@@ -26,6 +28,8 @@ export function LocalRoomSettingsModal({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -72,6 +76,19 @@ export function LocalRoomSettingsModal({
       toast.error(errorMessage(caught));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const upgradeRoom = async (): Promise<void> => {
+    if (!onUpgrade) return;
+    setUpgrading(true);
+    try {
+      await onUpgrade();
+      setUpgradeOpen(false);
+    } catch (caught) {
+      toast.error(errorMessage(caught));
+    } finally {
+      setUpgrading(false);
     }
   };
 
@@ -172,6 +189,22 @@ export function LocalRoomSettingsModal({
             </div>
           </div>
 
+          {onUpgrade ? (
+            <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/60 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-[var(--text-1)]">升级为共享群聊</div>
+                  <div className="mt-0.5 break-words text-[11.5px] leading-5 text-[var(--text-3)]">
+                    创建 Gateway 共享群聊，邀请好友并带入当前群里的在线 Bot；仅导入文字时间线与已完成的 Bot 回复，原附件保留在本地存档。
+                  </div>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => setUpgradeOpen(true)}>
+                  升级为共享群聊…
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
           <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
@@ -202,6 +235,15 @@ export function LocalRoomSettingsModal({
         destructive
         busy={deleting}
         onConfirm={removeRoom}
+      />
+      <ConfirmDialog
+        open={upgradeOpen}
+        onOpenChange={setUpgradeOpen}
+        title="升级为共享群聊"
+        description="会创建一个新的 Gateway 共享群聊并导入当前文字记录与已完成的 Bot 回复；本地群聊仍保留，原附件不会迁移。需要先登录 Gateway 且主电脑在线。"
+        confirmLabel="确认升级"
+        busy={upgrading}
+        onConfirm={upgradeRoom}
       />
     </>
   );

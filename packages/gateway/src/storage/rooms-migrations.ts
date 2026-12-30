@@ -1,5 +1,6 @@
 import type { SqliteDatabase } from "./database.ts";
 import type { Migration } from "./migrations.ts";
+import { pushAuditRuntimeMigration } from "./push-audit-schema.ts";
 import { gatewaySocialMigrations } from "./social-migrations.ts";
 
 /**
@@ -154,8 +155,30 @@ export const roomsRuntimeMigration: Migration = {
   },
 };
 
-/** SharedRoomStore SQLite 运行时所需的完整迁移列表：基线 1 + 账号会话 2 + Host 3 + DM 4 + Social 5 + Rooms 6。 */
+/** 增量迁移 8：共享群聊消息附件、引用、编辑/撤回与表情回应（版本 7 已被 Push/Audit 迁移占用）。 */
+export const roomsMessageExtrasMigration: Migration = {
+  version: 8,
+  name: "rooms_message_extras",
+  up(db: SqliteDatabase): void {
+    db.exec(`
+      ALTER TABLE room_messages ADD COLUMN attachments_json TEXT;
+      ALTER TABLE room_messages ADD COLUMN reply_to_post_id TEXT;
+      ALTER TABLE room_messages ADD COLUMN edited_at INTEGER;
+      ALTER TABLE room_messages ADD COLUMN deleted_at INTEGER;
+      ALTER TABLE room_messages ADD COLUMN deleted_by_user_id TEXT;
+      ALTER TABLE room_messages ADD COLUMN reactions_json TEXT;
+    `);
+  },
+};
+
+/**
+ * SharedRoomStore SQLite 运行时所需的完整迁移列表：
+ * 基线 1 + 账号会话 2 + Host 3 + DM 4 + Social 5 + Rooms 6 + Push/Audit 7 + 消息扩展 8。
+ * 迁移 7 必须一并包含，保证只在 Rooms 场景建库后再次合并完整 Gateway 时不会出现版本乱序。
+ */
 export const gatewayRoomsMigrations: readonly Migration[] = Object.freeze([
   ...gatewaySocialMigrations,
   roomsRuntimeMigration,
+  pushAuditRuntimeMigration,
+  roomsMessageExtrasMigration,
 ]);

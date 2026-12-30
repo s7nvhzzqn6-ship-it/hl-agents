@@ -125,7 +125,7 @@ test("Gateway SQLite full storage: legacy import auth/hosts/dm/social/rooms/push
     const legacyRoomId = roomCreated.body.room.id as string;
     const roomPost = await api(jsonBase, "POST", `/api/rooms/${legacyRoomId}/posts`, {
       cookie: alice,
-      body: { clientPostId: "legacy-p1", text: "legacy-room-message" },
+      body: { clientPostId: "legacy-p1", text: "@alice legacy-room-message" },
     });
     assert.equal(roomPost.status, 201, roomPost.text);
 
@@ -170,7 +170,7 @@ test("Gateway SQLite full storage: legacy import auth/hosts/dm/social/rooms/push
     const appliedVersions = gateway.database
       .all<{ version: number | bigint }>("SELECT version FROM schema_migrations ORDER BY version ASC")
       .map((row) => Number(row.version));
-    assert.deepEqual(appliedVersions, [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(appliedVersions, [1, 2, 3, 4, 5, 6, 7, 8]);
 
     const authImported = logs.find((event) => event.event === "gateway.storage.legacy_auth_imported");
     assert.ok(authImported, "expected legacy auth import log");
@@ -257,12 +257,12 @@ test("Gateway SQLite full storage: legacy import auth/hosts/dm/social/rooms/push
     assert.equal(timeline.status, 200);
     assert.ok(
       timeline.body.items.some(
-        (item: any) => item.kind === "post" && item.post.text === "legacy-room-message",
+        (item: any) => item.kind === "post" && item.post.text === "@alice legacy-room-message",
       ),
     );
     const newPost = await api(sqliteBase, "POST", `/api/rooms/${legacyRoomId}/posts`, {
       cookie: aliceSq,
-      body: { clientPostId: "sqlite-p2", text: "sqlite-room-message" },
+      body: { clientPostId: "sqlite-p2", text: "@alice sqlite-room-message" },
     });
     assert.equal(newPost.status, 201, newPost.text);
     const room2 = await api(sqliteBase, "POST", "/api/rooms", {
@@ -323,7 +323,7 @@ test("Gateway SQLite full storage: legacy import auth/hosts/dm/social/rooms/push
       gateway.database
         .all<{ version: number | bigint }>("SELECT version FROM schema_migrations ORDER BY version ASC")
         .map((row) => Number(row.version)),
-      [1, 2, 3, 4, 5, 6, 7],
+      [1, 2, 3, 4, 5, 6, 7, 8],
     );
     assert.equal(
       restartLogs.some(
@@ -386,7 +386,7 @@ test("Gateway SQLite full storage: legacy import auth/hosts/dm/social/rooms/push
       timelineRestart.body.items
         .filter((item: any) => item.kind === "post")
         .map((item: any) => item.post.text),
-      ["legacy-room-message", "sqlite-room-message"],
+      ["@alice legacy-room-message", "@alice sqlite-room-message"],
     );
 
     const auditRestart = await api(

@@ -17,9 +17,13 @@ import type {
   SharedBotCapability,
   SharedBotRespondTo,
   SharedMyBotOption,
+  SharedRoomAttachmentView,
   SharedRoomCreateInput,
   SharedRoomImportInput,
   SharedRoomInviteView,
+  SharedRoomPostCreateInput,
+  SharedRoomPostView,
+  SharedRoomSearchResult,
   SharedRoomSummary,
   SharedRoomTimelineView,
   SharedRoomUpdateInput,
@@ -328,11 +332,54 @@ export const gatewayApi = {
       `/api/rooms/${encodeURIComponent(roomId)}/timeline?limit=${limit}` +
         (beforeSeq !== undefined ? `&beforeSeq=${beforeSeq}` : ""),
     ),
-  postSharedRoomMessage: (roomId: string, text: string, clientPostId?: string) =>
-    gw<{ room: SharedRoomView }>(
+  postSharedRoomMessage: (
+    roomId: string,
+    input: SharedRoomPostCreateInput | string,
+    clientPostId?: string,
+  ) => {
+    const payload: SharedRoomPostCreateInput =
+      typeof input === "string" ? { text: input, ...(clientPostId ? { clientPostId } : {}) } : input;
+    return gw<{ room: SharedRoomView; post: SharedRoomPostView }>(
       `/api/rooms/${encodeURIComponent(roomId)}/posts`,
-      { method: "POST", body: jsonBody({ text, ...(clientPostId ? { clientPostId } : {}) }) },
+      { method: "POST", body: jsonBody(payload) },
+    );
+  },
+  editSharedRoomMessage: (roomId: string, postId: string, text: string) =>
+    gw<{ post: SharedRoomPostView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/posts/${encodeURIComponent(postId)}`,
+      { method: "PATCH", body: jsonBody({ text }) },
     ),
+  deleteSharedRoomMessage: (roomId: string, postId: string) =>
+    gw<{ post: SharedRoomPostView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/posts/${encodeURIComponent(postId)}`,
+      { method: "DELETE" },
+    ),
+  reactSharedRoomMessage: (roomId: string, postId: string, emoji: string) =>
+    gw<{ post: SharedRoomPostView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/posts/${encodeURIComponent(postId)}/reactions`,
+      { method: "POST", body: jsonBody({ emoji }) },
+    ),
+  uploadSharedRoomFile: (roomId: string, file: File) =>
+    gw<{ attachment: SharedRoomAttachmentView }>(
+      `/api/rooms/${encodeURIComponent(roomId)}/uploads?name=${encodeURIComponent(file.name || "file")}`,
+      {
+        method: "POST",
+        body: file,
+        headers: { "Content-Type": file.type || "application/octet-stream" },
+      },
+    ),
+  sharedRoomFileUrl: (roomId: string, fileId: string): string =>
+    `${BASE}/api/rooms/${encodeURIComponent(roomId)}/uploads/${encodeURIComponent(fileId)}`,
+  searchSharedRoomMessages: (query: string, roomId?: string, limit = 50) =>
+    gw<SharedRoomSearchResult>(
+      `/api/rooms/search?q=${encodeURIComponent(query)}&limit=${limit}` +
+        (roomId ? `&roomId=${encodeURIComponent(roomId)}` : ""),
+    ),
+  sendSharedRoomTyping: (roomId: string) =>
+    gw<{ ok: true }>(`/api/rooms/${encodeURIComponent(roomId)}/typing`, {
+      method: "POST",
+      body: "{}",
+    }),
   markSharedRoomRead: (roomId: string, throughSeq: number) =>
     gw<{ room: SharedRoomView }>(`/api/rooms/${encodeURIComponent(roomId)}/read`, {
       method: "POST",

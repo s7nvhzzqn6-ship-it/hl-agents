@@ -13,6 +13,7 @@ import { GatewayAuditLog, type AuditInput } from "./audit.ts";
 import { DmStore } from "./dm.ts";
 import { DmImageStore } from "./dm-images.ts";
 import { SharedRoomStore } from "./rooms.ts";
+import { MAX_SHARED_ROOM_FILE_BYTES, SharedRoomFileStore } from "./room-files.ts";
 import { GatewayEvents, GatewayHostEvents } from "./events.ts";
 import { GatewayPresence } from "./presence.ts";
 import { HOST_HEARTBEAT_TIMEOUT_MS, HostStore } from "./hosts.ts";
@@ -281,6 +282,18 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   } catch {
     throw new HttpError(400, "INVALID_JSON", "请求体不是合法 JSON");
   }
+}
+
+async function readRawBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > maxBytes) throw new HttpError(413, "BODY_TOO_LARGE", "请求体过大");
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string | string[]> = {}): void {
@@ -706,6 +719,11 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       homeHostId: home,
     }));
   };
+  const push = new GatewayPushHub(dataDir, {
+    ...(options.logger ? { logger: options.logger } : {}),
+    ...(database ? { database } : {}),
+  });
+  await push.init();
   const rooms = new SharedRoomStore({
     dataDir,
     ...(database ? { database } : {}),
@@ -714,6 +732,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     hosts,
     events,
     hostEvents,
+    push,
     isUserOnline: (userId) => presence?.isOnline(userId) ?? false,
     isHostOnline: hostOnline,
     myBots: ownerBots,
@@ -721,6 +740,7 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
   });
   await rooms.load();
   rooms.redispatchPending();
+  const roomFiles = new SharedRoomFileStore(dataDir);
   let transportSignaling: P2PSignalingService | undefined;
   let transportTickets: TransportTicketService | undefined;
   let p2pSweepTimer: ReturnType<typeof setInterval> | undefined;
@@ -799,11 +819,6 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     }
   }, p2pSweepMs);
   p2pSweepTimer.unref?.();
-  const push = new GatewayPushHub(dataDir, {
-    ...(options.logger ? { logger: options.logger } : {}),
-    ...(database ? { database } : {}),
-  });
-  await push.init();
   const backups = new GatewayBackupManager(dataDir, {
     logger: options.logger,
     ...(config
@@ -1398,6 +1413,18 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
         sendJson(res, 200, { bots: rooms.myBots(user.id, roomId) });
         return;
       }
+      if (pathname === "/api/rooms/search" && method === "GET") {
+        const user = requireUser(req);
+        const query = url.searchParams.get("q") ?? "";
+        const roomId = url.searchParams.get("roomId") || undefined;
+        const limitRaw = Number(url.searchParams.get("limit") ?? 50);
+        const hits = rooms.searchMessages(user.id, query, {
+          ...(roomId ? { roomId } : {}),
+          ...(Number.isFinite(limitRaw) ? { limit: limitRaw } : {}),
+        });
+        sendJson(res, 200, { query, hits });
+        return;
+      }
       {
         const inviteAccept = /^\/api\/rooms\/invites\/([^/]+)\/(accept|decline|revoke)$/.exec(pathname);
         if (inviteAccept && method === "POST") {
@@ -1472,8 +1499,100 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           }
           if (rest === "posts" && method === "POST") {
             const body = await readJson(req);
-            const result = rooms.postMessage(user.id, roomId, { clientPostId: body.clientPostId as string | undefined, text: body.text as string | undefined });
+            rooms.viewRoom(user.id, roomId);
+            const attachments =
+              body.attachments !== undefined ? await roomFiles.resolve(roomId, body.attachments) : undefined;
+            const result = rooms.postMessage(user.id, roomId, {
+              clientPostId: body.clientPostId as string | undefined,
+              text: body.text as string | undefined,
+              ...(attachments !== undefined ? { attachments } : {}),
+              ...(typeof body.replyToPostId === "string" && body.replyToPostId ? { replyToPostId: body.replyToPostId } : {}),
+              ...(Array.isArray(body.mentionIds) ? { mentionIds: body.mentionIds.map(String) } : {}),
+            });
             sendJson(res, result.reused ? 200 : 201, result);
+            return;
+          }
+          if (rest === "typing" && method === "POST") {
+            rooms.typing(user.id, roomId);
+            sendJson(res, 202, { ok: true });
+            return;
+          }
+          if (rest === "uploads" && method === "POST") {
+            rooms.viewRoom(user.id, roomId);
+            const rawMime = req.headers["content-type"];
+            const mime = typeof rawMime === "string" && rawMime ? rawMime.split(";")[0]?.trim() ?? "" : "";
+            const data = await readRawBody(req, MAX_SHARED_ROOM_FILE_BYTES+1024);
+            const attachment = await roomFiles.save({
+              roomId,
+              ownerId: user.id,
+              name: url.searchParams.get("name") ?? "file",
+              mime,
+              data,
+            });
+            sendJson(res, 201, { attachment });
+            return;
+          }
+          const uploadGetMatch = /^uploads\/([^/]+)$/.exec(rest);
+          if (uploadGetMatch && (method === "GET" || method === "HEAD")) {
+            rooms.viewRoom(user.id, roomId);
+            const file = await roomFiles.read(decodeURIComponent(uploadGetMatch[1]!));
+            if (!file || file.meta.roomId !== roomId) {
+              throw new HttpError(404, "FILE_NOT_FOUND", "附件不存在");
+            }
+            const total = file.data.length;
+            const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined;
+            const rangeMatch = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
+            const headers: Record<string, string> = {
+              "Content-Type": file.meta.mime,
+              "Cache-Control": "private, max-age=31536000, immutable",
+              "Content-Disposition": "inline",
+              "Accept-Ranges": "bytes",
+              "X-Content-Type-Options": "nosniff",
+            };
+            if (rangeHeader) {
+              if (!rangeMatch || (!rangeMatch[1] && !rangeMatch[2])) {
+                res.writeHead(416, { ...headers, "Content-Range": `bytes */${total}` });
+                res.end();
+                return;
+              }
+              const start = rangeMatch[1] ? Number(rangeMatch[1]) : Math.max(0, total - Number(rangeMatch[2]));
+              const end = rangeMatch[1] && rangeMatch[2] ? Math.min(Number(rangeMatch[2]), total - 1) : total - 1;
+              if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+                res.writeHead(416, { ...headers, "Content-Range": `bytes */${total}` });
+                res.end();
+                return;
+              }
+              const chunk = file.data.subarray(start, end + 1);
+              res.writeHead(206, {
+                ...headers,
+                "Content-Range": `bytes ${start}-${end}/${total}`,
+                "Content-Length": String(chunk.length),
+              });
+              res.end(method === "HEAD" ? undefined : chunk);
+              return;
+            }
+            res.writeHead(200, { ...headers, "Content-Length": String(total) });
+            res.end(method === "HEAD" ? undefined : file.data);
+            return;
+          }
+          const postActionRoute = /^posts\/([^/]+)\/(reactions)$/.exec(rest);
+          if (postActionRoute && method === "POST") {
+            const body = await readJson(req);
+            const postId = decodeURIComponent(postActionRoute[1]!);
+            const post = rooms.reactMessage(user.id, roomId, postId, String(body.emoji ?? ""));
+            sendJson(res, 200, { post });
+            return;
+          }
+          const postItemRoute = /^posts\/([^/]+)$/.exec(rest);
+          if (postItemRoute && method === "PATCH") {
+            const body = await readJson(req);
+            const post = rooms.editMessage(user.id, roomId, decodeURIComponent(postItemRoute[1]!), String(body.text ?? ""));
+            sendJson(res, 200, { post });
+            return;
+          }
+          if (postItemRoute && method === "DELETE") {
+            const post = rooms.deleteMessage(user.id, roomId, decodeURIComponent(postItemRoute[1]!));
+            sendJson(res, 200, { post });
             return;
           }
           if (rest === "read" && method === "POST") {

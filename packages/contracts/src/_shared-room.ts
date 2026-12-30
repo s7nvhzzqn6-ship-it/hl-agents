@@ -37,6 +37,12 @@ export interface SharedRoomBotMemberView {
 
 export type SharedRoomMemberView = SharedRoomUserMemberView | SharedRoomBotMemberView;
 
+export interface SharedRoomReadStateView {
+  userId: string;
+  name: string;
+  lastReadSeq: number;
+}
+
 export interface SharedRoomView {
   id: string;
   name: string;
@@ -52,6 +58,8 @@ export interface SharedRoomView {
   myRole: "owner" | "member";
   lastReadSeq: number;
   lastSeq: number;
+  /** 群内用户成员的已读游标，用于消息级已读回执 */
+  readStates?: SharedRoomReadStateView[];
 }
 
 export interface SharedRoomSummary {
@@ -104,6 +112,32 @@ export interface SharedRoomTurnView {
   handoffStopped?: boolean;
 }
 
+export interface SharedRoomAttachmentView {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: "image" | "video" | "file";
+  width?: number;
+  height?: number;
+  durationMs?: number;
+}
+
+export interface SharedRoomReactionView {
+  emoji: string;
+  userIds: string[];
+  names: string[];
+  mine: boolean;
+}
+
+export interface SharedRoomReplyPreviewView {
+  id: string;
+  seq: number;
+  authorName: string;
+  text: string;
+  deleted?: boolean;
+}
+
 export interface SharedRoomPostView {
   id: string;
   seq: number;
@@ -113,6 +147,39 @@ export interface SharedRoomPostView {
   text: string;
   createdAt: number;
   turns: SharedRoomTurnView[];
+  attachments?: SharedRoomAttachmentView[];
+  replyTo?: SharedRoomReplyPreviewView;
+  editedAt?: number;
+  deleted?: boolean;
+  /** 可编辑/撤回权限由查看者身份计算 */
+  canEdit?: boolean;
+  canDelete?: boolean;
+  reactions?: SharedRoomReactionView[];
+}
+
+export interface SharedRoomPostCreateInput {
+  clientPostId?: string;
+  text?: string;
+  attachments?: Array<{ id: string }>;
+  replyToPostId?: string;
+  mentionIds?: string[];
+}
+
+export interface SharedRoomSearchHit {
+  roomId: string;
+  roomName: string;
+  postId: string;
+  seq: number;
+  kind: "post" | "reply";
+  authorName: string;
+  text: string;
+  snippet: string;
+  createdAt: number;
+}
+
+export interface SharedRoomSearchResult {
+  query: string;
+  hits: SharedRoomSearchHit[];
 }
 
 export interface SharedRoomNoticeView {

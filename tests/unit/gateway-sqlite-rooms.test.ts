@@ -180,7 +180,7 @@ test("sqlite rooms: migration 6 applies after 1-5 and creates shared room tables
   const db = new SqliteDatabase(":memory:");
   try {
     const applied = new MigrationRunner(db, gatewayRoomsMigrations).migrate();
-    assert.deepEqual(applied, [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(applied, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.deepEqual(new MigrationRunner(db, gatewayRoomsMigrations).migrate(), []);
     const tables = db
       .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -403,21 +403,21 @@ test("sqlite rooms: posts seq, idempotency, member visibility, pagination and re
   const { db, store } = makeSqlite();
   try {
     const room = store.createRoom("alice", { name: "Timeline" });
-    const first = store.postMessage("alice", room.id, { clientPostId: "cp-1", text: "before join" });
+    const first = store.postMessage("alice", room.id, { clientPostId: "cp-1", text: "@Alice before join" });
     assert.equal(first.post.seq, 1);
     assert.equal(first.reused, undefined);
-    const reused = store.postMessage("alice", room.id, { clientPostId: "cp-1", text: "different text ignored" });
+    const reused = store.postMessage("alice", room.id, { clientPostId: "cp-1", text: "@Alice different text ignored" });
     assert.equal(reused.reused, true);
     assert.equal(reused.post.id, first.post.id);
-    assert.equal(reused.post.text, "before join");
+    assert.equal(reused.post.text, "@Alice before join");
     await expectCode(() => store.postMessage("bob", room.id, { text: "x" }), "NOT_ROOM_MEMBER", 403);
     await expectCode(() => store.postMessage("alice", room.id, { text: "  " }), "INVALID_INPUT", 422);
 
     const invite = store.inviteUsers("alice", room.id, ["bob"])[0]!;
     store.acceptInvite("bob", invite.id); // seq 2 notice
-    const secret = store.postMessage("alice", room.id, { clientPostId: "cp-2", text: "after join" });
+    const secret = store.postMessage("alice", room.id, { clientPostId: "cp-2", text: "@Alice after join" });
     assert.equal(secret.post.seq, 3);
-    store.postMessage("bob", room.id, { clientPostId: "cp-3", text: "bob reply" }); // seq 4
+    store.postMessage("bob", room.id, { clientPostId: "cp-3", text: "@Alice bob reply" }); // seq 4
 
     const bobTimeline = store.timeline("bob", room.id);
     assert.equal(bobTimeline.items.length, 3);
@@ -1032,7 +1032,7 @@ test("sqlite rooms: SharedRoomStore wrapper delegates in flexible option positio
     await viaDeps.load();
     const roomA = viaDeps.createRoom("alice", { name: "Via deps" });
     viaDeps.inviteUsers("alice", roomA.id, ["bob"]);
-    viaDeps.postMessage("alice", roomA.id, { text: "stored" });
+    viaDeps.postMessage("alice", roomA.id, { text: "@Alice stored" });
     assert.equal(dbA.get<{ count: number }>("SELECT COUNT(*) AS count FROM rooms")?.count, 1);
     assert.equal(dbA.get<{ count: number }>("SELECT COUNT(*) AS count FROM room_messages")?.count, 1);
     assert.equal(existsSync(path.join(dir, "gateway-rooms.json")), false);

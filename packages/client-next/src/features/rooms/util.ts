@@ -22,6 +22,13 @@ export function usedTimeText(ms: number): string {
   return `用时 ${durationText(ms)}`;
 }
 
+export function fileSizeText(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function errorMessage(caught: unknown): string {
   if (caught instanceof Error) return caught.message;
   if (typeof caught === "string") return caught;

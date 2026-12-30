@@ -90,3 +90,51 @@ export function hasMentionToken(text: string, nickname: string): boolean {
 export function hasAllMention(text: string): boolean {
   return ALL_MENTION_RE.test(text);
 }
+
+export interface MentionSegment {
+  text: string;
+  mention: boolean;
+}
+
+const ALL_MENTION_PREFIX = /^(所有人|everyone|all)(?![A-Za-z0-9_])/i;
+
+/** 把正文切分为普通文本与 @提及 片段；匹配边界与 Gateway 解析规则一致。 */
+export function splitMentionSegments(text: string, labels: readonly string[]): MentionSegment[] {
+  if (!text) return [];
+  const names = [...new Set(labels.map((label) => label.trim()).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const segments: MentionSegment[] = [];
+  let cursor = 0;
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index]!;
+    const previous = index > 0 ? text[index - 1]! : "";
+    if (char !== "@" || (previous && MENTION_PREFIX.test(previous))) {
+      index += 1;
+      continue;
+    }
+    const rest = text.slice(index + 1);
+    let matchedLength = 0;
+    const allMatch = ALL_MENTION_PREFIX.exec(rest);
+    if (allMatch) {
+      matchedLength = 1 + allMatch[1]!.length;
+    } else {
+      for (const name of names) {
+        if (!rest.toLowerCase().startsWith(name.toLowerCase())) continue;
+        const after = rest[name.length];
+        if (after && MENTION_SUFFIX.test(after)) continue;
+        matchedLength = 1 + name.length;
+        break;
+      }
+    }
+    if (matchedLength === 0) {
+      index += 1;
+      continue;
+    }
+    if (index > cursor) segments.push({ text: text.slice(cursor, index), mention: false });
+    segments.push({ text: text.slice(index, index + matchedLength), mention: true });
+    index += matchedLength;
+    cursor = index;
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), mention: false });
+  return segments;
+}

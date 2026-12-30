@@ -17,6 +17,7 @@ const EVENT_NAMES = [
   "room.timeline",
   "room.turn",
   "room.turn.delta",
+  "room.typing",
   "room.approval",
   "gateway.resync",
 ] as const;

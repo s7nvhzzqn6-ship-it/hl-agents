@@ -10,12 +10,15 @@ import type {
   SharedBotCapability,
   SharedBotRespondTo,
   SharedRoomApprovalView,
+  SharedRoomAttachmentView,
   SharedRoomCreateInput,
   SharedRoomHostTurnReport,
   SharedRoomInviteView,
   SharedRoomMemberView,
   SharedRoomPostView,
+  SharedRoomReactionView,
   SharedRoomReplyMode,
+  SharedRoomSearchHit,
   SharedRoomSummary,
   SharedRoomTimelineView,
   SharedRoomTurnJob,
@@ -27,6 +30,7 @@ import type {
   User,
 } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
+import type { GatewayPushPayload } from "./push.ts";
 import { SqliteDatabase } from "./storage/database.ts";
 import { SqliteRoomsStore } from "./storage/sqlite-rooms.ts";
 
@@ -37,8 +41,15 @@ export interface SharedRoomDeps {
   accounts: { requireUserById(id: string): User };
   social: { areFriends(a: string, b: string): boolean; isBlockedBetween(a: string, b: string): boolean };
   hosts: { homeHostId(userId: string): string | undefined; verifyHostSecret(hostId: string, secret: string): { id: string; ownerUserId: string } };
-  events: { publish(userId: string, event: GatewayEvent): void; publishMany(userIds: Iterable<string>, event: GatewayEvent): void };
+  events: {
+    publish(userId: string, event: GatewayEvent): void;
+    publishMany(userIds: Iterable<string>, event: GatewayEvent): void;
+    /** 当前用户 SSE 订阅数；用于仅在离线/未打开页面时发送 Web Push */
+    subscriberCount?(userId: string): number;
+  };
   hostEvents: { publish(hostId: string, event: import("@hl/contracts").GatewayHostEvent): void };
+  /** 离线 Web Push（共享群聊消息/提及/邀请/审批/回复） */
+  push?: { notifyUsers(userIds: readonly string[], payload: GatewayPushPayload): Promise<{ sent: number; failed: number }> };
   isUserOnline(userId: string): boolean;
   isHostOnline(hostId: string): boolean;
   /** 该用户主电脑上当前在线的 Bot（来自 Host 心跳；只允许主人自己的 Bot 入群） */
@@ -131,6 +142,13 @@ export type PostRecord = {
   turns: TurnRecord[];
   autoWoken: string[];
   autoUsed: number;
+  attachments?: SharedRoomAttachmentView[];
+  replyToPostId?: string;
+  editedAt?: number;
+  deletedAt?: number;
+  deletedByUserId?: string;
+  /** emoji → 点过该表情回应的用户 id 列表 */
+  reactions?: Record<string, string[]>;
 };
 
 export type NoticeRecord = { id: string; seq: number; text: string; createdAt: number };
@@ -179,6 +197,42 @@ const MAX_BOTS = 32;
 
 function clip(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
+}
+
+function normalizeAttachment(raw: unknown): SharedRoomAttachmentView | null {
+  if (!raw || typeof raw !== "object") return null;
+  const entry = raw as Record<string, unknown>;
+  const id = typeof entry.id === "string" ? entry.id.trim() : "";
+  const name = typeof entry.name === "string" ? entry.name.trim() : "";
+  const mime = typeof entry.mime === "string" ? entry.mime.trim().toLowerCase() : "";
+  if (!id || !name || !mime) return null;
+  const size = typeof entry.size === "number" && Number.isFinite(entry.size) && entry.size >= 0 ? Math.round(entry.size) : 0;
+  const kind = entry.kind === "image" || entry.kind === "video" ? entry.kind : "file";
+  const width = typeof entry.width === "number" && Number.isFinite(entry.width) && entry.width > 0 ? Math.round(entry.width) : undefined;
+  const height = typeof entry.height === "number" && Number.isFinite(entry.height) && entry.height > 0 ? Math.round(entry.height) : undefined;
+  const durationMs =
+    typeof entry.durationMs === "number" && Number.isFinite(entry.durationMs) && entry.durationMs > 0
+      ? Math.round(entry.durationMs)
+      : undefined;
+  return {
+    id,
+    name: clip(name, 120),
+    mime: clip(mime, 100),
+    size,
+    kind,
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
+}
+
+function searchSnippet(text: string, queryLower: string): string {
+  const plain = text.replace(/\s+/g, " ").trim();
+  const index = plain.toLowerCase().indexOf(queryLower);
+  if (index < 0) return clip(plain, 120);
+  const start = Math.max(0, index - 32);
+  const end = Math.min(plain.length, index + queryLower.length + 64);
+  return `${start > 0 ? "…" : ""}${plain.slice(start, end)}${end < plain.length ? "…" : ""}`;
 }
 
 function parseMentionTokens(text: string, nicknames: Array<{ nickname: string; kind: "user" | "bot"; id: string }>): { all: boolean; ids: string[] } {
@@ -382,6 +436,31 @@ export class SharedRoomStore {
   }
 
   private postView(room: RoomRecord, post: PostRecord, viewerId: string): SharedRoomPostView {
+    const deleted = post.deletedAt !== undefined;
+    const replyTarget = post.replyToPostId ? room.posts.find((entry) => entry.id === post.replyToPostId) : undefined;
+    const replyTo = replyTarget
+      ? {
+          id: replyTarget.id,
+          seq: replyTarget.seq,
+          authorName: this.userName(replyTarget.authorUserId),
+          text: replyTarget.deletedAt !== undefined ? "消息已撤回" : clip(replyTarget.text, 160),
+          ...(replyTarget.deletedAt !== undefined ? { deleted: true } : {}),
+        }
+      : undefined;
+    const reactions: SharedRoomReactionView[] = [];
+    if (!deleted && post.reactions) {
+      for (const [emoji, ids] of Object.entries(post.reactions)) {
+        if (!ids || ids.length === 0) continue;
+        reactions.push({
+          emoji,
+          userIds: [...ids],
+          names: ids.map((id) => this.userName(id)),
+          mine: ids.includes(viewerId),
+        });
+      }
+    }
+    const canEdit = !deleted && post.authorUserId === viewerId;
+    const canDelete = !deleted && (post.authorUserId === viewerId || room.ownerUserId === viewerId);
     return {
       id: post.id,
       seq: post.seq,
@@ -392,9 +471,18 @@ export class SharedRoomStore {
         isOwner: room.ownerUserId === post.authorUserId,
         isMe: post.authorUserId === viewerId,
       },
-      text: post.text,
+      text: deleted ? "" : post.text,
       createdAt: post.createdAt,
-      turns: post.turns.map((turn) => this.turnView(room, turn, viewerId)),
+      turns: deleted ? [] : post.turns.map((turn) => this.turnView(room, turn, viewerId)),
+      ...(!deleted && post.attachments && post.attachments.length > 0
+        ? { attachments: post.attachments.map((attachment) => ({ ...attachment })) }
+        : {}),
+      ...(replyTo ? { replyTo } : {}),
+      ...(!deleted && post.editedAt !== undefined ? { editedAt: post.editedAt } : {}),
+      ...(deleted ? { deleted: true } : {}),
+      ...(canEdit ? { canEdit: true } : {}),
+      ...(canDelete ? { canDelete: true } : {}),
+      ...(reactions.length > 0 ? { reactions } : {}),
     };
   }
 
@@ -451,6 +539,9 @@ export class SharedRoomStore {
       myRole: me.role,
       lastReadSeq: room.reads[viewerId] ?? 0,
       lastSeq: room.lastSeq,
+      readStates: room.members
+        .filter((m): m is UserMember => m.kind === "user" && m.state === "active")
+        .map((m) => ({ userId: m.userId, name: this.userName(m.userId), lastReadSeq: room.reads[m.userId] ?? 0 })),
     };
   }
 
@@ -496,7 +587,11 @@ export class SharedRoomStore {
         if (!isMineAuthor && entry.seq > readSeq) unread += 1;
         lastMessage = {
           authorName: this.userName(entry.post.authorUserId),
-          text: clip(entry.post.text.replace(/\s+/g, " ").trim() || "（无文字内容）", 80),
+          text: clip(
+            entry.post.text.replace(/\s+/g, " ").trim() ||
+              (entry.post.attachments?.length ? "[附件]" : "（无文字内容）"),
+            80,
+          ),
           at: entry.post.createdAt,
         };
         for (const turn of entry.post.turns) {
@@ -623,6 +718,102 @@ export class SharedRoomStore {
   private broadcastTimeline(room: RoomRecord): void {
     this.notifyRoom(room, { type: "room.timeline", roomId: room.id, seq: room.lastSeq });
     this.broadcastSummaries(room);
+  }
+
+  private activeRoomUserIds(room: RoomRecord): string[] {
+    return room.members
+      .filter((m): m is UserMember => m.kind === "user" && m.state === "active")
+      .map((m) => m.userId);
+  }
+
+  /** 仅向当前没有 SSE 订阅的用户发 Web Push；在线页面由 SSE 刷新即可。 */
+  private notifyRoomPush(userIds: readonly string[], payload: GatewayPushPayload): void {
+    if (!this.deps.push || userIds.length === 0) return;
+    const unique = [...new Set(userIds)];
+    const subscriberCount = this.deps.events.subscriberCount;
+    const targets = subscriberCount
+      ? unique.filter((userId) => this.deps.events.subscriberCount?.(userId) === 0)
+      : unique;
+    if (targets.length === 0) return;
+    void this.deps.push.notifyUsers(targets, payload).catch(() => undefined);
+  }
+
+  private notifyRoomInvitePush(
+    targetUserId: string,
+    room: Pick<RoomRecord, "id" | "name">,
+    invite: SharedRoomInviteView,
+  ): void {
+    const inviterName = this.userName(invite.inviterUserId);
+    const title =
+      invite.kind === "owner_transfer"
+        ? "hl · 群主转交"
+        : invite.kind === "bot_request"
+          ? "hl · 群聊 Bot 邀请"
+          : "hl · 群聊邀请";
+    const body =
+      invite.kind === "owner_transfer"
+        ? `${inviterName} 想把群聊「${room.name}」的群主转交给你`
+        : invite.kind === "bot_request"
+          ? `${inviterName} 请你在「${room.name}」带上自己的 Bot`
+          : `${inviterName} 邀请你加入群聊「${room.name}」`;
+    this.notifyRoomPush([targetUserId], {
+      title,
+      body,
+      url: `/connections?tab=invites`,
+      tag: `shared-room-invite-${invite.id}`,
+    });
+  }
+
+  private notifyRoomPostPush(
+    room: RoomRecord,
+    post: PostRecord,
+    actorUserId: string,
+    mentions: { all: boolean; ids: string[] },
+  ): void {
+    const recipients = this.activeRoomUserIds(room).filter((userId) => userId !== actorUserId);
+    if (recipients.length === 0) return;
+    const authorName = this.userName(actorUserId);
+    const plain = post.text.replace(/\s+/g, " ").trim();
+    const firstAttachment = post.attachments?.[0];
+    const attachmentLabel = firstAttachment
+      ? `${firstAttachment.kind === "image" ? "[图片]" : firstAttachment.kind === "video" ? "[视频]" : "[附件]"} ${firstAttachment.name}`
+      : "";
+    const preview = clip(plain || attachmentLabel || "（无文字内容）", 120);
+    const url = `/rooms/shared/${room.id}`;
+    const tag = `shared-room-${room.id}`;
+    if (mentions.all) {
+      this.notifyRoomPush(recipients, {
+        title: "hl · 群聊提及",
+        body: `${authorName} 在「${room.name}」@所有人：${preview}`,
+        url,
+        tag,
+      });
+      return;
+    }
+    const mentionedUserIds = new Set(
+      mentions.ids
+        .map((memberId) => room.members.find((m): m is UserMember => m.kind === "user" && m.id === memberId && m.state === "active"))
+        .filter((member): member is UserMember => Boolean(member))
+        .map((member) => member.userId),
+    );
+    const mentioned = recipients.filter((userId) => mentionedUserIds.has(userId));
+    const others = recipients.filter((userId) => !mentionedUserIds.has(userId));
+    if (mentioned.length > 0) {
+      this.notifyRoomPush(mentioned, {
+        title: "hl · 群聊提及",
+        body: `${authorName} 在「${room.name}」提到了你：${preview}`,
+        url,
+        tag,
+      });
+    }
+    if (others.length > 0) {
+      this.notifyRoomPush(others, {
+        title: "hl · 群聊消息",
+        body: `${authorName} 在「${room.name}」：${preview}`,
+        url,
+        tag,
+      });
+    }
   }
 
   private addNotice(room: RoomRecord, text: string, at = Date.now()): NoticeRecord {
@@ -763,6 +954,7 @@ export class SharedRoomStore {
       this.state.invites.push(invite);
       const view = this.inviteView(invite, room);
       this.deps.events.publish(targetUserId, { type: "room.invite", invite: view });
+      this.notifyRoomInvitePush(targetUserId, room, view);
       created.push(view);
     }
     void this.persist();
@@ -788,6 +980,7 @@ export class SharedRoomStore {
     this.state.invites.push(invite);
     const view = this.inviteView(invite, room);
     this.deps.events.publish(targetUserId, { type: "room.invite", invite: view });
+    this.notifyRoomInvitePush(targetUserId, room, view);
     void this.persist();
     return view;
   }
@@ -849,6 +1042,7 @@ export class SharedRoomStore {
         this.state.invites.push(record);
         botRequest = this.inviteView(record, room);
         this.deps.events.publish(userId, { type: "room.invite", invite: botRequest });
+        this.notifyRoomInvitePush(userId, room, botRequest);
       }
       void this.persist();
       this.broadcastTimeline(room);
@@ -1261,6 +1455,7 @@ export class SharedRoomStore {
     this.state.invites.push(invite);
     const view = this.inviteView(invite, room);
     this.deps.events.publish(targetUserId, { type: "room.invite", invite: view });
+    this.notifyRoomInvitePush(targetUserId, room, view);
     void this.persist();
     return view;
   }
@@ -1371,14 +1566,54 @@ export class SharedRoomStore {
 
   // ── 发帖与回合调度 ──────────────────────────────────────────────────────
 
-  postMessage(actorId: string, roomId: string, input: { clientPostId?: string; text?: string }): { room: SharedRoomView; post: SharedRoomPostView; reused?: boolean } {
+  postMessage(
+    actorId: string,
+    roomId: string,
+    input: {
+      clientPostId?: string;
+      text?: string;
+      attachments?: SharedRoomAttachmentView[];
+      replyToPostId?: string;
+      mentionIds?: string[];
+    },
+  ): { room: SharedRoomView; post: SharedRoomPostView; reused?: boolean } {
     if (this.sqlite) return this.sqlite.postMessage(actorId, roomId, input);
     const { room } = this.requireUserMember(roomId, actorId);
     const text = String(input.text ?? "").trim();
-    if (!text || text.length > 10_000) throw new HttpError(422, "INVALID_INPUT", "消息长度需在 1..10000 字之间");
+    const attachments = Array.isArray(input.attachments)
+      ? input.attachments
+          .slice(0, 10)
+          .map((entry) => normalizeAttachment(entry))
+          .filter((entry): entry is SharedRoomAttachmentView => Boolean(entry))
+      : [];
+    if ((!text && attachments.length === 0) || text.length > 10_000) {
+      throw new HttpError(422, "INVALID_INPUT", "消息长度需在 1..10000 字之间");
+    }
     const clientPostId = String(input.clientPostId ?? "").trim().slice(0, 100) || "cp-" + randomUUID();
     const existing = room.posts.find((post) => post.authorUserId === actorId && post.clientPostId === clientPostId);
     if (existing) return { room: this.roomView(room, actorId), post: this.postView(room, existing, actorId), reused: true };
+    const bots = room.members.filter((m): m is BotMember => m.kind === "bot" && m.state === "active");
+    const mentionRoster = [
+      ...room.members.filter((m): m is UserMember => m.kind === "user" && m.state === "active").map((m) => ({ nickname: m.nickname, kind: "user" as const, id: m.id })),
+      ...bots.map((m) => ({ nickname: m.nickname, kind: "bot" as const, id: m.id })),
+    ];
+    const mentions = parseMentionTokens(text, mentionRoster);
+    const validMentionIds = new Set(mentionRoster.map((entry) => entry.id));
+    for (const rawId of Array.isArray(input.mentionIds) ? input.mentionIds.slice(0, 50) : []) {
+      if (typeof rawId === "string" && validMentionIds.has(rawId) && !mentions.ids.includes(rawId)) {
+        mentions.ids.push(rawId);
+      }
+    }
+    if (room.replyMode.kind === "mentions" && !mentions.all && mentions.ids.length === 0) {
+      throw new HttpError(422, "MENTION_REQUIRED", "这个群设置为仅被 @ 时回答，请先 @ 一位成员或 Bot");
+    }
+    let replyToPostId: string | undefined;
+    if (typeof input.replyToPostId === "string" && input.replyToPostId.trim()) {
+      const target = room.posts.find((entry) => entry.id === input.replyToPostId);
+      if (!target) throw new HttpError(404, "POST_NOT_FOUND", "引用的消息不存在");
+      if (target.deletedAt !== undefined) throw new HttpError(409, "POST_DELETED", "引用的消息已撤回");
+      replyToPostId = target.id;
+    }
     const now = Date.now();
     const post: PostRecord = {
       id: "sp-" + randomUUID(),
@@ -1390,15 +1625,11 @@ export class SharedRoomStore {
       turns: [],
       autoWoken: [],
       autoUsed: 0,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      ...(replyToPostId ? { replyToPostId } : {}),
     };
     room.posts.push(post);
     room.updatedAt = now;
-    const bots = room.members.filter((m): m is BotMember => m.kind === "bot" && m.state === "active");
-    const mentionRoster = [
-      ...room.members.filter((m): m is UserMember => m.kind === "user" && m.state === "active").map((m) => ({ nickname: m.nickname, kind: "user" as const, id: m.id })),
-      ...bots.map((m) => ({ nickname: m.nickname, kind: "bot" as const, id: m.id })),
-    ];
-    const mentions = parseMentionTokens(text, mentionRoster);
     const botMentioned = mentions.ids.filter((id) => bots.some((b) => b.id === id));
     let targets: BotMember[] = [];
     if (botMentioned.length > 0) {
@@ -1443,7 +1674,161 @@ export class SharedRoomStore {
     post.autoWoken = [...initial];
     void this.persist();
     this.broadcastTimeline(room);
+    this.notifyRoomPostPush(room, post, actorId, mentions);
     return { room: this.roomView(room, actorId), post: this.postView(room, post, actorId) };
+  }
+
+  editMessage(actorId: string, roomId: string, postId: string, rawText: string): SharedRoomPostView {
+    if (this.sqlite) return this.sqlite.editMessage(actorId, roomId, postId, rawText);
+    const { room } = this.requireUserMember(roomId, actorId);
+    const post = room.posts.find((entry) => entry.id === postId);
+    if (!post) throw new HttpError(404, "POST_NOT_FOUND", "消息不存在");
+    if (post.deletedAt !== undefined) throw new HttpError(409, "POST_DELETED", "消息已撤回，不能编辑");
+    if (post.authorUserId !== actorId) throw new HttpError(403, "FORBIDDEN", "只能编辑自己的消息");
+    const text = String(rawText ?? "").trim();
+    if (!text || text.length > 10_000) throw new HttpError(422, "INVALID_INPUT", "消息长度需在 1..10000 字之间");
+    post.text = text;
+    post.editedAt = Date.now();
+    room.updatedAt = post.editedAt;
+    void this.persist();
+    this.broadcastTimeline(room);
+    return this.postView(room, post, actorId);
+  }
+
+  deleteMessage(actorId: string, roomId: string, postId: string): SharedRoomPostView {
+    if (this.sqlite) return this.sqlite.deleteMessage(actorId, roomId, postId);
+    const { room } = this.requireUserMember(roomId, actorId);
+    const post = room.posts.find((entry) => entry.id === postId);
+    if (!post) throw new HttpError(404, "POST_NOT_FOUND", "消息不存在");
+    if (post.authorUserId !== actorId && room.ownerUserId !== actorId) {
+      throw new HttpError(403, "FORBIDDEN", "只有发送者或群主可以撤回消息");
+    }
+    if (post.deletedAt !== undefined) return this.postView(room, post, actorId);
+    const now = Date.now();
+    post.deletedAt = now;
+    post.deletedByUserId = actorId;
+    for (const turn of post.turns) {
+      if (turn.status === "queued" || turn.status === "running" || turn.status === "waiting_approval") {
+        this.stoppedTurns.add(turn.id);
+        this.deps.hostEvents.publish(turn.homeHostId, {
+          type: "room.turn.stop",
+          roomId: room.id,
+          turnId: turn.id,
+          botMemberId: turn.botMemberId,
+          reason: "post_deleted",
+        });
+        turn.status = "stopped";
+        turn.endedAt = now;
+      }
+    }
+    for (const entry of [...this.pendingApprovals.values()]) {
+      if (!post.turns.some((turn) => turn.id === entry.view.turnId)) continue;
+      clearTimeout(entry.timer);
+      pendingResolve(entry);
+      this.deps.events.publish(entry.ownerUserId, {
+        type: "room.approval",
+        roomId: room.id,
+        approvalId: entry.view.id,
+        resolved: true,
+        approved: false,
+      });
+    }
+    room.updatedAt = now;
+    void this.persist();
+    this.broadcastTimeline(room);
+    return this.postView(room, post, actorId);
+  }
+
+  reactMessage(actorId: string, roomId: string, postId: string, rawEmoji: string): SharedRoomPostView {
+    if (this.sqlite) return this.sqlite.reactMessage(actorId, roomId, postId, rawEmoji);
+    const { room } = this.requireUserMember(roomId, actorId);
+    const post = room.posts.find((entry) => entry.id === postId);
+    if (!post) throw new HttpError(404, "POST_NOT_FOUND", "消息不存在");
+    if (post.deletedAt !== undefined) throw new HttpError(409, "POST_DELETED", "消息已撤回");
+    const emoji = String(rawEmoji ?? "").trim();
+    if (!emoji || emoji.length > 16 || /\s/.test(emoji)) {
+      throw new HttpError(422, "INVALID_EMOJI", "表情回应不合法");
+    }
+    const reactions = post.reactions ?? {};
+    const current = reactions[emoji] ?? [];
+    const next = current.includes(actorId) ? current.filter((id) => id !== actorId) : [...current, actorId];
+    if (next.length > 0) reactions[emoji] = next;
+    else delete reactions[emoji];
+    if (Object.keys(reactions).length > 0) post.reactions = reactions;
+    else delete post.reactions;
+    void this.persist();
+    this.broadcastTimeline(room);
+    return this.postView(room, post, actorId);
+  }
+
+  typing(actorId: string, roomId: string): void {
+    if (this.sqlite) return this.sqlite.typing(actorId, roomId);
+    const { room } = this.requireUserMember(roomId, actorId);
+    const payload: GatewayEvent = {
+      type: "room.typing",
+      roomId: room.id,
+      userId: actorId,
+      name: this.userName(actorId),
+      at: Date.now(),
+    };
+    for (const member of room.members) {
+      if (member.kind !== "user" || member.state !== "active" || member.userId === actorId) continue;
+      this.deps.events.publish(member.userId, payload);
+    }
+  }
+
+  searchMessages(
+    actorId: string,
+    rawQuery: string,
+    options: { roomId?: string; limit?: number } = {},
+  ): SharedRoomSearchHit[] {
+    if (this.sqlite) return this.sqlite.searchMessages(actorId, rawQuery, options);
+    const query = String(rawQuery ?? "").trim().slice(0, 100);
+    if (!query) return [];
+    const queryLower = query.toLowerCase();
+    const rooms = options.roomId
+      ? [this.requireUserMember(options.roomId, actorId).room]
+      : this.state.rooms.filter((room) => Boolean(this.activeUser(room, actorId)));
+    const limitRaw = Number(options.limit ?? 50);
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 100) : 50;
+    const hits: SharedRoomSearchHit[] = [];
+    for (const room of rooms) {
+      const me = this.activeUser(room, actorId);
+      if (!me) continue;
+      for (const post of room.posts) {
+        if (post.seq < me.joinedSeq || post.deletedAt !== undefined) continue;
+        if (post.text.toLowerCase().includes(queryLower)) {
+          hits.push({
+            roomId: room.id,
+            roomName: room.name,
+            postId: post.id,
+            seq: post.seq,
+            kind: "post",
+            authorName: this.userName(post.authorUserId),
+            text: clip(post.text, 300),
+            snippet: searchSnippet(post.text, queryLower),
+            createdAt: post.createdAt,
+          });
+        }
+        for (const turn of post.turns) {
+          if (turn.status !== "done" || !turn.text.toLowerCase().includes(queryLower)) continue;
+          const createdAt = turn.endedAt ?? turn.createdAt;
+          hits.push({
+            roomId: room.id,
+            roomName: room.name,
+            postId: post.id,
+            seq: turn.replySeq ?? post.seq,
+            kind: "reply",
+            authorName: turn.nickname,
+            text: clip(turn.text, 300),
+            snippet: searchSnippet(turn.text, queryLower),
+            createdAt,
+          });
+        }
+      }
+    }
+    hits.sort((a, b) => b.createdAt - a.createdAt);
+    return hits.slice(0, limit);
   }
 
   private transcriptFor(room: RoomRecord, bot: BotMember, currentPost: PostRecord): string {
@@ -1566,6 +1951,12 @@ export class SharedRoomStore {
       this.persist().catch(() => undefined);
       this.broadcastTurn(room, post, turn);
       this.broadcastTimeline(room);
+      this.notifyRoomPush(this.activeRoomUserIds(room), {
+        title: "hl · 群聊回复",
+        body: `${turn.nickname} 在「${room.name}」：${clip(turn.text.replace(/\s+/g, " "), 120)}`,
+        url: `/rooms/shared/${room.id}`,
+        tag: `shared-room-${room.id}`,
+      });
       this.commitHandoffs(room, post, turn);
       return;
     }
@@ -1690,6 +2081,12 @@ export class SharedRoomStore {
     turn.status = "waiting_approval";
     this.broadcastTurn(room, post, turn);
     this.deps.events.publish(ownerUserId, { type: "room.approval", roomId: room.id, approval });
+    this.notifyRoomPush([ownerUserId], {
+      title: "hl · 群聊待批准",
+      body: `${approval.botName} 在「${room.name}」请求执行：${approval.tool}`,
+      url: `/rooms/shared/${room.id}`,
+      tag: `shared-room-approval-${approval.id}`,
+    });
     return new Promise<boolean>((resolve) => {
       let settled = false;
       const finish = (approved: boolean): void => {

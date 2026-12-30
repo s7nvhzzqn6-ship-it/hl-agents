@@ -14,9 +14,11 @@ import type {
   SharedMyBotOption,
   SharedRoomApprovalView,
   SharedRoomCreateInput,
+  SharedRoomAttachmentView,
   SharedRoomHostTurnReport,
   SharedRoomInviteView,
   SharedRoomPostView,
+  SharedRoomSearchHit,
   SharedRoomSummary,
   SharedRoomTimelineView,
   SharedRoomUpdateInput,
@@ -219,6 +221,57 @@ interface MessageRow {
   created_at: number | bigint;
   auto_woken_json: string | null;
   auto_used: number | bigint;
+  attachments_json?: string | null;
+  reply_to_post_id?: string | null;
+  edited_at?: number | bigint | null;
+  deleted_at?: number | bigint | null;
+  deleted_by_user_id?: string | null;
+  reactions_json?: string | null;
+}
+
+function parseAttachmentsJson(raw: unknown): SharedRoomAttachmentView[] | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    const result: SharedRoomAttachmentView[] = [];
+    for (const item of parsed) {
+      const entry = isRecord(item) ? item : null;
+      const id = entry ? nonEmptyString(entry.id) : null;
+      const name = entry ? nonEmptyString(entry.name) : null;
+      const mime = entry ? nonEmptyString(entry.mime) : null;
+      if (!entry || !id || !name || !mime) continue;
+      const kind = entry.kind === "image" || entry.kind === "video" ? entry.kind : "file";
+      const width = typeof entry.width === "number" && Number.isFinite(entry.width) ? Math.round(entry.width) : undefined;
+      const height = typeof entry.height === "number" && Number.isFinite(entry.height) ? Math.round(entry.height) : undefined;
+      const durationMs =
+        typeof entry.durationMs === "number" && Number.isFinite(entry.durationMs) ? Math.round(entry.durationMs) : undefined;
+      result.push({
+        id,
+        name,
+        mime,
+        size: Math.max(0, Math.round(finiteNumber(entry.size, 0))),
+        kind,
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      });
+    }
+    return result.length > 0 ? result : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseReactionsJson(raw: unknown): Record<string, string[]> | undefined {
+  const parsed = parseJsonObject(raw);
+  const result: Record<string, string[]> = {};
+  for (const [emoji, value] of Object.entries(parsed)) {
+    if (!Array.isArray(value)) continue;
+    const ids = value.filter((item): item is string => typeof item === "string" && item.length > 0);
+    if (ids.length > 0) result[emoji] = ids;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 interface TurnRow {
@@ -363,7 +416,7 @@ export function loadRoomsState(db: SqliteDatabase): SharedRoomState {
     const posts: PostRecord[] = [];
     const notices: NoticeRecord[] = [];
     const messageRows = db.all<MessageRow>(
-      "SELECT id, room_id, kind, seq, author_user_id, client_post_id, text, created_at, auto_woken_json, auto_used FROM room_messages WHERE room_id = ? ORDER BY sort_order ASC, rowid ASC",
+      "SELECT id, room_id, kind, seq, author_user_id, client_post_id, text, created_at, auto_woken_json, auto_used, attachments_json, reply_to_post_id, edited_at, deleted_at, deleted_by_user_id, reactions_json FROM room_messages WHERE room_id = ? ORDER BY sort_order ASC, rowid ASC",
       roomId,
     );
     for (const messageRow of messageRows) {
@@ -384,6 +437,10 @@ export function loadRoomsState(db: SqliteDatabase): SharedRoomState {
         postId,
       );
       for (const turnRow of turnRows) turns.push(mapTurnRow(turnRow, postId));
+      const attachments = parseAttachmentsJson(messageRow.attachments_json);
+      const editedAt = optionalTimestampMs(messageRow.edited_at);
+      const deletedAt = optionalTimestampMs(messageRow.deleted_at);
+      const reactions = parseReactionsJson(messageRow.reactions_json);
       posts.push({
         id: postId,
         clientPostId: messageRow.client_post_id ? String(messageRow.client_post_id) : "",
@@ -394,6 +451,12 @@ export function loadRoomsState(db: SqliteDatabase): SharedRoomState {
         turns,
         autoWoken: parseStringArray(messageRow.auto_woken_json),
         autoUsed: integerNumber(messageRow.auto_used, 0),
+        ...(attachments ? { attachments } : {}),
+        ...(messageRow.reply_to_post_id ? { replyToPostId: String(messageRow.reply_to_post_id) } : {}),
+        ...(editedAt !== undefined ? { editedAt } : {}),
+        ...(deletedAt !== undefined ? { deletedAt } : {}),
+        ...(messageRow.deleted_by_user_id ? { deletedByUserId: String(messageRow.deleted_by_user_id) } : {}),
+        ...(reactions ? { reactions } : {}),
       });
     }
 
@@ -536,7 +599,7 @@ function writeRoomMessages(db: SqliteDatabase, room: RoomRecord): void {
 }
 
 const MESSAGE_INSERT_SQL =
-  "INSERT INTO room_messages (id, room_id, kind, seq, author_user_id, client_post_id, text, created_at, auto_woken_json, auto_used, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  "INSERT INTO room_messages (id, room_id, kind, seq, author_user_id, client_post_id, text, created_at, auto_woken_json, auto_used, sort_order, attachments_json, reply_to_post_id, edited_at, deleted_at, deleted_by_user_id, reactions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 function insertPostMessage(db: SqliteDatabase, roomId: string, post: PostRecord, order: number): void {
   db.run(
@@ -552,11 +615,36 @@ function insertPostMessage(db: SqliteDatabase, roomId: string, post: PostRecord,
     JSON.stringify(post.autoWoken ?? []),
     post.autoUsed ?? 0,
     order,
+    post.attachments && post.attachments.length > 0 ? JSON.stringify(post.attachments) : null,
+    post.replyToPostId ?? null,
+    post.editedAt ?? null,
+    post.deletedAt ?? null,
+    post.deletedByUserId ?? null,
+    post.reactions && Object.keys(post.reactions).length > 0 ? JSON.stringify(post.reactions) : null,
   );
 }
 
 function insertNoticeMessage(db: SqliteDatabase, roomId: string, notice: NoticeRecord, order: number): void {
-  db.run(MESSAGE_INSERT_SQL, notice.id, roomId, "notice", notice.seq, null, null, notice.text, notice.createdAt, null, 0, order);
+  db.run(
+    MESSAGE_INSERT_SQL,
+    notice.id,
+    roomId,
+    "notice",
+    notice.seq,
+    null,
+    null,
+    notice.text,
+    notice.createdAt,
+    null,
+    0,
+    order,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  );
 }
 
 const TURN_COLUMNS =
@@ -848,9 +936,39 @@ export class SqliteRoomsStore {
   postMessage(
     actorId: string,
     roomId: string,
-    input: { clientPostId?: string; text?: string },
+    input: {
+      clientPostId?: string;
+      text?: string;
+      attachments?: SharedRoomAttachmentView[];
+      replyToPostId?: string;
+      mentionIds?: string[];
+    },
   ): { room: SharedRoomView; post: SharedRoomPostView; reused?: boolean } {
     return this.core.postMessage(actorId, roomId, input);
+  }
+
+  editMessage(actorId: string, roomId: string, postId: string, rawText: string): SharedRoomPostView {
+    return this.core.editMessage(actorId, roomId, postId, rawText);
+  }
+
+  deleteMessage(actorId: string, roomId: string, postId: string): SharedRoomPostView {
+    return this.core.deleteMessage(actorId, roomId, postId);
+  }
+
+  reactMessage(actorId: string, roomId: string, postId: string, rawEmoji: string): SharedRoomPostView {
+    return this.core.reactMessage(actorId, roomId, postId, rawEmoji);
+  }
+
+  typing(actorId: string, roomId: string): void {
+    this.core.typing(actorId, roomId);
+  }
+
+  searchMessages(
+    actorId: string,
+    rawQuery: string,
+    options: { roomId?: string; limit?: number } = {},
+  ): SharedRoomSearchHit[] {
+    return this.core.searchMessages(actorId, rawQuery, options);
   }
 
   redispatchPending(): void {

@@ -152,7 +152,7 @@ test("Gateway SQLite Social runtime: legacy social.json + users import, operatio
     const appliedVersions = gateway.database
       .all<{ version: number | bigint }>("SELECT version FROM schema_migrations ORDER BY version ASC")
       .map((row) => Number(row.version));
-    assert.deepEqual(appliedVersions, [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(appliedVersions, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.ok(logs.some((event) => event.event === "gateway.storage.legacy_auth_imported"));
     const socialImported = logs.find((event) => event.event === "gateway.storage.legacy_social_imported");
     assert.ok(socialImported, "expected legacy social import log");
@@ -352,7 +352,7 @@ test("Gateway SQLite Social runtime: legacy social.json + users import, operatio
       gateway.database
         .all<{ version: number | bigint }>("SELECT version FROM schema_migrations ORDER BY version ASC")
         .map((row) => Number(row.version)),
-      [1, 2, 3, 4, 5, 6, 7],
+      [1, 2, 3, 4, 5, 6, 7, 8],
     );
 
     const aliceRestart = await login(restartBase, "alice");

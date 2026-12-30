@@ -66,6 +66,7 @@ SSE（复用 `/api/bots/:id/events?host=1` 与 `/api/events`，按房间 owner �
 - 群聊页：动态头部（标题 + 成员浮层 + 运行摘要 + 条件显示的停止全部 + 更多）；用户发言为根节点任务卡；成员回复挂在线程线下；成员回合是一条会变化的行（排队 → 处理中/等待批准 → 完成/失败/已停止）；完成后折叠成一行元信息，步骤可展开，工具动作说人话。
 - 待批准卡片独立展示（参数、倒计时、拒绝/批准并继续）；有未处理批准时输入区上方固定提示条，点击跳转并高亮。
 - 输入区：附件、截图、`@` 候选、回答对象胶囊（`默认 X 回答` / `将询问 N 人` / `仅 @ 时回答` / `全员回答`）、条件提示；发送乐观更新，失败可原 ID 重试；`Enter` 发送、`Shift+Enter` 换行。
+- 本地群聊输入框复用同一套 `@` 候选与回答对象提示（成员/Bot/`@所有人`）；群设置弹窗提供「升级为共享群聊」入口，创建共享群后自动导入文字时间线与已完成 Bot 回复并跳转。
 - 空状态显示可点击成员胶囊；向上翻看不抢滚动，悬浮胶囊显示回到底部与待处理/处理中数量。
 - 移动端使用侧栏抽屉、紧凑头部、底部弹层候选与安全区适配；房间内无单 Bot 的模型切换、语音通话、工作区面板、检查点、编辑/重新生成。
 
@@ -93,24 +94,32 @@ SSE（复用 `/api/bots/:id/events?host=1` 与 `/api/events`，按房间 owner �
 - Bot 回合由 Gateway 通过 `room.turn.requested` 下发到 `homeHostId` 的 Host 出站事件流；Host 的 `SharedRoomExecutor` 在主人电脑上执行并通过 host 凭证回传 `started/delta/completed/failed/stopped`。离线目标只记录 `skipped/offline` 回合，不补发积压消息。
 - 自动接龙只解析正常完成回合的最终正文里明确 `@` 的群内 Bot，仅限 `respondTo="room_rules"` 且 `allowBotHandoff=true` 的 Bot；同一 Bot 每帖最多被自动唤醒一次，并受群 `autoHandoff.maxAutoTurns`（2/3/5）预算限制；停止或移除会中止正在执行的 Host 回合，Host 对幂等 turnId 去重。
 - 信息流隔离：非 Bot 主人看不到错误详情 `errorMessage`、工具步骤/参数和审批输入；等待审批时只显示“等待{主人}批准”。`approvalsForMe` 只返回给对应 Bot 主人。其他成员的视角不会返回 Bot 的 `homeHostId`。
-- 共享群聊 v1 仅支持文字消息：不支持附件、访客链接、公开邀请二维码、非成员 Bot 托管、共享工作区、话题线程与自动化。
+- 消息能力：支持文字 + 附件（图片/视频/普通文件，单文件 ≤ 25 MB，每条最多 10 个）、引用回复、编辑、撤回（发送者或群主）、表情回应、群内/全局消息搜索、输入状态、消息级已读回执；撤回会停止该消息关联的未完成 Bot 回合。
+- 仅 `@` 模式后端强校验：`SharedRoomStore.postMessage` 在 `replyMode.kind === "mentions"` 时必须包含有效 `@成员`/`@Bot` 或 `@所有人`，否则返回 `422 MENTION_REQUIRED`。
+- 离线推送：Gateway 通过 `GatewayPushHub` 向没有 SSE 订阅的群成员发送 Web Push，覆盖新消息、`@用户`/`@所有人` 提及、邀请、审批等待与 Bot 回合完成；深链指向对应群聊/邀请页，在线页面不重复推送。
+- 仍不支持：访客链接、公开邀请二维码、非成员 Bot 托管、共享工作区、话题线程与自动化。
 
 ### Gateway API 与 SSE
 
 - `GET/POST /api/rooms`：我的共享群聊摘要 / 创建群聊（`name`、`botIds`、`replyMode`、`defaultBotId`、`memberUserIds`、`askBotForInvitees`）
 - `GET/PATCH /api/rooms/:id`、`POST /api/rooms/:id/dissolve|leave|transfer`
-- `GET /api/rooms/:id/timeline?beforeSeq=&limit=`、`POST /api/rooms/:id/posts`（`clientPostId` 幂等）、`POST /api/rooms/:id/read`
+- `GET /api/rooms/:id/timeline?beforeSeq=&limit=`、`POST /api/rooms/:id/posts`（`clientPostId` 幂等；`text`/`attachments`/`replyToPostId`/`mentionIds`）、`POST /api/rooms/:id/read`
+- `PATCH/DELETE /api/rooms/:id/posts/:postId`（编辑/撤回）、`POST /api/rooms/:id/posts/:postId/reactions`（`emoji` toggle）
+- `POST /api/rooms/:id/uploads?name=`（二进制上传，鉴权成员，≤ 25 MB）、`GET /api/rooms/:id/uploads/:fileId`（鉴权成员，支持 Range）
+- `POST /api/rooms/:id/typing`（向其他在线成员广播输入状态）
+- `GET /api/rooms/search?q=&roomId=&limit=`（只搜索当前用户所在群的用户消息与已完成 Bot 回复）
 - `POST /api/rooms/:id/import-timeline`：本地群聊升级为空共享群后导入文字时间线/通知/已完成 Bot 回复（仅空群一次）
 - `GET/POST /api/rooms/:id/my-bots`、`PATCH/DELETE /api/rooms/:id/bots/:botMemberId`
 - `POST /api/rooms/:id/invite-users`、`POST /api/rooms/:id/request-bot`、`DELETE /api/rooms/:id/members/:userId`
 - `POST /api/rooms/:id/turns/:turnId/stop|retry`、`POST /api/rooms/approvals/:approvalId`
 - `GET /api/rooms/invites`、`POST /api/rooms/invites/:id/accept|decline|revoke`
 - Host 通道：`POST /api/host/room-turns/:turnId/report`、`POST /api/host/room-approvals`（长轮询等待 Bot 主人批准）
-- 用户 SSE（复用 `/api/events`）：`room.invite`、`room.changed`、`room.timeline`、`room.turn`、`room.turn.delta`、`room.approval`；事件只含元数据/状态，正文由受权时间线接口读取。
+- 用户 SSE（复用 `/api/events`）：`room.invite`、`room.changed`、`room.timeline`、`room.turn`、`room.turn.delta`、`room.typing`、`room.approval`；事件只含元数据/状态，正文由受权时间线接口读取。
 
 ### 存储与界面
 
-- Gateway 数据在 `<gateway dataDir>/gateway-rooms.json`；Bot 成员会话独立保存在 Host `~/.hl/web/shared-rooms/<roomId>/<botMemberId>/<sessionId>.json`。
+- Gateway 数据在 `<gateway dataDir>/gateway-rooms.json`（SQLite 模式为 `rooms`/`room_messages` 等表，迁移 8 增加附件、引用、编辑/撤回与表情回应字段）；共享群附件字节与元数据保存在 `<gateway dataDir>/shared-room-files/`；Bot 成员会话独立保存在 Host `~/.hl/web/shared-rooms/<roomId>/<botMemberId>/<sessionId>.json`。
 - 本地群聊空闲时可在「更多」菜单选择「升级为共享群聊」：创建空共享群、带上本机在线 Bot，并导入文字时间线与已完成 Bot 回复；原附件保留在本地群聊存档，不迁移。
 - 侧栏新增「共享群聊」分区与邀请中心（收到/发出的邀请、接受、拒绝、撤回、带 Bot 提示）；创建弹窗可选择自己的在线 Bot 和好友。
-- 共享群聊页：共享徽标、用户/Bot 成员分组浮层（群主/我/在线状态/请带 Bot/移除）、文字时间线、加入边界提示、Bot 回合状态、仅主人可见的审批卡与错误详情、更多菜单（我的 Bot 在群里/邀请好友/群设置/转交群主/解散/退出）、移动端侧栏与底部弹层适配。
+- 共享群聊页：共享徽标、用户/Bot 成员分组浮层（群主/我/在线状态/请带 Bot/移除）、IM 式左右气泡、`@` 提及高亮（含“提及我”样式）、加入边界提示、Bot 回合状态、仅主人可见的审批卡与错误详情、更多菜单（我的 Bot 在群里/邀请好友/群设置/转交群主/解散/退出）、移动端侧栏与底部弹层适配。
+- 共享群聊消息交互：输入框附件栏（选择/粘贴图片、上传进度与失败移除）、引用预览、`@` 候选与仅 `@` 模式禁用发送提示、乐观发送与失败原 ID 重试、消息操作（引用回复/表情回应/编辑/撤回）、附件图片/视频/文件展示、输入状态提示、自己消息的已读人数、顶部搜索弹窗（本群/全部群聊，点击结果跳转并高亮消息）。
