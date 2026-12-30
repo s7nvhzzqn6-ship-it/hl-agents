@@ -2328,7 +2328,9 @@ export class BotManager {
 
   private readonly contextProjectOptions = {
     protectLatestUser: true,
-    protectTailNodes: 2,
+    // 只保护最新用户请求；最新 user 之后的当前回合消息天然位于可折叠前缀之外，
+    // 上一回合的大消息在新用户消息到来后即可折叠，不再额外被 protectTailNodes 拖住。
+    protectTailNodes: 0,
   } as const;
 
   /** 旧会话第一次进入新账本模式：把当前窗口消息一次性导入事件日志（不伪造来源目录） */
