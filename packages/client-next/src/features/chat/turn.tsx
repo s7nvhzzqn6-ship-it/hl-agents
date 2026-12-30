@@ -320,10 +320,11 @@ export const TurnItem = memo(function TurnItem({
               streaming={running && !queued}
             />
           ) : null}
-          {working ? (
-            <div className="flex items-center gap-1.5 py-0.5 text-[12px] text-[var(--text-3)]">
+          {running && !queued && !turn.forwardedTo && !replyText ? (
+            // 固定占位高度：在“思考中”和“执行工具中”之间切换时不让布局上下跳动（避免每轮刷新界面晃动）
+            <div className="flex h-5 items-center gap-1.5 py-0.5 text-[12px] leading-5 text-[var(--text-3)]">
               <Spinner size={13} />
-              思考中…
+              <span>{working ? "思考中…" : hasRunningTool ? "执行工具中…" : "处理中…"}</span>
             </div>
           ) : null}
           {turn.errorCode || turn.status === "failed" ? (
