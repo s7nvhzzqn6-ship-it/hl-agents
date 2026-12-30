@@ -17,7 +17,15 @@ import {
 } from "lucide-react";
 import type { BotSummary, FriendContactView, RoomSummary, SharedRoomSummary } from "@hl/contracts";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api, gatewayApi, useGatewayEvent, useGatewayEventVersion, useHostEvent } from "../core/index.ts";
+import {
+  api,
+  gatewayApi,
+  rememberCurrentBotId,
+  useCurrentBotId,
+  useGatewayEvent,
+  useGatewayEventVersion,
+  useHostEvent,
+} from "../core/index.ts";
 import { SidebarRow, SidebarSection } from "../ui/layout/index.ts";
 import { Avatar, Badge, Spinner } from "../ui/kit/index.ts";
 import { ThemeToggle } from "../ui/theme.tsx";
@@ -217,7 +225,12 @@ export function AppSidebar({
 
   const query = search.trim().toLowerCase();
   const activeBotFromUrl = new URLSearchParams(location.search).get("bot");
-  const activeBotId = bots.some((bot) => bot.id === activeBotFromUrl) ? activeBotFromUrl : (bots[0]?.id ?? null);
+  const rememberedBotId = useCurrentBotId();
+  const activeBotId = bots.some((bot) => bot.id === activeBotFromUrl)
+    ? activeBotFromUrl
+    : bots.some((bot) => bot.id === rememberedBotId)
+      ? rememberedBotId
+      : (bots[0]?.id ?? null);
 
   const go = (to: string): void => {
     void navigate(to);
@@ -309,7 +322,10 @@ export function AppSidebar({
           ) : null,
         active: location.pathname === "/chats" && bot.id === activeBotId,
         ariaLabel: `打开 Bot ${bot.name}`,
-        onSelect: () => go(`/chats?bot=${encodeURIComponent(bot.id)}`),
+        onSelect: () => {
+          rememberCurrentBotId(bot.id);
+          go(`/chats?bot=${encodeURIComponent(bot.id)}`);
+        },
       };
     }),
     ...filteredRooms.map((room: RoomSummary) => ({
@@ -436,7 +452,10 @@ export function AppSidebar({
         ) : null
       }
       active={location.pathname === "/chats" && bot.id === activeBotId}
-      onClick={() => go(`/chats?bot=${encodeURIComponent(bot.id)}`)}
+      onClick={() => {
+        rememberCurrentBotId(bot.id);
+        go(`/chats?bot=${encodeURIComponent(bot.id)}`);
+      }}
       ariaLabel={`打开 Bot ${bot.name}`}
     />
   );

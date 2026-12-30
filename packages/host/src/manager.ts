@@ -219,6 +219,20 @@ function defaultMcpImportPaths(): Array<{ path: string; label: string }> {
 const MAX_PENDING_DELEGATIONS = 5;
 /** 异步委派最长等待时间；超时后取消目标 Turn，并把失败结果回填到来源对话 */
 const DELEGATION_TIMEOUT_MS = 10 * 60 * 1000;
+/** 自动压缩阈值：对话投影达到可用对话预算的 70% 时折叠旧上下文，保留最近约 35% 的原文 */
+const AUTO_COMPACT_RATIO = 0.7;
+const AUTO_COMPACT_KEEP_RATIO = 0.35;
+/** 小预算下限（字符）：避免固定 system/tools 过大时对很短对话反复触发压缩 */
+const MIN_COMPACTION_BUDGET_CHARS = 7_360;
+/** 自动压缩优先调用模型生成语义摘要；极小预算/测试配置直接回退目录摘要 */
+const SEMANTIC_SUMMARY_MIN_CONTEXT_CHARS = 32_000;
+const SEMANTIC_SUMMARY_TIMEOUT_MS = 60_000;
+const HARD_SAFETY_HEADER =
+  "[窗口硬上限安全阀] 较早上下文已移出当前请求；原文仍完整保留在事件日志/对象存储中，可按来源 ID 读回：\n";
+const AUTO_COMPACT_HEADER =
+  "[上下文已自动压缩] 较早原文仍保留在事件日志/对象存储，可按来源 ID 读回：\n";
+const MANUAL_COMPACT_HEADER =
+  "[上下文已手动压缩] 较早原文仍保留在事件日志/对象存储，可按来源 ID 读回：\n";
 
 type ConnectorToolPackage = {
   id: string;
@@ -2383,7 +2397,7 @@ export class BotManager {
     await this.syncRuntimeMessagesToEvents(state, turnId, messages);
     const events = await this.contextStore.readEvents(botId);
     const initial = projectContext(events, this.contextProjectOptions);
-    const { events: foldedEvents, projection } = await this.applyContextHardValve(
+    const { events: foldedEvents, projection } = await this.applyContextCompaction(
       state,
       events,
       initial,
@@ -2458,59 +2472,200 @@ export class BotManager {
     }
   }
 
-  private contextBudgetTokens(state: ConversationState): number {
-    const entry = this.modelEntry(state.profile.model);
-    const configuredBudget = Math.max(2_000, Math.floor(state.profile.contextChars / 4));
-    const windowTokens =
-      entry.contextWindow && entry.contextWindow > 0
-        ? Math.min(entry.contextWindow, configuredBudget)
-        : configuredBudget;
-    return Math.max(2_000, Math.floor(windowTokens * 0.92));
+  /** 固定开销（system + tools schema）字符数；用于把配置预算换算成留给对话的空间 */
+  private contextOverheadChars(state: ConversationState): number {
+    const messages = state.runtime.getMessages();
+    const systemMessage = messages[0]?.role === "system" ? messages[0] : undefined;
+    const system =
+      (systemMessage ? messageChars(systemMessage) : 0) + state.runtime.contextOverheadChars();
+    const tools =
+      typeof state.runtime.toolSchemaChars === "function"
+        ? state.runtime.toolSchemaChars()
+        : this.runtimeToolChars.get(state.runtime) ?? 0;
+    return system + tools;
   }
 
-  private contextNodeDirectory(nodes: ContextProjection["nodes"]): string {
-    const lines = nodes.map((node) => {
-      const kind = node.kind === "summary" ? `summary sources=${node.sources.slice(0, 8).join(",")}` : String(node.role ?? "message");
-      return `- ${node.id} (${kind}, ~${node.tokens}t): ${node.title}`;
-    });
-    return (
-      "[窗口硬上限安全阀] 较早上下文已移出当前请求；原文仍完整保留在事件日志/对象存储中，可按来源 ID 读回：\n" +
-      lines.join("\n")
+  /** 当前配置与模型窗口对应的总压缩线（字符） */
+  private contextCeilingChars(state: ConversationState): number {
+    const entry = this.modelEntry(state.profile.model);
+    return Math.max(
+      1,
+      compactCeilingChars(Math.max(1, state.profile.contextChars), entry.contextWindow),
     );
   }
 
-  /** 硬安全阀：不调用模型，把最老的已完成可折叠范围移出投影并留下来源目录 */
-  private async applyContextHardValve(
+  /** 配置预算扣除固定开销后，留给对话投影的可用字符预算（小预算保底，避免短对话反复触发） */
+  private contextConversationBudgetChars(state: ConversationState): number {
+    const conversationBudget = this.contextCeilingChars(state) - this.contextOverheadChars(state);
+    return Math.max(MIN_COMPACTION_BUDGET_CHARS, conversationBudget);
+  }
+
+  private contextNodeDirectoryLines(nodes: ContextProjection["nodes"]): string {
+    return nodes
+      .map((node) => {
+        const kind =
+          node.kind === "summary"
+            ? `summary sources=${node.sources.slice(0, 8).join(",")}`
+            : String(node.role ?? "message");
+        return `- ${node.id} (${kind}, ~${node.tokens}t): ${node.title}`;
+      })
+      .join("\n");
+  }
+
+  private contextNodeDirectory(
+    nodes: ContextProjection["nodes"],
+    header = HARD_SAFETY_HEADER,
+  ): string {
+    return header + this.contextNodeDirectoryLines(nodes);
+  }
+
+  /** 把投影节点还原成摘要模型可读的消息序列（摘要节点按已有摘要正文传入） */
+  private contextNodesForSummary(nodes: ContextProjection["nodes"]): Message[] {
+    const messages: Message[] = [];
+    for (const node of nodes) {
+      if (node.kind === "summary") {
+        if (node.text.trim()) {
+          messages.push({
+            role: "assistant",
+            content: `[此前上下文摘要]\n${node.text.trim()}`,
+          });
+        }
+        continue;
+      }
+      const role = node.role ?? "user";
+      messages.push({
+        role,
+        content: node.text,
+        ...(node.toolCalls?.length
+          ? { toolCalls: node.toolCalls.map((call) => ({ ...call })) }
+          : {}),
+        ...(node.toolCallId ? { toolCallId: node.toolCallId } : {}),
+      });
+    }
+    return messages;
+  }
+
+  /**
+   * 自动压缩的语义摘要：调用当前 Bot 的快模型生成结构化摘要；
+   * 失败/返回空时返回 null，由调用方回退到可追溯目录摘要。
+   */
+  private async generateSemanticFoldSummary(
+    state: ConversationState,
+    nodes: ContextProjection["nodes"],
+  ): Promise<{ summary: string; model: string } | null> {
+    if (state.profile.contextChars < SEMANTIC_SUMMARY_MIN_CONTEXT_CHARS) return null;
+    const messages = this.contextNodesForSummary(nodes);
+    if (messages.length === 0) return null;
+    try {
+      const target = this.fastFor(state.profile.model, state.record.botId);
+      const summary = await summarizeHistory(
+        target.provider,
+        target.model,
+        "",
+        messages,
+        AbortSignal.timeout(SEMANTIC_SUMMARY_TIMEOUT_MS),
+        [],
+        (usage, at) =>
+          this.recordUsage({
+            botId: state.record.botId,
+            model: target.name,
+            at,
+            source: "turn",
+            usage,
+          }),
+      );
+      const trimmed = summary.trim();
+      if (!trimmed) return null;
+      return { summary: trimmed, model: target.model };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      state.record.lastCompactionError = {
+        at: Date.now(),
+        message: `模型语义摘要失败，已回退为可追溯目录摘要：${message.slice(0, 200)}`,
+      };
+      this.scheduleSave(state);
+      this.logger?.({
+        event: "web.context.semantic_summary_failed",
+        botId: state.record.botId,
+        error: message.slice(0, 300),
+      });
+      return null;
+    }
+  }
+
+  /**
+   * 把一段可折叠前缀写成一个 fold 事件；保留受保护尾部及至少 keepChars 的近期原文。
+   * 自动压缩会先用模型生成语义摘要，摘要不可用或收益不足时回退到可追溯目录摘要。
+   */
+  private async foldContextProjection(
     state: ConversationState,
     events: Awaited<ReturnType<ContextStore["readEvents"]>>,
     projection: ContextProjection,
+    options: {
+      reason: string;
+      policy: string;
+      header: string;
+      keepChars: number;
+      logEvent: string;
+      semantic?: boolean;
+    },
   ): Promise<{ events: Awaited<ReturnType<ContextStore["readEvents"]>>; projection: ContextProjection; folded: boolean }> {
-    const budget = this.contextBudgetTokens(state);
-    if (projection.map.totalTokens <= budget) return { events, projection, folded: false };
-    const nodes = projection.nodes;
     const editablePrefix: ContextProjection["nodes"] = [];
-    for (const node of nodes) {
+    for (const node of projection.nodes) {
       if (node.protected) break;
       editablePrefix.push(node);
     }
     if (editablePrefix.length === 0) return { events, projection, folded: false };
-    // 从最老的范围里尽量折叠更多内容；任何校验失败就缩短尾部范围，绝不拆工具配对/保护消息
+    const projectionChars = messagesChars(projection.messages);
+    const tailNodes = projection.nodes.slice(editablePrefix.length);
+    const tailChars = tailNodes.reduce((sum, node) => sum + node.tokens * 4, 0);
     let endIndex = editablePrefix.length - 1;
+    // 受保护尾部已经占满保留额度时，直接折叠全部可编辑前缀，避免只折叠极少数旧节点还不降反增
+    const editableKeepChars = options.keepChars - tailChars;
+    if (options.keepChars > 0 && editableKeepChars > 0) {
+      let keptChars = 0;
+      for (let index = editablePrefix.length - 1; index >= 0; index -= 1) {
+        const nodeChars = editablePrefix[index]!.tokens * 4;
+        if (keptChars + nodeChars > editableKeepChars) {
+          endIndex = index;
+          break;
+        }
+        keptChars += nodeChars;
+        if (keptChars >= editableKeepChars) {
+          endIndex = index - 1;
+          break;
+        }
+      }
+    }
+    const previewFold = (startId: string, endId: string, text: string) =>
+      projectContext(
+        [
+          ...events,
+          {
+            type: "fold" as const,
+            id: `fold-${options.reason}-preview`,
+            seq: (events.at(-1)?.seq ?? 0) + 1,
+            at: Date.now(),
+            edits: [{ startId, endId, text }],
+            reason: options.reason,
+            policy: options.policy,
+          },
+        ],
+        this.contextProjectOptions,
+      );
+    // 任何校验失败就缩短尾部范围，绝不拆工具配对/保护消息
+    let validEnd = -1;
     while (endIndex >= 0) {
       const startId = editablePrefix[0]!.id;
       const endId = editablePrefix[endIndex]!.id;
-      const summaryText = this.contextNodeDirectory(editablePrefix.slice(0, endIndex + 1));
-      const simulated = {
-        type: "fold" as const,
-        id: "fold-safety-preview",
-        seq: (events.at(-1)?.seq ?? 0) + 1,
-        at: Date.now(),
-        edits: [{ startId, endId, text: summaryText }],
-        reason: "hard_safety_valve",
-        policy: "hard-safety-valve",
-      };
+      const directoryText = this.contextNodeDirectory(
+        editablePrefix.slice(0, endIndex + 1),
+        options.header,
+      );
       try {
-        projectContext([...events, simulated], this.contextProjectOptions);
+        previewFold(startId, endId, directoryText);
+        validEnd = endIndex;
+        break;
       } catch (error) {
         if (error instanceof ContextEditError && endIndex > 0) {
           endIndex -= 1;
@@ -2518,26 +2673,196 @@ export class BotManager {
         }
         return { events, projection, folded: false };
       }
-      const foldEvent = await this.contextStore.append(state.record.botId, {
-        type: "fold",
-        edits: [{ startId, endId, text: summaryText }],
+    }
+    if (validEnd < 0) return { events, projection, folded: false };
+    const startId = editablePrefix[0]!.id;
+    const endId = editablePrefix[validEnd]!.id;
+    const foldedNodes = editablePrefix.slice(0, validEnd + 1);
+    const directoryText = this.contextNodeDirectory(foldedNodes, options.header);
+    let summaryText = directoryText;
+    let semanticModel: string | undefined;
+    let semanticGenerated = false;
+    if (options.semantic) {
+      const semantic = await this.generateSemanticFoldSummary(state, foldedNodes);
+      if (semantic) {
+        semanticGenerated = true;
+        summaryText =
+          `${options.header}${semantic.summary}\n\n` +
+          `[可追溯来源] 原始消息仍完整保留在事件日志/对象存储，可按来源 ID 用 read 读回：\n` +
+          this.contextNodeDirectoryLines(foldedNodes);
+        semanticModel = semantic.model;
+      }
+    }
+    // 折叠后必须真正减少占用；语义摘要过长时回退目录摘要，仍无收益则不写事件
+    const beneficial = (text: string): ContextProjection | null => {
+      try {
+        const previewProjection = previewFold(startId, endId, text);
+        if (
+          previewProjection.map.totalTokens >= projection.map.totalTokens ||
+          messagesChars(previewProjection.messages) >= projectionChars
+        ) {
+          return null;
+        }
+        return previewProjection;
+      } catch {
+        return null;
+      }
+    };
+    let finalSummary = summaryText;
+    if (!beneficial(finalSummary)) {
+      if (finalSummary === directoryText) return { events, projection, folded: false };
+      finalSummary = directoryText;
+      semanticModel = undefined;
+      if (!beneficial(finalSummary)) return { events, projection, folded: false };
+    }
+    const foldEvent = await this.contextStore.append(state.record.botId, {
+      type: "fold",
+      edits: [{ startId, endId, text: finalSummary }],
+      reason: options.reason,
+      policy: options.policy,
+      ...(semanticModel ? { model: semanticModel } : {}),
+    });
+    state.compactedThisTurn = true;
+    const nextEvents = [...events, foldEvent];
+    const nextProjection = projectContext(nextEvents, this.contextProjectOptions);
+    const before = projectionChars;
+    const after = messagesChars(nextProjection.messages);
+    state.record.lastCompaction = {
+      at: Date.now(),
+      before,
+      after,
+      summaryChars: finalSummary.length,
+      reason: options.reason,
+    };
+    if (semanticGenerated || !options.semantic) delete state.record.lastCompactionError;
+    state.record.lastCompactTurn = state.record.contextTurnSeq ?? state.record.turns.length;
+    this.scheduleSave(state);
+    this.logger?.({
+      event: options.logEvent,
+      botId: state.record.botId,
+      beforeTokens: projection.map.totalTokens,
+      afterTokens: nextProjection.map.totalTokens,
+      beforeChars: before,
+      afterChars: after,
+      foldedNodes: validEnd + 1,
+      foldId: foldEvent.id,
+      reason: options.reason,
+      semantic: Boolean(semanticModel),
+    });
+    return { events: nextEvents, projection: nextProjection, folded: true };
+  }
+
+  /**
+   * 受保护尾部（最新用户请求/当前回合）本身超出预算时，不折叠原文也不丢事件，
+   * 只在投影视图里按预算截断超长单条消息并附 ctx:<id> 读回提示。
+   */
+  private truncateOversizedProjection(
+    state: ConversationState,
+    events: Awaited<ReturnType<ContextStore["readEvents"]>>,
+    projection: ContextProjection,
+    budgetChars: number,
+  ): ContextProjection | null {
+    const before = messagesChars(projection.messages);
+    const messageNodes = projection.nodes.filter((node) => node.kind === "message");
+    if (messageNodes.length === 0) return null;
+    const target = Math.max(600, Math.floor(budgetChars * AUTO_COMPACT_KEEP_RATIO));
+    let cap = Math.max(240, Math.floor(target / messageNodes.length));
+    let best: ContextProjection | null = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const next = projectContext(events, {
+        ...this.contextProjectOptions,
+        maxMessageChars: cap,
+      });
+      const after = messagesChars(next.messages);
+      if (after < before) {
+        best = next;
+        if (after <= budgetChars) break;
+      }
+      if (cap <= 240) break;
+      cap = Math.max(240, Math.floor(cap * 0.6));
+    }
+    if (!best) return null;
+    const after = messagesChars(best.messages);
+    state.compactedThisTurn = true;
+    state.record.lastCompaction = {
+      at: Date.now(),
+      before,
+      after,
+      summaryChars: 0,
+      reason: "oversized_message",
+    };
+    state.record.lastCompactTurn = state.record.contextTurnSeq ?? state.record.turns.length;
+    this.scheduleSave(state);
+    this.logger?.({
+      event: "web.context.oversized_truncate",
+      botId: state.record.botId,
+      beforeChars: before,
+      afterChars: after,
+      maxMessageChars: cap,
+      reason: "oversized_message",
+    });
+    return best;
+  }
+
+  /**
+   * 对话投影自动压缩：
+   * - 达到可用对话预算 70%：语义摘要 + fold 折叠较早上下文，保留最近约 35% 预算的原文；
+   * - 仍达到/超过预算：硬安全阀兜底折叠全部可折叠前缀；
+   * - 受保护尾部自身超预算（例如当前单条超长消息）：投影视图按预算截断并保留 ctx 读回，不丢原文。
+   */
+  private async applyContextCompaction(
+    state: ConversationState,
+    events: Awaited<ReturnType<ContextStore["readEvents"]>>,
+    projection: ContextProjection,
+  ): Promise<{ events: Awaited<ReturnType<ContextStore["readEvents"]>>; projection: ContextProjection; folded: boolean }> {
+    const budgetChars = this.contextConversationBudgetChars(state);
+    const conversationChars = (value: ContextProjection): number => messagesChars(value.messages);
+    if (conversationChars(projection) < budgetChars * AUTO_COMPACT_RATIO) {
+      return { events, projection, folded: false };
+    }
+    let currentEvents = events;
+    let currentProjection = projection;
+    let folded = false;
+    const soft = await this.foldContextProjection(state, currentEvents, currentProjection, {
+      reason: "auto_compact",
+      policy: "soft-auto-fold",
+      header: AUTO_COMPACT_HEADER,
+      keepChars: Math.floor(budgetChars * AUTO_COMPACT_KEEP_RATIO),
+      logEvent: "web.context.auto_compact",
+      semantic: true,
+    });
+    if (soft.folded) {
+      currentEvents = soft.events;
+      currentProjection = soft.projection;
+      folded = true;
+    }
+    if (conversationChars(currentProjection) >= budgetChars) {
+      const hard = await this.foldContextProjection(state, currentEvents, currentProjection, {
         reason: "hard_safety_valve",
         policy: "hard-safety-valve",
+        header: HARD_SAFETY_HEADER,
+        keepChars: 0,
+        logEvent: "web.context.hard_safety_valve",
       });
-      state.compactedThisTurn = true;
-      const nextEvents = [...events, foldEvent];
-      const nextProjection = projectContext(nextEvents, this.contextProjectOptions);
-      this.logger?.({
-        event: "web.context.hard_safety_valve",
-        botId: state.record.botId,
-        beforeTokens: projection.map.totalTokens,
-        afterTokens: nextProjection.map.totalTokens,
-        foldedNodes: endIndex + 1,
-        foldId: foldEvent.id,
-      });
-      return { events: nextEvents, projection: nextProjection, folded: true };
+      if (hard.folded) {
+        currentEvents = hard.events;
+        currentProjection = hard.projection;
+        folded = true;
+      }
+      if (conversationChars(currentProjection) >= budgetChars) {
+        const truncated = this.truncateOversizedProjection(
+          state,
+          currentEvents,
+          currentProjection,
+          budgetChars,
+        );
+        if (truncated) {
+          currentProjection = truncated;
+          folded = true;
+        }
+      }
     }
-    return { events, projection, folded: false };
+    return { events: currentEvents, projection: currentProjection, folded };
   }
 
   /** 把事件日志投影同步回 runtime 与 record.messages（唯一读模型来源） */
@@ -2546,7 +2871,7 @@ export class BotManager {
     systemMessage?: import("@hl/ai").Message,
   ): Promise<ContextProjection> {
     const events = await this.contextStore.readEvents(state.record.botId);
-    const { projection } = await this.applyContextHardValve(
+    const { projection } = await this.applyContextCompaction(
       state,
       events,
       projectContext(events, this.contextProjectOptions),
@@ -2674,7 +2999,7 @@ export class BotManager {
         initial = projectContext(events, this.contextProjectOptions);
       }
     }
-    const { projection } = await this.applyContextHardValve(state, events, initial);
+    const { projection } = await this.applyContextCompaction(state, events, initial);
     state.runtime.restoreMessages(projection.messages);
     state.record.messages = state.runtime.snapshotMessages();
     // 同步计数必须对应当前 runtime 的真实消息数组（可能包含 tool-image 占位），而不是过滤图片后的快照长度
@@ -2868,9 +3193,10 @@ export class BotManager {
     while (endIndex >= 0) {
       const startId = editablePrefix[0]!.id;
       const endId = editablePrefix[endIndex]!.id;
-      const summaryText =
-        "[上下文已手动压缩] 较早原文仍保留在事件日志/对象存储，可按来源 ID 读回：\n" +
-        this.contextNodeDirectory(editablePrefix.slice(0, endIndex + 1));
+      const summaryText = this.contextNodeDirectory(
+        editablePrefix.slice(0, endIndex + 1),
+        MANUAL_COMPACT_HEADER,
+      );
       try {
         projectContext(
           [
@@ -2900,9 +3226,22 @@ export class BotManager {
       });
       state.compactedThisTurn = true;
       const projection = projectContext([...events, fold], this.contextProjectOptions);
+      const before = messagesChars(initial.messages);
+      const after = messagesChars(projection.messages);
+      state.record.lastCompaction = {
+        at: Date.now(),
+        before,
+        after,
+        summaryChars: summaryText.length,
+        reason: "manual_compact",
+      };
+      delete state.record.lastCompactionError;
+      state.record.lastCompactTurn = state.record.contextTurnSeq ?? state.record.turns.length;
       if (options.sync !== false) {
         await this.syncContextProjection(state);
         await this.saveNow(state);
+      } else {
+        this.scheduleSave(state);
       }
       this.logger?.({
         event: "web.context.manual_fold",
@@ -2911,11 +3250,7 @@ export class BotManager {
         afterTokens: projection.map.totalTokens,
         foldId: fold.id,
       });
-      return {
-        before: messagesChars(initial.messages),
-        after: messagesChars(projection.messages),
-        summaryChars: summaryText.length,
-      };
+      return { before, after, summaryChars: summaryText.length };
     }
     return null;
   }
@@ -5202,10 +5537,8 @@ export class BotManager {
         ? state.runtime.toolSchemaChars()
         : this.runtimeToolChars.get(state.runtime) ?? 0;
     const limit = Math.max(1, state.profile.contextChars);
-    const ceiling = Math.max(
-      1,
-      compactCeilingChars(limit, this.modelEntry(state.profile.model).contextWindow),
-    );
+    const ceiling = this.contextCeilingChars(state);
+    const conversationBudget = this.contextConversationBudgetChars(state);
     const used = system + tools + conversation;
     const usage = state.record.usage;
     const hasCacheInfo =
@@ -5216,7 +5549,9 @@ export class BotManager {
       used,
       limit,
       ceiling,
-      ratio: Math.min(1, used / ceiling),
+      conversationBudget,
+      // 圆环与自动压缩共用同一口径：仅对话消息占用 / 扣除固定开销后的可用对话预算
+      ratio: Math.min(1, conversation / Math.max(1, conversationBudget)),
       breakdown: { system, tools, messages: conversation },
       ...(hasCacheInfo
         ? { cacheReadTokens: cacheRead, promptCacheMissTokens: cacheMissOf(usage) }

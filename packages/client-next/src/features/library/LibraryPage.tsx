@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import {
-  ArrowRight,
   BookOpen,
   FileText,
   Files,
@@ -13,8 +12,16 @@ import {
 } from "lucide-react";
 import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
-import { EmptyState, ErrorState, LoadingState, Skeleton } from "../../ui/kit/index.ts";
-import { BotSwitcher } from "./shared.tsx";
+import {
+  Badge,
+  BotContextBar,
+  BotSwitcher,
+  EmptyState,
+  ErrorState,
+  HubCard,
+  LoadingState,
+  Skeleton,
+} from "../../ui/kit/index.ts";
 import { useActiveBot } from "./useActiveBot.ts";
 
 interface HubItem {
@@ -24,6 +31,7 @@ interface HubItem {
   description: string;
   icon: LucideIcon;
   count?: number | null;
+  unit: string;
 }
 
 export function LibraryPage() {
@@ -78,6 +86,7 @@ export function LibraryPage() {
         description: "维护当前 Bot 的经验文档、操作流程与踩坑记录，支持搜索、归档与整理。",
         icon: FileText,
         count: knowledgeCount,
+        unit: "篇",
       },
       {
         key: "memory",
@@ -86,6 +95,7 @@ export function LibraryPage() {
         description: "查看长期事实与情景记录，编辑 MEMORY.md 手写内容并管理每一段记忆。",
         icon: Sparkles,
         count: memoryCount,
+        unit: "条",
       },
       {
         key: "documents",
@@ -94,6 +104,7 @@ export function LibraryPage() {
         description: "个人文档工作区：新建、上传和编辑 Markdown、文本、表格与 Office 文档。",
         icon: Files,
         count: documentsCount,
+        unit: "篇",
       },
       {
         key: "vault",
@@ -102,6 +113,7 @@ export function LibraryPage() {
         description: "加密保存登录信息、联系人与密钥；敏感字段默认打码，按需解密。",
         icon: Lock,
         count: vaultCount,
+        unit: "项",
       },
       {
         key: "sites",
@@ -110,6 +122,7 @@ export function LibraryPage() {
         description: "记录常用站点账号（仅 vault:// 引用）与登录、操作步骤手册。",
         icon: Link2,
         count: sitesCount,
+        unit: "个",
       },
     ];
   }, [documentsQuery.data, knowledgeQuery.data, memoryQuery.data, sitesQuery.data, vaultQuery.data]);
@@ -161,50 +174,41 @@ export function LibraryPage() {
 
   return (
     <PageLayout header={header}>
-      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-2)] px-4 py-3">
-        <span className="text-[12px] text-[var(--text-2)]">当前 Bot</span>
-        <span className="text-[13px] font-semibold text-[var(--text-1)]">{activeBot.name}</span>
-        {activeBot.purpose ? (
-          <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-3)]">{activeBot.purpose}</span>
-        ) : (
-          <span className="min-w-0 flex-1" />
-        )}
-        <span className="font-mono text-[11px] text-[var(--text-3)]">{activeBot.id}</span>
-      </div>
+      <BotContextBar
+        bot={activeBot}
+        badges={
+          <>
+            <Badge tone="neutral">
+              {activeBot.primary || activeBot.id === "main"
+                ? "主 Bot"
+                : activeBot.group?.trim() || "未分组"}
+            </Badge>
+            <Badge tone={activeBot.status === "active" ? "success" : "neutral"}>
+              {activeBot.status === "active" ? "活跃" : activeBot.status === "paused" ? "暂停" : "已归档"}
+            </Badge>
+          </>
+        }
+        subtitle={activeBot.purpose || "资源库内容按当前 Bot 组织；切换页头 Bot 可查看其他 Bot。"}
+      />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         {cards.map((card) => {
           const Icon = card.icon;
           return (
-            <button
+            <HubCard
               key={card.key}
-              type="button"
+              icon={<Icon size={16} />}
+              title={card.title}
+              description={card.description}
+              meta={
+                card.count === null || card.count === undefined ? (
+                  <Skeleton className="h-3.5 w-10" />
+                ) : (
+                  `${card.count} ${card.unit}`
+                )
+              }
               onClick={() => openPage(card.path)}
-              className="group flex w-full flex-col gap-2 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-4 text-left shadow-[var(--shadow-1)] transition hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] sm:p-5"
-            >
-              <div className="flex items-start gap-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface-1))] text-[var(--accent)]">
-                  <Icon size={17} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-[13.5px] font-semibold text-[var(--text-1)]">{card.title}</span>
-                    {card.count !== null && card.count !== undefined ? (
-                      <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[10.5px] tabular-nums text-[var(--text-2)]">
-                        {card.count}
-                      </span>
-                    ) : (
-                      <Skeleton className="h-4 w-8 rounded-full" />
-                    )}
-                  </div>
-                  <p className="mt-1 text-[12px] leading-5 text-[var(--text-3)]">{card.description}</p>
-                </div>
-              </div>
-              <span className="mt-auto inline-flex items-center gap-1 self-end text-[11.5px] font-medium text-[var(--accent)]">
-                打开
-                <ArrowRight size={12} className="transition group-hover:translate-x-0.5" />
-              </span>
-            </button>
+            />
           );
         })}
       </div>

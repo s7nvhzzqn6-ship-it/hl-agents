@@ -11,6 +11,7 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
   Checkbox,
@@ -24,7 +25,7 @@ import {
   Textarea,
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
-import { ActiveBotBanner, errorMessage, formatTime, useActiveBot } from "./shared.tsx";
+import { errorMessage, formatTime, useActiveBot } from "./shared.tsx";
 
 const MCP_KEY = ["capabilities", "mcp"] as const;
 
@@ -192,7 +193,7 @@ function TestResultBox({ result }: { result: McpTestResultView }) {
 
 export function McpPage() {
   const queryClient = useQueryClient();
-  const { bots, bot, setBotId } = useActiveBot();
+  const { bots, botId, setBotId } = useActiveBot();
   const [search, setSearch] = useState("");
   const [detailName, setDetailName] = useState<string | null>(null);
   const [detailTest, setDetailTest] = useState<{ name: string; result: McpTestResultView } | null>(
@@ -363,6 +364,7 @@ export function McpPage() {
           }
           actions={
             <>
+              <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
               <Button
                 variant="ghost"
                 size="sm"
@@ -399,13 +401,6 @@ export function McpPage() {
       }
     >
       <div data-testid="mcp-page" className="space-y-4">
-        <ActiveBotBanner
-          bot={bot}
-          bots={bots}
-          onSelect={setBotId}
-          hint="MCP server 为全局配置；每个 Bot 可在助理设置中按需启用。"
-        />
-
         {mcpQuery.isLoading ? (
           <LoadingState label="正在加载 MCP server…" />
         ) : mcpQuery.isError && !mcpQuery.data ? (

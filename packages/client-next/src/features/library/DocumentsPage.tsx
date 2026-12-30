@@ -213,9 +213,9 @@ export function DocumentsPage() {
       icon={<FileText size={16} />}
       title="文档"
       subtitle="个人文档工作区：新建或上传 Word、Excel、PDF、Markdown 等文档，查看正文与历史版本。"
-      badges={<BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />}
       actions={
         <>
+          <BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />
           <Button
             variant="secondary"
             size="sm"

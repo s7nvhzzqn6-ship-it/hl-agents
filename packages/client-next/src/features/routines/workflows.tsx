@@ -6,6 +6,7 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
   EmptyState,
@@ -44,11 +45,14 @@ export function WorkflowsPage() {
   const {
     bots,
     activeBotId,
+    scopeBotId,
+    setScopeBotId,
     isLoading: botsLoading,
     error: botsError,
     refetch: refetchBots,
   } = useActiveBot();
   const queryClient = useQueryClient();
+  const scopeKey = scopeBotId ?? "all";
   const [tab, setTab] = useState<"definitions" | "runs" | "approvals">("definitions");
   const [editing, setEditing] = useState<WorkflowDefinition | "new" | null>(null);
   const [detail, setDetail] = useState<WorkflowDefinition | null>(null);
@@ -57,20 +61,20 @@ export function WorkflowsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const viewQuery = useQuery({
-    queryKey: ["workflows", activeBotId],
-    queryFn: () => api.workflows(activeBotId ?? undefined),
-    enabled: Boolean(activeBotId),
+    queryKey: ["workflows", scopeKey],
+    queryFn: () => api.workflows(scopeBotId ?? undefined),
+    enabled: !botsLoading,
   });
   const triggersQuery = useQuery({
-    queryKey: ["scheduled-tasks", activeBotId],
-    queryFn: () => api.scheduledTasks(activeBotId ?? undefined),
-    enabled: Boolean(activeBotId),
+    queryKey: ["scheduled-tasks", scopeKey],
+    queryFn: () => api.scheduledTasks(scopeBotId ?? undefined),
+    enabled: !botsLoading,
   });
   const invalidate = async (): Promise<void> => {
-    await queryClient.invalidateQueries({ queryKey: ["workflows", activeBotId] });
+    await queryClient.invalidateQueries({ queryKey: ["workflows"] });
   };
   const invalidateTriggers = async (): Promise<void> => {
-    await queryClient.invalidateQueries({ queryKey: ["scheduled-tasks", activeBotId] });
+    await queryClient.invalidateQueries({ queryKey: ["scheduled-tasks"] });
   };
 
   const saveMutation = useMutation({
@@ -249,7 +253,7 @@ export function WorkflowsPage() {
         onRetry={() => void refetchBots()}
       />
     );
-  } else if (!activeBotId) {
+  } else if (bots.length === 0) {
     body = (
       <EmptyState
         fill
@@ -431,11 +435,19 @@ export function WorkflowsPage() {
           subtitle="固定步骤流程：Bot 步骤、条件分支、人工卡点与通知"
           actions={
             <>
+              {bots.length > 0 ? (
+                <BotSwitcher
+                  bots={bots}
+                  activeBotId={scopeBotId}
+                  includeAll
+                  onChange={(value) => setScopeBotId(value === "all" ? null : value)}
+                />
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
                 icon={<RefreshCw size={13} />}
-                disabled={!activeBotId}
+                disabled={botsLoading}
                 loading={viewQuery.isFetching && !viewQuery.isLoading}
                 onClick={() => void viewQuery.refetch()}
                 aria-label="刷新"

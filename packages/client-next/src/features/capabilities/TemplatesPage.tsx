@@ -11,6 +11,7 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
   Checkbox,
@@ -25,7 +26,7 @@ import {
   TabsTrigger,
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
-import { ActiveBotBanner, errorMessage, formatTime, useActiveBot } from "./shared.tsx";
+import { errorMessage, formatTime, useActiveBot } from "./shared.tsx";
 
 const BOT_TPL_KEY = ["capabilities", "bot-templates"] as const;
 const DEPLOY_TPL_KEY = ["capabilities", "remote-bot-templates"] as const;
@@ -69,7 +70,7 @@ function Meta({ label, value }: { label: string; value?: string }) {
 
 export function TemplatesPage() {
   const queryClient = useQueryClient();
-  const { bots, bot, botId, setBotId } = useActiveBot();
+  const { bots, botId, setBotId } = useActiveBot();
   const [tab, setTab] = useState<"bot" | "deploy">("bot");
   const [detail, setDetail] = useState<DetailState | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
@@ -234,32 +235,28 @@ export function TemplatesPage() {
           title="模板"
           subtitle="管理 Bot 模板与部署模板，快速复用已有配置与远端能力组合。"
           actions={
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<RefreshCw size={13} />}
-              loading={botTemplatesQuery.isFetching || deployTemplatesQuery.isFetching}
-              onClick={() => {
-                void botTemplatesQuery.refetch();
-                void deployTemplatesQuery.refetch();
-              }}
-              aria-label="刷新"
-              title="刷新"
-            >
-              <span className="hidden sm:inline">刷新</span>
-            </Button>
+            <>
+              <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<RefreshCw size={13} />}
+                loading={botTemplatesQuery.isFetching || deployTemplatesQuery.isFetching}
+                onClick={() => {
+                  void botTemplatesQuery.refetch();
+                  void deployTemplatesQuery.refetch();
+                }}
+                aria-label="刷新"
+                title="刷新"
+              >
+                <span className="hidden sm:inline">刷新</span>
+              </Button>
+            </>
           }
         />
       }
     >
       <div data-testid="templates-page" className="space-y-4">
-        <ActiveBotBanner
-          bot={bot}
-          bots={bots}
-          onSelect={setBotId}
-          hint="Bot 模板可从当前 Bot 另存；创建 Bot 时套用模型、工具、Skills、MCP、连接器与人格配置。"
-        />
-
         <Tabs value={tab} onValueChange={(value) => setTab(value as "bot" | "deploy")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <TabsList className="thin-scroll max-w-full overflow-x-auto overflow-y-hidden whitespace-nowrap">

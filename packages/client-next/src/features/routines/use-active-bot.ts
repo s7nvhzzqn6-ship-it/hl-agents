@@ -1,45 +1,36 @@
-import { useQuery } from "@tanstack/react-query";
-import type { BotSummary } from "@hl/contracts";
-import { useSearchParams } from "react-router-dom";
-import { api } from "../../core/index.ts";
-
-export interface ActiveBotState {
-  bots: BotSummary[];
-  activeBot: BotSummary | null;
-  activeBotId: string | null;
-  isLoading: boolean;
-  error: unknown;
-  refetch: () => Promise<unknown>;
-}
+import { useLocation, useNavigate } from "react-router-dom";
+import { useActiveBot as useSharedActiveBot } from "../../core/index.ts";
 
 /**
- * Resolves the current bot from `?bot=` (when it exists) or falls back to the
- * first active bot returned by `/api/bots`. Shared by all routines pages.
+ * 例行任务页的当前 Bot：默认跟随聊天页当前打开的 Bot；
+ * 额外支持显式 `?bot=all` 汇总查看全部 Bot。
  */
-export function useActiveBot(): ActiveBotState {
-  const [searchParams] = useSearchParams();
-  const requestedBotId = searchParams.get("bot");
-  const botsQuery = useQuery({
-    queryKey: ["bots"],
-    queryFn: () => api.bots(),
-    retry: false,
-    staleTime: 10_000,
-  });
-  const bots = botsQuery.data ?? [];
-  const activeBot =
-    (requestedBotId ? bots.find((bot) => bot.id === requestedBotId) : undefined) ??
-    bots.find((bot) => bot.status === "active") ??
-    bots[0] ??
-    null;
+export function useActiveBot() {
+  const shared = useSharedActiveBot();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const fromUrl = new URLSearchParams(location.search).get("bot");
+  const isAllBots = fromUrl === "all";
+  const scopeBotId = isAllBots ? null : shared.activeBotId;
+
+  const setScopeBotId = (botId: string | null): void => {
+    if (botId) {
+      shared.setActiveBot(botId);
+      return;
+    }
+    const next = new URLSearchParams(location.search);
+    next.set("bot", "all");
+    void navigate(
+      { pathname: location.pathname, search: `?${next.toString()}` },
+      { replace: true },
+    );
+  };
 
   return {
-    bots,
-    activeBot,
-    activeBotId: activeBot?.id ?? null,
-    isLoading: botsQuery.isLoading,
-    error: botsQuery.error,
-    refetch: async () => {
-      await botsQuery.refetch();
-    },
+    ...shared,
+    scopeBotId,
+    setScopeBotId,
+    isAllBots,
+    scopeQuerySuffix: isAllBots ? "?bot=all" : "",
   };
 }

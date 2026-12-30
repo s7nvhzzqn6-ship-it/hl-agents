@@ -26,6 +26,8 @@ export interface ContextUsageView {
   limit: number;
   /** 实际压缩触发线（考虑模型窗口与预留）；旧客户端可忽略 */
   ceiling?: number;
+  /** 扣除 system/tools 固定占用后留给对话消息的预算；ratio 按 breakdown.messages / conversationBudget 计算 */
+  conversationBudget?: number;
   ratio: number;
   breakdown: {
     system: number;

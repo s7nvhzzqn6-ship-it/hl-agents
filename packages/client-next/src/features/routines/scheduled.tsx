@@ -10,6 +10,7 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
   EmptyState,
@@ -59,11 +60,14 @@ export function ScheduledPage() {
   const {
     bots,
     activeBotId,
+    scopeBotId,
+    setScopeBotId,
     isLoading: botsLoading,
     error: botsError,
     refetch: refetchBots,
   } = useActiveBot();
   const queryClient = useQueryClient();
+  const scopeKey = scopeBotId ?? "all";
   const [tab, setTab] = useState<"tasks" | "runs">("tasks");
   const [filter, setFilter] = useState<"all" | "running" | "paused">("all");
   const [search, setSearch] = useState("");
@@ -74,17 +78,17 @@ export function ScheduledPage() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const viewQuery = useQuery({
-    queryKey: ["scheduled-tasks", activeBotId],
-    queryFn: () => api.scheduledTasks(activeBotId ?? undefined),
-    enabled: Boolean(activeBotId),
+    queryKey: ["scheduled-tasks", scopeKey],
+    queryFn: () => api.scheduledTasks(scopeBotId ?? undefined),
+    enabled: !botsLoading,
   });
   const workflowsQuery = useQuery({
-    queryKey: ["workflows", activeBotId],
-    queryFn: () => api.workflows(activeBotId ?? undefined),
-    enabled: Boolean(activeBotId),
+    queryKey: ["workflows", scopeKey],
+    queryFn: () => api.workflows(scopeBotId ?? undefined),
+    enabled: !botsLoading,
   });
   const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ["scheduled-tasks", activeBotId] });
+    queryClient.invalidateQueries({ queryKey: ["scheduled-tasks"] });
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -221,7 +225,7 @@ export function ScheduledPage() {
         onRetry={() => void refetchBots()}
       />
     );
-  } else if (!activeBotId) {
+  } else if (bots.length === 0) {
     body = (
       <EmptyState
         fill
@@ -441,11 +445,19 @@ export function ScheduledPage() {
           subtitle="到点自动交给 Bot 执行，支持每天、每周、一次、Cron、文件变化与 Webhook"
           actions={
             <>
+              {bots.length > 0 ? (
+                <BotSwitcher
+                  bots={bots}
+                  activeBotId={scopeBotId}
+                  includeAll
+                  onChange={(value) => setScopeBotId(value === "all" ? null : value)}
+                />
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
                 icon={<RefreshCw size={13} />}
-                disabled={!activeBotId}
+                disabled={botsLoading}
                 loading={viewQuery.isFetching && !viewQuery.isLoading}
                 onClick={() => void viewQuery.refetch()}
                 aria-label="刷新"

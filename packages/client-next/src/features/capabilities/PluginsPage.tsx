@@ -5,6 +5,7 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
   EmptyState,
@@ -14,7 +15,7 @@ import {
   Textarea,
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
-import { ActiveBotBanner, errorMessage, useActiveBot } from "./shared.tsx";
+import { errorMessage, useActiveBot } from "./shared.tsx";
 
 interface PluginView {
   id: string;
@@ -136,6 +137,7 @@ export function PluginsPage() {
           subtitle="工具级能力插件：安装后对下一轮对话生效，无需重启。"
           actions={
             <>
+              <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
               <Button
                 variant="ghost"
                 size="sm"
@@ -163,13 +165,6 @@ export function PluginsPage() {
       }
     >
       <div data-testid="plugins-page" className="space-y-4">
-        <ActiveBotBanner
-          bot={bot}
-          bots={bots}
-          onSelect={setBotId}
-          hint="插件安装为全局；敏感权限插件需先信任，并可为当前 Bot 单独启用。"
-        />
-
         {pluginsQuery.isLoading ? (
           <LoadingState label="正在读取插件列表…" />
         ) : pluginsQuery.isError && !pluginsQuery.data ? (

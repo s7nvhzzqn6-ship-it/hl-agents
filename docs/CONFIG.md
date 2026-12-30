@@ -78,7 +78,7 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `workspaceEnv` / `workspaceConnectionId` | 运行环境（`windows` / `wsl` / `remote`，缺省按 `windows`）与远端连接 id |
 | `model` | 从全局模型池选择 |
 | `maxSteps` / `maxToolCalls` | 单轮最多 AI 轮数 / 最多操作步数 |
-| `contextChars` | 上下文预算（字符），32000–2000000；到达 70% 触发自动摘要 |
+| `contextChars` | 上下文预算（字符），32000–2000000；扣除系统提示词与工具固定占用后，可用对话预算用到 70% 时自动压缩：优先调用模型生成语义摘要并折叠旧上下文（原文可按来源 ID 读回），摘要失败回退可追溯目录摘要；圆环百分比与 70% 阈值同口径，单条超长消息会按预算截断展示 |
 | `reasoningEffort` | `auto / off / low / medium / high` |
 | `enabledTools` | 内置与协作工具白名单；省略为全部启用，空数组为全部关闭。`workspace_file_link`、`context_manage`、`update_plan`、MCP 工具、浏览器工具与执行手工具始终可用，不受该白名单影响 |
 | `enabledSkills` / `enabledSkillsWsl` / `enabledSkillsRemote` | 技能白名单（按 Windows / WSL / 远端环境各存一份）；省略为只启用 `installed/` 中的受管技能（自建技能仅作者可见），空数组为全部关闭 |
