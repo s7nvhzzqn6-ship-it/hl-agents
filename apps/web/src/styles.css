@@ -519,3 +519,126 @@ html.keyboard-open .composer-dock {
     font-size: 16px;
   }
 }
+
+/* ---------- 工作区差异视图（CodeMirror MergeView，仅作用于 .hl-diff-viewer 内部） ---------- */
+.hl-diff-viewer {
+  position: relative;
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: clamp(220px, 42vh, 420px);
+  min-height: 180px;
+  overflow: hidden;
+  background: var(--surface-1);
+  text-align: left;
+}
+.hl-diff-viewer .cm-editor {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+}
+.hl-diff-viewer .cm-editor.cm-focused {
+  outline: none;
+}
+.hl-diff-viewer .cm-scroller {
+  font-family: var(--font-mono);
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+.hl-diff-viewer .cm-scroller::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.hl-diff-viewer .cm-scroller::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--hairline-strong);
+}
+.hl-diff-viewer .cm-content {
+  color: var(--text-1);
+  caret-color: transparent;
+}
+.hl-diff-viewer .cm-gutters {
+  background: var(--surface-1);
+  color: var(--editor-gutter);
+  border-right: 1px solid var(--hairline);
+}
+.hl-diff-viewer .cm-lineNumbers .cm-gutterElement {
+  color: var(--editor-gutter);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.hl-diff-viewer .cm-activeLine,
+.hl-diff-viewer .cm-activeLineGutter {
+  background: transparent;
+}
+/* 并排模式：两侧编辑器在容器内横向滚动，不撑破侧栏/页面 */
+.hl-diff-viewer .cm-mergeView {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 100%;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+.hl-diff-viewer .cm-mergeViewEditors {
+  width: 100%;
+  min-width: 0;
+  align-items: stretch;
+}
+.hl-diff-viewer .cm-mergeViewEditor {
+  min-width: 0;
+  overflow: hidden;
+}
+.hl-diff-viewer .cm-mergeViewEditor + .cm-mergeViewEditor {
+  border-left: 1px solid var(--hairline);
+}
+.hl-diff-viewer .cm-mergeView .cm-editor {
+  height: auto;
+  min-height: 0;
+}
+.hl-diff-viewer .cm-mergeView .cm-scroller {
+  overflow-x: auto;
+}
+.hl-diff-viewer .cm-mergeView .cm-gutters {
+  border-right: 1px solid var(--hairline);
+}
+.hl-diff-viewer .cm-changeGutter {
+  width: 3px;
+  padding-left: 1px;
+}
+/* 统一模式：单编辑器占满容器并自行滚动 */
+.hl-diff-viewer[data-diff-mode="unified"] > .cm-editor {
+  height: 100%;
+  overflow: hidden;
+}
+.hl-diff-viewer[data-diff-mode="unified"] > .cm-editor .cm-scroller {
+  overflow: auto;
+}
+.hl-diff-viewer .cm-deletedChunk {
+  padding: 0 12px 0 6px;
+}
+.hl-diff-viewer .cm-deletedChunk .cm-deletedLine {
+  white-space: pre;
+}
+.hl-diff-viewer .cm-deletedLine del,
+.hl-diff-viewer .cm-insertedLine ins {
+  text-decoration: none;
+}
+.hl-diff-viewer .cm-collapsedLines {
+  color: var(--text-2);
+  background: var(--surface-2);
+  font-family: var(--font-ui);
+  font-size: 11px;
+}
+@media (max-width: 640px) {
+  .hl-diff-viewer {
+    height: clamp(200px, 50vh, 360px);
+  }
+}
