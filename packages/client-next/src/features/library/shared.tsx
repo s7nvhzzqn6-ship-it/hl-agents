@@ -1,6 +1,4 @@
-import type { ChangeEvent } from "react";
-import type { BotSummary } from "@hl/contracts";
-import { Badge, Select } from "../../ui/kit/index.ts";
+export { BotSwitcher } from "../../ui/kit/index.ts";
 
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -52,46 +50,6 @@ export function slugify(value: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
   return ascii || `doc-${Date.now().toString(36)}`;
-}
-
-export function BotSwitcher({
-  bots,
-  activeBotId,
-  onChange,
-}: {
-  bots: BotSummary[];
-  activeBotId: string | null;
-  onChange: (id: string) => void;
-}) {
-  const active = bots.find((bot) => bot.id === activeBotId) ?? null;
-  if (!active) return null;
-  if (bots.length <= 1) {
-    return (
-      <Badge
-        tone="outline"
-        className="h-8 max-w-[108px] truncate rounded-lg px-2.5 text-[12px] sm:max-w-[200px]"
-        title={`${active.name} · ${active.id}`}
-      >
-        {active.name}
-      </Badge>
-    );
-  }
-  return (
-    <Select
-      value={active.id}
-      onChange={(event: ChangeEvent<HTMLSelectElement>) => onChange(event.target.value)}
-      aria-label="切换 Bot"
-      title={`当前 Bot：${active.name}`}
-      className="h-8 w-auto max-w-[108px] text-[12px] sm:max-w-[200px]"
-    >
-      {bots.map((bot) => (
-        <option key={bot.id} value={bot.id}>
-          {bot.name}
-          {bot.status === "active" ? "" : `（${bot.status}）`}
-        </option>
-      ))}
-    </Select>
-  );
 }
 
 export const FIELD_CLASS =

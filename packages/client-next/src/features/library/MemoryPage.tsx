@@ -104,10 +104,11 @@ export function MemoryPage() {
       icon={<Sparkles size={16} />}
       title="记忆"
       subtitle="自动分类、归纳整理与时间线 · 与知识库独立"
-      badges={<BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />}
       actions={
-        activeBotId ? (
-          <>
+        <>
+          <BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />
+          {activeBotId ? (
+            <>
             <Button
               variant="primary"
               size="sm"
@@ -174,8 +175,9 @@ export function MemoryPage() {
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
-          </>
-        ) : null
+            </>
+          ) : null}
+        </>
       }
     />
   );

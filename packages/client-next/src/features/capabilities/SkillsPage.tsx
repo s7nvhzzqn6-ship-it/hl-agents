@@ -6,6 +6,7 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
   EmptyState,
@@ -20,7 +21,7 @@ import {
   TabsTrigger,
 } from "../../ui/kit/index.ts";
 import { Modal, toast } from "../../ui/overlays/index.ts";
-import { ActiveBotBanner, errorMessage, formatTime, useActiveBot } from "./shared.tsx";
+import { errorMessage, formatTime, useActiveBot } from "./shared.tsx";
 
 type EnvKey = "windows" | "wsl" | "remote";
 
@@ -212,29 +213,25 @@ export function SkillsPage() {
           badges={libraries ? <Badge tone="neutral">{totalSkills} 个</Badge> : null}
           subtitle={headerSubtitle}
           actions={
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<RefreshCw size={13} />}
-              loading={refreshMutation.isPending}
-              onClick={() => refreshMutation.mutate()}
-              aria-label="刷新扫描"
-              title="刷新扫描"
-            >
-              <span className="hidden sm:inline">刷新扫描</span>
-            </Button>
+            <>
+              <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<RefreshCw size={13} />}
+                loading={refreshMutation.isPending}
+                onClick={() => refreshMutation.mutate()}
+                aria-label="刷新扫描"
+                title="刷新扫描"
+              >
+                <span className="hidden sm:inline">刷新扫描</span>
+              </Button>
+            </>
           }
         />
       }
     >
       <div data-testid="skills-page" className="space-y-4">
-        <ActiveBotBanner
-          bot={bot}
-          bots={bots}
-          onSelect={setBotId}
-          hint="技能库为全局安装；开关按当前 Bot 与运行环境生效。"
-        />
-
         {skillsQuery.data?.fallback ? (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--hairline)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] px-3 py-2 text-[12px] text-[var(--warning)]">
             <Badge tone="warning">回退数据</Badge>

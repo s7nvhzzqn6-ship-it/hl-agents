@@ -218,19 +218,21 @@ export function SitesPage() {
       icon={<Link2 size={16} />}
       title="站点与手册"
       subtitle="站点账号只保存域名、用户名与 vault:// 引用；站点手册沉淀登录方式与常用操作步骤。"
-      badges={<BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />}
       actions={
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={refresh}
-          loading={refreshing}
-          icon={<RefreshCw size={12} />}
-          aria-label="刷新"
-          title="刷新"
-        >
-          <span className="hidden sm:inline">刷新</span>
-        </Button>
+        <>
+          <BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={refresh}
+            loading={refreshing}
+            icon={<RefreshCw size={12} />}
+            aria-label="刷新"
+            title="刷新"
+          >
+            <span className="hidden sm:inline">刷新</span>
+          </Button>
+        </>
       }
     />
   );

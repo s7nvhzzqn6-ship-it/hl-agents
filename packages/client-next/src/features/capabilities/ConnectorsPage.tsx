@@ -6,6 +6,7 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
   CardContent,
@@ -19,13 +20,7 @@ import {
   Switch,
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, toast } from "../../ui/overlays/index.ts";
-import {
-  ActiveBotBanner,
-  copyText,
-  errorMessage,
-  formatTime,
-  useActiveBot,
-} from "./shared.tsx";
+import { copyText, errorMessage, formatTime, useActiveBot } from "./shared.tsx";
 
 const CONNECTORS_KEY = ["capabilities", "connectors"] as const;
 
@@ -46,7 +41,7 @@ function bridgeCommand(connectorId: string, script: string, token: string): stri
 
 export function ConnectorsPage() {
   const queryClient = useQueryClient();
-  const { bots, bot, setBotId } = useActiveBot();
+  const { bots, botId, setBotId } = useActiveBot();
   const [dirInput, setDirInput] = useState("");
   const [updateIds, setUpdateIds] = useState<Set<string>>(new Set());
   const [checking, setChecking] = useState(false);
@@ -139,6 +134,7 @@ export function ConnectorsPage() {
           }
           actions={
             <>
+              <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
               <Button
                 variant="ghost"
                 size="sm"
@@ -175,13 +171,6 @@ export function ConnectorsPage() {
       }
     >
       <div data-testid="connectors-page" className="space-y-4">
-        <ActiveBotBanner
-          bot={bot}
-          bots={bots}
-          onSelect={setBotId}
-          hint="连接器安装、信任与启用为全局配置；每个 Bot 可在助理设置中选择启用哪些连接器。"
-        />
-
         {connectorsQuery.isLoading ? (
           <LoadingState label="正在加载连接器…" />
         ) : connectorsQuery.isError && !connectorsQuery.data ? (

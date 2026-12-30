@@ -6,9 +6,9 @@ import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
+  BotSwitcher,
   Button,
   Card,
-  Checkbox,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -30,21 +30,23 @@ export function WebJobsPage() {
   const {
     bots,
     activeBotId,
+    scopeBotId,
+    setScopeBotId,
     isLoading: botsLoading,
     error: botsError,
     refetch: refetchBots,
   } = useActiveBot();
   const queryClient = useQueryClient();
-  const [showAll, setShowAll] = useState(false);
+  const scopeKey = scopeBotId ?? "all";
   const [creating, setCreating] = useState(false);
   const [detailJob, setDetailJob] = useState<{ id: string; botName: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const queryKey = ["web-jobs", showAll ? "all" : activeBotId] as const;
+  const queryKey = ["web-jobs", scopeKey] as const;
   const jobsQuery = useQuery({
     queryKey,
-    queryFn: () => api.webJobs(showAll ? {} : activeBotId ? { botId: activeBotId } : {}),
-    enabled: showAll || Boolean(activeBotId),
+    queryFn: () => api.webJobs(scopeBotId ? { botId: scopeBotId } : {}),
+    enabled: !botsLoading,
     refetchInterval: (query) => {
       const list = query.state.data?.jobs ?? [];
       return list.some((job) => ACTIVE_STATUSES.includes(job.status)) ? 5000 : false;
@@ -112,13 +114,13 @@ export function WebJobsPage() {
         onRetry={() => void refetchBots()}
       />
     );
-  } else if (!showAll && !activeBotId) {
+  } else if (bots.length === 0) {
     body = (
       <EmptyState
         fill
         icon={<Globe size={20} />}
         title="没有可用的 Bot"
-        description="请先到「助理团队」创建或启用一个 Bot，或勾选「显示全部 Bot」。"
+        description="请先到「助理团队」创建或启用一个 Bot，再配置网页任务。"
       />
     );
   } else if (jobsQuery.isLoading) {
@@ -310,18 +312,19 @@ export function WebJobsPage() {
           badges={hasActive ? <Badge tone="info">自动刷新中</Badge> : undefined}
           actions={
             <>
-              <label className="hidden items-center gap-1.5 text-[12px] text-[var(--text-2)] sm:flex">
-                <Checkbox
-                  checked={showAll}
-                  onCheckedChange={(checked) => setShowAll(checked === true)}
+              {bots.length > 0 ? (
+                <BotSwitcher
+                  bots={bots}
+                  activeBotId={scopeBotId}
+                  includeAll
+                  onChange={(value) => setScopeBotId(value === "all" ? null : value)}
                 />
-                显示全部 Bot
-              </label>
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
                 icon={<RefreshCw size={13} />}
-                disabled={!showAll && !activeBotId}
+                disabled={botsLoading}
                 loading={jobsQuery.isFetching && !jobsQuery.isLoading}
                 onClick={() => void jobsQuery.refetch()}
                 aria-label="刷新"
@@ -347,15 +350,6 @@ export function WebJobsPage() {
       }
     >
       <div data-testid="webjobs-page" className="space-y-4">
-        <div className="flex items-center justify-between gap-2 sm:hidden">
-          <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-2)]">
-            <Checkbox
-              checked={showAll}
-              onCheckedChange={(checked) => setShowAll(checked === true)}
-            />
-            显示全部 Bot
-          </label>
-        </div>
         {body}
       </div>
 

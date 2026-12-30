@@ -335,9 +335,9 @@ export function KnowledgePage() {
       icon={<FileText size={16} />}
       title="知识库"
       subtitle="Bot 学到的经验、踩过的坑与验证过的做法 · 与长期记忆独立"
-      badges={<BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />}
       actions={
         <>
+          <BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button

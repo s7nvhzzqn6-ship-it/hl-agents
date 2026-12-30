@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   Clock,
   FolderOpen,
@@ -25,7 +24,7 @@ import {
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import type { AttachmentView, BotSummary, SearchHit, VoiceSettingsView } from "@hl/contracts";
-import { api } from "../../core/index.ts";
+import { api, useActiveBot } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Avatar,
@@ -551,15 +550,9 @@ function ChatSession({
 }
 
 export function ChatPage() {
-  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [deepLinkNonce, setDeepLinkNonce] = useState(0);
-  const botsQuery = useQuery({
-    queryKey: ["bots"],
-    queryFn: () => api.bots(),
-    staleTime: 10_000,
-    retry: false,
-  });
+  const { bots, activeBot, botsQuery } = useActiveBot();
 
   // Service Worker 通知点击：已打开的页面直接路由，不整页刷新。
   useEffect(() => {
@@ -590,15 +583,6 @@ export function ChatPage() {
     navigator.serviceWorker.addEventListener("message", onMessage);
     return () => navigator.serviceWorker.removeEventListener("message", onMessage);
   }, [navigate]);
-  const bots = useMemo(() => botsQuery.data ?? [], [botsQuery.data]);
-  const requestedBotId = searchParams.get("bot");
-  const activeBot = useMemo(() => {
-    if (requestedBotId) {
-      const requested = bots.find((bot) => bot.id === requestedBotId);
-      if (requested) return requested;
-    }
-    return bots.find((bot) => bot.status === "active") ?? bots[0];
-  }, [bots, requestedBotId]);
 
   if (!activeBot) {
     if (botsQuery.isPending) {
