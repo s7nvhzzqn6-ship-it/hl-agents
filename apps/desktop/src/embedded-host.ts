@@ -1,9 +1,48 @@
+import { appendFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import type { RunningWebServer } from "@hl/host";
 import type { HostEvent, UpdateStatusView } from "@hl/contracts";
 import type { PsResult } from "@hl/harness";
 import { startEmbeddedHost } from "./host.ts";
 import { createP2pPeerFactory } from "./p2p-peer-factory.ts";
 import type { P2pMainEvent } from "./p2p-rpc.ts";
+
+const hostLogFile = process.env.HL_DESKTOP_HOST_LOG?.trim() ?? "";
+function logHost(line: string): void {
+  if (!hostLogFile) return;
+  try {
+    mkdirSync(path.dirname(hostLogFile), { recursive: true, mode: 0o700 });
+    appendFileSync(hostLogFile, `[${new Date().toISOString()}] ${line}\n`, { mode: 0o600 });
+  } catch {
+    // 日志失败不影响 Host 运行
+  }
+}
+
+// 嵌入式 Host 的异常必须落盘后再退出，否则 Electron 主进程只能看到退出码。
+process.on("unhandledRejection", (reason) => {
+  const text =
+    reason instanceof Error
+      ? reason.stack ?? `${reason.name}: ${reason.message}`
+      : `非 Error 拒绝：${typeof reason === "object" ? JSON.stringify(reason) : String(reason)}`;
+  console.error("[embedded-host] unhandledRejection:", text);
+  logHost("[fatal] unhandledRejection: " + text);
+  process.exit(1);
+});
+process.on("uncaughtException", (error) => {
+  const text = error.stack ?? `${error.name}: ${error.message}`;
+  console.error("[embedded-host] uncaughtException:", text);
+  logHost("[fatal] uncaughtException: " + text);
+  process.exit(1);
+});
+logHost(`boot pid=${process.pid} version=${process.env.HL_DESKTOP_VERSION ?? ""}`);
+const memoryTimer = setInterval(() => {
+  const usage = process.memoryUsage();
+  logHost(
+    `[memory] rssMb=${Math.round(usage.rss / 1048576)} heapUsedMb=${Math.round(usage.heapUsed / 1048576)} ` +
+      `heapTotalMb=${Math.round(usage.heapTotal / 1048576)} externalMb=${Math.round(usage.external / 1048576)}`,
+  );
+}, 10 * 60 * 1000);
+memoryTimer.unref?.();
 
 /**
  * 内嵌 host 的 utilityProcess 入口。
@@ -84,9 +123,11 @@ parent.on("message", (received) => {
           reply(message.id, true, await server?.manager.scheduledTasksView());
           break;
         case "close": {
+          logHost("[rpc] close requested by desktop main");
           const closing = server;
           server = null;
           await closing?.close();
+          logHost("[rpc] host closed");
           // 回执交给主进程收到后再 kill，避免 process.exit 抢在消息发出前结束进程
           reply(message.id, true);
           break;
@@ -129,14 +170,17 @@ void (async () => {
     server.manager.subscribeHostEvents((event) => {
       parent!.postMessage({ type: "event", event });
     });
+    logHost(`ready pid=${process.pid} port=${server.port}`);
     parent.postMessage({
       type: "ready",
       port: server.port,
     });
   } catch (error) {
+    const text = error instanceof Error ? error.stack ?? error.message : String(error);
+    logHost("[fatal] startup failed: " + text);
     parent.postMessage({
       type: "error",
-      message: error instanceof Error ? error.stack ?? error.message : String(error),
+      message: text,
     });
   }
 })();

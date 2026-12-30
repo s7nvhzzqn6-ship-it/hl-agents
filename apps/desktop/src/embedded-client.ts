@@ -1,3 +1,6 @@
+import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, utilityProcess, type UtilityProcess } from "electron";
 import { browserController } from "./browser-view.ts";
@@ -37,6 +40,27 @@ export interface EmbeddedHostClient {
   scheduledTasksView(): Promise<ScheduledTasksView>;
 }
 
+/** 内嵌 Host 专属日志：启动/退出、stderr、崩溃堆栈与内存快照都落到这里 */
+export function desktopHostLogPath(): string {
+  const home = process.env.HL_HOME?.trim() || path.join(os.homedir(), ".hl");
+  return path.join(home, "logs", "desktop-host.log");
+}
+
+export function appendDesktopHostLog(line: string): void {
+  try {
+    const file = desktopHostLogPath();
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    try {
+      if (statSync(file).size > 5 * 1024 * 1024) renameSync(file, file + ".1");
+    } catch {
+      // 文件不存在或轮转失败都不影响写日志
+    }
+    appendFileSync(file, `[${new Date().toISOString()}] ${line}\n`, { mode: 0o600 });
+  } catch {
+    // 日志失败绝不能影响桌面主流程
+  }
+}
+
 export function startEmbeddedHostProcess(options: {
   devUiUrl?: string;
   version: string;
@@ -47,19 +71,44 @@ export function startEmbeddedHostProcess(options: {
   };
   /** 隐藏 WebRTC peer 页与 preload 的产物路径（打包/开发均由 dist 提供） */
   p2pPeer?: { preloadPath: string; pagePath: string };
+  /** 内嵌 Host 进程退出回调（含主动关闭 exit）；期望退出由调用方判断 expected */
+  onExit?: (info: { code: number | null; expected: boolean; uptimeMs: number }) => void;
 }): Promise<EmbeddedHostClient> {
   const entry = fileURLToPath(new URL("./embedded-host.mjs", import.meta.url));
+  const logFile = desktopHostLogPath();
+  appendDesktopHostLog(`starting embedded host entry=${entry} packaged=${app.isPackaged ? "1" : "0"}`);
   const child: UtilityProcess = utilityProcess.fork(entry, [], {
     serviceName: "hl-embedded-host",
+    stdio: "pipe",
     env: {
       ...process.env,
       HL_DESKTOP_VERSION: options.version,
       HL_DESKTOP_PACKAGED: app.isPackaged ? "1" : "0",
       HL_DESKTOP_RESOURCES: process.resourcesPath ?? "",
       HL_DESKTOP_APP_PATH: app.getAppPath(),
+      HL_DESKTOP_HOST_LOG: logFile,
       ...(options.devUiUrl ? { HL_DESKTOP_UI_URL: options.devUiUrl } : {}),
     },
   });
+  const startedAt = Date.now();
+  let expectedExit = false;
+  let exitNotified = false;
+  const forwardOutput = (
+    stream: NodeJS.ReadableStream | null | undefined,
+    target: NodeJS.WriteStream,
+    prefix: string,
+  ): void => {
+    if (!stream) return;
+    stream.on("data", (chunk: Buffer | string) => {
+      const text = chunk.toString();
+      target.write(text);
+      for (const line of text.split(/\r?\n/)) {
+        if (line.trim()) appendDesktopHostLog(prefix + line);
+      }
+    });
+  };
+  forwardOutput(child.stdout, process.stdout, "[host-out] ");
+  forwardOutput(child.stderr, process.stderr, "[host-err] ");
 
   let sequence = 0;
   const pending = new Map<
@@ -227,12 +276,21 @@ export function startEmbeddedHostProcess(options: {
   });
 
   child.on("exit", (code) => {
+    const uptimeMs = Date.now() - startedAt;
+    const expected = expectedExit;
+    appendDesktopHostLog(
+      `embedded host exited code=${code ?? "null"} expected=${expected} uptimeMs=${uptimeMs} pid=${child.pid ?? "?"}`,
+    );
     const error = new Error(`内嵌 host 进程已退出（code ${code}）`);
     peerController.dispose();
-    if (!ready) rejectReady?.(error);
-    for (const waiter of pending.values()) waiter.reject(error);
-    pending.clear();
-    listeners.clear();
+    if (!exitNotified) {
+      exitNotified = true;
+      if (!ready) rejectReady?.(error);
+      for (const waiter of pending.values()) waiter.reject(error);
+      pending.clear();
+      listeners.clear();
+      options.onExit?.({ code, expected, uptimeMs });
+    }
   });
 
   child.on("error", (type, location, report) => {
@@ -244,6 +302,7 @@ export function startEmbeddedHostProcess(options: {
   const clientPromise: Promise<EmbeddedHostClient> = readyPromise.then(({ port }) => ({
     port,
     close: async () => {
+      expectedExit = true;
       try {
         await rpc("close");
       } catch {

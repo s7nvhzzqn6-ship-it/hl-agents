@@ -37,7 +37,7 @@ import {
   type DesktopGatewayConfig,
   type DesktopRemoteClientConfig,
 } from "./client.ts";
-import { startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
+import { appendDesktopHostLog, startEmbeddedHostProcess, type EmbeddedHostClient } from "./embedded-client.ts";
 import {
   defaultDesktopPreferences,
   mergeDesktopPreferencesPatch,
@@ -850,6 +850,8 @@ async function activateRemoteClient(entryUrl: string): Promise<void> {
   if (oldRemote && !oldRemote.isDestroyed()) oldRemote.close();
   if (oldSetup && !oldSetup.isDestroyed()) oldSetup.close();
   if (previousMain && !previousMain.isDestroyed()) previousMain.destroy();
+  cancelEmbeddedRestart();
+  embeddedHostGeneration += 1;
   if (embeddedHost) {
     unsubscribeNotifications?.();
     unsubscribeNotifications = null;
@@ -1008,6 +1010,9 @@ let quitting = false;
 let lastInboxId = "";
 let embeddedUrl = "";
 let unsubscribeNotifications: (() => void) | null = null;
+let embeddedHostGeneration = 0;
+let embeddedRestartAttempts = 0;
+let embeddedRestartTimer: NodeJS.Timeout | null = null;
 
 /** “用本程序打开”队列：先收集本机路径，host 就绪后导入工作区，再发给渲染进程 */
 const pendingFilePaths: string[] = [];
@@ -1175,7 +1180,7 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
   mainWindow = win;
   browserController.bindWindow(win);
   win.on("close", (event) => {
-    if (!quitting && tray && embeddedHost) {
+    if (!quitting && tray && (embeddedHost || embeddedRestartTimer)) {
       event.preventDefault();
       win.hide();
     }
@@ -1317,6 +1322,8 @@ function refreshTrayMenu(): void {
  */
 function hardQuit(relaunch: boolean): void {
   quitting = true;
+  cancelEmbeddedRestart();
+  embeddedHostGeneration += 1;
   const closing = embeddedHost;
   embeddedHost = null;
   const finish = (): void => {
@@ -1586,9 +1593,67 @@ async function finishConnect(baseUrl: string): Promise<void> {
   openMain(baseUrl, baseUrl + "/");
 }
 
-async function runEmbedded(autoLogin?: { username: string; password: string }): Promise<void> {
+function cancelEmbeddedRestart(): void {
+  if (!embeddedRestartTimer) return;
+  clearTimeout(embeddedRestartTimer);
+  embeddedRestartTimer = null;
+}
+
+function scheduleEmbeddedHostRestart(reason: string): void {
+  if (quitting || remoteClientMode || embeddedRestartTimer) return;
+  const MAX_RESTART_ATTEMPTS = 20;
+  embeddedRestartAttempts += 1;
+  if (embeddedRestartAttempts > MAX_RESTART_ATTEMPTS) {
+    const message = `embedded host restart abandoned after ${MAX_RESTART_ATTEMPTS} attempts (${reason})`;
+    process.stderr.write("[desktop] " + message + "\n");
+    appendDesktopHostLog(message);
+    return;
+  }
+  const delays = [800, 2_000, 5_000, 15_000, 30_000];
+  const delay = delays[Math.min(embeddedRestartAttempts - 1, delays.length - 1)];
+  const message = `scheduling embedded host restart attempt ${embeddedRestartAttempts}/${MAX_RESTART_ATTEMPTS} in ${delay}ms (${reason})`;
+  process.stderr.write("[desktop] " + message + "\n");
+  appendDesktopHostLog(message);
+  embeddedRestartTimer = setTimeout(() => {
+    embeddedRestartTimer = null;
+    if (quitting || remoteClientMode) return;
+    void (async () => {
+      try {
+        await spawnEmbeddedHost(undefined, { refreshWindow: true });
+        appendDesktopHostLog(`embedded host restart succeeded (attempt ${embeddedRestartAttempts})`);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`[desktop] embedded host restart failed: ${detail}\n`);
+        appendDesktopHostLog(`embedded host restart failed: ${detail}`);
+        scheduleEmbeddedHostRestart("restart start failed");
+      }
+    })();
+  }, delay);
+}
+
+function handleEmbeddedHostExit(
+  generation: number,
+  info: { code: number | null; expected: boolean; uptimeMs: number },
+): void {
+  if (generation !== embeddedHostGeneration) return;
+  if (info.expected || quitting || remoteClientMode) return;
+  // 启动阶段就失败时由 spawnEmbeddedHost 的 Promise 拒绝统一重试，这里只处理已就绪 Host 的意外退出
+  if (!embeddedHost) return;
+  embeddedHost = null;
+  unsubscribeNotifications?.();
+  unsubscribeNotifications = null;
+  // 稳定运行超过 60s 的 Host 再次异常退出时，从最短退避重新开始
+  if (info.uptimeMs > 60_000) embeddedRestartAttempts = 0;
+  scheduleEmbeddedHostRestart(`code=${info.code ?? "null"} uptimeMs=${info.uptimeMs}`);
+}
+
+async function spawnEmbeddedHost(
+  autoLogin?: { username: string; password: string },
+  spawnOptions: { refreshWindow?: boolean } = {},
+): Promise<void> {
   // 恢复 Gateway 连接配置（账号统一 + 主机心跳）
   await loadGatewayConfig();
+  const generation = ++embeddedHostGeneration;
   const host = await startEmbeddedHostProcess({
     devUiUrl,
     version: app.getVersion(),
@@ -1621,11 +1686,15 @@ async function runEmbedded(autoLogin?: { username: string; password: string }): 
         return { started: true, message: "已开始下载，完成后会提示重启安装" };
       },
     },
+    onExit: (info) => {
+      handleEmbeddedHostExit(generation, info);
+    },
   });
   embeddedHost = host;
   // 桌面内部一律走 loopback；手机等远程访问统一走 Gateway 用户入口。
   const localUrl = "http://127.0.0.1:" + host.port;
   embeddedUrl = localUrl;
+  activeHostUrl = localUrl;
   // 首次初始化向导已拿到账号密码：直接通过本机 Host 登录并写入会话 cookie，主窗口打开即已登录
   if (autoLogin) {
     try {
@@ -1647,7 +1716,23 @@ async function runEmbedded(autoLogin?: { username: string; password: string }): 
     if (event.type === "proactive.notification") notifyProactive(event);
     void notifyAutomation(host, event);
   });
-  openMain(localUrl, devUiUrl ? devUiUrl + "/" : localUrl + "/", true);
+  const targetUrl = devUiUrl ? devUiUrl + "/" : localUrl + "/";
+  if (spawnOptions.refreshWindow && mainWindow && !mainWindow.isDestroyed()) {
+    appendDesktopHostLog(`reloading main window after host restart port=${host.port}`);
+    try {
+      await mainWindow.loadURL(targetUrl);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`[desktop] reload after host restart failed: ${detail}\n`);
+      appendDesktopHostLog(`reload after host restart failed: ${detail}`);
+    }
+  } else {
+    openMain(localUrl, targetUrl, Boolean(devUiUrl));
+  }
+}
+
+async function runEmbedded(autoLogin?: { username: string; password: string }): Promise<void> {
+  await spawnEmbeddedHost(autoLogin);
 }
 
 async function runClient(): Promise<void> {
@@ -2225,13 +2310,14 @@ if (elevationResult === "relaunch") {
   });
 
   app.on("window-all-closed", () => {
-    if (!tray || quitting || (!embeddedHost && !remoteClientMode)) app.quit();
+    if (!tray || quitting || (!embeddedHost && !remoteClientMode && !embeddedRestartTimer)) app.quit();
   });
 
   app.on("activate", showMainWindow);
 
   app.on("before-quit", (event) => {
     avatarController?.dispose();
+    cancelEmbeddedRestart();
     if (quitting || !embeddedHost) return;
     event.preventDefault();
     quitting = true;
