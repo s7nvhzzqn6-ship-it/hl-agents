@@ -1,35 +1,14 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 import type { ProviderEvent } from "@hl/ai";
 
-async function start(dir: string, script: ProviderEvent[][] = []) {
-  return startWebServer({
-    config: {
-      apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"),
-      maxSteps: 4, maxToolCalls: 4, configPath: null,
-    },
-    provider: new FakeProvider(script),
-    allowBash: false,
-    dataDir: path.join(dir, "data"), botsDir: path.join(dir, "bots"), skillsDir: path.join(dir, "skills"), port: 0,
-  });
-}
-
-test("bot proposals：主助理提议 → 用户接受后创建助理并带入能力包", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-bot-proposals-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  server = await start(dir);
-  const base = server.url.replace(/\/$/, "");
+test("bot proposals：主助理提议 → 用户接受后创建助理并带入能力包", async () => {
+  const host = await createTestHost({ provider: new FakeProvider([]) });
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
-  const proposal = (await server.manager.proposeBot("main", {
+  const proposal = (await host.server.manager.proposeBot("main", {
     name: "健康助理",
     purpose: "帮我整理体检指标和作息习惯",
     reason: "你最近多次让我整理体检报告",
@@ -57,15 +36,9 @@ test("bot proposals：主助理提议 → 用户接受后创建助理并带入�
   assert.equal(again.bot.id, accepted.bot.id);
 });
 
-test("profile：基础/敏感分区、助理读取范围与提议写入", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-profile-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  server = await start(dir);
-  const base = server.url.replace(/\/$/, "");
+test("profile：基础/敏感分区、助理读取范围与提议写入", async () => {
+  const host = await createTestHost();
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
   const travel = (await (await fetch(base + "/api/bots", { method: "POST", headers, body: JSON.stringify({ name: "旅行助理", id: "travel" }) })).json()) as { id: string };
 
@@ -80,10 +53,10 @@ test("profile：基础/敏感分区、助理读取范围与提议写入", async 
   });
   assert.equal(savedSensitive.status, 200);
 
-  const travelSections = (await server.manager.profileReadableForBot(travel.id)).map((section) => section.title);
+  const travelSections = (await host.server.manager.profileReadableForBot(travel.id)).map((section) => section.title);
   assert.ok(travelSections.includes("沟通偏好"));
   assert.ok(!travelSections.includes("健康档案"), "专长助理默认不能读敏感分区");
-  const mainSections = (await server.manager.profileReadableForBot("main")).map((section) => section.title);
+  const mainSections = (await host.server.manager.profileReadableForBot("main")).map((section) => section.title);
   assert.ok(mainSections.includes("健康档案"), "主助理可读全部档案");
 
   // 打开敏感访问后该专长助理可读
@@ -91,11 +64,11 @@ test("profile：基础/敏感分区、助理读取范围与提议写入", async 
     method: "PATCH", headers,
     body: JSON.stringify({ capability: { examples: ["帮我规划行程"], notFor: [], autonomy: "standard", proactive: { lookAround: true, followUps: true }, profileAccess: "full" } }),
   });
-  const travelAfter = (await server.manager.profileReadableForBot(travel.id)).map((section) => section.title);
+  const travelAfter = (await host.server.manager.profileReadableForBot(travel.id)).map((section) => section.title);
   assert.ok(travelAfter.includes("健康档案"));
 
   // 专长助理提议 → 待确认 → 接受后写入
-  const proposal = await server.manager.profileProposeFromBot(travel.id, {
+  const proposal = await host.server.manager.profileProposeFromBot(travel.id, {
     title: "旅行偏好", category: "偏好", sensitivity: "basic", content: "喜欢靠窗座位", reason: "多次提到",
   });
   let profile = (await (await fetch(base + "/api/profile")).json()) as { sections: Array<{ title: string }>; proposals: Array<{ id: string; title: string }> };
@@ -110,13 +83,7 @@ test("profile：基础/敏感分区、助理读取范围与提议写入", async 
   assert.ok(!profile.proposals.some((entry) => entry.id === proposal.id));
 });
 
-test("action gate：standard 模式拦截工具调用生成待确认动作，确认后唤醒助理", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-action-gate-run-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
+test("action gate：standard 模式拦截工具调用生成待确认动作，确认后唤醒助理", async () => {
   const script: ProviderEvent[][] = [
     [
       { type: "tool_call", call: { id: "call_write_1", name: "write", arguments: JSON.stringify({ path: "note.txt", content: "hello" }) } },
@@ -125,8 +92,8 @@ test("action gate：standard 模式拦截工具调用生成待确认动作，确
     [{ type: "text", delta: "写文件需要你确认，我已在今天里生成待确认动作。" }, { type: "done", stopReason: "end" }],
     [{ type: "text", delta: "收到确认，我继续处理。" }, { type: "done", stopReason: "end" }],
   ];
-  server = await start(dir, script);
-  const base = server.url.replace(/\/$/, "");
+  const host = await createTestHost({ provider: new FakeProvider(script) });
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
   await fetch(base + "/api/action-gate", { method: "PATCH", headers, body: JSON.stringify({ mode: "standard" }) });
   await fetch(base + "/api/bots/main/settings", {
@@ -192,15 +159,9 @@ test("action gate：standard 模式拦截工具调用生成待确认动作，确
   assert.doesNotMatch(confirmed!.displayInput ?? "", /一次性授权|\[动作确认\]/);
 });
 
-test("action gate API：模式切换与待确认动作列表", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-action-gate-api-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  server = await start(dir);
-  const base = server.url.replace(/\/$/, "");
+test("action gate API：模式切换与待确认动作列表", async () => {
+  const host = await createTestHost();
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
   const initial = (await (await fetch(base + "/api/action-gate")).json()) as { mode: string; pendingCount: number };
   assert.equal(initial.mode, "open");

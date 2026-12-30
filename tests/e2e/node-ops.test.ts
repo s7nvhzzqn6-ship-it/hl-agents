@@ -1,42 +1,19 @@
-import { test, type TestContext } from "vitest";
+import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
-async function start(dir: string) {
-  return startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-  });
-}
-
-async function setup(t: TestContext, dir: string): Promise<{ base: string; cookie: string; server: RunningWebServer }> {
-  const server = await start(dir);
-  // 先关 server 再删目录，避免后台学习/复盘任务仍在写文件导致 ENOTEMPTY。
-  t.onTestFinished(async () => {
-    await server.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  const base = server.url.replace(/\/$/, "");
-  const cookie = "";
+async function setup(): Promise<{ base: string; cookie: string }> {
+  const host = await createTestHost();
+  const base = host.baseUrl;
+  const cookie = host.cookie;
   // 签发一个节点凭证，作为后续运维目标
   const tok = await fetch(base + "/api/nodes/ops-node/token", { method: "POST", headers: { cookie } });
   assert.equal(tok.status, 200);
-  return { base, cookie, server };
+  return { base, cookie };
 }
 
-test("节点元数据编辑：名称/描述/标签/配额/允许根目录持久化并审计", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-ops-"));
-  const { base, cookie } = await setup(t, dir);
+test("节点元数据编辑：名称/描述/标签/配额/允许根目录持久化并审计", async () => {
+  const { base, cookie } = await setup();
   const patch = await fetch(base + "/api/nodes/ops-node", {
     method: "PATCH", headers: { cookie, "content-type": "application/json" },
     body: JSON.stringify({
@@ -62,9 +39,8 @@ test("节点元数据编辑：名称/描述/标签/配额/允许根目录持久�
   assert.ok(list.instances.some((i) => i.instanceId === "ops-node"));
 });
 
-test("节点 agent 版本列表与升级历史", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-ver-"));
-  const { base, cookie } = await setup(t, dir);
+test("节点 agent 版本列表与升级历史", async () => {
+  const { base, cookie } = await setup();
   const versions = await fetch(base + "/api/nodes/ops-node/agent/versions", { headers: { cookie } });
   assert.equal(versions.status, 200);
   const body = await versions.json() as { current: string; protocolVersion: number; versions: Array<{ version: string }> };
@@ -73,9 +49,8 @@ test("节点 agent 版本列表与升级历史", async (t) => {
   assert.equal(body.protocolVersion, 2);
 });
 
-test("节点 drain/undrain/probe 与鉴权", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-drain-"));
-  const { base, cookie } = await setup(t, dir);
+test("节点 drain/undrain/probe 与鉴权", async () => {
+  const { base, cookie } = await setup();
   // drain 在节点离线时仍可更新控制面状态（下发失败被忽略）
   const drain = await fetch(base + "/api/nodes/ops-node/drain", { method: "POST", headers: { cookie } });
   assert.equal(drain.status, 200);
@@ -94,9 +69,8 @@ test("节点 drain/undrain/probe 与鉴权", async (t) => {
   assert.equal(anon.status, 200);
 });
 
-test("节点凭证轮换：旧凭证失效，新凭证可用", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-rotate-"));
-  const { base, cookie } = await setup(t, dir);
+test("节点凭证轮换：旧凭证失效，新凭证可用", async () => {
+  const { base, cookie } = await setup();
   // 离线节点无法下发新凭证到 agent，rotate 返回 502；但新凭证已在控制面生效。
   const rotate = await fetch(base + "/api/nodes/ops-node/credentials/rotate", { method: "POST", headers: { cookie } });
   assert.ok([200, 502].includes(rotate.status), "轮换结果取决于节点在线状态: " + rotate.status);

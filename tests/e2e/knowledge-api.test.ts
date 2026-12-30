@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
 const KB = "/api/bots/main/knowledge";
 
@@ -28,28 +27,19 @@ async function call(
 test("knowledge api: 文档与目录的增删改移、提交 diff 和密钥拦截", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-kb-api-"));
   const workspace = path.join(dir, "workspace");
-  await mkdir(workspace, { recursive: true });
   const dataDir = path.join(dir, "data");
-  let server: RunningWebServer | null = null;
+  let host: TestHost | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace,
-        maxSteps: 4,
-        maxToolCalls: 4,
-        maxContextChars: 200_000,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
+    host = await createTestHost({
+      workspace,
       dataDir,
       botsDir: path.join(dir, "bots"),
       skillsDir: path.join(dir, "skills"),
-      port: 0,
+      prepareWorkspace: async (ws) => {
+        await mkdir(ws, { recursive: true });
+      },
     });
+    const server = host.server;
     const cookie = "";
 
     const empty = await call(server, cookie, KB);
@@ -201,7 +191,7 @@ test("knowledge api: 文档与目录的增删改移、提交 diff 和密钥拦�
     assert.equal(intoSelf.status, 400);
     assert.equal(intoSelf.json.error.code, "INVALID_FOLDER");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

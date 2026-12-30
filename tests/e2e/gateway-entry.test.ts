@@ -4,8 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -50,38 +49,9 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
   throw new Error("waitFor timeout" + (lastError ? ": " + String(lastError) : ""));
 }
 
-async function startHost(
-  dir: string,
-  gateway: { url: string; hostId?: string; hostSecret?: string },
-): Promise<RunningWebServer> {
-  return startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace: path.join(dir, "workspace"),
-      maxSteps: 4,
-      maxToolCalls: 4,
-      configPath: null,
-    },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    gatewayUrl: gateway.url,
-    ...(gateway.hostId && gateway.hostSecret
-      ? { gateway: { url: gateway.url, hostId: gateway.hostId, hostSecret: gateway.hostSecret } }
-      : {}),
-  });
-}
-
 test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与自动绑定 Host", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gateway-entry-"));
   let gateway: RunningGateway | undefined;
-  let hostA: RunningWebServer | undefined;
-  let hostB: RunningWebServer | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -114,10 +84,11 @@ test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与�
     assert.equal(created.status, 201);
 
     // 启动管理员电脑 Host：显式凭据，立刻建立出站隧道
-    hostA = await startHost(path.join(dir, "host-a"), {
-      url: gwBase,
-      hostId: "admin-pc",
-      hostSecret: adminHostSecret,
+    await createTestHost({
+      extraServerOptions: {
+        gatewayUrl: gwBase,
+        gateway: { url: gwBase, hostId: "admin-pc", hostSecret: adminHostSecret },
+      },
     });
 
     // 手机/浏览器打开 2026（Gateway 入口）：未登录返回入口页
@@ -165,8 +136,8 @@ test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与�
     assert.equal(aliceOfflineApi.body.error.code, "NEED_COMPUTER_LOGIN");
 
     // alice 在自己电脑启动 Host（没有手动注册/没有 hostSecret）并用 Gateway 账号登录绑定
-    hostB = await startHost(path.join(dir, "host-b"), { url: gwBase });
-    const aliceHostLogin = await api(hostB.url.replace(/\/$/, ""), "POST", "/api/auth/login", {
+    const hostB = await createTestHost({ extraServerOptions: { gatewayUrl: gwBase } });
+    const aliceHostLogin = await api(hostB.baseUrl, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-pass" },
     });
     assert.equal(aliceHostLogin.status, 200);
@@ -221,18 +192,18 @@ test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与�
     assert.equal(waitingAgain.body.error.code, "NEED_COMPUTER_LOGIN");
 
     // 本机 Host 用新密码重新登录：为原 hostId 轮换 hostSecret，隧道恢复且不产生重复主机
-    const aliceHostRelogin = await api(hostB.url.replace(/\/$/, ""), "POST", "/api/auth/login", {
+    const aliceHostRelogin = await api(hostB.baseUrl, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-new-pass" },
     });
     assert.equal(aliceHostRelogin.status, 200);
     const aliceHostCookie = cookieOf(aliceHostRelogin.res);
     await waitFor(async () => {
-      const status = await api(hostB!.url.replace(/\/$/, ""), "GET", "/api/desktop/gateway", {
+      const status = await api(hostB.baseUrl, "GET", "/api/desktop/gateway", {
         cookie: aliceHostCookie,
       });
       return status.status === 200 && status.body.bound === true && status.body.tunnel === "connected";
     });
-    const rebound = await api(hostB.url.replace(/\/$/, ""), "GET", "/api/desktop/gateway", {
+    const rebound = await api(hostB.baseUrl, "GET", "/api/desktop/gateway", {
       cookie: aliceHostCookie,
     });
     assert.equal(rebound.body.hostId, aliceHostId);
@@ -249,7 +220,6 @@ test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与�
 
     // 电脑下线后手机立即回到「需要电脑登录才能连接」
     await hostB.close();
-    hostB = undefined;
     await waitFor(async () => {
       const state = await api(entry, "GET", "/portal-api/state", { cookie: aliceNewCookie });
       return state.status === 200 && state.body.online === false;
@@ -261,8 +231,6 @@ test("2026 用户入口：Gateway 登录、电脑在线校验、隧道反代与�
     assert.equal(aliceOfflineAgain.status, 503);
     assert.equal(aliceOfflineAgain.body.error.code, "NEED_COMPUTER_LOGIN");
   } finally {
-    await hostB?.close().catch(() => undefined);
-    await hostA?.close().catch(() => undefined);
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

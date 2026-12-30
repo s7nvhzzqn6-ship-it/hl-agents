@@ -1,18 +1,15 @@
 import { test, describe } from "vitest";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { ConversationSnapshot, ServerEvent } from "@hl/contracts";
+import type { ConversationSnapshot } from "@hl/contracts";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../../fixtures/test-host.ts";
 import {
   BOT,
-  config,
-  start,
-  authCookie,
   conversation,
   waitForTurns,
   waitForFile,
@@ -20,19 +17,15 @@ import {
   SlowProvider,
   PhaseProvider,
   CompactProvider,
-  CheckpointProvider,
-  RebuildProvider,
-  RememberProvider,
-  HistoryProvider,
-  PrefixProvider,
 } from "../../fixtures/web-harness.ts";
 
 // 每个用例都自建临时工作区、数据目录和 0 号随机端口，互不共享状态；
 // 串行执行时这个文件约占整套测试的一半时间，因此在这里做文件内并发。
 describe.concurrent("web e2e", () => {
-  test("web: auth, continuous conversation, streaming and persistence", async () => {
+  test("web: auth, continuous conversation, streaming and persistence", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-ws-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new FakeProvider([
@@ -42,11 +35,18 @@ describe.concurrent("web e2e", () => {
         { type: "done", stopReason: "end" },
       ],
     ]);
-    server = await start(workspace, dataDir, provider);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     assert.equal((await fetch(server.url + "/api/health")).status, 200);
     assert.equal((await fetch(server.url + "/api/bots")).status, 200);
 
-    const cookie = await authCookie(server);
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const initial = await conversation(server, headers);
     assert.equal(initial.conversation.botId, "main");
@@ -110,25 +110,40 @@ describe.concurrent("web e2e", () => {
     assert.equal(againBody.turnId, turnResult.turnId);
     assert.equal(againBody.reused, true);
 
-    await server.close();
+    await host!.close();
     server = null;
 
-    server = await start(workspace, dataDir, new FakeProvider([]));
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const restored = await conversation(server, headers);
     assert.equal(restored.turns[0]?.status, "done");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: push subscription endpoints bind to current account", async () => {
+test("web: push subscription endpoints bind to current account", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-push-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     let res = await fetch(server.url + "/api/push/status", { headers });
@@ -175,14 +190,15 @@ test("web: push subscription endpoints bind to current account", async () => {
     assert.equal(res.status, 200);
     assert.equal(((await res.json()) as { subscriptionCount: number }).subscriptionCount, 0);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: turn.end and snapshot carry per-turn cost from model pricing", async () => {
+test("web: turn.end and snapshot carry per-turn cost from model pricing", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-cost-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new FakeProvider([
@@ -192,8 +208,15 @@ test("web: turn.end and snapshot carry per-turn cost from model pricing", async 
         { type: "done", stopReason: "end" },
       ],
     ]);
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const configured = await fetch(server.url + "/api/settings", {
       method: "PATCH",
@@ -226,14 +249,15 @@ test("web: turn.end and snapshot carry per-turn cost from model pricing", async 
     const snapshot = await conversation(server, headers);
     assert.equal(snapshot.turns[0]?.cost, 6);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: update_plan progress is stored on the turn", async () => {
+test("web: update_plan progress is stored on the turn", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-plan-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new FakeProvider([
@@ -255,8 +279,15 @@ test("web: update_plan progress is stored on the turn", async () => {
       ],
       [{ type: "text", delta: "计划已更新" }, { type: "done", stopReason: "end" }],
     ]);
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -279,14 +310,15 @@ test("web: update_plan progress is stored on the turn", async () => {
       ],
     });
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: tool result is stored and exposed", async () => {
+test("web: tool result is stored and exposed", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-tool-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await writeFile(path.join(workspace, "note.txt"), "hello tool\n");
@@ -309,8 +341,15 @@ test("web: tool result is stored and exposed", async () => {
         { type: "done", stopReason: "end" },
       ],
     ]);
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -326,22 +365,30 @@ test("web: tool result is stored and exposed", async () => {
     assert.equal(output.status, 200);
     assert.match(await output.text(), /hello tool/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: workspace file download is scoped to the workspace", async () => {
+test("web: workspace file download is scoped to the workspace", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-download-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await mkdir(path.join(workspace, "artifacts"), { recursive: true });
     const payload = Buffer.from([0x00, 0x01, 0x02, 0xff]);
     await writeFile(path.join(workspace, "artifacts", "demo.pcap"), payload);
     await writeFile(path.join(workspace, "secret.txt"), "outside\n");
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { Cookie: cookie };
 
     const ok = await fetch(
@@ -371,14 +418,15 @@ test("web: workspace file download is scoped to the workspace", async () => {
     );
     assert.equal(missing.status, 404);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: failed turn keeps user message and failure summary", async () => {
+test("web: failed turn keeps user message and failure summary", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-failed-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new FakeProvider([
@@ -402,8 +450,16 @@ test("web: failed turn keeps user message and failure summary", async () => {
         { type: "done", stopReason: "end" },
       ],
     ]);
-    server = await start(workspace, dataDir, provider, { maxSteps: 1 });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxSteps: 1 },
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     await fetch(server.url + BOT + "/turns", {
@@ -462,14 +518,15 @@ test("web: failed turn keeps user message and failure summary", async () => {
     const second = await waitForTurns(server, headers, 2);
     assert.equal(second.turns[1]?.status, "done");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: workspace_file_link tool returns a page download url", async () => {
+test("web: workspace_file_link tool returns a page download url", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-link-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await mkdir(path.join(workspace, "artifacts"), { recursive: true });
@@ -488,8 +545,15 @@ test("web: workspace_file_link tool returns a page download url", async () => {
       ],
       [{ type: "text", delta: "链接已生成" }, { type: "done", stopReason: "end" }],
     ]);
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -507,18 +571,27 @@ test("web: workspace_file_link tool returns a page download url", async () => {
     assert.equal(download.status, 200);
     assert.equal(await download.text(), "deadbeef\n");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: bot summary exposes working phase and last completed turn", async () => {
+test("web: bot summary exposes working phase and last completed turn", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-phase-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new PhaseProvider(), {}, { allowBash: true });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new PhaseProvider(),
+      allowBash: true,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const summary = async (): Promise<{
@@ -557,17 +630,25 @@ test("web: bot summary exposes working phase and last completed turn", async () 
     assert.equal(finished.lastTurn?.status, "done");
     assert.ok(finished.lastTurn.endedAt > 0);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 旧本地认证入口已移除（bootstrap/auth 均不可用）", async () => {
+test("web: 旧本地认证入口已移除（bootstrap/auth 均不可用）", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-auth-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const boot = await fetch(server.url + "/auth?token=legacy", { redirect: "manual" });
     assert.equal(boot.status, 404);
     const login = await fetch(server.url + "/api/auth/login", {
@@ -577,18 +658,26 @@ test("web: 旧本地认证入口已移除（bootstrap/auth 均不可用）", asy
     });
     assert.equal(login.status, 404);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: active turn is visible while streaming", async () => {
+test("web: active turn is visible while streaming", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-active-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new SlowProvider(400));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new SlowProvider(400),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -606,27 +695,31 @@ test("web: active turn is visible while streaming", async () => {
     assert.match(activeContent, /partial answer/);
     await collectUntilTurnEnd(server.url + BOT + "/events?after=0", cookie);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: interrupted turn is recovered and requires a new clientTurnId", async () => {
+test("web: interrupted turn is recovered and requires a new clientTurnId", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-resume-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [{ type: "text", delta: "before crash" }, { type: "done", stopReason: "end" }],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
-    await server.close();
+    await host!.close();
     server = null;
 
     const file = path.join(dataDir, "bots", "main", "conversation.json");
@@ -663,13 +756,16 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
     record.clientTurns = { "ct-dead": { turnId: "turn-dead", status: "running" } };
     await writeFile(file, JSON.stringify(record, null, 2));
 
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [{ type: "text", delta: "fresh run" }, { type: "done", stopReason: "end" }],
       ]),
-    );
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const recovered = await conversation(server, headers);
     assert.equal(recovered.turns[0]?.status, "interrupted");
     assert.equal(recovered.turns[0]?.retryable, true);
@@ -707,18 +803,26 @@ test("web: interrupted turn is recovered and requires a new clientTurnId", async
     const done = await waitForTurns(server, headers, 2);
     assert.equal(done.turns[1]?.assistant?.content, "fresh run");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: unknown bot SSE returns JSON 404 before headers", async () => {
+test("web: unknown bot SSE returns JSON 404 before headers", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-sse404-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const response = await fetch(server.url + "/api/bots/nope/events", {
       headers: { Cookie: cookie, Accept: "text/event-stream" },
     });
@@ -727,18 +831,26 @@ test("web: unknown bot SSE returns JSON 404 before headers", async () => {
     const body = (await response.json()) as { error: { code: string } };
     assert.equal(body.error.code, "BOT_NOT_FOUND");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: close aborts the running turn and persists it", async () => {
+test("web: close aborts the running turn and persists it", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-close-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new SlowProvider(5000));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new SlowProvider(5000),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
     await fetch(server.url + BOT + "/turns", {
@@ -747,7 +859,7 @@ test("web: close aborts the running turn and persists it", async () => {
       body: JSON.stringify({ input: "slow", clientTurnId: "ct-close" }),
     });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    await server.close();
+    await host!.close();
     server = null;
 
     const record = JSON.parse(
@@ -759,23 +871,25 @@ test("web: close aborts the running turn and persists it", async () => {
     assert.equal(record.turns[0]?.status, "aborted");
     assert.equal(record.status, "interrupted");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: model and workspace settings update and survive restart", async () => {
+test("web: model and workspace settings update and survive restart", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-settings-"));
   const altWorkspace = path.join(workspace, "alt");
   await mkdir(altWorkspace, { recursive: true });
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await writeFile(path.join(altWorkspace, "only-in-alt.txt"), "alt content\n");
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [
           {
             type: "tool_call",
@@ -792,8 +906,10 @@ test("web: model and workspace settings update and survive restart", async () =>
           { type: "done", stopReason: "end" },
         ],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const initial = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
       models: Array<{ name: string; provider: string; model: string; baseUrl: string; hasApiKey: boolean }>;
@@ -992,9 +1108,16 @@ test("web: model and workspace settings update and survive restart", async () =>
     });
     assert.equal(invalidWorkspace.status, 422);
 
-    await server.close();
+    await host!.close();
     server = null;
-    server = await start(workspace, dataDir, new FakeProvider([]));
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const restored = (await (await fetch(server.url + "/api/settings", { headers })).json()) as {
       models: Array<{ name: string }>;
       model: string;
@@ -1021,14 +1144,15 @@ test("web: model and workspace settings update and survive restart", async () =>
     assert.equal(restoredBot.group, "工作");
     assert.deepEqual(restoredBot.groups, ["工作"]);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: long conversation keeps originals in the append-only event log", async () => {
+test("web: long conversation keeps originals in the append-only event log", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const turn = (): ProviderEvent[] => [
@@ -1037,8 +1161,16 @@ test("web: long conversation keeps originals in the append-only event log", asyn
       { type: "done", stopReason: "end" },
     ];
     const provider = new CompactProvider([turn(), turn(), turn(), turn(), turn()]);
-    server = await start(workspace, dataDir, provider, { maxContextChars: 1000 });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxContextChars: 1000 },
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -1081,14 +1213,15 @@ test("web: long conversation keeps originals in the append-only event log", asyn
       "原始用户消息应保留在事件日志中",
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: /compact 接口按需压缩上下文", async () => {
+test("web: /compact 接口按需压缩上下文", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-manual-compact-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const turn = (): ProviderEvent[] => [
@@ -1096,8 +1229,16 @@ test("web: /compact 接口按需压缩上下文", async () => {
       { type: "done", stopReason: "end" },
     ];
     const provider = new CompactProvider(Array.from({ length: 40 }, () => turn()));
-    server = await start(workspace, dataDir, provider, { maxContextChars: 100_000 });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxContextChars: 100_000 },
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -1150,14 +1291,15 @@ test("web: /compact 接口按需压缩上下文", async () => {
       ),
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async () => {
+test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-turn-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const turn = (): ProviderEvent[] => [
@@ -1165,8 +1307,16 @@ test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async () =
       { type: "done", stopReason: "end" },
     ];
     const provider = new CompactProvider(Array.from({ length: 40 }, () => turn()));
-    server = await start(workspace, dataDir, provider, { maxContextChars: 100_000 });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxContextChars: 100_000 },
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -1233,21 +1383,30 @@ test("web: /compact 作为对话发出并由 Bot 回复压缩结果", async () =
       }
     });
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 上下文不足时 /compact 给出提示", async () => {
+test("web: 上下文不足时 /compact 给出提示", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-compact-short-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new CompactProvider([
       [{ type: "text", delta: "hi" }, { type: "done", stopReason: "end" }],
     ]);
-    server = await start(workspace, dataDir, provider, { maxContextChars: 1_000_000 });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxContextChars: 1_000_000 },
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -1268,27 +1427,31 @@ test("web: 上下文不足时 /compact 给出提示", async () => {
     assert.equal(result.ok, false);
     assert.match(result.message ?? "", /无需压缩/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: create a second bot and keep conversations isolated", async () => {
+test("web: create a second bot and keep conversations isolated", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-multibot-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [
           { type: "text", delta: "from-researcher" },
           { type: "done", stopReason: "end" },
         ],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const initial = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
@@ -1395,9 +1558,16 @@ test("web: create a second bot and keep conversations isolated", async () => {
     assert.equal(mainSnap.turns.length, 0);
 
     // 重启后注册表里的 Bot 仍在
-    await server.close();
+    await host!.close();
     server = null;
-    server = await start(workspace, dataDir, new FakeProvider([]));
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const restored = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{
       id: string;
       avatar?: { shape: string; color: string };
@@ -1412,27 +1582,31 @@ test("web: create a second bot and keep conversations isolated", async () => {
       { shape: "hex", color: "#1084FE" },
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: turn failures and normal replies stay out of inbox", async () => {
+test("web: turn failures and normal replies stay out of inbox", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-inbox-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [
           { type: "text", delta: "inbox reply body" },
           { type: "done", stopReason: "end" },
         ],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const send = async (clientTurnId: string): Promise<number> => {
@@ -1493,14 +1667,15 @@ test("web: turn failures and normal replies stay out of inbox", async () => {
     ).json()) as { unreadTotal: number };
     assert.equal(marked.unreadTotal, 0);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: inbox prunes legacy duplicate replies on startup", async () => {
+test("web: inbox prunes legacy duplicate replies on startup", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-inbox-prune-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await mkdir(dataDir, { recursive: true });
@@ -1536,8 +1711,15 @@ test("web: inbox prunes legacy duplicate replies on startup", async () => {
     ];
     await writeFile(inboxFile, JSON.stringify(legacyEntries, null, 2));
 
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const view = (await (await fetch(server.url + "/api/inbox", { headers })).json()) as {
@@ -1557,20 +1739,22 @@ test("web: inbox prunes legacy duplicate replies on startup", async () => {
       ["inbox-backfill-keep", "inbox-turn-failure"],
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: @mention routes the message to the target bot", async () => {
+test("web: @mention routes the message to the target bot", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [
           { type: "text", delta: "helper ack" },
           { type: "done", stopReason: "end" },
@@ -1580,8 +1764,10 @@ test("web: @mention routes the message to the target bot", async () => {
           { type: "done", stopReason: "end" },
         ],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -1677,21 +1863,23 @@ test("web: @mention routes the message to the target bot", async () => {
     assert.equal(mainSnap2.turns[1]?.assistant?.content, "main ack");
     assert.equal(mainSnap2.turns[1]?.forwardedTo, undefined);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: soul persona, git memory and main-bot admin tools", async () => {
+test("web: soul persona, git memory and main-bot admin tools", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-tobs-"));
   const dataDir = path.join(workspace, "web");
   const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [
           {
             type: "tool_call",
@@ -1726,8 +1914,10 @@ test("web: soul persona, git memory and main-bot admin tools", async () => {
           { type: "done", stopReason: "end" },
         ],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     // 默认人格模板已生成
@@ -1792,12 +1982,12 @@ test("web: soul persona, git memory and main-bot admin tools", async () => {
       "bot_create tool should create a bot",
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: external soul, memory and knowledge changes reload without restart", async () => {
+test("web: external soul, memory and knowledge changes reload without restart", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-reload-"));
   const dataDir = path.join(workspace, "web");
   const botsDir = path.join(dataDir, "bots-registry");
@@ -1810,6 +2000,7 @@ test("web: external soul, memory and knowledge changes reload without restart", 
     "pitfalls",
     "external-reload.md",
   );
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class CaptureProvider implements Provider {
@@ -1835,9 +2026,16 @@ test("web: external soul, memory and knowledge changes reload without restart", 
     }
 
     const provider = new CaptureProvider();
-    server = await start(workspace, dataDir, provider);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const running = server;
-    const cookie = await authCookie(server);
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     async function waitForSoul(marker: string): Promise<void> {
@@ -1934,18 +2132,26 @@ test("web: external soul, memory and knowledge changes reload without restart", 
     assert.equal(provider.turnSystems.length, 2);
     assert.equal(provider.turnSystems[1], system);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: per-bot turn limits are configurable", async () => {
+test("web: per-bot turn limits are configurable", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-limits-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const initial = (await (await fetch(server.url + BOT + "/settings", { headers })).json()) as {
@@ -1993,14 +2199,15 @@ test("web: per-bot turn limits are configurable", async () => {
       assert.equal(bad.status, 422, JSON.stringify(body));
     }
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: bot_delegate returns immediately and delivers the result later", async () => {
+test("web: bot_delegate returns immediately and delivers the result later", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-botdelegate-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await writeFile(path.join(workspace, "demo.txt"), "demo\n");
@@ -2105,8 +2312,15 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     }
 
     const provider = new AsyncDelegationProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     // 所有 Bot 都是可对话的 main 类型，默认主 Bot 也能用 bot_delegate 轻量委派。
@@ -2204,14 +2418,15 @@ test("web: bot_delegate returns immediately and delivers the result later", asyn
     const finalSnap = await waitForTurns(server, headers, 4, delegatorPath);
     assert.match(finalSnap.turns.at(-1)?.assistant?.content ?? "", /demo/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: @mention delegation does not block the source conversation", async () => {
+test("web: @mention delegation does not block the source conversation", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-async-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class NonBlockingMentionProvider implements Provider {
@@ -2259,8 +2474,15 @@ test("web: @mention delegation does not block the source conversation", async ()
     }
 
     const provider = new NonBlockingMentionProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -2318,14 +2540,15 @@ test("web: @mention delegation does not block the source conversation", async ()
     assert.equal(shadow!.status, "done");
     assert.match(shadow!.assistant?.content ?? "", /测试任务完成/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: @mention to a busy target queues behind its current turn", async () => {
+test("web: @mention to a busy target queues behind its current turn", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-queue-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class QueueMentionProvider implements Provider {
@@ -2371,8 +2594,15 @@ test("web: @mention to a busy target queues behind its current turn", async () =
     }
 
     const provider = new QueueMentionProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -2460,14 +2690,15 @@ test("web: @mention to a busy target queues behind its current turn", async () =
     }
     assert.ok(shadowDone, "两条委派结果都应回填到来源对话的影子 Turn");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: @mention delegation returns summary with downloadable files", async () => {
+test("web: @mention delegation returns summary with downloadable files", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-files-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await writeFile(path.join(workspace, "mpls-sample.txt"), "MPLS\n");
@@ -2519,8 +2750,15 @@ test("web: @mention delegation returns summary with downloadable files", async (
       }
     }
 
-    server = await start(workspace, dataDir, new FileDelegationProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FileDelegationProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -2573,7 +2811,7 @@ test("web: @mention delegation returns summary with downloadable files", async (
     assert.equal(download.status, 200);
     assert.equal(await download.text(), "MPLS\n");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
@@ -2605,9 +2843,10 @@ function makeDocx(bodyText: string): Buffer {
   return Buffer.concat([local, name, xml, central, name, eocd]);
 }
 
-test("web: direct write exposes artifact files and inline preview content", async () => {
+test("web: direct write exposes artifact files and inline preview content", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-artifact-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   const content = "报文正文\n第二行\n";
   const pcap = Buffer.alloc(24 + 16 + 4);
@@ -2665,8 +2904,15 @@ test("web: direct write exposes artifact files and inline preview content", asyn
       }
     }
 
-    server = await start(workspace, dataDir, new ArtifactProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new ArtifactProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const sent = await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -2721,14 +2967,15 @@ test("web: direct write exposes artifact files and inline preview content", asyn
     assert.equal(extracted.status, 200);
     assert.match(await extracted.text(), /合同正文/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: reading a file does not turn it into an artifact", async () => {
+test("web: reading a file does not turn it into an artifact", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-read-artifact-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await writeFile(path.join(workspace, "notes.txt"), "已有内容\n");
@@ -2762,8 +3009,15 @@ test("web: reading a file does not turn it into an artifact", async () => {
       }
     }
 
-    server = await start(workspace, dataDir, new ReadOnlyProvider());
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new ReadOnlyProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
     const sent = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
@@ -2784,14 +3038,15 @@ test("web: reading a file does not turn it into an artifact", async () => {
     assert.ok(files, "read turn should finish");
     assert.deepEqual(files, [], "read must not be recorded as an artifact");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: only explicitly requested or delivered files become artifacts", async () => {
+test("web: only explicitly requested or delivered files become artifacts", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-explicit-artifact-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class ScriptProvider implements Provider {
@@ -2847,8 +3102,15 @@ test("web: only explicitly requested or delivered files become artifacts", async
       }
     }
 
-    server = await start(workspace, dataDir, new ScriptProvider());
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new ScriptProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
 
     // 第一轮：用户没点名文件，Bot 写的辅助脚本不应成为产物
     const first = await fetch(server.url + BOT + "/turns", {
@@ -2881,14 +3143,15 @@ test("web: only explicitly requested or delivered files become artifacts", async
       "file named by the user must be an artifact",
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: removing an artifact clears history but keeps the workspace file", async () => {
+test("web: removing an artifact clears history but keeps the workspace file", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-artifact-remove-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class RemoveArtifactProvider implements Provider {
@@ -2933,8 +3196,15 @@ test("web: removing an artifact clears history but keeps the workspace file", as
       }
     }
 
-    server = await start(workspace, dataDir, new RemoveArtifactProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new RemoveArtifactProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const sent = await fetch(server.url + BOT + "/turns", {
       method: "POST",
@@ -2974,22 +3244,26 @@ test("web: removing an artifact clears history but keeps the workspace file", as
     );
     assert.equal(await readFile(path.join(workspace, "note.txt"), "utf8"), "hello");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: workspace content can be saved and video supports byte ranges", async () => {
+test("web: workspace content can be saved and video supports byte ranges", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-save-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([[{ type: "text", delta: "ok" }, { type: "done", stopReason: "end" }]]),
-    );
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([[{ type: "text", delta: "ok" }, { type: "done", stopReason: "end" }]]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
     const saveUrl = (target: string): string => server!.url + BOT + "/workspace/content?path=" + encodeURIComponent(target);
 
     const saved = await fetch(saveUrl("edited.txt"), {
@@ -3065,20 +3339,22 @@ test("web: workspace content can be saved and video supports byte ranges", async
     assert.equal(whole.status, 200);
     assert.deepEqual(Buffer.from(await whole.arrayBuffer()), video);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: renamed display name stays addressable by @mention", async () => {
+test("web: renamed display name stays addressable by @mention", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rename-mention-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [
           { type: "text", delta: "helper ack" },
           { type: "done", stopReason: "end" },
@@ -3096,8 +3372,10 @@ test("web: renamed display name stays addressable by @mention", async () => {
           { type: "done", stopReason: "end" },
         ],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -3142,14 +3420,15 @@ test("web: renamed display name stays addressable by @mention", async () => {
     const againBody = (await routedAgain.json()) as { deliveredTo?: string };
     assert.equal(againBody.deliveredTo, helper.id);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: bot_delegate resolves the renamed display name", async () => {
+test("web: bot_delegate resolves the renamed display name", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rename-delegate-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class DelegateByNameProvider implements Provider {
@@ -3198,8 +3477,15 @@ test("web: bot_delegate resolves the renamed display name", async () => {
       }
     }
 
-    server = await start(workspace, dataDir, new DelegateByNameProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new DelegateByNameProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const delegatorCreated = await fetch(server.url + "/api/bots", {
@@ -3248,14 +3534,15 @@ test("web: bot_delegate resolves the renamed display name", async () => {
     assert.equal(helperSnap!.turns[0]?.forwardedBy, delegator.id);
     assert.equal(helperSnap!.turns[0]?.assistant?.content, "renamed target ack");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: steering injects a user message into the running turn", async () => {
+test("web: steering injects a user message into the running turn", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-steer-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class SteerProvider implements Provider {
@@ -3303,8 +3590,15 @@ test("web: steering injects a user message into the running turn", async () => {
     }
 
     const provider = new SteerProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const first = await fetch(server.url + BOT + "/turns", {
@@ -3344,14 +3638,15 @@ test("web: steering injects a user message into the running turn", async () => {
     assert.equal(done.turns[0]?.userMessages?.length, 1);
     assert.match(done.turns[0]?.userMessages?.[0]?.content ?? "", /顺便看一下/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: new tasks queue as separate turns and accept targeted steering", async () => {
+test("web: new tasks queue as separate turns and accept targeted steering", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-multi-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class MultiProvider implements Provider {
@@ -3399,8 +3694,15 @@ test("web: new tasks queue as separate turns and accept targeted steering", asyn
     }
 
     const provider = new MultiProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const first = await fetch(server.url + BOT + "/turns", {
@@ -3454,20 +3756,22 @@ test("web: new tasks queue as separate turns and accept targeted steering", asyn
     assert.match(done.turns[1]?.assistant?.content ?? "", /第二条任务.*含插话/);
     assert.equal(done.activeTurns?.length ?? 0, 0);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: per-bot tool toggles restrict the runtime toolset", async () => {
+test("web: per-bot tool toggles restrict the runtime toolset", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-tools-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([
         [
           {
             type: "tool_call",
@@ -3477,8 +3781,10 @@ test("web: per-bot tool toggles restrict the runtime toolset", async () => {
         ],
         [{ type: "text", delta: "done" }, { type: "done", stopReason: "end" }],
       ]),
-    );
-    const cookie = await authCookie(server);
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const view = (await (await fetch(server.url + BOT + "/settings", { headers })).json()) as {
@@ -3511,22 +3817,26 @@ test("web: per-bot tool toggles restrict the runtime toolset", async () => {
     assert.ok(tool, "tool call should be recorded");
     assert.equal(tool!.state, "error");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: attachments upload into workspace and enter the model input", async () => {
+test("web: attachments upload into workspace and enter the model input", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-attach-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(
-      workspace,
-      dataDir,
-      new FakeProvider([[{ type: "text", delta: "got it" }, { type: "done", stopReason: "end" }]]),
-    );
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([[{ type: "text", delta: "got it" }, { type: "done", stopReason: "end" }]]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const upload = await fetch(server.url + BOT + "/uploads?name=hello.txt", {
       method: "POST",
@@ -3592,16 +3902,17 @@ test("web: attachments upload into workspace and enter the model input", async (
     });
     assert.equal(invalid.status, 422);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
 
 
-test("web: failed tools are captured as pitfall knowledge", async () => {
+test("web: failed tools are captured as pitfall knowledge", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-pitfall-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const pitfall = JSON.stringify({
@@ -3706,8 +4017,15 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
         { type: "done", stopReason: "end" },
       ],
     ], { scriptedMaintenance: true });
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const first = await fetch(server.url + BOT + "/turns", {
@@ -3759,14 +4077,15 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
     assert.match(updated[0]!.body, /历史解法/);
     assert.match(updated[0]!.body, /grep/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: @mention backfill reloads a source bot that is not in memory", async () => {
+test("web: @mention backfill reloads a source bot that is not in memory", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-reload-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const gateControl: { release: (() => void) | null } = { release: null };
@@ -3788,8 +4107,15 @@ test("web: @mention backfill reloads a source bot that is not in memory", async 
         yield { type: "done", stopReason: "end" };
       },
     };
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -3837,14 +4163,15 @@ test("web: @mention backfill reloads a source bot that is not in memory", async 
     assert.equal(shadow?.status, "done", "backfill must survive a source state reload");
     assert.match(shadow?.assistant?.content ?? "", /source out of memory/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: delegation result is not dropped when the source bot is gone", async () => {
+test("web: delegation result is not dropped when the source bot is gone", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-delegate-orphan-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const gateControl: { release: (() => void) | null } = { release: null };
@@ -3887,8 +4214,15 @@ test("web: delegation result is not dropped when the source bot is gone", async 
       }
     }
 
-    server = await start(workspace, dataDir, new OrphanDelegationProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new OrphanDelegationProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -3939,14 +4273,15 @@ test("web: delegation result is not dropped when the source bot is gone", async 
     assert.equal(result!.done, true);
     assert.match(result!.summary ?? "", /orphan helper result/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: third turn waits in a short queue instead of failing", async () => {
+test("web: third turn waits in a short queue instead of failing", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-turn-queue-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const gateControl: { release: (() => void) | null } = { release: null };
@@ -3974,8 +4309,15 @@ test("web: third turn waits in a short queue instead of failing", async () => {
       }
     }
 
-    server = await start(workspace, dataDir, new GatedQueueProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new GatedQueueProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     for (const name of ["Beta", "Gamma"]) {
@@ -4011,18 +4353,26 @@ test("web: third turn waits in a short queue instead of failing", async () => {
     assert.equal(thirdResponse.status, 202);
     await waitForTurns(server, headers, 1, "/api/bots/gamma");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   });
 
-test("web: 归档 Bot 从列表消失、无法对话、可恢复，main 不可归档", async () => {
+test("web: 归档 Bot 从列表消失、无法对话、可恢复，main 不可归档", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-archive-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const created = await fetch(server.url + "/api/bots", {
@@ -4061,9 +4411,16 @@ test("web: 归档 Bot 从列表消失、无法对话、可恢复，main 不可�
     assert.equal(turn.status, 404);
 
     // 重启后仍为归档，不会因启动循环崩溃
-    await server.close();
+    await host!.close();
     server = null;
-    server = await start(workspace, dataDir, new FakeProvider([]));
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const afterRestart = (await (await fetch(server.url + "/api/bots/archived", { headers })).json()) as Array<{ id: string }>;
     assert.ok(afterRestart.some((entry) => entry.id === bot.id));
 
@@ -4079,18 +4436,26 @@ test("web: 归档 Bot 从列表消失、无法对话、可恢复，main 不可�
     });
     assert.equal(restoredTurn.status, 202);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 彻底删除已归档 Bot 不碰工作区文件，且同名可重建", async () => {
+test("web: 彻底删除已归档 Bot 不碰工作区文件，且同名可重建", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-delete-bot-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     // 工作区里放一个用户文件，删除 Bot 后必须还在
@@ -4125,9 +4490,16 @@ test("web: 彻底删除已归档 Bot 不碰工作区文件，且同名可重建"
     assert.equal(await readFile(userFile, "utf8"), "keep me");
 
     // 重启后不会复活，同名 Bot 可以重建
-    await server.close();
+    await host!.close();
     server = null;
-    server = await start(workspace, dataDir, new FakeProvider([]));
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const afterRestart = (await (await fetch(server.url + "/api/bots", { headers })).json()) as Array<{ id: string }>;
     assert.equal(afterRestart.some((entry) => entry.id === bot.id), false);
 
@@ -4138,7 +4510,7 @@ test("web: 彻底删除已归档 Bot 不碰工作区文件，且同名可重建"
     });
     assert.equal(recreated.status, 201);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

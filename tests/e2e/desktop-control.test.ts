@@ -4,9 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 import { inviteGatewayUserToHost } from "../fixtures/gateway-auth.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -44,7 +44,7 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
 test("桌面控制权限：仅 desktopControlUserId 可使用电脑能力，切换后实时生效", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-desktop-control-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -67,26 +67,15 @@ test("桌面控制权限：仅 desktopControlUserId 可使用电脑能力，切�
     });
     const hostSecret = registered.body.hostSecret as string;
 
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "ws"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
+    host = await createTestHost({
       provider: new FakeProvider([]),
       allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      gatewayUrl: gwBase,
-      gateway: { url: gwBase, hostId: "admin-pc", hostSecret, heartbeatMs: 400 },
+      extraServerOptions: {
+        gatewayUrl: gwBase,
+        gateway: { url: gwBase, hostId: "admin-pc", hostSecret, heartbeatMs: 400 },
+      },
     });
-    const base = host.url.replace(/\/$/, "");
+    const base = host.baseUrl;
 
     const adminLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "admin", password: "admin-pass" },
@@ -169,7 +158,7 @@ test("桌面控制权限：仅 desktopControlUserId 可使用电脑能力，切�
     const hostsAfterUnbind = await api(gwBase, "GET", "/api/admin/hosts", { cookie: adminGwCookie });
     assert.ok(!hostsAfterUnbind.body.hosts.some((entry: { id: string }) => entry.id === "admin-pc"));
   } finally {
-    await host?.close().catch(() => undefined);
+    await host?.dispose();
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

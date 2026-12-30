@@ -1,49 +1,24 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 import type { ProviderEvent } from "@hl/ai";
 
-async function start(dir: string, provider: FakeProvider, gatewayUrl?: string) {
-  return startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider, allowBash: false,
-    dataDir: path.join(dir, "data"), botsDir: path.join(dir, "bots"), skillsDir: path.join(dir, "skills"), port: 0,
-    ...(gatewayUrl ? { gatewayUrl } : {}),
-  });
-}
-
-async function login(_base: string): Promise<string> {
-  return "";
-}
-
-test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-tasks-active-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
+test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async () => {
   // 用一个可持续产出的 provider（脚本先给一个长任务，后续任务给 done）
   const script: ProviderEvent[][] = [
     [{ type: "text", delta: "task one" }, { type: "done", stopReason: "end" }],
     [{ type: "text", delta: "task two" }, { type: "done", stopReason: "end" }],
   ];
-  server = await start(dir, new FakeProvider(script));
-  const base = server.url.replace(/\/$/, "");
-  const cookie = await login(base);
-  const headers = { cookie, "content-type": "application/json" };
-  const bot = await (await fetch(base + "/api/bots", { method: "POST", headers, body: JSON.stringify({ name: "TaskBot" }) })).json() as { id: string };
+  const host = await createTestHost({ provider: new FakeProvider(script) });
+  const bot = await (await host.request("/api/bots", { method: "POST", body: JSON.stringify({ name: "TaskBot" }) })).json() as { id: string };
 
-  const before = await (await fetch(base + "/api/tasks/active", { headers: { cookie } })).json() as { tasks: unknown[] };
+  const before = await (await host.request("/api/tasks/active")).json() as { tasks: unknown[] };
   assert.equal(before.tasks.length, 0);
 
-  const turnRes = await fetch(base + "/api/bots/" + bot.id + "/turns", {
-    method: "POST", headers, body: JSON.stringify({ input: "做一个任务", clientTurnId: "ct-task-1" }),
+  const turnRes = await host.request("/api/bots/" + bot.id + "/turns", {
+    method: "POST",
+    body: JSON.stringify({ input: "做一个任务", clientTurnId: "ct-task-1" }),
   });
   assert.equal(turnRes.status, 202);
   const { turnId } = await turnRes.json() as { turnId: string };
@@ -51,7 +26,7 @@ test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async (t)
   // 等待完成
   let task: { id: string; status: string; kind: string; title: string; cancelable: boolean; retryable: boolean } | undefined;
   for (let i = 0; i < 60; i += 1) {
-    const view = await (await fetch(base + "/api/tasks/active", { headers: { cookie } })).json() as {
+    const view = await (await host.request("/api/tasks/active")).json() as {
       tasks: Array<{ id: string; status: string; kind: string; title: string; cancelable: boolean; retryable: boolean }>;
     };
     task = view.tasks.find((entry) => entry.id === turnId);
@@ -65,24 +40,21 @@ test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async (t)
   assert.equal(task!.cancelable, false);
 
   // GET 单任务
-  const single = await fetch(base + "/api/tasks/" + turnId, { headers: { cookie } });
+  const single = await host.request("/api/tasks/" + turnId);
   assert.equal(single.status, 200);
   assert.equal((await single.json() as { id: string }).id, turnId);
 
   // 不存在的任务 404
-  const missing = await fetch(base + "/api/tasks/nonexistent", { headers: { cookie } });
+  const missing = await host.request("/api/tasks/nonexistent");
   assert.equal(missing.status, 404);
 });
 
-test("阶段 4：任务中心需认证", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-tasks-auth-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
+test("阶段 4：任务中心需认证", async () => {
   // Gateway 模式下未登录（无会话 cookie）应返回 401；本地设备模式 loopback 自动为本机 owner
-  server = await start(dir, new FakeProvider([]), "http://127.0.0.1:1");
-  const res = await fetch(server.url + "/api/tasks/active");
+  const host = await createTestHost({
+    provider: new FakeProvider([]),
+    extraServerOptions: { gatewayUrl: "http://127.0.0.1:1" },
+  });
+  const res = await host.request("/api/tasks/active");
   assert.equal(res.status, 401);
 });

@@ -1,37 +1,28 @@
 import { test, describe } from "vitest";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { ServerEvent } from "@hl/contracts";
-import { FakeProvider } from "../../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../../fixtures/test-host.ts";
 import {
   BOT,
-  config,
-  start,
-  authCookie,
   conversation,
   waitForTurns,
   waitForFile,
-  collectUntilTurnEnd,
-  SlowProvider,
-  PhaseProvider,
-  CompactProvider,
   CheckpointProvider,
   RebuildProvider,
   RememberProvider,
   HistoryProvider,
-  PrefixProvider,
 } from "../../fixtures/web-harness.ts";
 
 // 与 core 一样：每个用例都有独立工作区与随机端口，文件内并发缩短长尾。
 describe.concurrent("web memory e2e", () => {
-  test("web: session state is written at the first budget checkpoint", async () => {
+  test("web: session state is written at the first budget checkpoint", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-checkpoint-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const turn = (): ProviderEvent[] => [
@@ -41,10 +32,18 @@ describe.concurrent("web memory e2e", () => {
     // 检查点 ratio 按「system prompt + 对话消息」总字符计算，system 会随内置工具、
     // OpenUI 文档与技能提示词持续增长。这里只验证检查点按阈值顺序触发、session state
     // 在触发时被正确写入；不假设两轮对话恰好落在某个绝对比例区间（那会随 prompt 漂移）。
-    server = await start(workspace, dataDir, new CheckpointProvider([turn(), turn()]), {
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new CheckpointProvider([turn(), turn()]),
+      overrides: {
       maxContextChars: 9000,
+    },
+      cleanupWorkspace: true,
     });
-    const cookie = await authCookie(server);
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -96,18 +95,27 @@ describe.concurrent("web memory e2e", () => {
     assert.ok(fired.every((value) => [0.2, 0.45, 0.7].includes(value)), "阈值应来自预设档位");
     assert.ok((record.checkpoint?.covered ?? 0) >= 2, "至少覆盖两条非 system 消息");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
-test("web: rebuilt window keeps the current commitment (C1)", async () => {
+test("web: rebuilt window keeps the current commitment (C1)", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-rebuild-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new RebuildProvider();
-    server = await start(workspace, dataDir, provider, { maxContextChars: 1000 });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxContextChars: 1000 },
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -142,19 +150,27 @@ test("web: rebuilt window keeps the current commitment (C1)", async () => {
       true,
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: explicit remember writes evidenced facts and revokes the same key", async () => {
+test("web: explicit remember writes evidenced facts and revokes the same key", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-facts-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new RememberProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -210,19 +226,27 @@ test("web: explicit remember writes evidenced facts and revokes the same key", a
     assert.equal(language?.body, "中文");
     assert.equal(language?.status, "active");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: ordinary chat does not create long-term facts (C5)", async () => {
+test("web: ordinary chat does not create long-term facts (C5)", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-nofact-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new RememberProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -244,13 +268,13 @@ test("web: ordinary chat does not create long-term facts (C5)", async () => {
       /ENOENT/,
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
 
-test("web: facts survive restart, revoke old values and project to MEMORY.md (C2/C3)", async () => {
+test("web: facts survive restart, revoke old values and project to MEMORY.md (C2/C3)", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-fact-restart-"));
   const dataDir = path.join(workspace, "web");
   const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
@@ -263,11 +287,19 @@ test("web: facts survive restart, revoke old values and project to MEMORY.md (C2
     "structured",
     "pending.jsonl",
   );
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const first = new RememberProvider();
-    server = await start(workspace, dataDir, first);
-    let cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: first,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    let cookie = host!.cookie;
     let headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -280,15 +312,22 @@ test("web: facts survive restart, revoke old values and project to MEMORY.md (C2
     await waitForTurns(server, headers, 1);
     await waitForFile(factsPath, "fact", (text) => text.includes("做产品"));
     await waitForFile(pendingPath, "queue drained", (text) => text.trim() === "");
-    await server.close();
+    await host!.close();
     server = null;
 
     // 手写笔记必须保留，投影只维护标记块
     await writeFile(memoryPath, "# 核心记忆\n\n手写笔记：周五复盘。\n", "utf8");
 
     const second = new RememberProvider();
-    server = await start(workspace, dataDir, second);
-    cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: second,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    cookie = host!.cookie;
     headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -329,20 +368,29 @@ test("web: facts survive restart, revoke old values and project to MEMORY.md (C2
     assert.match(memory, /\`user\.job\` 产品经理/);
     assert.doesNotMatch(memory, /做产品/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
 
-test("web: recalls details dropped by compaction and refuses unknown facts (C4/C7)", async () => {
+test("web: recalls details dropped by compaction and refuses unknown facts (C4/C7)", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-history-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new HistoryProvider();
-    server = await start(workspace, dataDir, provider, { maxContextChars: 1000 });
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxContextChars: 1000 },
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -382,19 +430,27 @@ test("web: recalls details dropped by compaction and refuses unknown facts (C4/C
     assert.equal(snap.turns[3]?.assistant?.content, "我不知道");
     assert.equal(provider.historyCalls, 2);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: compares facts across a restart using the episode timeline (C6/C8)", async () => {
+test("web: compares facts across a restart using the episode timeline (C6/C8)", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-history2-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     let provider = new HistoryProvider();
-    server = await start(workspace, dataDir, provider);
-    let cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    let cookie = host!.cookie;
     let headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -405,12 +461,19 @@ test("web: compares facts across a restart using the episode timeline (C6/C8)", 
     });
     assert.equal(response.status, 202);
     await waitForTurns(server, headers, 1);
-    await server.close();
+    await host!.close();
     server = null;
 
     provider = new HistoryProvider();
-    server = await start(workspace, dataDir, provider);
-    cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    cookie = host!.cookie;
     headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -453,13 +516,13 @@ test("web: compares facts across a restart using the episode timeline (C6/C8)", 
     const later = await conversation(server, headers);
     assert.equal(later.turns[5]?.assistant?.content, "先做方案");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
 
-test("web: pending consolidation survives a restart", async () => {
+test("web: pending consolidation survives a restart", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-pending-"));
   const dataDir = path.join(workspace, "web");
   const factsPath = path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl");
@@ -471,10 +534,18 @@ test("web: pending consolidation survives a restart", async () => {
     "structured",
     "pending.jsonl",
   );
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new RememberProvider());
-    let cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new RememberProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    let cookie = host!.cookie;
     let headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -489,12 +560,19 @@ test("web: pending consolidation survives a restart", async () => {
     // 空闲整合有 250ms 延迟，关闭前应还在队列里
     const queued = await readFile(pendingPath, "utf8");
     assert.ok(queued.trim().split("\n").length >= 2);
-    await server.close();
+    await host!.close();
     server = null;
 
     const second = new RememberProvider();
-    server = await start(workspace, dataDir, second);
-    cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: second,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    cookie = host!.cookie;
     headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -511,13 +589,13 @@ test("web: pending consolidation survives a restart", async () => {
     await waitForFile(factsPath, "fact", (text) => text.includes("做产品"));
     await waitForFile(pendingPath, "queue drained", (text) => text.trim() === "");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
 
-test("web: memory API lists, edits and forgets facts", async () => {
+test("web: memory API lists, edits and forgets facts", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-memory-api-"));
   const dataDir = path.join(workspace, "web");
   const factsPath = path.join(dataDir, "bots-registry", "main", "memory", "structured", "facts.jsonl");
@@ -530,10 +608,18 @@ test("web: memory API lists, edits and forgets facts", async () => {
     "pending.jsonl",
   );
   const memoryPath = path.join(dataDir, "bots-registry", "main", "memory", "MEMORY.md");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new RememberProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new RememberProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -594,14 +680,15 @@ test("web: memory API lists, edits and forgets facts", async () => {
     const memoryAfterForget = await readFile(memoryPath, "utf8");
     assert.doesNotMatch(memoryAfterForget, /hl:facts:begin/);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: bot knowledge base is independent from memory and usable by tools", async () => {
+test("web: bot knowledge base is independent from memory and usable by tools", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-knowledge-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class KnowledgeProvider implements Provider {
@@ -652,8 +739,15 @@ test("web: bot knowledge base is independent from memory and usable by tools", a
       }
     }
 
-    server = await start(workspace, dataDir, new KnowledgeProvider());
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new KnowledgeProvider(),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const kb = server.url + BOT + "/knowledge";
 
@@ -726,7 +820,7 @@ test("web: bot knowledge base is independent from memory and usable by tools", a
     const knowledgeCommitBody = (await knowledgeCommit.json()) as { commits: unknown[] };
     assert.equal(knowledgeCommitBody.commits.length > 0, true);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   });

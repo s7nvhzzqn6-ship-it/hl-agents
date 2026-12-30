@@ -4,8 +4,9 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { authCookie, BOT, config, conversation, waitForTurns } from "../../fixtures/web-harness.ts";
+import type { RunningWebServer } from "@hl/host";
+import { createTestHost, type TestHost } from "../../fixtures/test-host.ts";
+import { BOT, conversation, waitForTurns } from "../../fixtures/web-harness.ts";
 
 function systemOf(request: CompletionRequest): string {
   return request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
@@ -21,9 +22,10 @@ const SESSION_STATE_JSON = JSON.stringify({
   nextAction: "",
 });
 
-test("web: 稳定问题走直接回答通道，一次模型调用、无工具、无旧上下文", async () => {
+test("web: 稳定问题走直接回答通道，一次模型调用、无工具、无旧上下文", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-direct-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const requests: CompletionRequest[] = [];
@@ -51,15 +53,16 @@ test("web: 稳定问题走直接回答通道，一次模型调用、无工具、
         yield { type: "done", stopReason: "end" };
       },
     };
-    server = await startWebServer({
-      config: { ...config(workspace), maxSteps: 8, maxToolCalls: 16 },
-      provider,
-      allowBash: false,
-      dataDir,
-      botsDir: path.join(dataDir, "bots-registry"),
-      port: 0,
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxSteps: 8, maxToolCalls: 16 },
+      cleanupWorkspace: true,
     });
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
     const response = await fetch(server.url + BOT + "/turns", {
       method: "POST",
       headers,
@@ -95,14 +98,15 @@ test("web: 稳定问题走直接回答通道，一次模型调用、无工具、
     assert.equal(events.some((event) => event.type === "message" && event.role === "user" && event.content === "什么是 TCP 三次握手？"), true);
     assert.equal(events.some((event) => event.type === "message" && event.role === "assistant" && (event.content ?? "").includes("三次握手")), true);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 委派任务只回复文字不调用工具时判定未验证，退回一次后失败", async () => {
+test("web: 委派任务只回复文字不调用工具时判定未验证，退回一次后失败", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-unverified-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     let helperCalls = 0;
@@ -149,15 +153,16 @@ test("web: 委派任务只回复文字不调用工具时判定未验证，退回
         yield { type: "done", stopReason: "end" };
       }
     }
-    server = await startWebServer({
-      config: { ...config(workspace), maxSteps: 6, maxToolCalls: 12 },
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
       provider: new LazyHelperProvider(),
-      allowBash: false,
-      dataDir,
-      botsDir: path.join(dataDir, "bots-registry"),
-      port: 0,
+      overrides: { maxSteps: 6, maxToolCalls: 12 },
+      cleanupWorkspace: true,
     });
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
     const created = await fetch(server.url + "/api/bots", {
       method: "POST",
       headers,
@@ -201,14 +206,15 @@ test("web: 委派任务只回复文字不调用工具时判定未验证，退回
     assert.equal(helperTurns.length, 2);
     assert.equal(helperTurns.every((turn) => turn.tools.length === 0), true);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 事件日志投影 + context_fold + 硬安全阀前原始内容可按 ctx: ID 读回", async () => {
+test("web: 事件日志投影 + context_fold + 硬安全阀前原始内容可按 ctx: ID 读回", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-context-core-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     let firstUserId = "";
@@ -332,15 +338,16 @@ test("web: 事件日志投影 + context_fold + 硬安全阀前原始内容可按
         yield { type: "done", stopReason: "end" };
       },
     };
-    server = await startWebServer({
-      config: { ...config(workspace), maxSteps: 8, maxToolCalls: 16 },
-      provider,
-      allowBash: false,
-      dataDir,
-      botsDir: path.join(dataDir, "bots-registry"),
-      port: 0,
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxSteps: 8, maxToolCalls: 16 },
+      cleanupWorkspace: true,
     });
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
     const eventsFile = path.join(dataDir, "context", "main", "events.jsonl");
 
     const send = async (input: string, index: number) => {
@@ -429,14 +436,15 @@ test("web: 事件日志投影 + context_fold + 硬安全阀前原始内容可按
     assert.ok(afterEvents.some((event) => event.type === "fold"));
     assert.ok(afterEvents.some((event) => event.type === "message" && event.id === firstUserId));
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 接近窗口硬上限时宿主自动安全阀折叠，不调用模型摘要", async () => {
+test("web: 接近窗口硬上限时宿主自动安全阀折叠，不调用模型摘要", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-context-valve-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     let modelCalls = 0;
@@ -471,15 +479,16 @@ test("web: 接近窗口硬上限时宿主自动安全阀折叠，不调用模型
         yield { type: "done", stopReason: "end" };
       },
     };
-    server = await startWebServer({
-      config: { ...config(workspace), maxContextChars: 1_000, maxSteps: 6, maxToolCalls: 12 },
-      provider,
-      allowBash: false,
-      dataDir,
-      botsDir: path.join(dataDir, "bots-registry"),
-      port: 0,
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxContextChars: 1_000, maxSteps: 6, maxToolCalls: 12 },
+      cleanupWorkspace: true,
     });
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
     const send = async (input: string, index: number) => {
       const response = await fetch(server!.url + BOT + "/turns", {
         method: "POST",
@@ -510,14 +519,15 @@ test("web: 接近窗口硬上限时宿主自动安全阀折叠，不调用模型
     assert.match(text, /窗口硬上限安全阀/);
     assert.equal(text.includes("X".repeat(9_000)), false);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: @提及同样走任务验收，不干活不能算完成", async () => {
+test("web: @提及同样走任务验收，不干活不能算完成", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-mention-unverified-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await writeFile(path.join(workspace, "demo.txt"), "demo\n");
@@ -546,15 +556,16 @@ test("web: @提及同样走任务验收，不干活不能算完成", async () =>
         yield { type: "done", stopReason: "end" };
       },
     };
-    server = await startWebServer({
-      config: { ...config(workspace), maxSteps: 6, maxToolCalls: 12 },
-      provider,
-      allowBash: false,
-      dataDir,
-      botsDir: path.join(dataDir, "bots-registry"),
-      port: 0,
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      overrides: { maxSteps: 6, maxToolCalls: 12 },
+      cleanupWorkspace: true,
     });
-    const headers = { "Content-Type": "application/json", Cookie: await authCookie(server) };
+    server = host!.server;
+    const headers = { "Content-Type": "application/json", Cookie: host!.cookie };
     const created = await fetch(server.url + "/api/bots", {
       method: "POST",
       headers,
@@ -591,7 +602,7 @@ test("web: @提及同样走任务验收，不干活不能算完成", async () =>
     assert.match(shadow!.assistant?.content ?? "", /没有实际调用|未验证/);
     assert.equal(helperCalls, 2, "@ 提及与 bot_delegate 共用同一套验收与一次退回");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

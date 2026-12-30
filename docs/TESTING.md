@@ -161,15 +161,15 @@ $env:HL_TEST_REPORT_DIR = "tmp/test-results/local"; pnpm exec vitest run --proje
 
 ### 宿主与 Web E2E fixture
 
-- **`tests/fixtures/test-host.ts`（统一宿主 fixture）**：把 `startWebServer` 启动、临时目录创建、provider 注入、等待 helper（`waitForTurns` / `waitForEvent` / `waitForFile`）、带超时的 `close()/dispose()` 和失败诊断收敛到统一入口。新测试优先使用 `createTestHost()` / `withTestHost()`，并用 `testContext` 或自动 `onTestFinished` 注册清理，避免每个文件重复写 try/finally 生命周期。
+- **`tests/fixtures/test-host.ts`（统一宿主 fixture）**：把 `startWebServer` 启动、临时目录创建、provider 注入、等待 helper（`waitForTurns` / `waitForEvent` / `waitForFile`）、带超时的 `close()/dispose()` 和失败诊断收敛到统一入口。`tests/e2e` 与 `tests/next` 中所有会启动 Host 的用例均已迁移到 `createTestHost()` / `withTestHost()`（通过 `testContext` 或自动 `onTestFinished` 注册清理）；新测试不要再直接调用 `startWebServer` 或手写 mkdtemp/rm/close 样板。`botsDir`、`skillsDir`、`extraServerOptions`、`prepareWorkspace` 等选项覆盖自定义路径、Gateway/Node 注入和启动前文件准备。
 - **`tests/fixtures/scripted-provider.ts`**：统一脚本 Provider 工厂 `createScriptedProvider()`；后台复盘/诊断/摘要等非对话维护请求默认返回 `{}` 且不消耗脚本回合，可用 `handler` / `maintenanceHandler` / `turnHandler` 定制；`FakeProvider` 保持向后兼容。
-- **`tests/fixtures/web-harness.ts`（现有 Web 宿主 helper）**：
+- **`tests/fixtures/web-harness.ts`（底层 Web 宿主 helper，供 test-host 与保留兼容的简单测试使用）**：
   - `BOT`（主 Bot 路径 `/api/bots/main`）、`config(workspace)`。
   - `start(workspace, dataDir, provider, overrides, options)`：启动 Web Host，`port: 0`，可覆盖模型配置或开启/关闭 bash。
   - `authCookie(server)`、`conversation(server, headers, botPath)`、`waitForTurns(server, headers, count)`、`waitForFile(file, label, predicate)`、`collectUntilTurnEnd(url, cookie)`。
   - 消息判断：`isInjectedContextMessage`、`lastRealMessage`、`lastRealUser`（过滤系统注入上下文，只断言真实对话）。
   - 可复用 provider：`SlowProvider`、`PhaseProvider`、`CompactProvider`、`CheckpointProvider`、`RebuildProvider`、`RememberProvider`、`HistoryProvider`、`PrefixProvider`。
-- **`tests/fixtures/fake-provider.ts`**：`FakeProvider` 按脚本回合返回 `ProviderEvent`，并自动忽略事实提案、后台记忆整理、诊断等非对话维护调用（避免消耗脚本回合）；`isScriptedTurnPrompt` 用于判断某次调用是否属于对话回合。
+- **`tests/fixtures/fake-provider.ts`**：`FakeProvider` 按脚本回合返回 `ProviderEvent`；事实提案、后台记忆整理、诊断、复盘等维护调用默认返回空结果、不消耗脚本回合（`isBackgroundMaintenancePrompt` / `isScriptedTurnPrompt` 可判断调用类型）。确需为复盘/诊断等维护调用写脚本时，构造时传 `{ scriptedMaintenance: true }`（或改用 `createScriptedProvider()` 的 `maintenanceHandler`）。
 - **`tests/fixtures/gateway-auth.ts`**：需要真实 Gateway 身份源时使用 `startTestGateway`、`gatewayLogin`、`createGatewayUser`、`inviteGatewayUserToHost`，并像 Host 一样在 `finally` 关闭。
 - **浏览器用例（`tests/next`、UI e2e）**：用 `chromium.launch({ headless: true })`，捕获 `pageerror`；Chromium 不可用时用 `t.skip("Playwright Chromium 不可用：...")` 明确 skip 而不是失败；`finally` 中关闭 context/browser/server。`tests/next` 用例需设置 `staticDir: path.resolve("apps/web/dist")` 并先执行 `pnpm web:build`。
 

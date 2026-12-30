@@ -6,7 +6,8 @@ import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
 import { ProviderError } from "@hl/ai";
 import type { RunningWebServer } from "@hl/host";
-import { BOT, authCookie, conversation, start, waitForFile, waitForTurns } from "../../fixtures/web-harness.ts";
+import { createTestHost, type TestHost } from "../../fixtures/test-host.ts";
+import { BOT, waitForFile, waitForTurns } from "../../fixtures/web-harness.ts";
 
 class BlockThenContinueProvider implements Provider {
   readonly id: string;
@@ -60,14 +61,22 @@ class BlockThenContinueProvider implements Provider {
   }
 }
 
-test("web: 内容拦截轮次保留每一步进度，换模型后说‘继续’从断点接上", async () => {
+test("web: 内容拦截轮次保留每一步进度，换模型后说‘继续’从断点接上", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-resume-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const firstProvider = new BlockThenContinueProvider("blocking-model", "block");
-    server = await start(workspace, dataDir, firstProvider);
-    let cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: firstProvider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    let cookie = host!.cookie;
     let headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const started = await fetch(server.url + BOT + "/turns", {
@@ -128,11 +137,18 @@ test("web: 内容拦截轮次保留每一步进度，换模型后说‘继续’
     assert.match(failureNote.content, /不要从头重做/);
 
     // 模拟换模型：关掉旧 server，用另一个 provider 重新加载同一份会话数据
-    await server.close();
+    await host!.close();
     server = null;
     const nextProvider = new BlockThenContinueProvider("new-model", "continue");
-    server = await start(workspace, dataDir, nextProvider);
-    cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: nextProvider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    cookie = host!.cookie;
     headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const resumed = await fetch(server.url + BOT + "/turns", {
@@ -154,7 +170,7 @@ test("web: 内容拦截轮次保留每一步进度，换模型后说‘继续’
     assert.match(requestText, /不要从头重做/);
     assert.doesNotMatch(requestText, /tftp/i);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

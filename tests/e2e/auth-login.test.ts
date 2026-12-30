@@ -4,68 +4,48 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
-
-async function start(dir: string, gatewayUrl?: string): Promise<RunningWebServer> {
-  return startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "workspace"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    ...(gatewayUrl ? { gatewayUrl } : {}),
-  });
-}
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
 test("旧本地认证已移除：本地设备模式 loopback 自动为 owner，账号/密码/bootstrap/配对路由不存在", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-local-auth-"));
-  let server: RunningWebServer | undefined;
-  try {
-    server = await start(dir);
-    const base = server.url.replace(/\/$/, "");
+  const host = await createTestHost({ provider: new FakeProvider([]) });
+  const base = host.baseUrl;
 
-    // loopback 自动作为本机 owner；本地匿名模式在 meta 中明确标记无 Gateway
-    const me = await fetch(base + "/api/auth/me");
-    assert.equal(me.status, 200);
-    const meBody = await me.json() as { principal: { userId: string; role: string } };
-    assert.equal(meBody.principal.userId, "local-owner");
-    assert.equal(meBody.principal.role, "owner");
-    const meta = await (await fetch(base + "/api/meta")).json() as { gatewayMode?: boolean };
-    assert.equal(meta.gatewayMode, false);
+  // loopback 自动作为本机 owner；本地匿名模式在 meta 中明确标记无 Gateway
+  const me = await fetch(base + "/api/auth/me");
+  assert.equal(me.status, 200);
+  const meBody = await me.json() as { principal: { userId: string; role: string } };
+  assert.equal(meBody.principal.userId, "local-owner");
+  assert.equal(meBody.principal.role, "owner");
+  const meta = await (await fetch(base + "/api/meta")).json() as { gatewayMode?: boolean };
+  assert.equal(meta.gatewayMode, false);
 
-    // 旧本地登录 / 改密 / 用户管理 / bootstrap 全部 404
-    for (const [method, pathname] of [
-      ["POST", "/api/auth/login"],
-      ["POST", "/api/auth/change-password"],
-      ["GET", "/api/auth/users"],
-      ["POST", "/api/auth/users"],
-      ["GET", "/auth?token=legacy"],
-    ] as const) {
-      const res = await fetch(base + pathname, {
-        method,
-        ...(method === "POST" ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "x" }) } : {}),
-      });
-      assert.equal(res.status, 404, method + " " + pathname);
-    }
+  // 旧本地登录 / 改密 / 用户管理 / bootstrap 全部 404
+  for (const [method, pathname] of [
+    ["POST", "/api/auth/login"],
+    ["POST", "/api/auth/change-password"],
+    ["GET", "/api/auth/users"],
+    ["POST", "/api/auth/users"],
+    ["GET", "/auth?token=legacy"],
+  ] as const) {
+    const res = await fetch(base + pathname, {
+      method,
+      ...(method === "POST" ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "x" }) } : {}),
+    });
+    assert.equal(res.status, 404, method + " " + pathname);
+  }
 
-    // 远程连接（frp）/ 局域网 / 个人微信旧接口一并移除
-    for (const pathname of ["/api/remote", "/api/lan", "/api/wechat/status"]) {
-      const removed = await fetch(base + pathname);
-      assert.equal(removed.status, 404, pathname);
-    }
-  } finally {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true });
+  // 远程连接（frp）/ 局域网 / 个人微信旧接口一并移除
+  for (const pathname of ["/api/remote", "/api/lan", "/api/wechat/status"]) {
+    const removed = await fetch(base + pathname);
+    assert.equal(removed.status, 404, pathname);
   }
 });
 
 test("Gateway 同源代理：归一本机/Vite Origin，仍拦截跨站 Origin", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gateway-proxy-"));
   let gateway: RunningGateway | undefined;
-  let server: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -73,8 +53,11 @@ test("Gateway 同源代理：归一本机/Vite Origin，仍拦截跨站 Origin",
       admin: { username: "root", password: "rootpass" },
     });
     const gwBase = gateway.url.replace(/\/$/, "");
-    server = await start(dir, gwBase);
-    const base = server.url.replace(/\/$/, "");
+    host = await createTestHost({
+      provider: new FakeProvider([]),
+      extraServerOptions: { gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
     const viteOrigin = "http://127.0.0.1:5173";
 
     // 登录经同源代理，Vite 开发态 Origin 归一后应通过 Gateway CSRF 校验
@@ -111,7 +94,7 @@ test("Gateway 同源代理：归一本机/Vite Origin，仍拦截跨站 Origin",
     const crossBody = await cross.json() as { error?: { code?: string } };
     assert.equal(crossBody.error?.code, "FORBIDDEN");
   } finally {
-    await server?.close();
+    await host?.dispose();
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

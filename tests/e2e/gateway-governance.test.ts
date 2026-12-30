@@ -5,8 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { HttpError } from "@hl/contracts";
 import { LoginRateLimiter, startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -176,7 +175,6 @@ test("安全治理：改密、CSRF、登录限流、备份与 DM 保留上限", 
 test("流量治理：每日中转流量统计与超限提示/拦截", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-traffic-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -195,24 +193,11 @@ test("流量治理：每日中转流量统计与超限提示/拦截", async () =
       cookie: adminGwCookie,
       body: { id: "admin-pc", name: "管理电脑", platform: "win32" },
     });
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "ws"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
+    await createTestHost({
+      extraServerOptions: {
+        gatewayUrl: gwBase,
+        gateway: { url: gwBase, hostId: "admin-pc", hostSecret: registered.body.hostSecret },
       },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      gatewayUrl: gwBase,
-      gateway: { url: gwBase, hostId: "admin-pc", hostSecret: registered.body.hostSecret },
     });
     const adminEntry = await api(entry, "POST", "/portal-api/login", {
       body: { username: "admin", password: "admin-pass" },
@@ -246,7 +231,6 @@ test("流量治理：每日中转流量统计与超限提示/拦截", async () =
     const state = await api(entry, "GET", "/portal-api/state", { cookie: adminCookie });
     assert.equal(state.body.trafficLimited, true);
   } finally {
-    await host?.close().catch(() => undefined);
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

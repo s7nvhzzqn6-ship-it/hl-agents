@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, mkdtemp, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CompletionRequest, Message, Provider, ProviderEvent } from "@hl/ai";
 import { INJECTED_CONTEXT_PREFIX } from "@hl/agent-core";
-import { FactStore, startWebServer } from "@hl/host";
+import { startWebServer } from "@hl/host";
 import type { RunningWebServer, WebServerOptions } from "@hl/host";
 import type { ServerEvent } from "@hl/contracts";
+import type { AppConfig } from "@hl/harness";
 import {
   emptyMaintenanceEvents,
   isBackgroundMaintenancePrompt,
@@ -49,6 +49,10 @@ export interface StartOptions {
   allowBash?: boolean;
   port?: number;
   logger?: (event: Record<string, unknown>) => void;
+  /** 覆盖默认的 `${dataDir}/bots-registry`。 */
+  botsDir?: string;
+  /** 覆盖默认 skills 目录。 */
+  skillsDir?: string;
   /** 透传给 startWebServer 的其他选项；config/provider/dataDir/botsDir/port 仍由 harness 控制。 */
   extra?: Partial<Omit<WebServerOptions, "config" | "provider" | "dataDir" | "botsDir" | "port" | "logger">>;
 }
@@ -56,7 +60,7 @@ export interface StartOptions {
 export interface HarnessServerMeta {
   workspace: string;
   dataDir: string;
-  overrides: Partial<ReturnType<typeof config>>;
+  overrides: Partial<AppConfig>;
   allowBash: boolean;
   port: number;
   startedAt: number;
@@ -116,7 +120,7 @@ export async function start(
   workspace: string,
   dataDir: string,
   provider: Provider,
-  overrides: Partial<ReturnType<typeof config>> = {},
+  overrides: Partial<AppConfig> = {},
   options: StartOptions = {},
 ): Promise<RunningWebServer> {
   const meta: HarnessServerMeta = {
@@ -133,13 +137,15 @@ export async function start(
     if (meta.logs.length > 200) meta.logs.splice(0, meta.logs.length - 200);
     options.logger?.(event);
   };
+  const botsDir = options.botsDir ?? path.join(dataDir, "bots-registry");
   const server = await startWebServer({
     ...options.extra,
     config: { ...config(workspace), ...overrides },
     provider,
     allowBash: options.allowBash ?? false,
     dataDir,
-    botsDir: path.join(dataDir, "bots-registry"),
+    botsDir,
+    ...(options.skillsDir ? { skillsDir: options.skillsDir } : {}),
     port: options.port ?? 0,
     logger,
   });
@@ -663,4 +669,6 @@ export class PrefixProvider implements Provider {
     for (const event of turn) yield event;
   }
 }
+
+
 

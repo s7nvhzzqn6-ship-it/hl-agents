@@ -1,36 +1,25 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { FactStore, startWebServer } from "@hl/host";
+import { FactStore } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
-import type { ServerEvent } from "@hl/contracts";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../../fixtures/test-host.ts";
 import { ScriptedProvider } from "../../fixtures/scripted-provider.ts";
 import {
   BOT,
-  config,
-  start,
-  authCookie,
   conversation,
   waitForTurns,
-  waitForFile,
-  collectUntilTurnEnd,
-  SlowProvider,
-  PhaseProvider,
-  CompactProvider,
-  CheckpointProvider,
-  RebuildProvider,
-  RememberProvider,
-  HistoryProvider,
   PrefixProvider,
 } from "../../fixtures/web-harness.ts";
 
-test("web: stable prefix survives turns and tool steps", async () => {
+test("web: stable prefix survives turns and tool steps", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-prefix-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     await writeFile(path.join(workspace, "notes.txt"), "hello", "utf8");
@@ -60,8 +49,15 @@ test("web: stable prefix survives turns and tool steps", async () => {
         { type: "done", stopReason: "end" },
       ],
     ]);
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
 
@@ -108,14 +104,15 @@ test("web: stable prefix survives turns and tool steps", async () => {
     assert.equal(last.at(-2)?.content, "再说一次");
     assert.equal(last.some((message) => message.content.startsWith("以下是系统注入的上下文") && message.content.includes("再说一次")), false);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 重置上下文后会话记录仍保留全部 Turn", async () => {
+test("web: 重置上下文后会话记录仍保留全部 Turn", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-reset-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     const provider = new FakeProvider([
@@ -128,8 +125,15 @@ test("web: 重置上下文后会话记录仍保留全部 Turn", async () => {
         { type: "done", stopReason: "end" },
       ],
     ]);
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
     for (const [index, input] of ["第一轮", "第二轮"].entries()) {
@@ -198,19 +202,27 @@ test("web: 重置上下文后会话记录仍保留全部 Turn", async () => {
       "会话记录应出现在搜索结果里",
     );
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
 
-test("bots: 中文名不再塌缩为 bot，显式 id 优先且重复直接拒绝", async () => {
+test("bots: 中文名不再塌缩为 bot，显式 id 优先且重复直接拒绝", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-bot-id-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
-    server = await start(workspace, dataDir, new FakeProvider([]));
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: new FakeProvider([]),
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     const post = (body: Record<string, unknown>) =>
       fetch(server!.url + "/api/bots", {
@@ -241,14 +253,15 @@ test("bots: 中文名不再塌缩为 bot，显式 id 优先且重复直接拒绝
     const invalid = await post({ name: "另一个", id: "中文id" });
     assert.equal(invalid.status, 422);
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: 编辑上一轮后从该轮重跑，并保留完整审计记录", async () => {
+test("web: 编辑上一轮后从该轮重跑，并保留完整审计记录", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-replay-"));
   const dataDir = path.join(workspace, "web");
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     // 重跑会触发后台诊断/复盘（系统提示词也匹配 isScriptedTurnPrompt），
@@ -270,8 +283,15 @@ test("web: 编辑上一轮后从该轮重跑，并保留完整审计记录", asy
         ];
       },
     });
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
     await conversation(server, headers);
     await fetch(server.url + BOT + "/turns", {
@@ -320,16 +340,17 @@ test("web: 编辑上一轮后从该轮重跑，并保留完整审计记录", asy
     const history = (await historyResponse.json()) as { entries: unknown[] };
     assert.equal(history.entries.length, 3, "log.jsonl 仍保留两轮旧记录和一轮新记录");
   } finally {
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
-test("web: conversation.json 只保留最近窗口，旧轮次留在 history", async () => {
+test("web: conversation.json 只保留最近窗口，旧轮次留在 history", async (testContext) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-retention-"));
   const dataDir = path.join(workspace, "web");
   const previousRetention = process.env.HL_TURN_RETENTION;
   process.env.HL_TURN_RETENTION = "20";
+  let host: TestHost | null = null;
   let server: RunningWebServer | null = null;
   try {
     class WindowProvider implements Provider {
@@ -355,8 +376,15 @@ test("web: conversation.json 只保留最近窗口，旧轮次留在 history", a
     }
 
     const provider = new WindowProvider();
-    server = await start(workspace, dataDir, provider);
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
+    const cookie = host!.cookie;
     const headers = { "Content-Type": "application/json", Cookie: cookie };
 
     const waitForNextTurn = async (before: string | undefined) => {
@@ -436,9 +464,16 @@ test("web: conversation.json 只保留最近窗口，旧轮次留在 history", a
     assert.equal(windowed.turns.length, 20);
     assert.equal(windowed.hasMore, false);
 
-    await server.close();
+    await host!.close();
     server = null;
-    server = await start(workspace, dataDir, provider);
+    host = await createTestHost({
+      testContext,
+      workspace: workspace,
+      dataDir: dataDir,
+      provider: provider,
+      cleanupWorkspace: true,
+    });
+    server = host!.server;
     const restored = await conversation(server, headers);
     assert.equal(restored.turns.length, 20);
     const historyAfterRestart = (await (
@@ -471,7 +506,7 @@ test("web: conversation.json 只保留最近窗口，旧轮次留在 history", a
   } finally {
     if (previousRetention === undefined) delete process.env.HL_TURN_RETENTION;
     else process.env.HL_TURN_RETENTION = previousRetention;
-    await server?.close().catch(() => undefined);
+    await host?.dispose().catch(() => undefined);
     await rm(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

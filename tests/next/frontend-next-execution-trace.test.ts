@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { chromium, type BrowserContext, type Page } from "playwright";
-import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function makeTool(
   round: number | undefined,
@@ -136,29 +134,15 @@ test("新前端执行过程：轮次分组、首次调用摘要、步骤详情�
     t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
     return;
   }
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-exec-trace-"));
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
+  const host = await createTestHost({
+    provider: new FakeProvider([]),
+    allowBash: false,
+    overrides: { maxSteps: 4, maxToolCalls: 4 },
+    extraServerOptions: { staticDir },
+  });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   const contexts: BrowserContext[] = [];
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots-registry"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      staticDir,
-    });
     try {
       browser = await chromium.launch({ headless: true });
     } catch (error) {
@@ -180,7 +164,7 @@ test("新前端执行过程：轮次分组、首次调用摘要、步骤详情�
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await mockConversation(page, roundSnapshot());
-    await openChat(page, server.url);
+    await openChat(page, host.baseUrl);
 
     const section = page.locator('section[aria-label="执行过程"]');
     await section.waitFor({ timeout: 15_000 });
@@ -224,7 +208,7 @@ test("新前端执行过程：轮次分组、首次调用摘要、步骤详情�
     const legacyErrors: string[] = [];
     legacyPage.on("pageerror", (error) => legacyErrors.push(error.message));
     await mockConversation(legacyPage, legacySnapshot());
-    await openChat(legacyPage, server.url);
+    await openChat(legacyPage, host.baseUrl);
     const legacySection = legacyPage.locator('section[aria-label="执行过程"]');
     await legacySection.waitFor({ timeout: 15_000 });
     await legacySection.getByText("12 轮", { exact: true }).waitFor();
@@ -253,7 +237,7 @@ test("新前端执行过程：轮次分组、首次调用摘要、步骤详情�
     const mobileErrors: string[] = [];
     mobilePage.on("pageerror", (error) => mobileErrors.push(error.message));
     await mockConversation(mobilePage, roundSnapshot());
-    await openChat(mobilePage, server.url);
+    await openChat(mobilePage, host.baseUrl);
     const mobileSection = mobilePage.locator('section[aria-label="执行过程"]');
     await mobileSection.waitFor({ timeout: 15_000 });
     await mobileSection.getByText("5 轮", { exact: true }).waitFor();
@@ -275,7 +259,5 @@ test("新前端执行过程：轮次分组、首次调用摘要、步骤详情�
   } finally {
     for (const context of contexts) await context.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

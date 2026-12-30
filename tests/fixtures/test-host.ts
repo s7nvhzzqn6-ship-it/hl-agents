@@ -5,13 +5,13 @@ import path from "node:path";
 import type { Provider } from "@hl/ai";
 import type { ServerEvent } from "@hl/contracts";
 import type { RunningWebServer } from "@hl/host";
+import type { AppConfig } from "@hl/harness";
 import { onTestFailed, onTestFinished, type TestContext } from "vitest";
 import { FakeProvider } from "./fake-provider.ts";
 import {
   BOT,
   authCookie as readAuthCookie,
   closeServerWithTimeout,
-  config,
   conversation as readConversation,
   describeHarnessServer,
   getHarnessMeta,
@@ -30,14 +30,22 @@ export interface TestHostOptions {
   workspace?: string;
   /** 数据目录；缺省 `${workspace}/web`。 */
   dataDir?: string;
+  /** 覆盖默认的 `${dataDir}/bots-registry`。 */
+  botsDir?: string;
+  /** 覆盖默认 skills 目录。 */
+  skillsDir?: string;
   /** 模型 Provider；缺省 `new FakeProvider([])`。 */
   provider?: Provider;
   /** 覆盖默认 fake config。 */
-  overrides?: Partial<ReturnType<typeof config>>;
+  overrides?: Partial<AppConfig>;
   allowBash?: boolean;
   port?: number;
   /** 透传给 web-harness start() 的附加选项。 */
   startOptions?: Omit<StartOptions, "allowBash" | "port">;
+  /** 透传给 startWebServer 的额外选项（gatewayUrl / gateway / nodeDeployer / staticDir 等）。 */
+  extraServerOptions?: StartOptions["extra"];
+  /** 启动 Host 前准备临时工作区（写初始文件/配置等）。 */
+  prepareWorkspace?: (workspace: string, dataDir: string) => void | Promise<void>;
   /** 传入 Vitest TestContext 时优先使用其 onTestFinished/onTestFailed。 */
   testContext?: Pick<TestContext, "onTestFinished" | "onTestFailed">;
   /** 是否自动注册 onTestFinished 清理（close + rm），默认 true。 */
@@ -137,6 +145,11 @@ export async function createTestHost(options: TestHostOptions = {}): Promise<Tes
   const logger = options.logger ?? options.startOptions?.logger;
   const startOptions: StartOptions = {
     ...options.startOptions,
+    ...(options.botsDir ? { botsDir: options.botsDir } : {}),
+    ...(options.skillsDir ? { skillsDir: options.skillsDir } : {}),
+    ...(options.extraServerOptions || options.startOptions?.extra
+      ? { extra: { ...(options.extraServerOptions ?? {}), ...(options.startOptions?.extra ?? {}) } }
+      : {}),
     allowBash: options.allowBash ?? false,
     port: options.port ?? 0,
     ...(logger ? { logger } : {}),
@@ -145,6 +158,7 @@ export async function createTestHost(options: TestHostOptions = {}): Promise<Tes
   let server: RunningWebServer;
   try {
     await mkdir(dataDir, { recursive: true });
+    if (options.prepareWorkspace) await options.prepareWorkspace(workspace, dataDir);
     server = await start(workspace, dataDir, provider, options.overrides, startOptions);
   } catch (error) {
     if (cleanupWorkspace) {
@@ -414,3 +428,5 @@ export async function withTestHost<T>(
     await host.dispose();
   }
 }
+
+

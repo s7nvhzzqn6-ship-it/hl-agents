@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { test } from "vitest";
 import { chromium, type BrowserContext, type Page } from "playwright";
-import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 const exec = promisify(execFile);
 
@@ -25,49 +24,35 @@ async function horizontalOverflow(page: Page): Promise<number> {
 }
 
 test("新前端工作区编辑器：直接编辑、补全、Ctrl+S 保存、未保存保护、大文件只读与 Git diff MergeView", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-workspace-editor-"));
-  const workspace = path.join(dir, "workspace");
-  await mkdir(workspace, { recursive: true });
-  await writeFile(
-    path.join(workspace, "hello.ts"),
-    'const message = "hello";\nconsole.log(message);\n',
-    "utf8",
-  );
-  await writeFile(path.join(workspace, "notes.md"), "# Notes\n\nHello **world**\n", "utf8");
-  await writeFile(path.join(workspace, "large.txt"), "x".repeat(1024 * 1024 + 128), "utf8");
-  await git(workspace, ["init", "-q"]);
-  await git(workspace, ["add", "-A"]);
-  await git(workspace, ["commit", "-qm", "initial"]);
-  // Leave a tracked change so the Git changes panel has a real diff to render.
-  await writeFile(
-    path.join(workspace, "hello.ts"),
-    'const message = "hello";\nconst changed = true;\nconsole.log(message);\n',
-    "utf8",
-  );
+  const host = await createTestHost({
+    provider: new FakeProvider([]),
+    allowBash: false,
+    overrides: { maxSteps: 3, maxToolCalls: 3 },
+    extraServerOptions: { staticDir: path.resolve("apps/web/dist") },
+    prepareWorkspace: async (workspace) => {
+      await writeFile(
+        path.join(workspace, "hello.ts"),
+        'const message = "hello";\nconsole.log(message);\n',
+        "utf8",
+      );
+      await writeFile(path.join(workspace, "notes.md"), "# Notes\n\nHello **world**\n", "utf8");
+      await writeFile(path.join(workspace, "large.txt"), "x".repeat(1024 * 1024 + 128), "utf8");
+      await git(workspace, ["init", "-q"]);
+      await git(workspace, ["add", "-A"]);
+      await git(workspace, ["commit", "-qm", "initial"]);
+      // Leave a tracked change so the Git changes panel has a real diff to render.
+      await writeFile(
+        path.join(workspace, "hello.ts"),
+        'const message = "hello";\nconst changed = true;\nconsole.log(message);\n',
+        "utf8",
+      );
+    },
+  });
+  const workspace = host.workspace;
 
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   let context: BrowserContext | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace,
-        maxSteps: 3,
-        maxToolCalls: 3,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots-registry"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      staticDir: path.resolve("apps/web/dist"),
-    });
-
     try {
       browser = await chromium.launch({ headless: true });
     } catch (error) {
@@ -82,7 +67,7 @@ test("新前端工作区编辑器：直接编辑、补全、Ctrl+S 保存、未�
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
-    await page.goto(server.url + "/chats", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/chats", { waitUntil: "domcontentloaded" });
     await page.getByLabel("输入消息").waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: "侧边面板" }).click();
     await page.getByTestId("side-panel-workspace").waitFor({ state: "visible", timeout: 10_000 });
@@ -159,7 +144,5 @@ test("新前端工作区编辑器：直接编辑、补全、Ctrl+S 保存、未�
   } finally {
     await context?.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

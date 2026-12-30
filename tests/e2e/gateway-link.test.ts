@@ -4,8 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { GatewayLink, startWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { GatewayLink } from "@hl/host";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -107,43 +107,28 @@ test("GatewayLink：主电脑出站订阅 dm.message、心跳与停止", async (
   }
 });
 
-test("Host 集成：startWebServer 配置 gateway 后自动建立 GatewayLink 并在关闭时停止", async () => {
+test("Host 集成：配置 gateway 后自动建立 GatewayLink 并在关闭时停止", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-host-gw-link-"));
   const gateway = await startGateway({ dataDir: path.join(dir, "gateway"), port: 0 });
   const gatewayBase = gateway.url.replace(/\/$/, "");
-  let host: Awaited<ReturnType<typeof startWebServer>> | undefined;
   try {
     const prepared = await prepare(gatewayBase, gateway);
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "ws"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
-      dataDir: path.join(dir, "web-data"),
-      botsDir: path.join(dir, "bots"),
-      skillsDir: path.join(dir, "skills"),
-      skillLocalDirs: [],
-      port: 0,
-      gateway: {
-        url: gatewayBase,
-        hostId: prepared.hostId,
-        hostSecret: prepared.hostSecret,
-        reconnectMs: 100,
+    const host = await createTestHost({
+      extraServerOptions: {
+        skillLocalDirs: [],
+        gateway: {
+          url: gatewayBase,
+          hostId: prepared.hostId,
+          hostSecret: prepared.hostSecret,
+          reconnectMs: 100,
+        },
       },
     });
-    assert.ok(host.gatewayLink);
-    await waitFor(() => host!.gatewayLink?.state === "connected");
+    assert.ok(host.server.gatewayLink);
+    await waitFor(() => host.server.gatewayLink?.state === "connected");
     await host.close();
-    assert.equal(host.gatewayLink?.state, "stopped");
+    assert.equal(host.server.gatewayLink?.state, "stopped");
   } finally {
-    await host?.close().catch(() => undefined);
     await gateway.close();
     await rm(dir, { recursive: true, force: true });
   }

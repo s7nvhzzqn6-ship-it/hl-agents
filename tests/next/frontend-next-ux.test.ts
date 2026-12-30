@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { chromium } from "playwright";
-import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 async function createBot(serverUrl: string, input: Record<string, unknown>): Promise<{ id: string; name: string }> {
   const response = await fetch(serverUrl + "/api/bots", {
@@ -48,34 +46,20 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
     return;
   }
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-ux-"));
-  let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
+  const host = await createTestHost({
+    provider: new FakeProvider([[{ type: "text", delta: "UX 测试回复" }, { type: "done", stopReason: "end" }]]),
+    allowBash: false,
+    overrides: { maxSteps: 3, maxToolCalls: 3 },
+    extraServerOptions: { staticDir },
+  });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
-    server = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 3,
-        maxToolCalls: 3,
-        configPath: null,
-      },
-      provider: new FakeProvider([[{ type: "text", delta: "UX 测试回复" }, { type: "done", stopReason: "end" }]]),
-      allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots-registry"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      staticDir,
-    });
-    const primaryBot = await createBot(server.url, { name: "主助手", purpose: "统筹", group: "核心" });
-    const dev1 = await createBot(server.url, { name: "开发一号", purpose: "开发", group: "开发组" });
-    const dev2 = await createBot(server.url, { name: "开发二号", purpose: "开发", group: "开发组" });
-    const ops1 = await createBot(server.url, { name: "运营一号", purpose: "运营", group: "运营组" });
-    const ungrouped = await createBot(server.url, { name: "独立助手", purpose: "杂项" });
-    const bots = (await fetch(server.url + "/api/bots").then((r) => r.json())) as Array<{ id: string; group?: string }>;
+    const primaryBot = await createBot(host.baseUrl, { name: "主助手", purpose: "统筹", group: "核心" });
+    const dev1 = await createBot(host.baseUrl, { name: "开发一号", purpose: "开发", group: "开发组" });
+    const dev2 = await createBot(host.baseUrl, { name: "开发二号", purpose: "开发", group: "开发组" });
+    const ops1 = await createBot(host.baseUrl, { name: "运营一号", purpose: "运营", group: "运营组" });
+    const ungrouped = await createBot(host.baseUrl, { name: "独立助手", purpose: "杂项" });
+    const bots = (await fetch(host.baseUrl + "/api/bots").then((r) => r.json())) as Array<{ id: string; group?: string }>;
     assert.equal(bots.find((b) => b.id === dev1.id)?.group, "开发组");
     assert.equal(bots.find((b) => b.id === ungrouped.id)?.group, undefined);
 
@@ -105,7 +89,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
-    await page.goto(server.url + "/ui-kit", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/ui-kit", { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "UI Kit" }).waitFor({ timeout: 15_000 });
 
     // 窗口控制：最小化 / 最大化 / 关闭
@@ -142,7 +126,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     // 头部固定 + 无横向溢出：滚动每个页面容器到底部后头部位置不变
     const routes = ["/ui-kit", "/settings", "/today", "/library", "/routines", "/connections", "/chats?bot=" + encodeURIComponent(dev1.id)];
     for (const route of routes) {
-      await page.goto(server.url + route, { waitUntil: "domcontentloaded" });
+      await page.goto(host.baseUrl + route, { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: /关闭|返回|关闭页面/ }).first().waitFor({ timeout: 15_000 }).catch(() => undefined);
       const header = page.locator("header").first();
       await header.waitFor({ timeout: 15_000 });
@@ -168,7 +152,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     }
 
     // 根页面：桌面端由窗口控制关闭窗口，不再出现无效的页面关闭按钮
-    await page.goto(server.url + "/chats?bot=" + encodeURIComponent(dev1.id), { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/chats?bot=" + encodeURIComponent(dev1.id), { waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "窗口控制" }).count().catch(() => 0);
     assert.equal(await page.getByRole("button", { name: "关闭页面" }).count(), 0);
     await page.evaluate(() => {
@@ -181,7 +165,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     assert.ok(rootCalls.includes("close"), "根页面关闭应关闭桌面窗口");
 
     // 子页面：页面关闭 X 回退到上一页 / 无历史时回 /chats
-    await page.goto(server.url + "/settings", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/settings", { waitUntil: "domcontentloaded" });
     await page.getByRole("button", { name: "关闭页面" }).waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/chats/, { timeout: 10_000 });
@@ -190,7 +174,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     // 独立浏览器上下文（不 mock 桌面窗口）：根页面显示关闭窗口 X，不显示最小化/最大化
     const browserContext = await browser.newContext({ viewport: { width: 1360, height: 900 } });
     const browserPage = await browserContext.newPage();
-    await browserPage.goto(server.url + "/chats?bot=" + encodeURIComponent(dev1.id), { waitUntil: "domcontentloaded" });
+    await browserPage.goto(host.baseUrl + "/chats?bot=" + encodeURIComponent(dev1.id), { waitUntil: "domcontentloaded" });
     await browserPage.getByRole("button", { name: "关闭窗口" }).waitFor({ timeout: 15_000 });
     assert.equal(await browserPage.getByRole("button", { name: "最小化窗口" }).count(), 0);
     await browserContext.close();
@@ -199,7 +183,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     await page.route("**/api/meta", (route) =>
       route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "请先登录" } }) }),
     );
-    await page.goto(server.url + "/chats", { waitUntil: "domcontentloaded" });
+    await page.goto(host.baseUrl + "/chats", { waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "登录 hl-agents" }).waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: "关闭窗口" }).waitFor();
     await page.unroute("**/api/meta");
@@ -213,7 +197,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     const mobileErrors: string[] = [];
     mobilePage.on("pageerror", (error) => mobileErrors.push(error.message));
     for (const route of ["/ui-kit", "/settings", "/today", "/library", "/routines", "/connections", "/chats?bot=" + encodeURIComponent(dev1.id)]) {
-      await mobilePage.goto(server.url + route, { waitUntil: "domcontentloaded" });
+      await mobilePage.goto(host.baseUrl + route, { waitUntil: "domcontentloaded" });
       await mobilePage.locator("header").first().waitFor({ timeout: 15_000 });
       const overflow = await mobilePage.evaluate(() => {
         const doc = (globalThis as unknown as { document: { documentElement: { scrollWidth: number; clientWidth: number } } }).document;
@@ -222,7 +206,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
       assert.ok(overflow <= 1, `mobile horizontal overflow on ${route}: ${overflow}`);
     }
     // 侧栏抽屉：Esc 关闭、角色语义、关闭按钮
-    await mobilePage.goto(server.url + "/ui-kit", { waitUntil: "domcontentloaded" });
+    await mobilePage.goto(host.baseUrl + "/ui-kit", { waitUntil: "domcontentloaded" });
     await mobilePage.getByRole("button", { name: "收起侧栏" }).click();
     await mobilePage.getByRole("dialog", { name: "侧栏" }).waitFor({ timeout: 10_000 });
     await mobilePage.keyboard.press("Escape");
@@ -235,7 +219,5 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     await mobile.close();
   } finally {
     await browser?.close().catch(() => undefined);
-    await server?.close().catch(() => undefined);
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

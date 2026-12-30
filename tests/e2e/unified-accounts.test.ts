@@ -4,8 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 import { createGatewayUser, gatewayLogin } from "../fixtures/gateway-auth.ts";
 
 function cookieOf(res: Response): string {
@@ -46,37 +46,13 @@ async function inviteMemberToHost(gwBase: string, adminCookie: string, memberCoo
   assert.equal(accepted.status, 200);
 }
 
-async function startHost(
-  dir: string,
-  options: { gatewayUrl?: string; dataDir?: string; botsDir?: string } = {},
-): Promise<RunningWebServer> {
-  return startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace: path.join(dir, "workspace"),
-      maxSteps: 4,
-      maxToolCalls: 4,
-      configPath: null,
-    },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: options.dataDir ?? path.join(dir, "data"),
-    botsDir: options.botsDir ?? path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    ...(options.gatewayUrl ? { gatewayUrl: options.gatewayUrl } : {}),
-  });
-}
-
 test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 Bot", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-unified-auth-"));
+  const gatewayDir = await mkdtemp(path.join(os.tmpdir(), "hl-unified-auth-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: Awaited<ReturnType<typeof createTestHost>> | undefined;
   try {
     gateway = await startGateway({
-      dataDir: path.join(dir, "gateway"),
+      dataDir: path.join(gatewayDir, "gateway"),
       port: 0,
       admin: { username: "admin", password: "admin-pass" },
     });
@@ -97,8 +73,11 @@ test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 
     assert.equal(created.status, 201);
     const aliceId = created.body.user.id as string;
 
-    host = await startHost(dir, { gatewayUrl: gwBase });
-    const base = host.url.replace(/\/$/, "");
+    host = await createTestHost({
+      provider: new FakeProvider([]),
+      extraServerOptions: { gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
 
     // 无 cookie / 旧本地 cookie / bootstrap 都不放行
     assert.equal((await api(base, "GET", "/api/bots")).status, 401);
@@ -189,21 +168,21 @@ test("Gateway 统一账号：Host 只接受 Gateway 账号登录并隔离用户 
     assert.equal((await api(base, "GET", "/api/bots", { cookie: aliceCookie })).status, 401);
     assert.equal((await api(gwBase, "GET", "/api/auth/me", { cookie: aliceCookie })).status, 401);
   } finally {
-    await host?.close();
+    await host?.dispose();
     await gateway?.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(gatewayDir, { recursive: true, force: true });
   }
 });
 
 test("本地设备模式无需登录；切换 Gateway 后只接受 Gateway 账号，旧本地认证不再可用", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-unified-local-device-"));
-  let localHost: RunningWebServer | undefined;
+  const gatewayDir = await mkdtemp(path.join(os.tmpdir(), "hl-unified-local-device-"));
+  let localHost: Awaited<ReturnType<typeof createTestHost>> | undefined;
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: Awaited<ReturnType<typeof createTestHost>> | undefined;
   try {
     // 1) 本地设备模式：loopback 自动作为本机 owner，没有本地账号/登录
-    localHost = await startHost(dir);
-    const localBase = localHost.url.replace(/\/$/, "");
+    localHost = await createTestHost({ provider: new FakeProvider([]) });
+    const localBase = localHost.baseUrl;
     const localMe = await api(localBase, "GET", "/api/auth/me");
     assert.equal(localMe.status, 200);
     assert.equal(localMe.body.principal.userId, "local-owner");
@@ -216,18 +195,26 @@ test("本地设备模式无需登录；切换 Gateway 后只接受 Gateway 账�
     const legacyBot = await api(localBase, "POST", "/api/bots", { body: { name: "LocalOnlyBot" } });
     assert.equal(legacyBot.status, 201);
     const legacyBotId = legacyBot.body.id as string;
+    const localWorkspace = localHost.workspace;
+    const localDataDir = localHost.dataDir;
     await localHost.close();
     localHost = undefined;
 
     // 2) 同一数据目录改用 Gateway 统一账号：只接受 Gateway 登录
     gateway = await startGateway({
-      dataDir: path.join(dir, "gateway"),
+      dataDir: path.join(gatewayDir, "gateway"),
       port: 0,
       admin: { username: "admin", password: "gateway-pass" },
     });
     const gwBase = gateway.url.replace(/\/$/, "");
-    host = await startHost(dir, { gatewayUrl: gwBase });
-    const base = host.url.replace(/\/$/, "");
+    host = await createTestHost({
+      provider: new FakeProvider([]),
+      workspace: localWorkspace,
+      dataDir: localDataDir,
+      botsDir: path.join(localDataDir, "bots-registry"),
+      extraServerOptions: { gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
     assert.equal((await api(base, "GET", "/api/auth/me")).status, 401);
     const gwLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "admin", password: "gateway-pass" },
@@ -249,9 +236,9 @@ test("本地设备模式无需登录；切换 Gateway 后只接受 Gateway 账�
     assert.equal(memberBots.status, 200);
     assert.ok(!memberBots.body.some((bot: { id: string }) => bot.id === legacyBotId));
   } finally {
-    await host?.close();
-    await localHost?.close();
+    await host?.dispose();
+    await localHost?.dispose();
     await gateway?.close();
-    await rm(dir, { recursive: true, force: true });
+    await rm(gatewayDir, { recursive: true, force: true });
   }
 });

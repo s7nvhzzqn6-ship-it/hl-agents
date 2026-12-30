@@ -1,33 +1,19 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 import type { NodeDeployer } from "../../packages/host/src/node-deployer.ts";
-import type { Provider, ProviderEvent } from "@hl/ai";
+import type { ProviderEvent } from "@hl/ai";
+import { createTestHost } from "../fixtures/test-host.ts";
 
-async function start(dir: string, endpoint: string, provider: Provider, allowBash = false) {
-  const fakeDeployer = {
+function fakeNodeDeployer(endpoint: string): NodeDeployer {
+  return {
     deploy: async (t: { botId: string; instanceId: string; port: number }) => ({
       ok: true, botId: t.botId, instanceId: t.instanceId,
       remoteHome: "/x", remoteHost: "127.0.0.1",
       endpoint, started: true,
     }),
   } as unknown as NodeDeployer;
-  return startWebServer({
-    config: { apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"), maxSteps: 4, maxToolCalls: 4, configPath: null },
-    provider,
-    allowBash,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    nodeDeployer: fakeDeployer,
-  });
 }
 
 function healthWorker(): http.Server {
@@ -42,14 +28,8 @@ function healthWorker(): http.Server {
   });
 }
 
-async function login(_base: string): Promise<string> {
-  return "";
-}
-
 /** 阶段 2b：远端 Bot 的回合由控制面 AgentRuntime 执行，输出写入会话记录（不再走 worker /invoke）。 */
 test("远端 Bot：本地 runtime 执行并写入会话记录", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-turn-"));
-  let server: RunningWebServer | undefined;
   let worker: http.Server | undefined;
   try {
     worker = healthWorker();
@@ -60,9 +40,12 @@ test("远端 Bot：本地 runtime 执行并写入会话记录", async () => {
       { type: "text", delta: "local runtime answer" },
       { type: "done", stopReason: "end" },
     ]]);
-    server = await start(dir, endpoint, provider);
-    const base = server.url.replace(/\/$/, "");
-    const cookie = await login(base);
+    const host = await createTestHost({
+      provider,
+      extraServerOptions: { nodeDeployer: fakeNodeDeployer(endpoint) },
+    });
+    const base = host.baseUrl;
+    const cookie = host.cookie;
     const bot = await (await fetch(base + "/api/bots", {
       method: "POST", headers: { cookie, "content-type": "application/json" },
       body: JSON.stringify({ name: "RemoteHttpBot" }),
@@ -96,15 +79,11 @@ test("远端 Bot：本地 runtime 执行并写入会话记录", async () => {
     assert.notEqual(saved!.status, "running");
   } finally {
     if (worker) await new Promise<void>((resolve) => worker!.close(() => resolve()));
-    await server?.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
 /** 阶段 2b：工具调用路由到节点执行器；worker 收到 /tools/exec，结果回填到会话。 */
 test("远端 Bot：工具调用路由到节点执行器", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-tools-"));
-  let server: RunningWebServer | undefined;
   let worker: http.Server | undefined;
   const toolCalls: string[] = [];
   try {
@@ -145,9 +124,13 @@ test("远端 Bot：工具调用路由到节点执行器", async () => {
       { type: "done", stopReason: "end" },
     ]];
     const provider = new FakeProvider(scripted);
-    server = await start(dir, endpoint, provider, true);
-    const base = server.url.replace(/\/$/, "");
-    const cookie = await login(base);
+    const host = await createTestHost({
+      provider,
+      allowBash: true,
+      extraServerOptions: { nodeDeployer: fakeNodeDeployer(endpoint) },
+    });
+    const base = host.baseUrl;
+    const cookie = host.cookie;
     const bot = await (await fetch(base + "/api/bots", {
       method: "POST", headers: { cookie, "content-type": "application/json" },
       body: JSON.stringify({ name: "RemoteToolBot", id: "remote-tool-bot" }),
@@ -171,46 +154,40 @@ test("远端 Bot：工具调用路由到节点执行器", async () => {
     );
   } finally {
     if (worker) await new Promise<void>((resolve) => worker!.close(() => resolve()));
-    await server?.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
 /** 节点离线：消息落盘为失败 turn 并显示离线信息，不吞消息、不返回 502。 */
 test("远端超时：节点离线时对话里保留消息并显示失败", async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-remote-timeout-"));
-  let server: RunningWebServer | undefined;
-  try {
-    server = await start(dir, "http://127.0.0.1:19999", new FakeProvider([]));
-    const base = server.url.replace(/\/$/, "");
-    const cookie = await login(base);
-    const headers = { cookie, "content-type": "application/json" };
-    const bot = await (await fetch(base + "/api/bots", {
-      method: "POST", headers, body: JSON.stringify({ name: "TimeoutBot" }),
-    })).json() as { id: string };
-    const dep = await fetch(base + "/api/bots/" + bot.id + "/deploy", {
-      method: "POST", headers,
-      body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-offline", port: 19999, workspace: "/workspace" }),
-    });
-    assert.equal(dep.status, 200);
+  const host = await createTestHost({
+    provider: new FakeProvider([]),
+    extraServerOptions: { nodeDeployer: fakeNodeDeployer("http://127.0.0.1:19999") },
+  });
+  const base = host.baseUrl;
+  const cookie = host.cookie;
+  const headers = { cookie, "content-type": "application/json" };
+  const bot = await (await fetch(base + "/api/bots", {
+    method: "POST", headers, body: JSON.stringify({ name: "TimeoutBot" }),
+  })).json() as { id: string };
+  const dep = await fetch(base + "/api/bots/" + bot.id + "/deploy", {
+    method: "POST", headers,
+    body: JSON.stringify({ connectionId: "conn-1", instanceId: "node-offline", port: 19999, workspace: "/workspace" }),
+  });
+  assert.equal(dep.status, 200);
 
-    const turn = await fetch(base + "/api/bots/" + bot.id + "/turns", {
-      method: "POST", headers,
-      body: JSON.stringify({ input: "这条消息不能丢", clientTurnId: "ct-timeout-1" }),
-    });
-    assert.equal(turn.status, 202, "离线仍返回 202，由对话展示失败");
-    const data = await turn.json() as { failed?: boolean; turnId: string };
-    assert.equal(data.failed, true);
+  const turn = await fetch(base + "/api/bots/" + bot.id + "/turns", {
+    method: "POST", headers,
+    body: JSON.stringify({ input: "这条消息不能丢", clientTurnId: "ct-timeout-1" }),
+  });
+  assert.equal(turn.status, 202, "离线仍返回 202，由对话展示失败");
+  const data = await turn.json() as { failed?: boolean; turnId: string };
+  assert.equal(data.failed, true);
 
-    const conv = await (await fetch(base + "/api/bots/" + bot.id + "/conversation?limit=20", { headers: { cookie } })).json() as {
-      turns: Array<{ id: string; status: string; user: { content: string }; assistant?: { content: string } }>;
-    };
-    const saved = conv.turns.find((t) => t.id === data.turnId);
-    assert.ok(saved, "失败的 turn 必须落盘");
-    assert.equal(saved!.user.content, "这条消息不能丢", "用户消息不能丢");
-    assert.equal(saved!.status, "failed");
-  } finally {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true });
-  }
+  const conv = await (await fetch(base + "/api/bots/" + bot.id + "/conversation?limit=20", { headers: { cookie } })).json() as {
+    turns: Array<{ id: string; status: string; user: { content: string }; assistant?: { content: string } }>;
+  };
+  const saved = conv.turns.find((t) => t.id === data.turnId);
+  assert.ok(saved, "失败的 turn 必须落盘");
+  assert.equal(saved!.user.content, "这条消息不能丢", "用户消息不能丢");
+  assert.equal(saved!.status, "failed");
 });

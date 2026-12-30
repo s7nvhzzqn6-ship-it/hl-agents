@@ -1,10 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { startWebServer, type RunningWebServer } from "@hl/host";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 class RoutingProvider implements Provider {
   readonly id = "routing";
@@ -47,23 +44,12 @@ class RoutingProvider implements Provider {
   }
 }
 
-test("委派自动挂到事项：结果写回事项并由来源主助理汇总，不再插入专长原文 Turn", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-delegation-matter-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  server = await startWebServer({
-    config: {
-      apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"),
-      maxSteps: 6, maxToolCalls: 6, configPath: null,
-    },
+test("委派自动挂到事项：结果写回事项并由来源主助理汇总，不再插入专长原文 Turn", async () => {
+  const host = await createTestHost({
     provider: new RoutingProvider(),
-    allowBash: false,
-    dataDir: path.join(dir, "data"), botsDir: path.join(dir, "bots"), skillsDir: path.join(dir, "skills"), port: 0,
+    overrides: { maxSteps: 6, maxToolCalls: 6 },
   });
-  const base = server.url.replace(/\/$/, "");
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
   const research = (await (
     await fetch(base + "/api/bots", {

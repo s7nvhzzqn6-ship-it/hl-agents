@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "vitest";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -43,7 +42,7 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
 test("隧道流式流量限制：每用户配额在传输过程中生效并记录用量", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-gw-user-traffic-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
     const gw = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -65,24 +64,15 @@ test("隧道流式流量限制：每用户配额在传输过程中生效并记�
       body: { id: "admin-pc", name: "管理员电脑", platform: "win32" },
     });
     assert.equal(registered.status, 201);
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "workspace"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
-      provider: new FakeProvider([]),
-      allowBash: false,
+    host = await createTestHost({
+      workspace: path.join(dir, "workspace"),
       dataDir: path.join(dir, "data"),
       botsDir: path.join(dir, "bots"),
       skillsDir: path.join(dir, "skills"),
-      port: 0,
-      gatewayUrl: base,
-      gateway: { url: base, hostId: "admin-pc", hostSecret: registered.body.hostSecret as string },
+      extraServerOptions: {
+        gatewayUrl: base,
+        gateway: { url: base, hostId: "admin-pc", hostSecret: registered.body.hostSecret as string },
+      },
     });
     const entryLogin = await api(entry, "POST", "/portal-api/login", {
       body: { username: "admin", password: "admin-pass" },
@@ -113,7 +103,7 @@ test("隧道流式流量限制：每用户配额在传输过程中生效并记�
     assert.equal(blocked.status, 429);
     assert.equal(blocked.body.error.code, "TRAFFIC_LIMIT_REACHED");
   } finally {
-    await host?.close().catch(() => undefined);
+    await host?.dispose();
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

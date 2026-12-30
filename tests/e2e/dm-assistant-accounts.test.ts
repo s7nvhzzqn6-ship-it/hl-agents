@@ -4,25 +4,29 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
-import type { Provider, ProviderEvent } from "@hl/ai";
+import type { ProviderEvent } from "@hl/ai";
+import { createScriptedProvider, textReplyEvents } from "../fixtures/scripted-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 
-function dmAssistantProvider(script: ProviderEvent[][]): Provider {
-  const fallback = new FakeProvider([]);
-  return {
+function dmAssistantProvider(script: ProviderEvent[][]) {
+  return createScriptedProvider({
     id: "fake",
-    async *complete(request) {
-      const system = request.messages[0]?.role === "system" ? request.messages[0].content : "";
-      if (system.startsWith("你是主人的私聊助手")) {
+    handler: (_request, context) => {
+      const system = context.system;
+      if (system.startsWith("你是主人的私聊助手")) return null;
+      if (system.includes("fact proposals")) return textReplyEvents('{"facts":[]}');
+      if (system.includes("跨 Bot 委托")) return textReplyEvents("委托结论：已完成");
+      return null;
+    },
+    turnHandler: (_request, context) => {
+      if (context.system.startsWith("你是主人的私聊助手")) {
         const turn = script.shift();
         if (!turn) throw new Error("DmAssistantProvider: no scripted turn left");
-        for (const event of turn) yield event;
-        return;
+        return turn;
       }
-      yield* fallback.complete(request);
+      return null;
     },
-  };
+  });
 }
 
 function cookieOf(res: Response): string {
@@ -61,7 +65,7 @@ async function waitFor<T>(fn: () => Promise<T | undefined | false>, timeoutMs = 
 test("主 Bot 私聊助手：非 admin 用户按 ownerUserId 使用自己的 main-<id> 主 Bot 回复", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-dm-assistant-"));
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
     gateway = await startGateway({
       dataDir: path.join(dir, "gateway"),
@@ -98,26 +102,15 @@ test("主 Bot 私聊助手：非 admin 用户按 ownerUserId 使用自己的 mai
     });
     assert.equal(accepted.status, 200);
 
-    host = await startWebServer({
-      config: {
-        apiKey: "fake",
-        baseUrl: "http://fake",
-        model: "fake",
-        workspace: path.join(dir, "ws"),
-        maxSteps: 4,
-        maxToolCalls: 4,
-        configPath: null,
-      },
+    host = await createTestHost({
       provider: dmAssistantProvider([[{ type: "text", delta: "收到，我会尽快处理。" }, { type: "done", stopReason: "end" }]]),
       allowBash: false,
-      dataDir: path.join(dir, "data"),
-      botsDir: path.join(dir, "bots"),
-      skillsDir: path.join(dir, "skills"),
-      port: 0,
-      gatewayUrl: gwBase,
-      gateway: { url: gwBase, hostId: "admin-pc", hostSecret: registered.body.hostSecret },
+      extraServerOptions: {
+        gatewayUrl: gwBase,
+        gateway: { url: gwBase, hostId: "admin-pc", hostSecret: registered.body.hostSecret },
+      },
     });
-    const hostBase = host.url.replace(/\/$/, "");
+    const hostBase = host.baseUrl;
     const aliceHostLogin = await api(hostBase, "POST", "/api/auth/login", {
       body: { username: "alice", password: "alice-pass" },
     });
@@ -166,7 +159,7 @@ test("主 Bot 私聊助手：非 admin 用户按 ownerUserId 使用自己的 mai
     assert.equal(bots.status, 200);
     assert.ok(bots.body.some((bot: { id: string }) => bot.id === expectedMainBot));
   } finally {
-    await host?.close().catch(() => undefined);
+    await host?.dispose();
     await gateway?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true });
   }

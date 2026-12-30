@@ -1,11 +1,10 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { startWebServer, type RunningWebServer } from "@hl/host";
+import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost } from "../fixtures/test-host.ts";
 
 const COMPUTER_TOOLS = [
   "computer_screenshot",
@@ -63,36 +62,6 @@ class RecordingProvider implements Provider {
     if (!step) throw new Error("RecordingProvider: no scripted step left");
     for (const event of step) yield event;
   }
-}
-
-async function setup(provider: Provider): Promise<{ server: RunningWebServer; dir: string }> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-computer-e2e-"));
-  // 隔离测试的急停/提示条状态目录，避免复用系统临时目录里残留的 stop.flag
-  process.env.HL_COMPUTER_STATE_DIR = path.join(dir, "computer-state");
-  const workspace = path.join(dir, "workspace");
-  const server = await startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace,
-      maxSteps: 4,
-      maxToolCalls: 4,
-      maxContextChars: 200_000,
-      configPath: null,
-    },
-    provider,
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-  });
-  return { server, dir };
-}
-
-async function authCookie(_server: RunningWebServer): Promise<string> {
-  return "";
 }
 
 async function api<T>(
@@ -173,9 +142,17 @@ test("computer runtime: 禁用时不注入工具，启用后只暴露 computer_t
     ],
   ]);
   const prevComputerStateDir = process.env.HL_COMPUTER_STATE_DIR;
-  const { server, dir } = await setup(provider);
+  let host: Awaited<ReturnType<typeof createTestHost>> | undefined;
   try {
-    const cookie = await authCookie(server);
+    host = await createTestHost({
+      provider,
+      // 隔离测试的急停/提示条状态目录，避免复用系统临时目录里残留的 stop.flag
+      prepareWorkspace: (workspace) => {
+        process.env.HL_COMPUTER_STATE_DIR = path.join(workspace, "computer-state");
+      },
+    });
+    const server = host.server;
+    const cookie = host.cookie;
     const created = await api<{ id: string }>(server, cookie, "/api/bots", "POST", {
       id: "computer-e2e",
       name: "电脑操作 E2E",
@@ -308,8 +285,7 @@ test("computer runtime: 禁用时不注入工具，启用后只暴露 computer_t
     assert.match(thirdSystem, /自动模式/);
     assert.match(thirdSystem, /电脑操作（computer_task/);
   } finally {
-    await server.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    await host?.dispose();
     if (prevComputerStateDir === undefined) delete process.env.HL_COMPUTER_STATE_DIR;
     else process.env.HL_COMPUTER_STATE_DIR = prevComputerStateDir;
   }

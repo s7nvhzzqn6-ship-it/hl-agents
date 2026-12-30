@@ -1,32 +1,8 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-import { startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
 import type { ProviderEvent } from "@hl/ai";
-
-async function start(dir: string, script: ProviderEvent[][] = []) {
-  return startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace: path.join(dir, "ws"),
-      maxSteps: 4,
-      maxToolCalls: 4,
-      configPath: null,
-    },
-    provider: new FakeProvider(script),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-  });
-}
+import { createTestHost } from "../fixtures/test-host.ts";
 
 type MatterView = {
   id: string;
@@ -43,18 +19,12 @@ type Today = {
   digest: { summary: string };
 };
 
-test("matters API：创建 → 提问进入今天 → 回答唤醒助理 → 完成后离开列表", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-matters-api-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
+test("matters API：创建 → 提问进入今天 → 回答唤醒助理 → 完成后离开列表", async () => {
   const script: ProviderEvent[][] = [
     [{ type: "text", delta: "好的，我按你选的方案继续办。" }, { type: "done", stopReason: "end" }],
   ];
-  server = await start(dir, script);
-  const base = server.url.replace(/\/$/, "");
+  const host = await createTestHost({ provider: new FakeProvider(script) });
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
 
   const createdRes = await fetch(base + "/api/matters", {
@@ -156,15 +126,9 @@ test("matters API：创建 → 提问进入今天 → 回答唤醒助理 → 完
   assert.equal(mainAfterDone?.following, 0);
 });
 
-test("matters API：跨助理事项只计入负责助理，避免今天徽标重复计数", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-matters-pulse-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  server = await start(dir);
-  const base = server.url.replace(/\/$/, "");
+test("matters API：跨助理事项只计入负责助理，避免今天徽标重复计数", async () => {
+  const host = await createTestHost();
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
   const travel = (await (
     await fetch(base + "/api/bots", { method: "POST", headers, body: JSON.stringify({ name: "旅行助理", id: "travel" }) })
@@ -188,15 +152,9 @@ test("matters API：跨助理事项只计入负责助理，避免今天徽标重
   assert.equal(bots.find((entry) => entry.id === travel.id)?.needsYou, 1);
 });
 
-test("matters API：能力包通过 Bot 设置保存并出现在 Bot 摘要与可用工具里", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-capability-api-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  server = await start(dir);
-  const base = server.url.replace(/\/$/, "");
+test("matters API：能力包通过 Bot 设置保存并出现在 Bot 摘要与可用工具里", async () => {
+  const host = await createTestHost();
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
   const patchRes = await fetch(base + "/api/bots/main/settings", {
     method: "PATCH",
@@ -228,15 +186,9 @@ test("matters API：能力包通过 Bot 设置保存并出现在 Bot 摘要与�
   assert.equal(main?.capability?.autonomy, "cautious");
 });
 
-test("matters API：晚点再说隐藏待决定，详情保留历史；非法输入返回 4xx", async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "hl-matters-api-snooze-"));
-  let server: RunningWebServer | undefined;
-  t.onTestFinished(async () => {
-    await server?.close();
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-  server = await start(dir);
-  const base = server.url.replace(/\/$/, "");
+test("matters API：晚点再说隐藏待决定，详情保留历史；非法输入返回 4xx", async () => {
+  const host = await createTestHost();
+  const base = host.baseUrl;
   const headers = { "content-type": "application/json" };
   const { matter } = (await (
     await fetch(base + "/api/matters", { method: "POST", headers, body: JSON.stringify({ title: "体检复查", botId: "main" }) })

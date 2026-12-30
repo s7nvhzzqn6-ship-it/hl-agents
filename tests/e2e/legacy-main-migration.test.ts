@@ -4,8 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
-import { startWebServer, type RunningWebServer } from "@hl/host";
-import { FakeProvider } from "../fixtures/fake-provider.ts";
+import { createTestHost, type TestHost } from "../fixtures/test-host.ts";
 import { createGatewayUser } from "../fixtures/gateway-auth.ts";
 
 function cookieOf(res: Response): string {
@@ -30,38 +29,19 @@ async function api(
   return { status: res.status, body: text ? JSON.parse(text) : null, res };
 }
 
-async function startHost(
-  dir: string,
-  options: { gatewayUrl?: string } = {},
-): Promise<RunningWebServer> {
-  return startWebServer({
-    config: {
-      apiKey: "fake",
-      baseUrl: "http://fake",
-      model: "fake",
-      workspace: path.join(dir, "workspace"),
-      maxSteps: 4,
-      maxToolCalls: 4,
-      configPath: null,
-    },
-    provider: new FakeProvider([]),
-    allowBash: false,
-    dataDir: path.join(dir, "data"),
-    botsDir: path.join(dir, "bots"),
-    skillsDir: path.join(dir, "skills"),
-    port: 0,
-    ...(options.gatewayUrl ? { gatewayUrl: options.gatewayUrl } : {}),
-  });
-}
-
 test("账号模式：旧无主 main 自动归属 Gateway owner，只保留一个主 Bot", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-legacy-main-"));
-  let localHost: RunningWebServer | undefined;
+  let localHost: TestHost | undefined;
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
     // 1) 单用户本地模式先产生不带 owner 的旧 main
-    localHost = await startHost(dir);
+    localHost = await createTestHost({
+      workspace: path.join(dir, "workspace"),
+      dataDir: path.join(dir, "data"),
+      botsDir: path.join(dir, "bots"),
+      skillsDir: path.join(dir, "skills"),
+    });
     await localHost.close();
     localHost = undefined;
 
@@ -72,8 +52,14 @@ test("账号模式：旧无主 main 自动归属 Gateway owner，只保留一个
       admin: { username: "admin", password: "admin-pass" },
     });
     const gwBase = gateway.url.replace(/\/$/, "");
-    host = await startHost(dir, { gatewayUrl: gwBase });
-    const base = host.url.replace(/\/$/, "");
+    host = await createTestHost({
+      workspace: path.join(dir, "workspace"),
+      dataDir: path.join(dir, "data"),
+      botsDir: path.join(dir, "bots"),
+      skillsDir: path.join(dir, "skills"),
+      extraServerOptions: { gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
 
     const adminLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "admin", password: "admin-pass" },
@@ -125,8 +111,8 @@ test("账号模式：旧无主 main 自动归属 Gateway owner，只保留一个
     assert.equal(aliceBots.body[0].primary, true);
     assert.ok(!aliceBots.body.some((bot: { id: string }) => bot.id === "main"));
   } finally {
-    await host?.close();
-    await localHost?.close();
+    await host?.dispose();
+    await localHost?.dispose();
     await gateway?.close();
     await rm(dir, { recursive: true, force: true });
   }
@@ -134,11 +120,16 @@ test("账号模式：旧无主 main 自动归属 Gateway owner，只保留一个
 
 test("账号模式：owner 已有 main-<hash> 时不再把旧无主 main 当作独立 Bot 列出", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-legacy-main-owned-"));
-  let localHost: RunningWebServer | undefined;
+  let localHost: TestHost | undefined;
   let gateway: RunningGateway | undefined;
-  let host: RunningWebServer | undefined;
+  let host: TestHost | undefined;
   try {
-    localHost = await startHost(dir);
+    localHost = await createTestHost({
+      workspace: path.join(dir, "workspace"),
+      dataDir: path.join(dir, "data"),
+      botsDir: path.join(dir, "bots"),
+      skillsDir: path.join(dir, "skills"),
+    });
     await localHost.close();
     localHost = undefined;
 
@@ -148,8 +139,14 @@ test("账号模式：owner 已有 main-<hash> 时不再把旧无主 main 当作�
       admin: { username: "admin", password: "admin-pass" },
     });
     const gwBase = gateway.url.replace(/\/$/, "");
-    host = await startHost(dir, { gatewayUrl: gwBase });
-    const base = host.url.replace(/\/$/, "");
+    host = await createTestHost({
+      workspace: path.join(dir, "workspace"),
+      dataDir: path.join(dir, "data"),
+      botsDir: path.join(dir, "bots"),
+      skillsDir: path.join(dir, "skills"),
+      extraServerOptions: { gatewayUrl: gwBase },
+    });
+    const base = host.baseUrl;
 
     const adminLogin = await api(base, "POST", "/api/auth/login", {
       body: { username: "admin", password: "admin-pass" },
@@ -173,8 +170,8 @@ test("账号模式：owner 已有 main-<hash> 时不再把旧无主 main 当作�
     assert.equal(ownerBots.body[0].primary, true);
     assert.ok(!ownerBots.body.some((bot: { id: string }) => bot.id === "main"));
   } finally {
-    await host?.close();
-    await localHost?.close();
+    await host?.dispose();
+    await localHost?.dispose();
     await gateway?.close();
     await rm(dir, { recursive: true, force: true });
   }
