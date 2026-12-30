@@ -235,6 +235,8 @@ const DIRECT_EXEC_TOOL_NAMES = new Set([
   "browser_script",
   "image_generate",
 ]);
+/** 配置了执行子代理时，主模型单轮直接执行类工具的次数上限；超过后强制改用 delegate_task */
+const MAX_DIRECT_EXEC_CALLS = 4;
 const ACTION_COMMAND_RE =
   /(?:^|[;&|\n]\s*)(?:bash\s+scripts\/|python3?\b|node\b|npm\b|pnpm\b|npr\b(?!\s+--help)|mdrun\b|curl\b|wget\b|ssh\b|scp\b|tee\b|rm\s|mv\s|cp\s|mkdir\b|touch\b|chmod\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|apply|checkout|reset|add))/;
 
@@ -2104,6 +2106,28 @@ export class AgentRuntime {
     fromModel = false,
     trackFriction = fromModel,
   ): Promise<ToolResult> {
+    const delegateAvailable = Boolean(this.tools.get("delegate_task"));
+    // 直接执行预算硬上限：防止主模型无视提示，连续几十轮用 bash 自己跑完多步骤任务
+    if (
+      fromModel &&
+      delegateAvailable &&
+      DIRECT_EXEC_TOOL_NAMES.has(call.name) &&
+      this.directExecCount >= MAX_DIRECT_EXEC_CALLS
+    ) {
+      return {
+        ok: false,
+        content:
+          `DELEGATE_REQUIRED: 主模型本轮直接执行预算已用完（最多 ${MAX_DIRECT_EXEC_CALLS} 次执行类操作），` +
+          `本次 ${call.name} 未执行。请立即调用 delegate_task(mode="execute") 把这一步及剩余步骤按阶段交给执行子代理完成，` +
+          "拿到摘要后再核对结果、安排下一步；不要重复直接调用执行类工具。",
+        error: {
+          code: "DELEGATE_REQUIRED",
+          message: "direct execution budget exceeded; use delegate_task",
+          retryable: false,
+        },
+        meta: { directExecLimit: MAX_DIRECT_EXEC_CALLS, tool: call.name },
+      };
+    }
     const startedAt = Date.now();
     const result = await this.executeToolCore(call, ids, fromModel);
     if (trackFriction) this.recordFriction(call, result);
@@ -2113,6 +2137,11 @@ export class AgentRuntime {
       this.lastDirectExecName = call.name;
       const durationMs = Date.now() - startedAt;
       if (durationMs >= 20_000) this.lastLongExecMs = Math.max(this.lastLongExecMs, durationMs);
+    }
+    // 委派成功后给主模型恢复一点小额直接操作预算（用于简单核对/收尾）
+    if (fromModel && call.name === "delegate_task" && result.ok) {
+      this.directExecCount = 0;
+      this.lastLongExecMs = 0;
     }
     return result;
   }

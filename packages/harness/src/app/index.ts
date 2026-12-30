@@ -283,6 +283,8 @@ export function createHarness(options: HarnessOptions): Harness {
   const gateEnabled = Boolean(gateRegistry && gateSkillTools);
   let gateTurnId = "";
   const loadedSkills = new Set<string>();
+  /** 本轮已注入过的门禁强化提示，避免同一拒绝信息反复追加 */
+  const emittedGuardHints = new Set<string>();
   /** 本轮已加载技能自带的可执行资产：允许命令里用 `# skill-asset: <skill>/<name>` 显式放行 */
   const loadedSkillAssets = new Map<string, Set<string>>();
   const recordLoadedSkillAssets = (
@@ -301,6 +303,7 @@ export function createHarness(options: HarnessOptions): Harness {
       gateTurnId = turnId;
       loadedSkills.clear();
       loadedSkillAssets.clear();
+      emittedGuardHints.clear();
     }
   };
   const CUSTOM_BYPASS_RE = /(^|\n)\s*#\s*custom\s*:/i;
@@ -455,6 +458,14 @@ export function createHarness(options: HarnessOptions): Harness {
               const avoidHint = matchedAvoid.length
                 ? `检测到禁用写法：${matchedAvoid.join("、")}。\n`
                 : "";
+              const hintKey = `wrapper:${offending.name}:${matchedAvoid.join("|")}`;
+              if (!emittedGuardHints.has(hintKey)) {
+                emittedGuardHints.add(hintKey);
+                runtimeRef?.appendTransientPromptContext(
+                  `【技能门禁】已加载技能「${offending.name}」禁止使用这些写法：${matchedAvoid.join("、") || "底层/旧别名写法"}；` +
+                    `本轮再使用会被直接拒绝。请改写命令，改用封装命令：${list}（不要原样或换壳重试禁用写法）。`,
+                );
+              }
               return {
                 ok: false,
                 content:
@@ -488,6 +499,14 @@ export function createHarness(options: HarnessOptions): Harness {
                 ...new Set(loadedWithCommands.flatMap((item) => item.commands ?? [])),
               ];
               const list = names.slice(0, 16).join(" / ");
+              const scriptHintKey = `script:${loadedWithCommands.map((item) => item.name).join("|")}`;
+              if (!emittedGuardHints.has(scriptHintKey)) {
+                emittedGuardHints.add(scriptHintKey);
+                runtimeRef?.appendTransientPromptContext(
+                  `【技能门禁】已加载技能提供了现成封装命令：${list}。不要用临时 python/node heredoc 或自写驱动脚本重造轮子；` +
+                    "优先用封装命令或工作区 scripts/ 脚本；确需临时脚本时在命令开头加 `# custom: <原因>`。",
+                );
+              }
               return {
                 ok: false,
                 content:
