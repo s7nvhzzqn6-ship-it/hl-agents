@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { ActionPolicyStore, ActivityStore } from "../../packages/host/src/activity-log.ts";
 
 test("ActivityStore: 追加记录、按类型/关键字查询", async () => {

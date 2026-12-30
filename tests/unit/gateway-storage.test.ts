@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { JsonPersistQueue, loadJsonState } from "../../packages/gateway/src/storage.ts";
 
 test("loadJsonState: 损坏文件隔离并从最近备份恢复", async () => {

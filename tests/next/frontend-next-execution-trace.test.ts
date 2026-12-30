@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
@@ -130,6 +131,11 @@ async function openChat(page: Page, url: string): Promise<void> {
 }
 
 test("新前端执行过程：轮次分组、首次调用摘要、步骤详情、旧记录平铺与移动端", async (t) => {
+  const staticDir = path.resolve("apps/web/dist");
+  if (!existsSync(path.join(staticDir, "index.html"))) {
+    t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
+    return;
+  }
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-exec-trace-"));
   let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -151,7 +157,7 @@ test("新前端执行过程：轮次分组、首次调用摘要、步骤详情�
       botsDir: path.join(dir, "bots-registry"),
       skillsDir: path.join(dir, "skills"),
       port: 0,
-      staticDir: path.resolve("apps/web/dist"),
+      staticDir,
     });
     try {
       browser = await chromium.launch({ headless: true });

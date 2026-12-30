@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test, type TestContext } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -8,9 +8,9 @@ import { MatterStore, matterScopeKey } from "@hl/host";
 const owner = { kind: "owner" as const };
 const bot = (botId: string) => ({ kind: "bot" as const, botId });
 
-async function tempStore(t: { after: (fn: () => Promise<void>) => void }): Promise<MatterStore> {
+async function tempStore(t: Pick<TestContext, "onTestFinished">): Promise<MatterStore> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-matters-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const store = new MatterStore(dir);
   await store.load();
   return store;
@@ -139,3 +139,4 @@ test("matters: owner scope key 对同一 owner 稳定、不同 owner 隔离", ()
   assert.notEqual(matterScopeKey("user-a"), matterScopeKey("user-b"));
   assert.match(matterScopeKey("user/a b"), /^[a-z0-9-]+$/);
 });
+

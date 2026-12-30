@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -446,7 +446,7 @@ async function createFixture(): Promise<Fixture> {
 
 test("client <-> host transport v2: HTTP request/response streaming", async (t) => {
   const fx = await createFixture();
-  t.after(() => fx.close());
+  t.onTestFinished(() => fx.close());
 
   // GET echo + header forwarding.
   const getRes = await withTimeout(
@@ -566,7 +566,7 @@ test("client <-> host transport v2: HTTP request/response streaming", async (t) 
 
 test("client <-> host transport v2: SSE parsing with Last-Event-ID", async (t) => {
   const fx = await createFixture();
-  t.after(() => fx.close());
+  t.onTestFinished(() => fx.close());
 
   const iterator = fx.client
     .openSseStream({ path: "/api/events", lastEventId: "5" })
@@ -592,7 +592,7 @@ test("client <-> host transport v2: SSE parsing with Last-Event-ID", async (t) =
 
 test("client <-> host transport v2: WebSocket text/binary/large/close", async (t) => {
   const fx = await createFixture();
-  t.after(() => fx.close());
+  t.onTestFinished(() => fx.close());
 
   const ws = await withTimeout(
     fx.client.openWs({ path: "/api/echo-ws" }),
@@ -678,7 +678,7 @@ test("client <-> host transport v2: WebSocket text/binary/large/close", async (t
 
 test("client <-> host transport v2: agent TEXT/BINARY records", async (t) => {
   const fx = await createFixture();
-  t.after(() => fx.close());
+  t.onTestFinished(() => fx.close());
 
   const agent = await withTimeout(fx.client.openAgent(), 4000, "open agent");
   const replies: Uint8Array[] = [];
@@ -730,7 +730,7 @@ test("client <-> host transport v2: agent TEXT/BINARY records", async (t) => {
 
 test("client <-> host transport v2: abort sends CANCEL and aborts upstream", async (t) => {
   const fx = await createFixture();
-  t.after(() => fx.close());
+  t.onTestFinished(() => fx.close());
 
   const controller = new AbortController();
   const response = await withTimeout(

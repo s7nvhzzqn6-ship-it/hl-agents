@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { isLegalWorkflowTransition, workflowFsmDefinition } from "@hl/orchestration";
 
 test("workflow FSM: 审批挂起与恢复是合法转移", () => {

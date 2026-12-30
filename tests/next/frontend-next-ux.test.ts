@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { chromium } from "playwright";
 import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
@@ -42,6 +43,11 @@ async function scrollAllContainers(page: import("playwright").Page): Promise<voi
 }
 
 test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口控制、移动端", async (t) => {
+  const staticDir = path.resolve("apps/web/dist");
+  if (!existsSync(path.join(staticDir, "index.html"))) {
+    t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
+    return;
+  }
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-ux-"));
   let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -62,7 +68,7 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
       botsDir: path.join(dir, "bots-registry"),
       skillsDir: path.join(dir, "skills"),
       port: 0,
-      staticDir: path.resolve("apps/web/dist"),
+      staticDir,
     });
     const primaryBot = await createBot(server.url, { name: "主助手", purpose: "统筹", group: "核心" });
     const dev1 = await createBot(server.url, { name: "开发一号", purpose: "开发", group: "开发组" });

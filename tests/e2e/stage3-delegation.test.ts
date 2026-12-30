@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -33,7 +33,7 @@ async function call(server: RunningWebServer, cookie: string, route: string, met
 test("阶段 3：工作流可在等待审批时取消", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-stage3-wf-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -83,7 +83,7 @@ test("阶段 3：工作流可在等待审批时取消", async (t) => {
 test("阶段 3：不存在的 workflow run 取消返回 404", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-stage3-wf404-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

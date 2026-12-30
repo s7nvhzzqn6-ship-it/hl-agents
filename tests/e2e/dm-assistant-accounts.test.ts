@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -6,6 +6,24 @@ import path from "node:path";
 import { startGateway, type RunningGateway } from "@hl/gateway";
 import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
+import type { Provider, ProviderEvent } from "@hl/ai";
+
+function dmAssistantProvider(script: ProviderEvent[][]): Provider {
+  const fallback = new FakeProvider([]);
+  return {
+    id: "fake",
+    async *complete(request) {
+      const system = request.messages[0]?.role === "system" ? request.messages[0].content : "";
+      if (system.startsWith("你是主人的私聊助手")) {
+        const turn = script.shift();
+        if (!turn) throw new Error("DmAssistantProvider: no scripted turn left");
+        for (const event of turn) yield event;
+        return;
+      }
+      yield* fallback.complete(request);
+    },
+  };
+}
 
 function cookieOf(res: Response): string {
   return res.headers.get("set-cookie")?.split(";")[0] ?? "";
@@ -90,7 +108,7 @@ test("主 Bot 私聊助手：非 admin 用户按 ownerUserId 使用自己的 mai
         maxToolCalls: 4,
         configPath: null,
       },
-      provider: new FakeProvider([[{ type: "text", delta: "收到，我会尽快处理。" }, { type: "done", stopReason: "end" }]]),
+      provider: dmAssistantProvider([[{ type: "text", delta: "收到，我会尽快处理。" }, { type: "done", stopReason: "end" }]]),
       allowBash: false,
       dataDir: path.join(dir, "data"),
       botsDir: path.join(dir, "bots"),

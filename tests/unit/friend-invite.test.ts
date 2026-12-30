@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { buildFriendInvitePayload, extractFriendInviteToken } from "../../packages/client/src/core/friend-invite.ts";
 import { isGlobalAdminUser } from "@hl/contracts";

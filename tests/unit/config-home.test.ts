@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import { test } from "vitest";
 import { loadConfig } from "@hl/harness";
 import { saveSetupConfig } from "../../apps/desktop/src/setup.ts";
 

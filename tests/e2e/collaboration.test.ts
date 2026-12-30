@@ -1,4 +1,4 @@
-import test, { describe } from "node:test";
+import { test, describe } from "vitest";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -153,7 +153,7 @@ async function startTurn(
 }
 
 // 每个用例自建临时目录与 0 号随机端口，文件内并发减少串行长尾。
-describe("collaboration e2e", { concurrency: 3 }, () => {
+describe.concurrent("collaboration e2e", () => {
   test("vault: API stores references and never returns the secret", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-task-ws-"));
   const dataDir = path.join(workspace, "web");

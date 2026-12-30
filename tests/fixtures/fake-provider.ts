@@ -1,13 +1,7 @@
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import { emptyMaintenanceEvents, isScriptedTurnPrompt, textReplyEvents } from "./scripted-provider.ts";
 
-/** 正常对话、运行诊断与任务复盘都会消耗脚本回合；其余后台维护调用不消耗脚本。 */
-export function isScriptedTurnPrompt(system: string): boolean {
-  return (
-    system.startsWith("You are hl") ||
-    system.startsWith("你是 Agent 运行诊断员") ||
-    system.startsWith("你是任务复盘员")
-  );
-}
+export { isScriptedTurnPrompt } from "./scripted-provider.ts";
 
 export class FakeProvider implements Provider {
   readonly id = "fake";
@@ -21,19 +15,16 @@ export class FakeProvider implements Provider {
     // 跨 Bot 委托的结论浓缩调用：不消耗脚本 turn
     const system = request?.messages[0]?.role === "system" ? request.messages[0].content : "";
     if (system.includes("fact proposals")) {
-      yield { type: "text", delta: '{"facts":[]}' };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents('{"facts":[]}');
       return;
     }
     if (system.includes("跨 Bot 委托")) {
-      yield { type: "text", delta: "委托结论：已完成" };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents("委托结论：已完成");
       return;
     }
     // 后台记忆整理、事实抽取、主动审核等维护调用不消耗脚本 turn
     if (!isScriptedTurnPrompt(system)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
     const turn = this.turns.shift();

@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -24,7 +24,7 @@ async function login(_base: string): Promise<string> {
 test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-tasks-active-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -77,7 +77,7 @@ test("阶段 4：/api/tasks/active 反映回合运行态并完成态", async (t)
 test("阶段 4：任务中心需认证", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-tasks-auth-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

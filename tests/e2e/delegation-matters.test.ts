@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -50,7 +50,7 @@ class RoutingProvider implements Provider {
 test("委派自动挂到事项：结果写回事项并由来源主助理汇总，不再插入专长原文 Turn", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-delegation-matter-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

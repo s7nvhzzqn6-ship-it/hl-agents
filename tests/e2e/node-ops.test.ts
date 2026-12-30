@@ -1,4 +1,4 @@
-import test, { type TestContext } from "node:test";
+import { test, type TestContext } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -22,7 +22,7 @@ async function start(dir: string) {
 async function setup(t: TestContext, dir: string): Promise<{ base: string; cookie: string; server: RunningWebServer }> {
   const server = await start(dir);
   // 先关 server 再删目录，避免后台学习/复盘任务仍在写文件导致 ENOTEMPTY。
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

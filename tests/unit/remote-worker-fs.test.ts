@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import net from "node:net";
 import path from "node:path";
@@ -21,7 +21,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-test("remote worker fs：mkdir/rm 缺少可选字段时不报 options 类型错误", { skip: process.platform === "win32" ? "远端 worker 要求 POSIX 工作区路径，Windows 本地跳过（Linux 远端已实测）" : false }, async () => {
+test("remote worker fs：mkdir/rm 缺少可选字段时不报 options 类型错误", { skip: process.platform === "win32" }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-worker-fs-"));
   const workspace = path.join(dir, "ws");
   await mkdir(workspace, { recursive: true });
@@ -75,3 +75,4 @@ test("remote worker fs：mkdir/rm 缺少可选字段时不报 options 类型错�
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+

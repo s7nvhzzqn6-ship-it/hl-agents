@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { ToolContext } from "@hl/agent-core";
 import { WebJobStore } from "../../packages/host/src/web-jobs.ts";
 import { createWebJobTools } from "../../packages/host/src/manager/web-jobs-api.ts";

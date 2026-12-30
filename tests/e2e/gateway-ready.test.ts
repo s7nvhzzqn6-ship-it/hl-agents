@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { fileURLToPath } from "node:url";
 import { startGateway, type RunningGateway } from "@hl/gateway";
 import { loadGatewayConfig, type GatewayConfig } from "../../packages/gateway/src/kernel/index.ts";

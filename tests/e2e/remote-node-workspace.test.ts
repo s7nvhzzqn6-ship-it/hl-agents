@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -82,7 +82,7 @@ test("远端部署 Bot：workspace API 与 git 状态经节点执行器访问远
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-node-ws-"));
   const node = await startFakeNode();
   let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await new Promise<void>((resolve) => node.server.close(() => resolve()));
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

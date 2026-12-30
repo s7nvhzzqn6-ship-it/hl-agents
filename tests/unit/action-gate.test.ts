@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -7,7 +7,7 @@ import { ActionGateStore, actionArgsHash, classifyToolAction } from "@hl/host";
 
 test("action gate: open 模式全部放开，standard 模式 L2 待确认且授权一次性", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-action-gate-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const gate = new ActionGateStore(dir);
   await gate.load();
   assert.equal(gate.getMode(), "open");
@@ -50,7 +50,7 @@ test("action gate: open 模式全部放开，standard 模式 L2 待确认且授�
 
 test("action gate: cautious 连写文件也先问；L3 高风险；拒绝后不可再裁决", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-action-gate-cautious-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const gate = new ActionGateStore(dir);
   await gate.load();
   await gate.setMode("standard");

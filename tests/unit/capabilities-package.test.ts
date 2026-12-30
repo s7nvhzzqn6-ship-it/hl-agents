@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { collectCapabilities, aggregateCapabilities, hostEventForChange } from "@hl/capabilities";
 import type { CapabilityInputs } from "@hl/capabilities";
 

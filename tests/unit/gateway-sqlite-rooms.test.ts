@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { HttpError, type GatewayEvent, type GatewayHostEvent, type SharedMyBotOption, type User } from "@hl/contracts";
 import { SharedRoomStore, type SharedRoomDeps } from "../../packages/gateway/src/rooms.ts";
 import {

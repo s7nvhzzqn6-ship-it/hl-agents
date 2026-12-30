@@ -1,4 +1,4 @@
-import test, { describe } from "node:test";
+import { test, describe } from "vitest";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -28,7 +28,7 @@ import {
 } from "../../fixtures/web-harness.ts";
 
 // 与 core 一样：每个用例都有独立工作区与随机端口，文件内并发缩短长尾。
-describe("web memory e2e", { concurrency: 3 }, () => {
+describe.concurrent("web memory e2e", () => {
   test("web: session state is written at the first budget checkpoint", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-checkpoint-"));
   const dataDir = path.join(workspace, "web");
@@ -75,9 +75,19 @@ describe("web memory e2e", { concurrency: 3 }, () => {
     assert.equal(state.nextAction, "补 C1 测试");
     assert.equal(state.schemaVersion, 1);
 
-    const record = JSON.parse(
-      await readFile(path.join(dataDir, "bots", "main", "conversation.json"), "utf8"),
-    ) as { checkpoint?: { covered: number; fired: number[] } };
+    const recordPath = path.join(dataDir, "bots", "main", "conversation.json");
+    // checkpoint 更新后走 1s 防抖异步落盘；waitForTurns 只等到内存终态，需等文件落盘再断言。
+    const rawRecord = await waitForFile(recordPath, "checkpoint persisted", (text) => {
+      try {
+        const parsed = JSON.parse(text) as { checkpoint?: { fired?: number[] } };
+        return parsed.checkpoint !== undefined;
+      } catch {
+        return false;
+      }
+    });
+    const record = JSON.parse(rawRecord) as {
+      checkpoint?: { covered: number; fired: number[] };
+    };
     // system prompt 膨胀后首轮就可能跨过全部阈值；只要求按 CHECKPOINT_RATIOS 顺序触发，
     // 且第一个阈值已触发，核心是验证「检查点触发时写入 session state」这一行为。
     const fired = record.checkpoint?.fired ?? [];

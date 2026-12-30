@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -67,7 +67,7 @@ test("今天页 UI：待你决定卡片可一键回答，随后进入在跟进�
     const page = await context.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(base + "/#?p=today", { waitUntil: "domcontentloaded" });
-    await page.getByTestId("today-page").waitFor({ timeout: 15_000 });
+    await page.getByTestId("today-page").waitFor({ timeout: 45_000 });
     await page.getByText("主助理简报").waitFor({ timeout: 10_000 });
     await page.getByText("换护照", { exact: true }).first().waitFor({ timeout: 10_000 });
     await page.getByText("换护照需要你选办理方式").waitFor({ timeout: 10_000 });

@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -8,6 +8,7 @@ import { FactStore, startWebServer } from "@hl/host";
 import type { RunningWebServer } from "@hl/host";
 import type { ServerEvent } from "@hl/contracts";
 import { FakeProvider } from "../../fixtures/fake-provider.ts";
+import { ScriptedProvider } from "../../fixtures/scripted-provider.ts";
 import {
   BOT,
   config,
@@ -250,11 +251,25 @@ test("web: 编辑上一轮后从该轮重跑，并保留完整审计记录", asy
   const dataDir = path.join(workspace, "web");
   let server: RunningWebServer | null = null;
   try {
-    const provider = new FakeProvider([
-      [{ type: "text", delta: "原始回答" }, { type: "done", stopReason: "end" }],
-      [{ type: "text", delta: "第二轮回答" }, { type: "done", stopReason: "end" }],
-      [{ type: "text", delta: "改后回答" }, { type: "done", stopReason: "end" }],
-    ]);
+    // 重跑会触发后台诊断/复盘（系统提示词也匹配 isScriptedTurnPrompt），
+    // 这些非对话调用不能消耗主对话的脚本回复，否则重跑轮次会拿不到 "改后回答"。
+    const provider = new ScriptedProvider({
+      id: "fake",
+      turns: [
+        [{ type: "text", delta: "原始回答" }, { type: "done", stopReason: "end" }],
+        [{ type: "text", delta: "第二轮回答" }, { type: "done", stopReason: "end" }],
+        [{ type: "text", delta: "改后回答" }, { type: "done", stopReason: "end" }],
+      ],
+      handler: (request) => {
+        const system =
+          request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+        if (system.startsWith("You are hl")) return null;
+        return [
+          { type: "text", delta: "{}" },
+          { type: "done", stopReason: "end" },
+        ];
+      },
+    });
     server = await start(workspace, dataDir, provider);
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };

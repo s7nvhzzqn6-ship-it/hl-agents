@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { visibleSettingsTabs, BOT_SETTINGS_TABS } from "../../packages/client-next/src/core/legacy/bot-settings-registry.ts";
 

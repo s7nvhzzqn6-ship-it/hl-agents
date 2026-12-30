@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { GatewayAccounts } from "../../packages/gateway/src/accounts.ts";
 
 test("GatewayAccounts: 活跃会话滑动续期，最小间隔内不重复续期", async () => {

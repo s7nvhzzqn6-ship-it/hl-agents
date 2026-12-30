@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import type { HostSocialFriendView, HostSocialOverviewView } from "@hl/contracts";
 import { GatewaySocialError } from "../../packages/host/src/gateway-social.ts";

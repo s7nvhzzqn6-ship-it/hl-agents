@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright";
 import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
@@ -37,6 +38,11 @@ async function assertTabSelected(tab: Locator, name: string): Promise<void> {
 }
 
 test("新前端右侧多标签侧边栏：桌面打开/新建/关闭/拖拽持久化/最大化/键盘焦点/导航隐藏与移动端弹窗", async (t) => {
+  const staticDir = path.resolve("apps/web/dist");
+  if (!existsSync(path.join(staticDir, "index.html"))) {
+    t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
+    return;
+  }
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-right-sidebar-"));
   let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -59,7 +65,7 @@ test("新前端右侧多标签侧边栏：桌面打开/新建/关闭/拖拽持�
       botsDir: path.join(dir, "bots-registry"),
       skillsDir: path.join(dir, "skills"),
       port: 0,
-      staticDir: path.resolve("apps/web/dist"),
+      staticDir,
     });
 
     try {

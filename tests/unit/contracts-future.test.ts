@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { BotDeployment, Envelope, HostCapabilities, InstanceIdentity, Principal, Session, User } from "@hl/contracts";
 
 test("contracts: 身份契约可序列化且字段向前兼容", () => {

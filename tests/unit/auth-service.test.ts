@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { AccountAuthService } from "../../packages/host/src/account-auth.ts";
 
 test("本地设备模式：无需本地账号，自动为本机 owner；host/origin 白名单生效", async () => {

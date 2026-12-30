@@ -321,7 +321,7 @@ node --import ./scripts/workspace-ts-loader.mjs scripts/migrate-gateway-storage.
 
 ```bash
 # 协议与 Relay/客户端/Host 传输单测
-node --import ./scripts/workspace-ts-loader.mjs --test \
+pnpm exec vitest run \
   tests/unit/transport-protocol.test.ts \
   tests/unit/host-transport.test.ts \
   tests/unit/client-host-transport.test.ts \
@@ -329,17 +329,17 @@ node --import ./scripts/workspace-ts-loader.mjs --test \
   tests/unit/gateway-transport-routes.test.ts
 
 # P2P 信令/协调器单测
-node --import ./scripts/workspace-ts-loader.mjs --test \
+pnpm exec vitest run \
   tests/unit/gateway-p2p-signaling.test.ts \
   tests/unit/host-p2p-coordinator.test.ts
 
 # 端到端：Gateway Relay v2 与 Host P2P（内存 LoopbackPeerFactory）
-node --import ./scripts/workspace-ts-loader.mjs --test \
+pnpm exec vitest run \
   tests/e2e/gateway-transport-v2.test.ts \
   tests/e2e/gateway-host-p2p.test.ts
 
 # 存储/SQLite/迁移脚本
-node --import ./scripts/workspace-ts-loader.mjs --test \
+pnpm exec vitest run \
   tests/unit/gateway-storage.test.ts \
   tests/unit/gateway-storage-import.test.ts \
   tests/unit/gateway-sqlite-storage.test.ts \
@@ -349,7 +349,7 @@ node --import ./scripts/workspace-ts-loader.mjs --test \
   tests/unit/gateway-sqlite-dm.test.ts \
   tests/unit/gateway-sqlite-rooms.test.ts \
   tests/unit/gateway-sqlite-push-audit.test.ts
-node --import ./scripts/workspace-ts-loader.mjs --test \
+pnpm exec vitest run \
   tests/e2e/gateway-sqlite-accounts.test.ts \
   tests/e2e/gateway-sqlite-hosts.test.ts \
   tests/e2e/gateway-sqlite-social.test.ts \
@@ -366,7 +366,7 @@ pnpm web:build && pnpm ios:smoke
 pnpm desktop:smoke   # 视本机 Electron 环境需要
 ```
 
-> `pnpm test` 使用 `scripts/run-tests.mjs` 运行 `tests/**/*.test.ts`（默认并发 2，可用 `HL_TEST_CONCURRENCY` 或 `pnpm test:serial` 调整）。迁移脚本本身的 CLI 行为（`--dry-run` 不写文件、`--backup` 生成 `pre-sqlite-*`）由 `tests/unit/gateway-storage-import.test.ts` 覆盖。
+> `pnpm test` 使用 Vitest 运行快速门禁（`unit` + `contract` + `client-next`）；`pnpm test:e2e` 跑 e2e，`pnpm test:all` 跑全部 project，详见 `docs/TESTING.md`。迁移脚本本身的 CLI 行为（`--dry-run` 不写文件、`--backup` 生成 `pre-sqlite-*`）由 `tests/unit/gateway-storage-import.test.ts` 覆盖。
 
 基准与真机验收按 [scripts/coturn/benchmark-checklist.md](../../scripts/coturn/benchmark-checklist.md) 执行（Relay v2 vs P2P 直连 vs 强制 TURN；每个路径 ≥ 5 次 P50/P95，成功率 ≥ 20 次；记录 Gateway `/api/admin/metrics`、Host 日志、coturn journal、客户端 `?debug=1`/`hl.transport.debug` 摘要）。
 
@@ -427,4 +427,5 @@ pnpm desktop:smoke   # 视本机 Electron 环境需要
 - **SQLite 运维限制**：自动 JSON 备份（`GatewayBackupManager`）不包含 `gateway.sqlite`；必须单独备份并处理 `-wal/-shm`。Node `node:sqlite` 可能在 stderr 打印 experimental 警告。迁移脚本只做基线导入（auth/sessions/hosts/social/dm + rooms 报告 skipped），rooms/audit/push 由 SQLite 模式启动时的运行时自动导入补全；报告中的 `skipped`（如 contacts 备注/置顶、会话 prefs、隐私与 friendInvites 等字段）需人工确认是否符合预期。切回 JSON 会回到迁移时点，SQLite 期间新增数据需先导出/备份。
 - **指标格式**：没有 Prometheus `/metrics`；`/api/admin/metrics` 为 JSON 计数器，P2P 未细分 direct vs TURN；需要用 Host 上报/日志与 coturn 统计补充。
 - **文档/代码不一致风险**：另有一个并行任务在调整 Gateway 服务端代码；上线前请以实际 `/api/ready`、`/api/admin/metrics`、`HL_GATEWAY_*` 环境变量解析结果和本文命令冒烟为准，若发现文档与运行行为不一致，以代码与测试为准并更新本文。
+
 

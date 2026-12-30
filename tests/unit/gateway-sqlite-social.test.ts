@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { HttpError, type User } from "@hl/contracts";
 import type { GatewayAccounts } from "../../packages/gateway/src/accounts.ts";
 import { SocialStore } from "../../packages/gateway/src/social.ts";

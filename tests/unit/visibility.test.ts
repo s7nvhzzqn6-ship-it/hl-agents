@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { HostEvent, Principal } from "@hl/contracts";
 import { canAccessBot, canReceiveHostEvent, roleAtLeast } from "../../packages/host/src/visibility.ts";
 

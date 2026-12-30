@@ -18,8 +18,8 @@
     "web:next": "pnpm --dir apps/web-next dev",
     "web:next:build": "pnpm --dir apps/web-next build",
     "check:next": "tsc --noEmit -p packages/client-next/tsconfig.json && tsc --noEmit -p apps/web-next/tsconfig.json",
-    "test:next": "pnpm --dir packages/client-next exec vitest run",
-    "test:next:ui": "node --import ./scripts/workspace-ts-loader.mjs --test tests/next/*.test.ts",
+    "test:next": "node ./scripts/test.mjs --project=client-next",
+    "test:next:ui": "node ./scripts/test.mjs --project=next",
     "arch:check:next": "node scripts/check-frontend-arch.mjs",
     "bundle:check:next": "node scripts/check-frontend-bundle.mjs",
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",
@@ -35,8 +35,15 @@
     "eval:self-improve": "node --import ./scripts/workspace-ts-loader.mjs scripts/eval-self-improve.ts",
     "eval:self-improve:real": "node --import ./scripts/workspace-ts-loader.mjs scripts/self-improve-eval.ts",
     "demo:mcp": "node examples/mcp-demo-server.mjs --selftest",
-    "test": "node ./scripts/run-tests.mjs",
-    "test:serial": "node ./scripts/run-tests.mjs --serial",
+    "test": "node ./scripts/test.mjs",
+    "test:all": "node ./scripts/test.mjs --project=all",
+    "test:unit": "node ./scripts/test.mjs --project=unit",
+    "test:contract": "node ./scripts/test.mjs --project=contract",
+    "test:e2e": "node ./scripts/test.mjs --project=e2e",
+    "test:ui": "node ./scripts/test.mjs --project=ui",
+    "test:changed": "node ./scripts/test.mjs --changed",
+    "test:watch": "node ./scripts/test.mjs --watch",
+    "test:serial": "node ./scripts/test.mjs --project=all --serial",
     "desktop": "pnpm --dir apps/desktop dev",
     "desktop:build": "pnpm --dir apps/desktop build",
     "desktop:start": "pnpm --dir apps/desktop start",
@@ -69,6 +76,7 @@
     "oxlint-tsgolint": "^7.1.2000",
     "playwright": "^1.65.1",
     "rollup-plugin-visualizer": "^7.3.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }

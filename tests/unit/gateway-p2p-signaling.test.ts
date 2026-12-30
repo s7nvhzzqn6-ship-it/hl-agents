@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac, sign as cryptoSign } from "node:crypto";
-import { test } from "node:test";
+import { test } from "vitest";
 import {
   DEFAULT_MAX_CANDIDATE_BYTES,
   DEFAULT_MAX_SDP_BYTES,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { FriendPrivacyView, User, UserRole } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";

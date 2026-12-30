@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { NodeDeployer, type NodeDeployerDeps } from "../../packages/host/src/node-deployer.ts";
 import { REMOTE_AGENT_WORKER_CODE } from "../../packages/host/src/remote-agent-worker-bundle.ts";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
-import { test } from "node:test";
+import { test } from "vitest";
 import { GatewayEvents } from "../../packages/gateway/src/events.ts";
 
 function fakeResponse(): ServerResponse & { chunks: string[]; emitClose: () => void } {

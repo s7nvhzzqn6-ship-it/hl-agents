@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -15,7 +15,7 @@ function record(id: string, overrides: Partial<DelegationRecord> = {}): Delegati
 
 test("委派账本：先登记、目标 Turn 绑定、终态标记持久化", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-delegation-ledger-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const ledger = new DelegationLedger(dir);
   await ledger.create(record("d1", { targetTurnId: "" }));
   assert.equal((await ledger.get("d1"))?.targetTurnId, "");
@@ -32,7 +32,7 @@ test("委派账本：先登记、目标 Turn 绑定、终态标记持久化", as
 
 test("委派账本：重启恢复未完成记录 + deadline 扫描", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-delegation-ledger-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const ledger = new DelegationLedger(dir);
   await ledger.create(record("d1", { deadlineAt: Date.now() + 1000 }));
   await ledger.create(record("d2", { deadlineAt: Date.now() - 1000 }));
@@ -45,7 +45,7 @@ test("委派账本：重启恢复未完成记录 + deadline 扫描", async (t) =
 
 test("委派账本：祖先链环检测与并发上限", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-delegation-ledger-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const ledger = new DelegationLedger(dir);
   // a→b→c 的在途链
   await ledger.create(record("d1", { fromBotId: "a", targetBotId: "b" }));

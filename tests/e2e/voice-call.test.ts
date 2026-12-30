@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test , type TestContext } from "vitest";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -267,7 +267,7 @@ interface HostHarness {
 }
 
 async function startHost(
-  t: test.TestContext,
+  t: TestContext,
   provider: Provider,
   voice?: unknown,
 ): Promise<HostHarness> {
@@ -302,7 +302,7 @@ async function startHost(
       () => undefined,
     );
   };
-  t.after(cleanup);
+  t.onTestFinished(cleanup);
 
   const cookie = "";
   const base = server.url.replace(/\/$/, "");
