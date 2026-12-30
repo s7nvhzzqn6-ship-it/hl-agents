@@ -280,6 +280,12 @@ export function useChatSession(botId: string) {
     }
 
     function handleEvent(event: ServerEvent): void {
+      if (event.type === "context.usage") {
+        if (event.seq <= lastSeqRef.current) return;
+        lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
+        updateSnapshot((current) => ({ ...current, contextUsage: event.contextUsage }));
+        return;
+      }
       if (event.type === "conversation") {
         flushRunBatch();
         if (epochRef.current && event.epoch !== epochRef.current) {

@@ -5,7 +5,7 @@ import type { EventOrigin } from "./envelope.ts";
 /** 从 index.ts 拆出的event 契约（纯类型/运行时值按域分组）。 */
 
 import type { UiFontSize, UiTheme } from "./_workspace.ts";
-import type { ConversationMeta } from "./_common.ts";
+import type { ContextUsageView, ConversationMeta } from "./_common.ts";
 import type { AttachmentView, MessageView, PlanView, TurnStatus, TurnView } from "./_conversation.ts";
 import type { RoomApprovalView, RoomNoticeView, RoomRootView, RoomSummary } from "./_room.ts";
 
@@ -34,6 +34,8 @@ export interface WebMeta {
 }
 
 export type ServerEvent =
+  /** 会话上下文预算用量实时更新（不改变对话内容，仅刷新输入框上下文百分比） */
+  | { type: "context.usage"; contextUsage: ContextUsageView; seq: number }
   | {
       type: "conversation";
       conversation: ConversationMeta;

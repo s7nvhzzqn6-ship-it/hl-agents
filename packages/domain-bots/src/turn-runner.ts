@@ -163,12 +163,7 @@ interface Ctx {
     botId: string,
     baseline: WorkspaceChangeEntry[] | null,
   ): Promise<TurnChangeView | undefined>;
-  contextUsageOf(state: ConversationState): {
-    used: number;
-    limit: number;
-    ratio: number;
-    breakdown: { system: number; tools: number; messages: number };
-  };
+  contextUsageOf(state: ConversationState): import("@hl/contracts").ContextUsageView;
   afterTurnMemory(state: ConversationState, turn: TurnView): Promise<void>;
   /** 回合完成后的会话状态检查点（可选，宿主实现） */
   maybeCheckpoint?(state: ConversationState): Promise<void>;
@@ -1022,6 +1017,16 @@ export const turnRunner = {
             .catch(() => undefined);
         }
         applyEvent(this, state, turn, event);
+        // 上下文预算实时刷新：每次模型轮次/工具调用变化后广播最新用量，输入框无需等回合结束
+        if (
+          event.type === "step" ||
+          event.type === "tool_call" ||
+          event.type === "tool_result" ||
+          event.type === "done"
+        ) {
+          const contextUsage = this.contextUsageOf(state);
+          this.broadcast(state, (seq) => ({ type: "context.usage", contextUsage, seq }));
+        }
         // 每一步都同步当前 runtime 消息到会话记录（applyEvent 已安排 1s 内落盘），
         // 这样长任务中途被拦、被中止或进程重启时，已完成步骤和工具回显不会丢。
         if (event.type === "step" || event.type === "tool_call" || event.type === "tool_result") {
