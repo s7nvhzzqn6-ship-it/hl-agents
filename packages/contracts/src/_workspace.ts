@@ -200,6 +200,12 @@ export interface WorkspaceGitDiffView {
   patch: string;
   /** 超过上限时为 true，patch 已截断 */
   truncated: boolean;
+  /** 修改前全文（HEAD 版本或未跟踪文件的空串）；不可用或超限时省略 */
+  original?: string;
+  /** 修改后全文（工作区内容，删除文件为空串）；不可用或超限时省略 */
+  modified?: string;
+  /** 已知为二进制文件时为 true；此时省略 original/modified，仅保留 patch 兜底 */
+  binary?: boolean;
   error?: string;
 }
 

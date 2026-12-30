@@ -63,6 +63,45 @@ async function execGit(
   });
 }
 
+interface ExecBufferResult {
+  code: number | null;
+  stdout: Buffer;
+  stderr: string;
+}
+
+/** 与 execGit 相同的本地 spawn 路径，但保留原始字节用于二进制/编码检测 */
+async function execGitBuffer(
+  cwd: string,
+  args: string[],
+  timeoutMs = 15_000,
+): Promise<ExecBufferResult> {
+  return new Promise((resolve) => {
+    const child = spawn("git", ["-C", cwd, ...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
+      windowsHide: true,
+    });
+    const chunks: Buffer[] = [];
+    let stderr = "";
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+    timer.unref?.();
+    child.stdout?.on("data", (buf: Buffer) => {
+      chunks.push(buf);
+    });
+    child.stderr?.on("data", (buf: Buffer) => {
+      stderr += buf.toString();
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve({ code: null, stdout: Buffer.concat(chunks), stderr });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout: Buffer.concat(chunks), stderr });
+    });
+  });
+}
+
 export interface RepoSnapshot {
   head?: string;
   status: Set<string>;
@@ -276,25 +315,165 @@ export async function gitStatus(
 }
 
 const MAX_DIFF_CHARS = 20000;
+/** 结构化原文（original / modified）单侧字节上限；超限时省略两字段，仅保留 patch */
+export const MAX_DIFF_SIDE_BYTES = 256 * 1024;
+
+export interface GitDiffResult {
+  patch: string;
+  truncated: boolean;
+  original?: string;
+  modified?: string;
+  binary?: boolean;
+}
+
+function isRemoteGitRuntime(runtime?: AgentRuntimeEnv): boolean {
+  return runtime?.environment === "remote" && Boolean(runtime.remote || runtime.nodeExec);
+}
+
+type SideResult =
+  | { status: "ok"; text: string }
+  | { status: "missing" | "binary" | "oversize" | "error" };
+
+function decodeSideBuffer(buf: Buffer): SideResult {
+  if (buf.length > MAX_DIFF_SIDE_BYTES) return { status: "oversize" };
+  if (buf.includes(0)) return { status: "binary" };
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return { status: "binary" };
+  }
+  if (text.includes("\u0000")) return { status: "binary" };
+  return { status: "ok", text };
+}
+
+function decodeSideString(text: string): SideResult {
+  if (Buffer.byteLength(text, "utf8") > MAX_DIFF_SIDE_BYTES) return { status: "oversize" };
+  // 远端/SSH 输出已是字符串：NUL 或 UTF-8 解码替换符都视为二进制
+  if (text.includes("\u0000") || text.includes("\uFFFD")) return { status: "binary" };
+  return { status: "ok", text };
+}
+
+/** 远端文件字节数；失败返回 null。复用与 fingerprint 相同的 stat 兜底写法 */
+async function remoteFileSize(
+  cwd: string,
+  file: string,
+  runtime: AgentRuntimeEnv,
+): Promise<number | null> {
+  const target = path.posix.join(cwd, file);
+  const quoted = target.replace(/'/g, "'\\''");
+  const script =
+    `if stat -c '%s' '${quoted}' 2>/dev/null; then :; ` +
+    `else stat -f '%z' '${quoted}' 2>/dev/null; fi`;
+  const result = await runAgentCommand("sh", ["-c", script], { timeoutMs: 15_000, runtime });
+  if (result.code !== 0) return null;
+  const match = /^\s*(\d+)/.exec(result.stdout);
+  return match ? Number(match[1]) : null;
+}
+
+/** 读取 HEAD 版本文件内容：先查 blob 大小避免为超大文件分配内存 */
+async function readHeadSide(
+  cwd: string,
+  file: string,
+  runtime?: AgentRuntimeEnv,
+): Promise<SideResult> {
+  const spec = "HEAD:" + file;
+  const sizeResult = await execGit(cwd, ["cat-file", "-s", spec], 15_000, runtime);
+  if (sizeResult.code !== 0) return { status: "missing" };
+  const size = Number(sizeResult.stdout.trim());
+  if (Number.isFinite(size) && size > MAX_DIFF_SIDE_BYTES) return { status: "oversize" };
+  const useBuffer =
+    runtime?.environment !== "wsl" && !isRemoteGitRuntime(runtime);
+  if (useBuffer) {
+    const shown = await execGitBuffer(cwd, ["show", spec], 15_000);
+    if (shown.code !== 0) return { status: "error" };
+    return decodeSideBuffer(shown.stdout);
+  }
+  const shown = await execGit(cwd, ["show", spec], 15_000, runtime);
+  if (shown.code !== 0) return { status: "error" };
+  return decodeSideString(shown.stdout);
+}
+
+interface WorkingProbe {
+  status: "ok" | "missing" | "binary" | "oversize" | "error";
+  /** 供 patch 生成使用的 utf8 文本（超限且不需要文本时为 null） */
+  text: string | null;
+}
+
+async function probeWorkingFile(
+  cwd: string,
+  file: string,
+  runtime: AgentRuntimeEnv | undefined,
+  allowLargeText: boolean,
+): Promise<WorkingProbe> {
+  if (isRemoteGitRuntime(runtime)) {
+    const size = await remoteFileSize(cwd, file, runtime!);
+    const oversizeBySize = size !== null && size > MAX_DIFF_SIDE_BYTES;
+    if (oversizeBySize && !allowLargeText) {
+      return { status: "oversize", text: null };
+    }
+    const text = await readRemoteText(cwd, file, runtime!);
+    if (text === null) return { status: "missing", text: null };
+    const binary = text.includes("\u0000") || text.includes("\uFFFD");
+    const oversize = oversizeBySize || Buffer.byteLength(text, "utf8") > MAX_DIFF_SIDE_BYTES;
+    if (binary) return { status: "binary", text };
+    if (oversize) return { status: "oversize", text };
+    return { status: "ok", text };
+  }
+  const target = path.join(cwd, file);
+  let info;
+  try {
+    info = await stat(target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { status: code === "ENOENT" || code === "ENOTDIR" ? "missing" : "error", text: null };
+  }
+  if (!info.isFile()) return { status: "error", text: null };
+  const oversizeBySize = info.size > MAX_DIFF_SIDE_BYTES;
+  if (oversizeBySize && !allowLargeText) {
+    return { status: "oversize", text: null };
+  }
+  try {
+    const buf = await readFile(target);
+    const binary = buf.includes(0) || hasInvalidUtf8(buf);
+    const text = buf.toString("utf8");
+    if (binary) return { status: "binary", text };
+    if (oversizeBySize || buf.length > MAX_DIFF_SIDE_BYTES) {
+      return { status: "oversize", text };
+    }
+    return { status: "ok", text };
+  } catch {
+    return { status: "error", text: null };
+  }
+}
+
+function hasInvalidUtf8(buf: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 /**
  * 单个文件的 diff：已跟踪文件用 git diff HEAD，未跟踪文件按新文件内容生成。
  * 只读，不修改 index 或工作区；返回给审阅面板展示。
+ * 额外在安全且未超限时附带 original / modified 全文（二进制标记 binary）。
  */
 export async function gitDiff(
   cwd: string,
   file: string,
   runtime?: AgentRuntimeEnv,
-): Promise<{ patch: string; truncated: boolean } | null> {
+): Promise<GitDiffResult | null> {
   if (!(await isGitRepo(cwd, runtime))) return null;
   const tracked = await execGit(cwd, ["diff", "HEAD", "--", file], 15_000, runtime);
   let patch = tracked.code === 0 ? tracked.stdout : "";
   if (!patch.trim()) {
     // 未跟踪文件：git diff HEAD 为空，直接把内容作为新文件展示
-    const content =
-      runtime?.environment === "remote" && (runtime.remote || runtime.nodeExec)
-        ? await readRemoteText(cwd, file, runtime)
-        : await readFile(path.join(cwd, file), "utf8").catch(() => null);
+    const content = isRemoteGitRuntime(runtime)
+      ? await readRemoteText(cwd, file, runtime!)
+      : await readFile(path.join(cwd, file), "utf8").catch(() => null);
     if (content === null) {
       patch = "";
     } else {
@@ -303,8 +482,77 @@ export async function gitDiff(
       patch = `diff --git a/${file} b/${file}\nnew file\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${body}`;
     }
   }
-  if (patch.length > MAX_DIFF_CHARS) {
-    return { patch: patch.slice(0, MAX_DIFF_CHARS) + "\n…（diff 已截断）", truncated: true };
+
+  const binaryInPatch =
+    /\bBinary files .* differ\b/.test(patch) || patch.includes("GIT binary patch");
+
+  const [statusResult, indexResult, working, head] = await Promise.all([
+    execGit(cwd, ["status", "--porcelain=v1", "--untracked-files=all", "--", file], 15_000, runtime),
+    execGit(cwd, ["ls-files", "--error-unmatch", "--", file], 15_000, runtime),
+    probeWorkingFile(cwd, file, runtime, false),
+    readHeadSide(cwd, file, runtime),
+  ]);
+
+  const statusLines =
+    statusResult.code === 0
+      ? statusResult.stdout.split("\n").filter((line) => line.trim().length > 0)
+      : [];
+  const renamed = statusLines.some(
+    (line) => line.length >= 3 && (line[0] === "R" || line[1] === "R" || line.slice(3).includes(" -> ")),
+  );
+  const inIndex = indexResult.code === 0;
+  const headPresent = head.status === "ok" || head.status === "binary" || head.status === "oversize";
+  const untracked = !inIndex && !headPresent;
+  const deleted =
+    statusLines.some((line) => line.length >= 3 && (line[0] === "D" || line[1] === "D")) ||
+    (working.status === "missing" && (inIndex || headPresent));
+
+  let binary = binaryInPatch || head.status === "binary" || working.status === "binary";
+  let original: string | undefined;
+  let modified: string | undefined;
+  let sidesAvailable = !renamed && statusResult.code === 0;
+
+  if (untracked) {
+    if (working.status === "ok") {
+      original = "";
+      modified = working.text ?? "";
+    } else {
+      sidesAvailable = false;
+    }
+  } else if (sidesAvailable) {
+    if (head.status === "ok") {
+      original = head.text;
+    } else if (head.status === "missing") {
+      // 已暂存的新文件：HEAD 里不存在，视为空原文
+      original = "";
+    } else {
+      sidesAvailable = false;
+    }
+    if (sidesAvailable) {
+      if (deleted || working.status === "missing") {
+        // 已跟踪文件被删除：修改后内容为空串
+        modified = "";
+      } else if (working.status === "ok") {
+        modified = working.text ?? "";
+      } else {
+        sidesAvailable = false;
+      }
+    }
   }
-  return { patch, truncated: false };
+
+  if (!sidesAvailable || original === undefined || modified === undefined) {
+    original = undefined;
+    modified = undefined;
+  }
+
+  const result: GitDiffResult =
+    patch.length > MAX_DIFF_CHARS
+      ? { patch: patch.slice(0, MAX_DIFF_CHARS) + "\n…（diff 已截断）", truncated: true }
+      : { patch, truncated: false };
+  if (binary) result.binary = true;
+  if (original !== undefined && modified !== undefined) {
+    result.original = original;
+    result.modified = modified;
+  }
+  return result;
 }
