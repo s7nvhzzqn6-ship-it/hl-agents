@@ -225,6 +225,16 @@ const EXPLORATION_TOOL_NAMES = new Set([
   "knowledge_search",
   "history_search",
 ]);
+const DIRECT_EXEC_TOOL_NAMES = new Set([
+  "bash",
+  "write",
+  "edit",
+  "run_script",
+  "browser",
+  "browser_act",
+  "browser_script",
+  "image_generate",
+]);
 const ACTION_COMMAND_RE =
   /(?:^|[;&|\n]\s*)(?:bash\s+scripts\/|python3?\b|node\b|npm\b|pnpm\b|npr\b(?!\s+--help)|mdrun\b|curl\b|wget\b|ssh\b|scp\b|tee\b|rm\s|mv\s|cp\s|mkdir\b|touch\b|chmod\b|sed\s+-i|perl\s+-i|git\s+(?:commit|push|apply|checkout|reset|add))/;
 
@@ -575,6 +585,10 @@ export class AgentRuntime {
   private frictionFailures = new Map<string, FrictionFailureEntry>();
   private frictionCalls = new Map<string, FrictionCallEntry>();
   private frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
+  /** 本轮主模型直接执行类工具（bash/edit/write 等）的次数与最近一次耗时，用于提示改用子代理 */
+  private directExecCount = 0;
+  private lastDirectExecName = "";
+  private lastLongExecMs = 0;
   /** 本批工具结果是否全部为重复熔断结果（用于连续无进展中止） */
   private duplicateResultCallIds = new Set<string>();
   private generation = 0;
@@ -920,6 +934,9 @@ export class AgentRuntime {
     this.frictionFailures.clear();
     this.frictionCalls.clear();
     this.frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
+    this.directExecCount = 0;
+    this.lastDirectExecName = "";
+    this.lastLongExecMs = 0;
     const directRequested = options.mode === "direct";
     let runMaxSteps = Math.max(1, Math.floor(options.maxSteps ?? this.maxSteps));
     let runMaxToolCalls = Math.max(0, Math.floor(options.maxToolCalls ?? this.maxToolCalls));
@@ -1215,7 +1232,14 @@ export class AgentRuntime {
             "如果能回答或交付，请立即收尾；确有未完成进展时只做最短必要操作，不要重复探索或重复调用已成功的工具。"
           : "";
       const frictionHint = this.buildFrictionHint();
-      this.efficiencyHint = [initialPlanHint, batchHint, exploreHint, budgetHint, frictionHint]
+      const delegateHint =
+        this.tools.get("delegate_task") && this.directExecCount >= 3
+          ? `【委派提示】本轮主模型已直接执行 ${this.directExecCount} 次操作（最近：${this.lastDirectExecName || "工具"}` +
+            `${this.lastLongExecMs > 0 ? `，其中单次最长约 ${Math.round(this.lastLongExecMs / 1000)}s` : ""}）。` +
+            "如果这是多步骤/批量/设备测试或还会继续很多命令，请立即改用 delegate_task(mode=\"execute\") 按阶段交给执行子代理完成" +
+            "（主模型只看摘要、核对结果再安排下一步），避免继续逐条跑导致上下文污染和耗时；剩余简单收尾可继续直接做。"
+          : "";
+      this.efficiencyHint = [initialPlanHint, batchHint, exploreHint, budgetHint, frictionHint, delegateHint]
         .filter(Boolean)
         .join("\n");
       // 自适应思考强度整轮固定为同一档，保证请求前缀与缓存分区稳定。
@@ -1733,6 +1757,9 @@ export class AgentRuntime {
       this.frictionFailures.clear();
       this.frictionCalls.clear();
       this.frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
+      this.directExecCount = 0;
+      this.lastDirectExecName = "";
+      this.lastLongExecMs = 0;
     }
   }
 
@@ -2019,6 +2046,8 @@ export class AgentRuntime {
     const parts: string[] = [];
     const suffix =
       "停止原样重试；先 skill_search / knowledge_search / history_search 查已有入口或经验，说明原因与新假设后再换做法；仍无法推进就向用户说明卡点。";
+    const guardSuffix =
+      "停止使用被禁用的底层/旧别名或违规脚本写法；直接按上一次拒绝信息里列出的技能封装命令重写同一步操作，不要原样或换壳重试禁用写法。";
 
     let worstFailure: FrictionFailureEntry | undefined;
     for (const entry of this.frictionFailures.values()) {
@@ -2027,7 +2056,9 @@ export class AgentRuntime {
     if (worstFailure && this.frictionDue(worstFailure.count, 2, worstFailure.hintedAt)) {
       worstFailure.hintedAt = worstFailure.count;
       const label = worstFailure.tool + (worstFailure.code ? "/" + worstFailure.code : "");
-      parts.push(`【重复受阻】同类失败已出现 ${worstFailure.count} 次（${label}）。${suffix}`);
+      const isGuardCode =
+        worstFailure.code === "SKILL_WRAPPER_PREFERRED" || worstFailure.code === "SKILL_SCRIPT_PREFERRED";
+      parts.push(`【重复受阻】同类失败已出现 ${worstFailure.count} 次（${label}）。${isGuardCode ? guardSuffix : suffix}`);
       this.logger?.({
         event: "runtime.friction",
         kind: "repeated_failure",
@@ -2040,7 +2071,7 @@ export class AgentRuntime {
     if (this.frictionGuard.count >= 2 && this.frictionDue(this.frictionGuard.count, 2, this.frictionGuard.hintedAt)) {
       this.frictionGuard.hintedAt = this.frictionGuard.count;
       const label = this.frictionGuard.tool + (this.frictionGuard.code ? "/" + this.frictionGuard.code : "");
-      parts.push(`【重复受阻】工具入口被拦截已出现 ${this.frictionGuard.count} 次（${label}）。${suffix}`);
+      parts.push(`【重复受阻】工具入口被拦截已出现 ${this.frictionGuard.count} 次（${label}）。${guardSuffix}`);
       this.logger?.({
         event: "runtime.friction",
         kind: "guard_rejection",
@@ -2073,8 +2104,16 @@ export class AgentRuntime {
     fromModel = false,
     trackFriction = fromModel,
   ): Promise<ToolResult> {
+    const startedAt = Date.now();
     const result = await this.executeToolCore(call, ids, fromModel);
     if (trackFriction) this.recordFriction(call, result);
+    // 统计主模型直接执行类操作：次数多或单次耗时长时，通过 efficiencyHint 引导改用执行子代理
+    if (fromModel && DIRECT_EXEC_TOOL_NAMES.has(call.name)) {
+      this.directExecCount += 1;
+      this.lastDirectExecName = call.name;
+      const durationMs = Date.now() - startedAt;
+      if (durationMs >= 20_000) this.lastLongExecMs = Math.max(this.lastLongExecMs, durationMs);
+    }
     return result;
   }
 

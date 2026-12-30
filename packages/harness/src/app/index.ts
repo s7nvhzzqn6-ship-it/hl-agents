@@ -449,12 +449,19 @@ export function createHarness(options: HarnessOptions): Harness {
                 );
             if (offending) {
               const list = [...preferred].slice(0, 14).join(" / ");
+              const matchedAvoid = [...new Set(
+                (offending.avoid ?? []).filter((pattern) => matchesAvoid(command, pattern)),
+              )].slice(0, 4);
+              const avoidHint = matchedAvoid.length
+                ? `检测到禁用写法：${matchedAvoid.join("、")}。\n`
+                : "";
               return {
                 ok: false,
                 content:
                   `SKILL_WRAPPER_PREFERRED: 这条命令命中了已加载技能「${offending.name}」已覆盖的能力，但用了底层/替代写法。\n` +
+                  avoidHint +
                   `请优先使用技能提供的封装命令：${list}\n` +
-                  `改法：按技能正文用封装命令重做这一步，不要绕过技能用底层调用或其它临时别名。\n` +
+                  `改法：按技能正文用封装命令重做这一步（例如把命令里的禁用写法替换为上面任一封装命令），不要绕过技能用底层调用或其它临时别名；不要原样或换壳重试禁用写法。\n` +
                   `如果确认技能确实没有覆盖这个需求，在命令开头加一行 \`# custom: <原因>\` 后再执行。` +
                   autoLoadedAttachment(),
                 error: {
@@ -922,6 +929,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "- 简单、低噪声且几秒内能直接完成的任务自己直接做，不要委派：纯知识问答；读一两个文件；小范围搜索；少量编辑；一两条短命令；快速确认。",
       "- 以下情况优先用 delegate_task 委派子代理（即使逻辑本身不复杂）：预计产生大量中间输出/噪声的探索、日志或结果分析；单步也要几十秒以上的长耗时/批量命令、多用户设备操作或多套测试验证；多个互不依赖的只读调研可并行；涉及多文件多步骤改动的执行任务。",
       "- 按阶段指挥子代理，形成“主模型出方案 → 子代理执行一个阶段并返回 → 主模型看结果思考 → 再安排下一步”的循环：每次 delegate_task 只做可独立验收的一个阶段（如清场、跑一个用户/一组表、排查一个失败、收尾），拿到结果后再决定 continueWorker 或派发下一阶段。不要把整个多阶段长流程一次性塞给子代理然后长时间干等；常规阶段用前台调用，只有确实需要并行/后台时才用 background=true。",
+      "- 判断是否该委派的硬标准：如果预计要连续执行 3 条以上命令、总耗时超过约 1 分钟，或者属于多用户/多表/多套测试验证、需要反复试错排查，必须先用 delegate_task(mode=\"execute\") 分阶段交给执行子代理，不要自己用 bash 一条条跑完（那样会快速污染上下文并拖慢回合）。只有 1–2 条短命令的简单确认才自己直接执行。",
       "- task 必须自包含：写清目标、背景约束、允许改动的范围、验收标准、期望输出；只给必要事实与文件路径，不要粘贴整段对话历史或大段日志。",
       "- 独立只读调研用 mode=research（默认，无 bash，不能运行命令），可在同一条回复里并行派发多个；需要运行 shell 命令、改文件或执行设备操作时用 mode=execute（串行）。",
       "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行；剩余只是简单收尾时也可以自己直接完成。",
