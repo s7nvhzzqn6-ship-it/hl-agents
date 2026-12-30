@@ -975,6 +975,7 @@ export const turnRunner = {
     controller: AbortController,
     images: ImageInput[] = [],
     executionPlan?: ExecutionPlan,
+    videos: import("@hl/ai").VideoInput[] = [],
   ): Promise<void> {
     // 基线与本轮并行采集：git status 不应拖慢模型首包，也不该让并发的定时任务误判 BOT_BUSY。
     // 真实模型的首轮往返远慢于本地 git 查询，通常能在任何写文件工具之前拿到基线。
@@ -1001,7 +1002,10 @@ export const turnRunner = {
         ? this.compactCommandEvents(state, input)
         : isOpenUIDemoCommand(input)
           ? this.openuiDemoEvents(state, input)
-          : state.runtime.run(input, controller.signal, images, runOptions);
+          : state.runtime.run(input, controller.signal, images, {
+              ...runOptions,
+              ...(videos.length > 0 ? { videos } : {}),
+            });
       for await (const event of events) {
         if (event.type === "tool_call") {
           await this.store

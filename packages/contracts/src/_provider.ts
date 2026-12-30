@@ -12,6 +12,9 @@ export type ModelProvider =
   | "google"
   | "ollama";
 
+/** 原生视频传输方式；auto 由供应商默认决定，none 表示关闭视频输入。 */
+export type VideoTransport = "auto" | "openai-video-url" | "gemini-files" | "none";
+
 /** 供应商默认是否支持图片输入；自建网关可在模型条目里单独覆盖 */
 export interface UsagePriceTier {
   /** 输入·缓存未命中单价（必填） */
@@ -45,6 +48,12 @@ export interface ModelEntryView {
   headers?: Record<string, string>;
   /** 生效中的图片输入能力（条目显式设置优先，否则取供应商默认） */
   supportsImages: boolean;
+  /** 生效中的原生视频输入能力 */
+  supportsVideo: boolean;
+  /** 视频传输方式（auto / openai-video-url / gemini-files / none） */
+  videoTransport: VideoTransport;
+  /** 可选：视频文件上限（字节） */
+  videoMaxBytes?: number;
   /** 模型上下文窗口（tokens）；缺省时按 Bot 的 contextChars 预算保守估算 */
   contextWindow?: number;
   /** 每百万 token 单价（含缓存命中价与可选高峰档）；用于用量页估算费用 */

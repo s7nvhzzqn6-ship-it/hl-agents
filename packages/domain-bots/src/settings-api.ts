@@ -133,6 +133,8 @@ const RUNTIME_TEXT_FIELDS: ReadonlyArray<readonly [string, number]> = [
   ["wslDistro", 120],
   ["bashPath", 1000],
   ["ocrPython", 1000],
+  ["ffmpegPath", 1000],
+  ["ffprobePath", 1000],
   ["headlessBrowserProfile", 1000],
   ["embeddingModel", 120],
 ];

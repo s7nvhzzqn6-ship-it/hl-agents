@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
-import { createProvider, ProviderError } from "@hl/ai";
+import { createProvider, ProviderError, transcribeAudio } from "@hl/ai";
+import { ensureVideoTestSample } from "@hl/harness";
 import { cacheMissOf, cacheReadOf } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort, Usage } from "@hl/ai";
 import { mergeUsage, normalizeUsage } from "@hl/ai";
@@ -16,7 +17,7 @@ import { RemoteRegistry } from "@hl/domain-bots";
 import { NodeExecutorClient, NodeExecutorWorkspaceFs, type NodeExecutorOptions } from "./node-executor.ts";
 import type { BotDeployment, CodeAgentCapabilitySettings, CodeAgentProvider, CodeAgentProviderView, CodeAgentSettings, WorkspaceEnvironment } from "@hl/contracts";
 import type { BotSettingsView, CheckpointView, CheckpointRestoreView, ConversationMeta, ConversationSnapshot, ContextUsageView, HostEvent, LearningView, LearningTraceDetailView, ConnectorToolView, ConnectorView, RuntimeSettings, ServerEvent, SkillLibraryView, SkillSummaryView, StartTurnResult, TurnFileView, TurnView } from "@hl/contracts";
-import { providerSupportsImages, buildDelegationBrief, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
+import { providerSupportsImages, providerSupportsVideo, providerDefaultVideoTransport, buildDelegationBrief, DEFAULT_COMPUTER_SETTINGS, DEFAULT_VOICE_SETTINGS, DEFAULT_VOICE_REALTIME, DEFAULT_VOICE_STT, DEFAULT_VOICE_TTS, DEFAULT_VOICE_VAD, type ComputerUseSettingsView, type VoiceSettings } from "@hl/contracts";
 import {
   compactCeilingChars,
   compactKeepChars,
@@ -1083,6 +1084,8 @@ export class BotManager {
     const runtimeInputsChanged =
       previous.bashEnabled !== next.bashEnabled ||
       previous.wslDistro !== next.wslDistro ||
+      previous.ffmpegPath !== next.ffmpegPath ||
+      previous.ffprobePath !== next.ffprobePath ||
       previous.searchBaseUrl !== next.searchBaseUrl ||
       previous.searchAllowPrivate !== next.searchAllowPrivate;
     if (runtimeInputsChanged) {
@@ -1160,6 +1163,26 @@ export class BotManager {
   /** 供语音引擎读取当前设置（含密钥）；每次通话实时读取，保存即生效。 */
   voiceConfig(): VoiceSettings {
     return this.voiceSettings;
+  }
+
+  /** 视频音轨转写：复用语音设置中的批处理 STT 配置。 */
+  async transcribeAudioFile(audioPath: string, signal?: AbortSignal): Promise<string> {
+    const stt = this.voiceSettings.stt;
+    if (!stt.baseUrl || !stt.baseUrl.trim()) {
+      throw new Error("尚未配置语音转写服务（设置 → 语音 → STT），无法转写视频音轨");
+    }
+    const audio = await readFile(audioPath);
+    return await transcribeAudio({
+      baseUrl: stt.baseUrl,
+      apiKey: stt.apiKey,
+      model: stt.model || "whisper-1",
+      audio,
+      mime: "audio/wav",
+      filename: "video-audio.wav",
+      ...(stt.language ? { language: stt.language } : {}),
+      ...(stt.path ? { path: stt.path } : {}),
+      ...(signal ? { signal } : {}),
+    });
   }
 
   remoteRegistry(): RemoteRegistry {
@@ -1378,7 +1401,7 @@ export class BotManager {
     }
   }
 
-  private modelEntry(name: string): ModelEntry {
+  modelEntry(name: string): ModelEntry {
     return (
       this.models.find((entry) => entry.name === name) ??
       this.models[0] ?? {
@@ -1468,6 +1491,9 @@ export class BotManager {
     if (!secret) return undefined;
     const supportsImages =
       entry.supportsImages ?? providerSupportsImages(entry.provider, entry.model);
+    const supportsVideo =
+      entry.supportsVideo ?? providerSupportsVideo(entry.provider, entry.model);
+    const videoTransport = entry.videoTransport ?? providerDefaultVideoTransport(entry.provider);
     const sessionId = this.openCodeSessionId(entry, sessionKey);
     const cacheKey =
       `auth:${JSON.stringify(entry)}` + (sessionId ? `|${sessionId}` : "");
@@ -1479,6 +1505,9 @@ export class BotManager {
       model: entry.model,
       provider: entry.provider,
       supportsImages,
+      supportsVideo,
+      videoTransport,
+      ...(entry.videoMaxBytes ? { videoMaxInlineBytes: entry.videoMaxBytes } : {}),
       headers: entry.headers,
       ...(sessionId ? { sessionId } : {}),
       temperature: this.config.temperature,
@@ -1546,7 +1575,14 @@ export class BotManager {
     // 图片输入能力与注入的 provider 不一致时必须重建，否则会继续丢弃图片。
     const supportsImages =
       entry.supportsImages ?? providerSupportsImages(entry.provider, entry.model);
+    const supportsVideo =
+      entry.supportsVideo ?? providerSupportsVideo(entry.provider, entry.model);
+    const videoTransport = entry.videoTransport ?? providerDefaultVideoTransport(entry.provider);
     const injectedSupportsImages = providerSupportsImages(
+      this.config.provider ?? "deepseek",
+      this.config.model,
+    );
+    const injectedSupportsVideo = providerSupportsVideo(
       this.config.provider ?? "deepseek",
       this.config.model,
     );
@@ -1554,6 +1590,8 @@ export class BotManager {
       entry.baseUrl === this.config.baseUrl &&
       !entry.apiKey &&
       supportsImages === injectedSupportsImages &&
+      supportsVideo === injectedSupportsVideo &&
+      !supportsVideo &&
       !(entry.provider === "opencode-go" && sessionKey)
     ) {
       return this.provider;
@@ -1569,6 +1607,9 @@ export class BotManager {
       model: entry.model,
       provider: entry.provider,
       supportsImages,
+      supportsVideo,
+      videoTransport,
+      ...(entry.videoMaxBytes ? { videoMaxInlineBytes: entry.videoMaxBytes } : {}),
       headers: entry.headers,
       ...(sessionId ? { sessionId } : {}),
       temperature: this.config.temperature,
@@ -3511,6 +3552,25 @@ export class BotManager {
         ? ["- 图片若由脚本下载、image_generate 生成或其它工具落到工作区，不会自动送达，需调用 image_view 传入路径，图片内容会直接作为视觉输入提供给你。"]
         : []),
     ];
+    const videoLines = [
+      ...(hasTool("video_open") || hasTool("video_frames") || hasTool("video_probe") || hasTool("video_transcribe")
+        ? [
+            "## 视频理解",
+            "- 用户上传的视频如果当前模型支持原生视频，会随消息直接以视频形式送达；不要声称自己只能看文字或必须先抽帧。",
+            "- 如果消息里的[视频附件]说明“当前模型未开启视频/图片输入”或“视频处理失败”，必须如实告诉用户本次没有看到视频（并给出切换支持视频的模型/检查 ffmpeg 的建议），不要假装已经看过；如果说明“已改用关键帧分析”，回答时说明基于关键帧而非完整视频。",
+            "- 同一视频的后续追问：对话历史中的视频不会每轮自动重发。需要重新查看时调用 video_open 传入历史消息里的视频路径（通常是 .hl/video/.../video.mp4）；它会把视频重新附加给模型。",
+            ...(hasTool("video_frames")
+              ? ["- 需要精确查看某个时间点、或当前模型不支持原生视频时，用 video_frames 传 times（秒）或 count 抽帧，图片会作为视觉输入返回。"]
+              : []),
+            ...(hasTool("video_probe")
+              ? ["- 不确定时长、分辨率或音轨时先用 video_probe 查看元数据。"]
+              : []),
+            ...(hasTool("video_transcribe")
+              ? ["- 视频包含语音且需要文字内容时，用 video_transcribe 转写音轨（复用语音 STT 配置）。"]
+              : []),
+          ]
+        : []),
+    ];
     const workspaceLines = [
       "## 工作区路径",
       "- 工作区根目录就是配置的工作区；不要凭空假设根目录下还有一层与工作区同名的子目录，也不要拼接未经确认的绝对路径。",
@@ -3567,6 +3627,7 @@ export class BotManager {
       const canDelegate = hasTool("bot_delegate");
       return [
         ...imageLines,
+        ...videoLines,
         ...workspaceLines,
         ...automationLines,
         ...mcpLines,
@@ -3586,6 +3647,7 @@ export class BotManager {
     const roster = this.teamRosterCache.get(botId) ?? "";
     return [
       ...imageLines,
+      ...videoLines,
       ...workspaceLines,
       ...automationLines,
       ...mcpLines,
@@ -4805,6 +4867,128 @@ export class BotManager {
   /** 新建对话：归档旧对话并清空当前上下文；进行中的 Turn 不允许重置。 */
   async resetConversation(botId: string, archive = true): Promise<ConversationSnapshot> {
     return resetConversationCtx(this as unknown as ConversationCtx, botId, archive);
+  }
+
+  /** 设置页的模型视频输入检查：发一个极小的原生视频样例，确认配置的协议与模型可用。 */
+  async testModelVideo(input: {
+    name?: unknown;
+    provider?: unknown;
+    model?: unknown;
+    baseUrl?: unknown;
+    apiKey?: unknown;
+    supportsVideo?: unknown;
+    videoTransport?: unknown;
+    videoMaxBytes?: unknown;
+  }): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    error?: { code: string; message: string };
+  }> {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const existing = this.models.find((entry) => entry.name === name);
+    const provider = isModelProvider(input.provider)
+      ? input.provider
+      : existing?.provider ?? "deepseek";
+    const model =
+      typeof input.model === "string" && input.model.trim()
+        ? input.model.trim()
+        : existing?.model ?? "";
+    const baseUrl =
+      typeof input.baseUrl === "string" && input.baseUrl.trim()
+        ? input.baseUrl.trim()
+        : existing?.baseUrl ?? "";
+    if (!model || !/^https?:\/\//.test(baseUrl)) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "INVALID_INPUT", message: "模型 ID 与接口地址不能为空" },
+      };
+    }
+    const supportsVideo =
+      typeof input.supportsVideo === "boolean"
+        ? input.supportsVideo
+        : existing?.supportsVideo ?? providerSupportsVideo(provider, model);
+    if (!supportsVideo) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "VIDEO_NOT_ENABLED", message: "未开启「支持视频输入」，请先勾选" },
+      };
+    }
+    const videoTransport =
+      input.videoTransport === "auto" ||
+      input.videoTransport === "openai-video-url" ||
+      input.videoTransport === "gemini-files" ||
+      input.videoTransport === "none"
+        ? input.videoTransport
+        : existing?.videoTransport ?? providerDefaultVideoTransport(provider);
+    const videoMaxBytes =
+      typeof input.videoMaxBytes === "number" && Number.isFinite(input.videoMaxBytes)
+        ? Math.floor(input.videoMaxBytes)
+        : existing?.videoMaxBytes;
+    const apiKey =
+      (typeof input.apiKey === "string" && input.apiKey.trim()) ||
+      existing?.apiKey ||
+      (provider === "deepseek" ? this.config.apiKey : "");
+    if (!apiKey && provider !== "ollama") {
+      return {
+        ok: false,
+        latencyMs: 0,
+        error: { code: "AUTH_REQUIRED", message: "缺少 API key" },
+      };
+    }
+    const started = Date.now();
+    try {
+      const sample = await ensureVideoTestSample(path.join(os.tmpdir(), "hl-agents-video-test"));
+      const client = createProvider({
+        apiKey,
+        baseUrl,
+        model,
+        provider,
+        supportsImages: true,
+        supportsVideo: true,
+        videoTransport,
+        ...(videoMaxBytes ? { videoMaxInlineBytes: videoMaxBytes } : {}),
+        timeoutMs: 60_000,
+        headers: existing?.headers,
+      });
+      for await (const event of client.complete({
+        model,
+        messages: [
+          {
+            role: "user",
+            content: "Reply with OK.",
+            videos: [{ path: sample, mime: "video/mp4", name: "video-input-test.mp4", artifactId: "video-input-test" }],
+          },
+        ],
+        tools: [],
+        maxTokens: 16,
+        signal: AbortSignal.timeout(60_000),
+      })) {
+        if (event.type === "done") break;
+      }
+      return { ok: true, latencyMs: Date.now() - started };
+    } catch (error) {
+      const status = error instanceof ProviderError ? error.status : 0;
+      const code =
+        status === 401 || status === 403
+          ? "AUTH_FAILED"
+          : status === 404
+            ? "MODEL_NOT_FOUND"
+            : status === 499
+              ? "TIMEOUT"
+              : error instanceof ProviderError && error.code
+                ? error.code
+                : "PROVIDER_ERROR";
+      return {
+        ok: false,
+        latencyMs: Date.now() - started,
+        error: {
+          code,
+          message: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
+        },
+      };
+    }
   }
 
   /** 设置页的模型连通性检查；不写设置，只发一次最小请求。 */

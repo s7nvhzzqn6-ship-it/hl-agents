@@ -714,6 +714,9 @@ export const api = {
       /** 401 时自动切换的备用 key 的 vault 引用（vault://...）；空字符串清除 */
       fallbackApiKeyRef?: string;
       supportsImages?: boolean;
+      supportsVideo?: boolean;
+      videoTransport?: "auto" | "openai-video-url" | "gemini-files" | "none";
+      videoMaxBytes?: number;
       contextWindow?: number;
       pricing?: { inputPerMillion: number; outputPerMillion: number };
     }>;
@@ -853,6 +856,24 @@ export const api = {
     error?: { code: string; message: string };
   }> =>
     request("/api/settings/models/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  testModelVideo: (input: {
+    name?: string;
+    provider?: ModelProvider;
+    model?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    supportsVideo?: boolean;
+    videoTransport?: "auto" | "openai-video-url" | "gemini-files" | "none";
+    videoMaxBytes?: number;
+  }): Promise<{
+    ok: boolean;
+    latencyMs: number;
+    error?: { code: string; message: string };
+  }> =>
+    request("/api/settings/models/test-video", {
       method: "POST",
       body: JSON.stringify(input),
     }),

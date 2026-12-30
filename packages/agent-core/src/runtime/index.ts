@@ -11,6 +11,7 @@ import type {
   ToolCall,
   Usage,
   UsageCall,
+  VideoInput,
 } from "@hl/ai";
 import type { ToolContext, ToolResult } from "../types.ts";
 import { ToolRegistry } from "../tools/index.ts";
@@ -58,6 +59,8 @@ export interface RunOptions {
   maxToolCalls?: number;
   /** 仅允许这些工具进入本轮 schema/执行；空数组表示不提供工具 */
   allowedTools?: readonly string[];
+  /** 本轮用户消息附带的原生视频输入（引用视频资产，Provider 适配器负责发送） */
+  videos?: VideoInput[];
 }
 
 export interface ToolCatalogEntry {
@@ -88,6 +91,8 @@ export interface RuntimeOptions {
   maxContextChars?: number;
   /** 发给模型的历史消息里最多保留最近多少张图片；更早的图片消息只留文字，避免每步重发全部截图（默认 2） */
   maxRequestImages?: number;
+  /** 发给模型的请求里最多保留最近多少条视频消息（默认 1；避免历史视频重复计费） */
+  maxRequestVideos?: number;
   /** 超限时静默裁剪历史；宿主自己管理摘要压缩时应设为 false（默认 true） */
   trimHistory?: boolean;
   /** 长任务中保留最近多少条工具回显原文，更早的大段输出自动折叠为摘要（默认 16；0 关闭） */
@@ -469,6 +474,7 @@ const INITIAL_DEEP_PLAN_HINT =
 const MAX_STREAM_ACTIONS = 8;
 /** 工具图片注入消息的标记；快照时跳过，避免历史里留下无图占位 */
 const IMAGE_TOOL_MESSAGE_PREFIX = "[tool-image] ";
+const VIDEO_TOOL_MESSAGE_PREFIX = "[tool-video] ";
 /** 追加在请求末尾的本轮动态上下文消息前缀；不写入持久历史，保持前缀缓存稳定 */
 export const INJECTED_CONTEXT_PREFIX = "以下是系统注入的上下文（非用户原话，仅用于本轮参考）：\n";
 
@@ -498,6 +504,7 @@ export class AgentRuntime {
   private readonly maxSteps: number;
   private readonly maxToolCalls: number;
   private readonly maxRequestImages: number;
+  private readonly maxRequestVideos: number;
   private readonly temperature: number | undefined;
   private readonly maxTokens: number | undefined;
   private reasoningEffort: ReasoningEffort | undefined;
@@ -576,6 +583,7 @@ export class AgentRuntime {
     this.maxSteps = options.maxSteps ?? 16;
     this.maxToolCalls = options.maxToolCalls ?? 32;
     this.maxRequestImages = Math.max(0, Math.floor(options.maxRequestImages ?? 2));
+    this.maxRequestVideos = Math.max(0, Math.floor(options.maxRequestVideos ?? 1));
     this.temperature = options.temperature;
     this.maxTokens = options.maxTokens;
     this.reasoningEffort = options.reasoningEffort;
@@ -788,10 +796,17 @@ export class AgentRuntime {
   }
 
   snapshotMessages(): Message[] {
-    // 图片是 base64 data URL，不写进会话快照；历史只保留文本与工具调用
+    // 图片是 base64 data URL、视频是本地资产引用；都不写进会话快照，历史只保留文本与工具调用
     return this.messages
-      .filter((message) => !(message.role === "user" && message.content.startsWith(IMAGE_TOOL_MESSAGE_PREFIX)))
-      .map(({ images: _images, ...message }) => ({
+      .filter(
+        (message) =>
+          !(
+            message.role === "user" &&
+            (message.content.startsWith(IMAGE_TOOL_MESSAGE_PREFIX) ||
+              message.content.startsWith(VIDEO_TOOL_MESSAGE_PREFIX))
+          ),
+      )
+      .map(({ images: _images, videos: _videos, ...message }) => ({
         ...message,
         toolCalls: message.toolCalls?.map((call) => ({ ...call })),
       }));
@@ -877,10 +892,12 @@ export class AgentRuntime {
     this.activeAllowedTools = allowedTools;
     this.runBudget = { maxSteps: runMaxSteps, maxToolCalls: runMaxToolCalls };
     if (!directRequested) await this.beforeRun?.(input, turnId);
+    const inputVideos = options.videos && options.videos.length > 0 ? options.videos : undefined;
     this.messages.push({
       role: "user",
       content: input,
       ...(images && images.length > 0 ? { images } : {}),
+      ...(inputVideos ? { videos: inputVideos } : {}),
     });
     const fastCall = directRequested ? null : this.localCommand?.(input.trim());
     if (fastCall) {
@@ -965,6 +982,7 @@ export class AgentRuntime {
                 role: "user" as const,
                 content: input,
                 ...(images && images.length > 0 ? { images } : {}),
+                ...(inputVideos ? { videos: inputVideos } : {}),
               },
             ],
             tools: [],
@@ -1482,6 +1500,7 @@ export class AgentRuntime {
       // OpenAI 兼容协议（DeepSeek 等）要求 assistant.tool_calls 后面紧跟每个 call_id 的 tool 消息，
       // 中途插入 user 图片消息会让下一次请求直接 400。
       const deferredImages: Message[] = [];
+      const deferredVideos: Message[] = [];
       // 同一批里互不依赖、可并发的工具调用一起执行（PTC / parallel tool calling）：
       // 模型一次返回多个 tool_call 时，只读/idempotent 工具（以及显式 parallelSafe 的 bash）
       // 并发运行；有写操作/需要审批/预算不足时退回串行，保证顺序与权限语义不变。
@@ -1558,6 +1577,13 @@ export class AgentRuntime {
               images: result.images,
             });
           }
+          if (result.videos?.length) {
+            deferredVideos.push({
+              role: "user",
+              content: VIDEO_TOOL_MESSAGE_PREFIX + `${call.name} 附加的视频`,
+              videos: result.videos,
+            });
+          }
         }
       } else {
         for (let index = 0; index < calls.length; index += 1) {
@@ -1590,11 +1616,19 @@ export class AgentRuntime {
               images: result.images,
             });
           }
+          if (result.videos?.length) {
+            deferredVideos.push({
+              role: "user",
+              content: VIDEO_TOOL_MESSAGE_PREFIX + `${call.name} 附加的视频`,
+              videos: result.videos,
+            });
+          }
           yield { type: "tool_result", call, result };
         }
       }
-      // 本批 tool 结果已经连续写完，再把图片与流式动作观察作为 user 消息补到后面
+      // 本批 tool 结果已经连续写完，再把图片/视频与流式动作观察作为 user 消息补到后面
       this.messages.push(...deferredImages);
+      this.messages.push(...deferredVideos);
       if (streamedResults.length) {
         this.messages.push({
           role: "user",
@@ -1763,15 +1797,44 @@ export class AgentRuntime {
       if (current?.role === "user") messages.push(current);
       else messages.push({ role: "user", content: "" });
       return appendInjected(
-        normalizeToolMessageOrder(this.pruneHistoryImages(messages)),
+        normalizeToolMessageOrder(this.pruneHistoryMedia(messages)),
       );
     }
-    // 历史窗口由宿主投影/折叠；这里只做图片数量裁剪，不改写文字历史。
+    // 历史窗口由宿主投影/折叠；这里只做图片/视频数量裁剪，不改写文字历史。
     return appendInjected(
       normalizeToolMessageOrder(
-        this.pruneHistoryImages([...this.messages], this.maxRequestImages),
+        this.pruneHistoryMedia([...this.messages], this.maxRequestImages, this.maxRequestVideos),
       ),
     );
+  }
+
+  /** 只给模型保留最近若干张图片/条视频；更早的媒体消息降级为文字，避免每步重复发送 */
+  private pruneHistoryMedia(
+    messages: Message[],
+    maxImages = this.maxRequestImages,
+    maxVideos = this.maxRequestVideos,
+  ): Message[] {
+    const afterImages = this.pruneHistoryImages(messages, maxImages);
+    let keptVideos = 0;
+    let prunedVideo = false;
+    const result = [...afterImages];
+    for (let index = result.length - 1; index >= 0; index -= 1) {
+      const message = result[index];
+      if (!message?.videos?.length) continue;
+      if (keptVideos < maxVideos) {
+        keptVideos += 1;
+        continue;
+      }
+      prunedVideo = true;
+      const { videos: _videos, ...rest } = message;
+      result[index] = {
+        ...rest,
+        content: message.content.startsWith(VIDEO_TOOL_MESSAGE_PREFIX)
+          ? "[较早的工具视频已省略；如需再看请调用 video_open 重新附加该视频路径，或使用 video_frames 抽帧]"
+          : `${rest.content}\n[较早的视频输入已省略；如需再次查看，请调用 video_open 传入该视频路径。]`,
+      };
+    }
+    return prunedVideo ? result : afterImages;
   }
 
   /** 只给模型保留最近若干张图片；更早的图片消息降级为文字，避免每步重复发送 base64 图片 */
@@ -2111,23 +2174,38 @@ function preserveProjectedImages(
   previous: readonly Message[],
 ): Message[] {
   const pool = new Map<string, ImageInput[][]>();
+  const videoPool = new Map<string, VideoInput[][]>();
   const keyOf = (message: Message): string =>
     `${message.role}\u0000${message.toolCallId ?? ""}\u0000${message.content}`;
   for (const message of previous) {
-    if (!message.images?.length) continue;
-    const key = keyOf(message);
-    const list = pool.get(key);
-    if (list) list.push(message.images);
-    else pool.set(key, [message.images]);
+    if (message.images?.length) {
+      const key = keyOf(message);
+      const list = pool.get(key);
+      if (list) list.push(message.images);
+      else pool.set(key, [message.images]);
+    }
+    if (message.videos?.length) {
+      const key = keyOf(message);
+      const list = videoPool.get(key);
+      if (list) list.push(message.videos);
+      else videoPool.set(key, [message.videos]);
+    }
   }
-  if (pool.size === 0) return [...projected];
-  // 从尾部配对：相同内容的重复消息（如连续“继续”）优先使用最新那张图，避免旧图贴到新消息上
+  if (pool.size === 0 && videoPool.size === 0) return [...projected];
+  // 从尾部配对：相同内容的重复消息（如连续“继续”）优先使用最新那张图/视频，避免旧媒体贴到新消息上
   const result = [...projected];
   for (let index = result.length - 1; index >= 0; index -= 1) {
     const message = result[index]!;
-    if (message.images?.length) continue;
-    const images = pool.get(keyOf(message))?.pop();
-    if (images) result[index] = { ...message, images };
+    const key = keyOf(message);
+    const images = message.images?.length ? undefined : pool.get(key)?.pop();
+    const videos = message.videos?.length ? undefined : videoPool.get(key)?.pop();
+    if (images || videos) {
+      result[index] = {
+        ...message,
+        ...(images ? { images } : {}),
+        ...(videos ? { videos } : {}),
+      };
+    }
   }
   return result;
 }

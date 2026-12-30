@@ -49,7 +49,7 @@ max_context_chars: 200000        # 默认 200000
 
 界面：左下角「全局设置」。落盘：`~/.hl/web/settings.json`。
 
-- `models` / `model`：可用模型条目与默认模型；每条含 name、provider、model、baseUrl、可选 apiKey、可选 `fallbackApiKeyRef`（保管库备用 Key 引用，主 Key 401 时自动切换）、`supportsImages` 与可选 `pricing`。
+- `models` / `model`：可用模型条目与默认模型；每条含 name、provider、model、baseUrl、可选 apiKey、可选 `fallbackApiKeyRef`（保管库备用 Key 引用，主 Key 401 时自动切换）、`supportsImages`、原生视频字段 `supportsVideo` / `videoTransport`（`auto / openai-video-url / gemini-files / none`）/ `videoMaxBytes` 与可选 `pricing`。视频能力与传输方式详见 [VIDEO.md](VIDEO.md)。
 - `pricing`：每百万 token 单价，币种与填写值一致；只用于全局设置「用量」页估算费用，不影响模型调用。未填或单价全为 0 的模型会列为「未配置单价」。结构：
   - `inputPerMillion`：输入·缓存未命中价（必填）。
   - `cacheReadPerMillion`：输入·缓存命中价；省略时按未命中价计。模型的 `inputTokens` 已包含命中 token，计价时会拆成命中/未命中分别算。
@@ -62,7 +62,7 @@ max_context_chars: 200000        # 默认 200000
 - `hostName`：host 显示名；`uiFontSize`：界面字号（`sm` / `md` / `lg`）；`uiTheme`：界面主题（`light` / `dark` / `system`）。
 - `remoteConnections`：远端 SSH 连接列表（凭证只存保管库引用，见 README「远端工作区（SSH）」）。
 - `computer`：电脑操作设置（`mode` / `aiCanChangeMode` / `toolMode` / `defaultScale` / `typingIntervalMs` / `scrollUnits` / `stopHotkey` / `takeoverMinutes` / `takeoverMessage` / `approveObserve` / `cdpPort`），字段与默认值见 [COMPUTER.md](COMPUTER.md)；`PATCH /api/settings` 对其采用部分更新与严格校验。
-- `runtime`：运行环境与后台任务设置（bash/WSL、本地 OCR、无头浏览器、搜索端点、向量检索、后台自进化与历史保留）；`embeddingApiKey` 只保存在宿主，接口只返回 `hasEmbeddingApiKey`。
+- `runtime`：运行环境与后台任务设置（bash/WSL、本地 OCR、ffmpeg/ffprobe 路径、无头浏览器、搜索端点、向量检索、后台自进化与历史保留）；`embeddingApiKey` 只保存在宿主，接口只返回 `hasEmbeddingApiKey`。
 
 ## 3. 每 Bot 设置
 
@@ -118,6 +118,7 @@ Bot 身份在 `~/.hl/bots/<id>/bot.json`；运行设置在 `~/.hl/web/bots/<id>/
 | `HL_DESKTOP_ALLOW_CAPTURE=1` | 兼容兜底：允许截屏/录屏拍到桌面窗口；界面开关为「桌面端 → 截屏时自动隐藏窗口」（默认开启隐藏） |
 | `HL_DESKTOP_BASH=0` | 兼容兜底：关闭 bash 工具；界面开关为「运行环境 → 启用 bash 工具」 |
 | `HL_BASH_PATH` | 兼容兜底：Windows 上 bash 工具使用的 Git Bash 路径；界面在「运行环境」 |
+| `HL_FFMPEG_PATH` / `HL_FFPROBE_PATH` | 兼容兜底：视频处理使用的 ffmpeg/ffprobe 路径；留空自动使用桌面端内置或系统安装；界面在「运行环境」 |
 | `HL_WSL_DISTRO` | 兼容兜底：WSL 发行版；界面在「运行环境」 |
 | `HL_WSL_KEEPALIVE=0` | 兼容兜底：关闭 WSL 默认发行版保活；界面开关在「运行环境」 |
 | `HL_BROWSER_PROXY` / `HL_BROWSER_PROXY_BYPASS` | 兼容兜底：桌面内置浏览器代理与绕过规则；界面在「桌面端」 |

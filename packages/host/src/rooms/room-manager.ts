@@ -6,10 +6,12 @@
  */
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type { Message, ImageInput } from "@hl/ai";
+import type { Message, ImageInput, VideoInput } from "@hl/ai";
 import type { RunEvent } from "@hl/agent-core";
 import {
   HttpError,
+  providerSupportsImages,
+  providerSupportsVideo,
   type AttachmentView,
   type Principal,
   type RoomApprovalView,
@@ -1201,9 +1203,15 @@ export class RoomManager {
     let session: RoomSessionRecord | null = null;
     let stagedText = "";
     let images: ImageInput[] = [];
+    let videos: VideoInput[] = [];
     try {
       const created = await this.manager.createRoomRuntimeFor(turn.botId);
       runtime = created.runtime;
+      const modelEntry = this.manager.modelEntry(created.profile.model);
+      const supportsVideo =
+        modelEntry.supportsVideo ?? providerSupportsVideo(modelEntry.provider, modelEntry.model);
+      const supportsImages =
+        modelEntry.supportsImages ?? providerSupportsImages(modelEntry.provider, modelEntry.model);
       const sessionId = member.sessionId;
       session = await this.store.readSession(room.id, sessionId);
       if (!session) {
@@ -1228,10 +1236,15 @@ export class RoomManager {
         botName: created.botName,
         memoryText: created.memoryText,
         knowledgeText: created.knowledgeText,
+        workspace: created.profile.workspace,
+        supportsVideo,
+        supportsImages,
+        ...(modelEntry.videoMaxBytes !== undefined ? { videoMaxBytes: modelEntry.videoMaxBytes } : {}),
       });
       historySeq = prepared.historySeq;
       stagedText = prepared.attachmentsText;
       images = prepared.images;
+      videos = prepared.videos ?? [];
       runtime.setDynamicContext(prepared.dynamicContext);
       removeApprovalHandler = this.manager.setRoomApprovalHandler(turn.botId, (tool, risk, input) =>
         this.requestApproval(room.id, root.id, turn, tool, risk, input, run),
@@ -1245,6 +1258,7 @@ export class RoomManager {
         mode: "task",
         maxSteps: profile.maxSteps,
         maxToolCalls: profile.maxToolCalls,
+        ...(videos.length > 0 ? { videos } : {}),
       });
       for await (const event of events as AsyncGenerator<RunEvent>) {
         if (event.type === "text") {
@@ -1501,11 +1515,16 @@ export class RoomManager {
     botName: string;
     memoryText: string;
     knowledgeText: string;
+    workspace?: string;
+    supportsVideo?: boolean;
+    supportsImages?: boolean;
+    videoMaxBytes?: number;
   }): Promise<{
     prompt: string;
     dynamicContext: string;
     attachmentsText: string;
     images: ImageInput[];
+    videos?: VideoInput[];
     historySeq: number;
   }> {
     const { room, root, turn, member, session } = input;
@@ -1588,9 +1607,22 @@ export class RoomManager {
     }
     let attachmentsText = "";
     let images: ImageInput[] = [];
+    let videos: VideoInput[] | undefined;
     if (staged.length > 0) {
-      const prepared = await prepareAttachmentContent(staged, (relative) => this.manager.readUpload(turn.botId, relative));
+      const prepared = await prepareAttachmentContent(
+        staged,
+        (relative) => this.manager.readUpload(turn.botId, relative),
+        {
+          video: {
+            workspace: input.workspace,
+            supportsVideo: input.supportsVideo === true,
+            supportsImages: input.supportsImages === true,
+            ...(input.videoMaxBytes !== undefined ? { videoMaxBytes: input.videoMaxBytes } : {}),
+          },
+        },
+      );
       images = prepared.images;
+      videos = prepared.videos;
       attachmentsText =
         `\n\n【用户本条消息的附件】\n` +
         staged
@@ -1621,7 +1653,7 @@ export class RoomManager {
     ]
       .filter((part) => part !== undefined)
       .join("\n");
-    return { prompt, dynamicContext, attachmentsText, images, historySeq };
+    return { prompt, dynamicContext, attachmentsText, images, ...(videos ? { videos } : {}), historySeq };
   }
 
   // ── 接龙、停止、重试、手动唤醒 ─────────────────────────────────────────────

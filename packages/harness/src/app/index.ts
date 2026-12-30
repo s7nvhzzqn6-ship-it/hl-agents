@@ -15,11 +15,13 @@ import {
   createReadTool,
   createParallelTool,
   createRunScriptTool,
+  createVideoTools,
   createWebSearchTool,
   createWorkspaceSearchTool,
   createWriteTool,
   wslDistro,
   type VaultResolver,
+  type VideoToolsOptions,
   type WorkspaceEnvironment,
 } from "../tools/index.ts";
 
@@ -145,6 +147,8 @@ export interface HarnessOptions {
   webSearchAllowPrivate?: boolean;
   /** 图像生成的模型接口配置；省略时不注册该工具 */
   imageGenerate?: { apiKey: string; baseUrl: string; model: string };
+  /** 视频工具配置（FFmpeg 路径、模型原生视频能力、语音转写回调等） */
+  video?: Omit<VideoToolsOptions, "extraRoots" | "fs" | "logger">;
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
   /** 仅注册这些工具名；undefined 表示全部 */
@@ -462,6 +466,9 @@ export function createHarness(options: HarnessOptions): Harness {
   );
   register(createPlanTool());
   register(createImageViewTool({ extraRoots, fs }));
+  for (const tool of createVideoTools({ ...(options.video ?? {}), extraRoots, fs })) {
+    register(tool);
+  }
   register(createWriteTool({ extraRoots, fs }));
   register(createEditTool({ extraRoots, fs }));
   const rawBashTool = createBashTool({

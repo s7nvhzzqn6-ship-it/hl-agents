@@ -2,7 +2,7 @@
 /** 从 index.ts 拆出的runtime 契约（纯类型/运行时值按域分组）。 */
 
 import { showToolDataList, type PlanStepView, type PlanView, type ToolDataView, type ToolStepView } from "./_conversation.ts";
-import type { ModelProvider } from "./_provider.ts";
+import type { ModelProvider, VideoTransport } from "./_provider.ts";
 import type { ComputerUseSettingsView } from "./_computer.ts";
 
 const TOOL_STEPS_MAX = 80;
@@ -434,6 +434,20 @@ export function providerSupportsImages(provider: ModelProvider, model?: string):
     );
   }
   return false;
+}
+
+/** 供应商默认是否支持原生视频输入；未知模型可在模型设置里手动开启。 */
+export function providerSupportsVideo(provider: ModelProvider, model?: string): boolean {
+  // Gemini 原生视频走 Files API + 原生 generateContent 适配器
+  if (provider === "google") return /gemini/i.test(model ?? "");
+  // Qwen VL/Omni 等 OpenAI 兼容视频模型通过 video_url content part 发送
+  if (provider === "qwen") return /vl|omni|video/i.test(model ?? "");
+  return false;
+}
+
+/** 视频输入默认传输方式：OpenAI 兼容网关用 video_url，Google 用 Files API。 */
+export function providerDefaultVideoTransport(provider: ModelProvider): VideoTransport {
+  return provider === "google" ? "gemini-files" : "openai-video-url";
 }
 
 /** 设置页的供应商预设：选择后自动带出端点与可选模型 */

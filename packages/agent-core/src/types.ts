@@ -1,4 +1,4 @@
-import type { ImageInput, ToolSchema } from "@hl/ai";
+import type { ImageInput, ToolSchema, VideoInput } from "@hl/ai";
 
 export type ToolRisk = "read" | "write" | "destructive";
 
@@ -10,6 +10,8 @@ export interface ToolResult {
   truncated?: boolean;
   /** 工具读到的图片：runtime 会以 user 消息注入，让模型直接看到 */
   images?: ImageInput[];
+  /** 工具附加的原生视频输入（如 video_open 重新打开历史视频） */
+  videos?: VideoInput[];
 }
 
 export interface ToolContext {

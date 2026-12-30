@@ -22,6 +22,11 @@ export interface ModelEntry {
   apiKey?: string;
   fallbackApiKeyRef?: string;
   supportsImages?: boolean;
+  supportsVideo?: boolean;
+  /** 原生视频传输方式；缺省按供应商自动选择 */
+  videoTransport?: import("@hl/contracts").VideoTransport;
+  /** 视频文件大小上限（字节）；缺省 20MB */
+  videoMaxBytes?: number;
   /** 模型上下文窗口（tokens）；用于压缩阈值/上下文预算估算 */
   contextWindow?: number;
   pricing?: UsagePricing;
@@ -131,6 +136,8 @@ export interface SessionState {
 export interface PreparedAttachmentContent {
   text: string;
   images: ImageInput[];
+  /** 原生视频输入（仅当前模型支持视频时生成；持久化时不保存 base64） */
+  videos?: import("@hl/ai").VideoInput[];
 }
 
 /** 创建 Bot runtime 所需的全部输入 */

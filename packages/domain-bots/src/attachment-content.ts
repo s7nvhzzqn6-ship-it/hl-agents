@@ -1,9 +1,39 @@
 import path from "node:path";
 import { inflateRawSync, inflateSync } from "node:zlib";
-import type { ImageInput } from "@hl/ai";
+import type { ImageInput, VideoInput } from "@hl/ai";
 import type { AttachmentView } from "@hl/contracts";
+import {
+  extractCachedFrames,
+  findOrPrepareVideoAsset,
+  formatVideoDurationMs,
+  readFrameDataUrl,
+} from "@hl/harness";
 import type { PreparedAttachmentContent } from "./state-types.ts";
 export type { PreparedAttachmentContent } from "./state-types.ts";
+
+export interface PrepareAttachmentVideoOptions {
+  /** Bot 工作区绝对路径：视频资产缓存落在 <workspace>/.hl/video/<sha256>/ */
+  workspace?: string;
+  /** 当前模型是否支持原生视频输入 */
+  supportsVideo?: boolean;
+  /** 当前模型是否支持图片输入（不支持原生视频时用于关键帧兜底） */
+  supportsImages?: boolean;
+  /** 视频规范化输出大小上限（字节） */
+  videoMaxBytes?: number;
+  videoMaxDurationMs?: number;
+  ffmpegPath?: string;
+  ffprobePath?: string;
+  /** 降级抽帧数量，默认 6 */
+  fallbackFrameCount?: number;
+}
+
+export interface PrepareAttachmentOptions {
+  video?: PrepareAttachmentVideoOptions;
+}
+
+const VIDEO_EXT = new Set([".mp4", ".mov", ".m4v", ".webm", ".mkv", ".ogv", ".3gp"]);
+const DEFAULT_VIDEO_MAX_DURATION_MS = 10 * 60_000;
+const DEFAULT_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
 
 /** 图片转 data URL 的单个上限；更大只保留路径，避免请求体暴涨 */
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -144,12 +174,14 @@ function xlsxText(data: Buffer): string {
   return truncate(rows.join("\n"));
 }
 
-/** 读已上传附件：图片转多模态输入，文本/PDF/Office 提取正文注入消息 */
+/** 读已上传附件：图片/视频转多模态输入，文本/PDF/Office 提取正文注入消息 */
 export async function prepareAttachmentContent(
   attachments: AttachmentView[],
   read: Reader,
+  options: PrepareAttachmentOptions = {},
 ): Promise<PreparedAttachmentContent> {
   const images: ImageInput[] = [];
+  const videos: VideoInput[] = [];
   const blocks: string[] = [];
   let total = 0;
 
@@ -157,12 +189,18 @@ export async function prepareAttachmentContent(
     const ext = path.extname(attachment.path).toLowerCase();
     const isImage = attachment.mime.startsWith("image/") ||
       [".png", ".jpg", ".jpeg", ".gif", ".webp"].includes(ext);
+    const isVideo = attachment.mime.startsWith("video/") || VIDEO_EXT.has(ext);
     let file: { data: Buffer; mime: string };
-    try {
-      file = await read(attachment.path);
-    } catch {
-      blocks.push(`\n\n[附件内容] ${attachment.name}：读取失败，请按路径自行读取。`);
-      continue;
+    if (isVideo) {
+      // 视频按路径交给 ffmpeg 流式处理，不把整段视频读入内存
+      file = { data: Buffer.alloc(0), mime: attachment.mime || "video/mp4" };
+    } else {
+      try {
+        file = await read(attachment.path);
+      } catch {
+        blocks.push(`\n\n[附件内容] ${attachment.name}：读取失败，请按路径自行读取。`);
+        continue;
+      }
     }
 
     if (isImage) {
@@ -171,6 +209,91 @@ export async function prepareAttachmentContent(
         images.push({ url: `data:${mime};base64,${file.data.toString("base64")}`, detail: "auto" });
       } else {
         blocks.push(`\n\n[附件内容] ${attachment.name}：图片超过 8MB，已跳过视觉输入。`);
+      }
+      continue;
+    }
+
+    if (isVideo) {
+      const videoOptions = options.video ?? {};
+      if (!videoOptions.workspace) {
+        blocks.push(
+          `\n\n[视频附件] ${attachment.name}：当前环境未提供视频处理工作区，视频已保存在 ${attachment.path}，可稍后在支持视频的模型中重新查看。`,
+        );
+        continue;
+      }
+      try {
+        const targetMaxBytes =
+          videoOptions.videoMaxBytes ??
+          (videoOptions.supportsVideo ? DEFAULT_VIDEO_MAX_BYTES : undefined);
+        const asset = await findOrPrepareVideoAsset(
+          videoOptions.workspace,
+          path.resolve(videoOptions.workspace, attachment.path),
+          {
+            name: attachment.name,
+            mime: attachment.mime || file.mime,
+            maxDurationMs: videoOptions.videoMaxDurationMs ?? DEFAULT_VIDEO_MAX_DURATION_MS,
+            ...(targetMaxBytes !== undefined ? { maxBytes: targetMaxBytes } : {}),
+            ...(videoOptions.ffmpegPath || videoOptions.ffprobePath
+              ? {
+                  tools: {
+                    ...(videoOptions.ffmpegPath ? { ffmpegPath: videoOptions.ffmpegPath } : {}),
+                    ...(videoOptions.ffprobePath ? { ffprobePath: videoOptions.ffprobePath } : {}),
+                  },
+                }
+              : {}),
+          },
+        );
+        const metaLine =
+          `${formatVideoDurationMs(asset.durationMs)} · ${asset.displayWidth}×${asset.displayHeight}` +
+          `${asset.fps ? ` · ${asset.fps}fps` : ""} · ${asset.hasAudio ? "有音轨" : "无音轨"}` +
+          ` · ${Math.round(asset.normalizedSizeBytes / 1024)} KB`;
+        if (videoOptions.supportsVideo) {
+          videos.push({
+            artifactId: asset.id,
+            path: asset.normalizedPath,
+            mime: "video/mp4",
+            name: attachment.name,
+            durationMs: asset.durationMs,
+            width: asset.displayWidth,
+            height: asset.displayHeight,
+            ...(asset.fps !== undefined ? { fps: asset.fps } : {}),
+          });
+          blocks.push(
+            `\n\n[视频附件] ${attachment.name}（${metaLine}）：已作为原生视频输入附加。` +
+              `工作区缓存路径：${asset.normalizedRelativePath}；后续需要再次查看时可调用 video_open 传入该路径。`,
+          );
+        } else if (videoOptions.supportsImages) {
+          const frameCount = Math.max(1, Math.min(12, videoOptions.fallbackFrameCount ?? 6));
+          const frames = await extractCachedFrames(asset, {
+            count: frameCount,
+            maxWidth: 768,
+            ...(videoOptions.ffmpegPath || videoOptions.ffprobePath
+              ? {
+                  tools: {
+                    ...(videoOptions.ffmpegPath ? { ffmpegPath: videoOptions.ffmpegPath } : {}),
+                    ...(videoOptions.ffprobePath ? { ffprobePath: videoOptions.ffprobePath } : {}),
+                  },
+                }
+              : {}),
+          });
+          for (const frame of frames) {
+            images.push({ url: await readFrameDataUrl(frame), detail: "auto" });
+          }
+          blocks.push(
+            `\n\n[视频附件] ${attachment.name}（${metaLine}）：当前模型未开启原生视频输入，已改用 ${frames.length} 张关键帧分析（时间点：${frames.map((frame) => `${(frame.timeMs / 1000).toFixed(1)}s`).join("、")}）。` +
+              `如需精确查看某个时间点，可调用 video_frames；缓存路径：${asset.normalizedRelativePath}。`,
+          );
+        } else {
+          blocks.push(
+            `\n\n[视频附件] ${attachment.name}（${metaLine}）：当前模型未开启视频/图片输入，视频未发送给模型。` +
+              `工作区缓存路径：${asset.normalizedRelativePath}；如需分析请切换到支持视频或视觉的模型。`,
+          );
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        blocks.push(
+          `\n\n[视频附件] ${attachment.name}：视频处理失败（${message}）。文件仍在工作区：${attachment.path}，本次未发送视频内容。`,
+        );
       }
       continue;
     }
@@ -197,5 +320,5 @@ export async function prepareAttachmentContent(
     total += block.length;
   }
 
-  return { images, text: blocks.join("") };
+  return { images, ...(videos.length > 0 ? { videos } : {}), text: blocks.join("") };
 }

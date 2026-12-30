@@ -11,6 +11,8 @@
     }
   },
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^1.4.1",
     "@hl/agent-core": "workspace:*",
     "@hl/ai": "workspace:*",
     "@hl/contracts": "workspace:*",

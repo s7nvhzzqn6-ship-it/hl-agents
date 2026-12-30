@@ -1,7 +1,32 @@
 import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+
+const require = createRequire(import.meta.url);
+
+/** 把宿主视频处理依赖的 ffmpeg/ffprobe 复制到 dist/bin，供 electron-builder 作为 extraResources 打包 */
+async function copyVideoBinaries(distDir) {
+  const binDir = path.join(distDir, "bin");
+  await mkdir(binDir, { recursive: true });
+  const exe = (name) => (process.platform === "win32" ? `${name}.exe` : name);
+  const pairs = [
+    ["@ffmpeg-installer/ffmpeg", exe("ffmpeg")],
+    ["@ffprobe-installer/ffprobe", exe("ffprobe")],
+  ];
+  for (const [pkg, name] of pairs) {
+    try {
+      const resolved = require(pkg);
+      const source = typeof resolved === "string" ? resolved : resolved?.path;
+      if (typeof source === "string" && source) {
+        await copyFile(source, path.join(binDir, name));
+      }
+    } catch {
+      // 可选：本机未安装时宿主仍可回退系统 ffmpeg
+    }
+  }
+}
 
 const PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_DIR = path.join(PACKAGE_DIR, "dist");
@@ -41,6 +66,7 @@ export async function buildMain() {
   };
 
   await mkdir(DIST_DIR, { recursive: true });
+  await copyVideoBinaries(DIST_DIR);
   await copyFile(path.join(PACKAGE_DIR, "static/connect.html"), path.join(DIST_DIR, "connect.html"));
   await copyFile(path.join(PACKAGE_DIR, "static/setup.html"), path.join(DIST_DIR, "setup.html"));
   await copyFile(path.join(PACKAGE_DIR, "static/remote.html"), path.join(DIST_DIR, "remote.html"));

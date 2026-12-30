@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ImageInput, Message } from "@hl/ai";
+import type { ImageInput, Message, VideoInput } from "@hl/ai";
 import type {
   AttachmentView,
   ConversationMeta,
@@ -17,7 +17,7 @@ import type { LearningPreferenceStore } from "@hl/domain-intelligence";
 import type { ConversationStore } from "./store.ts";
 import { prepareAttachmentContent } from "./attachment-content.ts";
 import type { DelegationBackfillBook } from "./delegation-backfill.ts";
-import { buildDelegationBrief, HttpError, stripLeadingBotMention, TURN_INPUT_MAX_CHARS } from "@hl/contracts";
+import { buildDelegationBrief, HttpError, providerSupportsImages, providerSupportsVideo, stripLeadingBotMention, TURN_INPUT_MAX_CHARS } from "@hl/contracts";
 import { isCompactCommand } from "./turn-runner.ts";
 import { resumeContextFor } from "./resume.ts";
 import {
@@ -136,6 +136,7 @@ interface Ctx {
   logger?: (event: Record<string, unknown>) => void;
   isClosing(): boolean;
   ensureState(botId: string): Promise<ConversationState>;
+  modelEntry(name: string): import("./settings.ts").ModelEntry;
   normalizeAttachments(botId: string, raw: unknown): Promise<AttachmentView[]>;
   readUpload(botId: string, relative: string): Promise<{ data: Buffer; mime: string }>;
   prefetchHistoryFor(
@@ -166,6 +167,7 @@ interface Ctx {
     controller: AbortController,
     images?: ImageInput[],
     executionPlan?: ExecutionPlan,
+    videos?: VideoInput[],
   ): Promise<void>;
   saveNow(state: ConversationState): Promise<void>;
   broadcast(state: ConversationState, make: (seq: number) => ServerEvent): void;
@@ -574,8 +576,20 @@ export const turnStart = {
     const state = await this.ensureState(botId);
     let text = typeof input === "string" ? input.trim() : "";
     let attachments = await this.normalizeAttachments(botId, options.attachments);
-    let attachmentContent = await prepareAttachmentContent(attachments, (relative) =>
-      this.readUpload(botId, relative),
+    const modelEntry = this.modelEntry(state.profile.model);
+    const supportsVideo = modelEntry.supportsVideo ?? providerSupportsVideo(modelEntry.provider, modelEntry.model);
+    const supportsImages = modelEntry.supportsImages ?? providerSupportsImages(modelEntry.provider, modelEntry.model);
+    let attachmentContent = await prepareAttachmentContent(
+      attachments,
+      (relative) => this.readUpload(botId, relative),
+      {
+        video: {
+          workspace: state.profile.workspace,
+          supportsVideo,
+          supportsImages,
+          ...(modelEntry.videoMaxBytes !== undefined ? { videoMaxBytes: modelEntry.videoMaxBytes } : {}),
+        },
+      },
     );
     // 排队任务真正开始执行时，复用入队时已经预处理好的输入与附件。
     const resumeIndex = options.resumeQueuedTurnId
@@ -1077,6 +1091,7 @@ export const turnStart = {
         controller,
         attachmentContent.images,
         executionPlan,
+        attachmentContent.videos,
       );
       this.broadcastHost({
         type: "bot.changed",

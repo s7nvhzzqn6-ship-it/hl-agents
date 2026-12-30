@@ -20,6 +20,10 @@ export interface RuntimeSettings {
   ocrEnabled: boolean;
   /** 本地 OCR 使用的 Python 路径；空字符串自动探测 */
   ocrPython: string;
+  /** 自定义 ffmpeg 路径；空字符串自动探测（内置/依赖/PATH） */
+  ffmpegPath: string;
+  /** 自定义 ffprobe 路径；空字符串自动探测 */
+  ffprobePath: string;
   /** Web/API 无头浏览器运行时开关（重启后生效） */
   headlessBrowser: boolean;
   /** 无头浏览器持久化 profile 目录 */

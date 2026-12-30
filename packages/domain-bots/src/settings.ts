@@ -102,6 +102,8 @@ export function defaultRuntimeSettings(env: NodeJS.ProcessEnv = process.env): Ru
     bashPath: env.HL_BASH_PATH?.trim() ?? "",
     ocrEnabled: env.HL_OCR_DISABLED !== "1",
     ocrPython: env.HL_OCR_PYTHON?.trim() ?? "",
+    ffmpegPath: env.HL_FFMPEG_PATH?.trim() ?? "",
+    ffprobePath: env.HL_FFPROBE_PATH?.trim() ?? "",
     headlessBrowser: headlessRaw === "1" || headlessRaw === "true" || headlessRaw === "yes",
     headlessBrowserProfile: env.HL_HEADLESS_BROWSER_PROFILE?.trim() ?? "",
     searchBaseUrl: env.HL_SEARCH_BASE_URL?.trim() ?? "",
@@ -153,6 +155,8 @@ export function normalizeRuntimeSettings(
     bashPath: text("bashPath", fallback.bashPath, 1000),
     ocrEnabled: bool("ocrEnabled", fallback.ocrEnabled),
     ocrPython: text("ocrPython", fallback.ocrPython, 1000),
+    ffmpegPath: text("ffmpegPath", fallback.ffmpegPath, 1000),
+    ffprobePath: text("ffprobePath", fallback.ffprobePath, 1000),
     headlessBrowser: bool("headlessBrowser", fallback.headlessBrowser),
     headlessBrowserProfile: text(
       "headlessBrowserProfile",
@@ -200,6 +204,8 @@ export function applyRuntimeEnvSettings(
   putOrDelete("HL_BASH_PATH", runtime.bashPath.trim());
   putOrDelete("HL_OCR_DISABLED", runtime.ocrEnabled ? "" : "1");
   putOrDelete("HL_OCR_PYTHON", runtime.ocrPython.trim());
+  putOrDelete("HL_FFMPEG_PATH", runtime.ffmpegPath.trim());
+  putOrDelete("HL_FFPROBE_PATH", runtime.ffprobePath.trim());
 }
 
 /** 公开给设置视图的运行配置：隐藏密钥明文，只保留是否已配置。 */
@@ -965,6 +971,22 @@ export function normalizeModelEntries(
         : undefined;
     const supportsImages =
       typeof raw.supportsImages === "boolean" ? raw.supportsImages : undefined;
+    const supportsVideo =
+      typeof raw.supportsVideo === "boolean" ? raw.supportsVideo : undefined;
+    const videoTransport =
+      raw.videoTransport === "auto" ||
+      raw.videoTransport === "openai-video-url" ||
+      raw.videoTransport === "gemini-files" ||
+      raw.videoTransport === "none"
+        ? raw.videoTransport
+        : undefined;
+    const videoMaxBytes =
+      typeof raw.videoMaxBytes === "number" &&
+      Number.isFinite(raw.videoMaxBytes) &&
+      raw.videoMaxBytes >= 1024 * 1024 &&
+      raw.videoMaxBytes <= 1024 * 1024 * 1024
+        ? Math.floor(raw.videoMaxBytes)
+        : undefined;
     const contextWindow =
       typeof raw.contextWindow === "number" &&
       Number.isFinite(raw.contextWindow) &&
@@ -982,6 +1004,9 @@ export function normalizeModelEntries(
       apiKey,
       ...(fallbackApiKeyRef ? { fallbackApiKeyRef } : {}),
       ...(supportsImages === undefined ? {} : { supportsImages }),
+      ...(supportsVideo === undefined ? {} : { supportsVideo }),
+      ...(videoTransport === undefined ? {} : { videoTransport }),
+      ...(videoMaxBytes === undefined ? {} : { videoMaxBytes }),
       ...(contextWindow === undefined ? {} : { contextWindow }),
       ...(pricing ? { pricing } : {}),
       ...(headers ? { headers } : {}),

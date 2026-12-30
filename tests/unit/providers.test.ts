@@ -20,7 +20,12 @@ import {
 import type { ProviderEvent } from "@hl/ai";
 import { loadConfig } from "@hl/harness";
 import { normalizeModelEntries } from "@hl/host";
-import { providerSupportsImages, type ModelProvider } from "@hl/contracts";
+import {
+  providerDefaultVideoTransport,
+  providerSupportsImages,
+  providerSupportsVideo,
+  type ModelProvider,
+} from "@hl/contracts";
 
 const STREAM = [
   'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n',
@@ -111,6 +116,51 @@ test("providers: 模型条目保留图片输入开关", () => {
   );
   assert.equal(entries[0]?.supportsImages, true);
   assert.equal(entries[1]?.supportsImages, undefined);
+});
+
+test("providers: 模型条目保留视频能力配置，默认能力与传输方式按供应商判断", () => {
+  const entries = normalizeModelEntries(
+    [
+      {
+        name: "gemini",
+        provider: "google",
+        model: "gemini-2.5-flash",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+        supportsVideo: true,
+        videoTransport: "gemini-files",
+        videoMaxBytes: 30 * 1024 * 1024,
+      },
+      {
+        name: "qwen-video",
+        provider: "qwen",
+        model: "qwen3-vl-plus",
+        baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        supportsVideo: true,
+      },
+      {
+        name: "invalid-transport",
+        provider: "deepseek",
+        model: "deepseek-chat",
+        baseUrl: "https://api.deepseek.com",
+        videoTransport: "bogus",
+      },
+    ],
+    [],
+    { baseUrl: "https://api.deepseek.com", model: "deepseek-chat" },
+  );
+  assert.equal(entries[0]?.supportsVideo, true);
+  assert.equal(entries[0]?.videoTransport, "gemini-files");
+  assert.equal(entries[0]?.videoMaxBytes, 30 * 1024 * 1024);
+  assert.equal(entries[1]?.supportsVideo, true);
+  assert.equal(entries[1]?.videoTransport, undefined);
+  assert.equal(entries[2]?.videoTransport, undefined);
+
+  assert.equal(providerSupportsVideo("google", "gemini-2.5-flash"), true);
+  assert.equal(providerSupportsVideo("qwen", "qwen3-vl-plus"), true);
+  assert.equal(providerSupportsVideo("qwen", "qwen4-max"), false);
+  assert.equal(providerSupportsVideo("deepseek", "deepseek-flash"), false);
+  assert.equal(providerDefaultVideoTransport("google"), "gemini-files");
+  assert.equal(providerDefaultVideoTransport("qwen"), "openai-video-url");
 });
 
 test("providers: 图片输入的默认能力按供应商与模型判断", () => {

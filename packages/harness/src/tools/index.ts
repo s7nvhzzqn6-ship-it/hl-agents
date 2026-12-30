@@ -74,6 +74,7 @@ export {
 } from "./vault-inject.ts";
 export type { VaultInjectInput, ResolvedVault } from "./vault-inject.ts";
 export { createImageViewTool } from "./image-view.ts";
+export { createVideoTools, type VideoToolsOptions } from "./video.ts";
 export { PathFailure, resolveWorkspacePath, atomicWrite } from "./paths.ts";
 export {
   isWslUncPath,

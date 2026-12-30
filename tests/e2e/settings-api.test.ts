@@ -85,6 +85,21 @@ test("settings api: 全局设置校验、更新并落盘", async () => {
   assert.equal(noKey.json.ok, false);
   assert.equal(noKey.json.error.code, "AUTH_REQUIRED");
 
+  const videoInvalid = await call(h.server, h.cookie, "/api/settings/models/test-video", "POST", {});
+  assert.equal(videoInvalid.status, 200);
+  assert.equal(videoInvalid.json.ok, false);
+  assert.equal(videoInvalid.json.error.code, "INVALID_INPUT");
+  const videoDisabled = await call(h.server, h.cookie, "/api/settings/models/test-video", "POST", {
+    provider: "google",
+    model: "gemini-test",
+    baseUrl: "http://127.0.0.1:1",
+    apiKey: "test-key",
+    supportsVideo: false,
+  });
+  assert.equal(videoDisabled.status, 200);
+  assert.equal(videoDisabled.json.ok, false);
+  assert.equal(videoDisabled.json.error.code, "VIDEO_NOT_ENABLED");
+
   const workspace2 = path.join(h.dir, "workspace-2");
   await mkdir(workspace2, { recursive: true });
   const updated = await call(h.server, h.cookie, "/api/settings", "PATCH", {

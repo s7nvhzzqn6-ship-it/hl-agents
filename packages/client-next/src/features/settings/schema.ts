@@ -151,6 +151,8 @@ export type RuntimeDraft = {
   bashPath: string;
   ocrEnabled: boolean;
   ocrPython: string;
+  ffmpegPath: string;
+  ffprobePath: string;
   headlessBrowser: boolean;
   headlessBrowserProfile: string;
   searchBaseUrl: string;
@@ -184,6 +186,8 @@ export function runtimeDraftFrom(runtime: RuntimeSettingsView): RuntimeDraft {
     bashPath: runtime.bashPath,
     ocrEnabled: runtime.ocrEnabled,
     ocrPython: runtime.ocrPython,
+    ffmpegPath: runtime.ffmpegPath ?? "",
+    ffprobePath: runtime.ffprobePath ?? "",
     headlessBrowser: runtime.headlessBrowser,
     headlessBrowserProfile: runtime.headlessBrowserProfile,
     searchBaseUrl: runtime.searchBaseUrl,

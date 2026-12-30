@@ -5018,6 +5018,12 @@ if (url.pathname === "/api/settings/models/test") {
   sendJson(res, 200, await ctx.manager.testModel(body));
   return true;
 }
+if (url.pathname === "/api/settings/models/test-video") {
+  if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
+  const body = await readJson(req);
+  sendJson(res, 200, await ctx.manager.testModelVideo(body));
+  return true;
+}
 if (url.pathname === "/api/voice/test/tts") {
   if (method !== "POST") throw new HttpError(405, "METHOD_NOT_ALLOWED", "method not allowed");
   requireRole(ctx, req, "node:manage");

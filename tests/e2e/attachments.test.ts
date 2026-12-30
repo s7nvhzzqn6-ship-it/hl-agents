@@ -178,7 +178,7 @@ test("attachments: upload, serve, inject into model input and read by tools", as
   assert.equal(firstUser!.images?.length, 1);
   assert.match(firstUser!.images![0]!.url, /^data:image\/png;base64,/);
   assert.match(firstUser!.content, /\[附件内容\] notes\.txt:\nhello attachment/);
-  assert.match(firstUser!.content, /clip\.mp4：暂不支持自动提取/);
+  assert.match(firstUser!.content, /clip\.mp4：视频处理失败/);
 
   const secondRequest = provider.requests[1];
   assert.ok(secondRequest);

@@ -3,7 +3,13 @@ import path from "node:path";
 import type { Tool } from "@hl/agent-core";
 import type { AppConfig, BrowserControl, BrowserRuntime } from "@hl/harness";
 import { runtimeWorkspace } from "@hl/harness";
-import { COMPUTER_TASK_TOOL_NAME, DEFAULT_BOT_CAPABILITY, providerSupportsImages } from "@hl/contracts";
+import {
+  COMPUTER_TASK_TOOL_NAME,
+  DEFAULT_BOT_CAPABILITY,
+  providerDefaultVideoTransport,
+  providerSupportsImages,
+  providerSupportsVideo,
+} from "@hl/contracts";
 import type {
   BotCapabilityPack,
   BotDetail,
@@ -483,6 +489,9 @@ export const botViews = {
         ...(model.fallbackApiKeyRef ? { fallbackApiKeyRef: model.fallbackApiKeyRef } : {}),
         ...(model.headers ? { headers: model.headers } : {}),
         supportsImages: model.supportsImages ?? providerSupportsImages(model.provider, model.model),
+        supportsVideo: model.supportsVideo ?? providerSupportsVideo(model.provider, model.model),
+        videoTransport: model.videoTransport ?? providerDefaultVideoTransport(model.provider),
+        ...(model.videoMaxBytes ? { videoMaxBytes: model.videoMaxBytes } : {}),
         ...(model.pricing ? { pricing: model.pricing } : {}),
       })),
       model: this.model,

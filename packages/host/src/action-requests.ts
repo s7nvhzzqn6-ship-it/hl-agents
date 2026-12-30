@@ -59,7 +59,8 @@ export function actionArgsHash(toolName: string, input: unknown): string {
 
 const READ_TOOL_PREFIXES = [
   "read", "browser", "browser_read", "browser_snapshot", "browser_screenshot", "browser_observe", "browser_wait",
-  "browser_tabs", "web_search", "workspace_search", "image_view", "history_search", "knowledge_search", "knowledge_read",
+  "browser_tabs", "web_search", "workspace_search", "image_view", "video_probe", "video_frames", "video_open",
+  "video_transcribe", "history_search", "knowledge_search", "knowledge_read",
   "knowledge_list", "knowledge_view", "vault_list", "note_read", "note_list", "matter_list", "matter_get", "bot_list",
   "schedule_list", "workflow_list", "gateway_friends", "mcp_list", "mcp_test", "list", "get", "search", "find", "query",
   "status", "profile_read",

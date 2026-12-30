@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   MODEL_PROVIDER_PRESETS,
+  providerDefaultVideoTransport,
   providerSupportsImages,
+  providerSupportsVideo,
   type ModelEntryView,
   type ModelProvider,
   type SettingsView,
   type UsagePricing,
+  type VideoTransport,
 } from "@hl/contracts";
 import { api } from "../../../core/index.ts";
 import { Button, Checkbox, Input, Select } from "../../../ui/kit/index.ts";
@@ -27,6 +30,9 @@ interface ModelForm {
   apiKey: string;
   fallbackApiKeyRef: string;
   supportsImages: boolean;
+  supportsVideo: boolean;
+  videoTransport: VideoTransport;
+  videoMaxBytesMb: string;
   contextWindow: string;
   inputPrice: string;
   cachePrice: string;
@@ -57,6 +63,9 @@ function emptyForm(): ModelForm {
     apiKey: "",
     fallbackApiKeyRef: "",
     supportsImages: providerSupportsImages(DEFAULT_PROVIDER, firstModel),
+    supportsVideo: providerSupportsVideo(DEFAULT_PROVIDER, firstModel),
+    videoTransport: providerDefaultVideoTransport(DEFAULT_PROVIDER),
+    videoMaxBytesMb: "",
     contextWindow: "",
     inputPrice: "",
     cachePrice: "",
@@ -77,6 +86,9 @@ function formFromEntry(entry: ModelEntryView): ModelForm {
     apiKey: "",
     fallbackApiKeyRef: entry.fallbackApiKeyRef ?? "",
     supportsImages: entry.supportsImages,
+    supportsVideo: entry.supportsVideo,
+    videoTransport: entry.videoTransport,
+    videoMaxBytesMb: entry.videoMaxBytes ? String(Math.round((entry.videoMaxBytes / (1024 * 1024)) * 10) / 10) : "",
     contextWindow: entry.contextWindow ? String(entry.contextWindow) : "",
     inputPrice: entry.pricing ? String(entry.pricing.inputPerMillion) : "",
     cachePrice:
@@ -102,6 +114,9 @@ function toModelInput(entry: ModelEntryView): ModelUpdateInput {
     baseUrl: entry.baseUrl,
     fallbackApiKeyRef: entry.fallbackApiKeyRef ?? "",
     supportsImages: entry.supportsImages,
+    supportsVideo: entry.supportsVideo,
+    videoTransport: entry.videoTransport,
+    ...(entry.videoMaxBytes ? { videoMaxBytes: entry.videoMaxBytes } : {}),
     ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
     ...(entry.pricing ? { pricing: entry.pricing } : {}),
   };
@@ -169,6 +184,8 @@ export function ModelEditorModal({
   const [error, setError] = useState<string | null>(null);
   const [testBusy, setTestBusy] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [videoTestBusy, setVideoTestBusy] = useState(false);
+  const [videoTestResult, setVideoTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -176,12 +193,13 @@ export function ModelEditorModal({
     setForm(existing ? formFromEntry(existing) : emptyForm());
     setError(null);
     setTestResult(null);
+    setVideoTestResult(null);
     setBusy(false);
   }, [open, existing]);
 
   const patch = (next: Partial<ModelForm>): void => setForm((current) => ({ ...current, ...next }));
 
-  const busyNow = busy || saving || testBusy;
+  const busyNow = busy || saving || testBusy || videoTestBusy;
 
   async function testConnection(): Promise<void> {
     const model = form.model.trim();
@@ -214,6 +232,51 @@ export function ModelEditorModal({
       setTestResult({ ok: false, message: errorMessage(caught) });
     } finally {
       setTestBusy(false);
+    }
+  }
+
+  async function testVideo(): Promise<void> {
+    const model = form.model.trim();
+    const baseUrl = form.baseUrl.trim();
+    if (!model || !/^https?:\/\//.test(baseUrl)) {
+      setVideoTestResult({ ok: false, message: "请先填写模型 ID 与合法接口地址（http/https）" });
+      return;
+    }
+    let videoMaxBytes: number | undefined;
+    const rawVideoMb = form.videoMaxBytesMb.trim();
+    if (rawVideoMb) {
+      const parsedMb = Number(rawVideoMb);
+      if (Number.isFinite(parsedMb) && parsedMb >= 1 && parsedMb <= 1024) {
+        videoMaxBytes = Math.round(parsedMb * 1024 * 1024);
+      }
+    }
+    setVideoTestBusy(true);
+    setVideoTestResult(null);
+    try {
+      const result = await api.testModelVideo({
+        ...(existing?.name ? { name: existing.name } : {}),
+        provider: form.provider,
+        model,
+        baseUrl,
+        ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
+        supportsVideo: form.supportsVideo,
+        videoTransport: form.videoTransport,
+        ...(videoMaxBytes !== undefined ? { videoMaxBytes } : {}),
+      });
+      setVideoTestResult(
+        result.ok
+          ? { ok: true, message: `视频输入测试成功 · ${result.latencyMs} ms` }
+          : {
+              ok: false,
+              message:
+                (result.error?.code ? `${result.error.code} · ` : "") +
+                (result.error?.message ?? "视频输入测试失败"),
+            },
+      );
+    } catch (caught) {
+      setVideoTestResult({ ok: false, message: errorMessage(caught) });
+    } finally {
+      setVideoTestBusy(false);
     }
   }
 
@@ -250,12 +313,25 @@ export function ModelEditorModal({
       setError(errorMessage(caught));
       return;
     }
+    let videoMaxBytes: number | undefined;
+    const rawVideoMb = form.videoMaxBytesMb.trim();
+    if (rawVideoMb) {
+      const parsedMb = Number(rawVideoMb);
+      if (!Number.isFinite(parsedMb) || parsedMb < 1 || parsedMb > 1024) {
+        setError("视频大小上限需为 1–1024 MB 的数字");
+        return;
+      }
+      videoMaxBytes = Math.round(parsedMb * 1024 * 1024);
+    }
     const entry: ModelUpdateInput = {
       name,
       provider: form.provider,
       model,
       baseUrl,
       supportsImages: form.supportsImages,
+      supportsVideo: form.supportsVideo,
+      videoTransport: form.videoTransport,
+      ...(videoMaxBytes !== undefined ? { videoMaxBytes } : {}),
       ...(contextWindow ? { contextWindow } : {}),
       ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
       fallbackApiKeyRef: form.fallbackApiKeyRef.trim(),
@@ -316,6 +392,17 @@ export function ModelEditorModal({
           >
             测试连接
           </Button>
+          {form.supportsVideo ? (
+            <Button
+              variant="secondary"
+              className="min-h-10 sm:min-h-8"
+              loading={videoTestBusy}
+              disabled={busyNow}
+              onClick={() => void testVideo()}
+            >
+              测试视频
+            </Button>
+          ) : null}
           <Button
             variant="primary"
             className="min-h-10 sm:min-h-8"
@@ -342,6 +429,8 @@ export function ModelEditorModal({
                 baseUrl: nextPreset.baseUrl,
                 model: nextModel,
                 supportsImages: providerSupportsImages(provider, nextModel),
+                supportsVideo: providerSupportsVideo(provider, nextModel),
+                videoTransport: providerDefaultVideoTransport(provider),
               });
             }}
           >
@@ -373,6 +462,7 @@ export function ModelEditorModal({
               patch({
                 model: nextModel,
                 supportsImages: providerSupportsImages(form.provider, nextModel),
+                supportsVideo: providerSupportsVideo(form.provider, nextModel),
               });
             }}
             disabled={busyNow}
@@ -508,10 +598,54 @@ export function ModelEditorModal({
             勾选后会把图片作为多模态内容发给模型；模型或网关不支持视觉时请关闭。
           </span>
         </label>
+        <label className="flex items-start gap-2 rounded-xl border border-[var(--hairline)] px-3 py-2 text-[12px] leading-4 text-[var(--text-2)] sm:col-span-2">
+          <Checkbox
+            checked={form.supportsVideo}
+            disabled={busyNow}
+            onCheckedChange={(checked) => patch({ supportsVideo: checked === true })}
+          />
+          <span>
+            <span className="block font-medium text-[var(--text-1)]">支持视频输入（原生）</span>
+            勾选后视频会走原生视频模型输入；模型或网关不支持视频时请关闭（会自动降级为关键帧或仅提示路径）。
+          </span>
+        </label>
+        {form.supportsVideo ? (
+          <div className="grid gap-3 sm:col-span-2 sm:grid-cols-2">
+            <Field
+              label="视频传输方式"
+              hint="Google/Gemini 走 Files API；vLLM、Qwen 等 OpenAI 兼容网关走 video_url。"
+            >
+              <Select
+                value={form.videoTransport}
+                disabled={busyNow}
+                onChange={(event) => patch({ videoTransport: event.target.value as VideoTransport })}
+              >
+                <option value="auto">自动（按供应商）</option>
+                <option value="openai-video-url">OpenAI 兼容 video_url</option>
+                <option value="gemini-files">Gemini Files API</option>
+                <option value="none">关闭视频输入</option>
+              </Select>
+            </Field>
+            <Field label="视频大小上限（MB，可选）" hint="留空使用默认 20 MB；超出会先由 ffmpeg 压缩。">
+              <Input
+                inputMode="decimal"
+                value={form.videoMaxBytesMb}
+                onChange={(event) => patch({ videoMaxBytesMb: event.target.value })}
+                disabled={busyNow}
+                placeholder="20"
+              />
+            </Field>
+          </div>
+        ) : null}
         {error ? <Notice tone="danger" className="sm:col-span-2">{error}</Notice> : null}
         {testResult ? (
           <Notice tone={testResult.ok ? "success" : "danger"} className="sm:col-span-2">
             {testResult.message}
+          </Notice>
+        ) : null}
+        {videoTestResult ? (
+          <Notice tone={videoTestResult.ok ? "success" : "danger"} className="sm:col-span-2">
+            {videoTestResult.message}
           </Notice>
         ) : null}
       </div>

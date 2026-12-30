@@ -70,6 +70,8 @@ export function RuntimeSection({ view, saving, onSave }: SectionProps) {
       bashPath: draft.bashPath.trim(),
       ocrEnabled: draft.ocrEnabled,
       ocrPython: draft.ocrPython.trim(),
+      ffmpegPath: draft.ffmpegPath.trim(),
+      ffprobePath: draft.ffprobePath.trim(),
       headlessBrowser: draft.headlessBrowser,
       headlessBrowserProfile: draft.headlessBrowserProfile.trim(),
       searchBaseUrl: draft.searchBaseUrl.trim(),
@@ -173,6 +175,26 @@ export function RuntimeSection({ view, saving, onSave }: SectionProps) {
                 disabled={saving}
                 spellCheck={false}
                 onChange={(event) => update("ocrPython", event.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="ffmpeg 路径" hint="留空自动使用桌面端内置或系统 ffmpeg；视频处理与转码依赖它。">
+              <Input
+                value={draft.ffmpegPath}
+                disabled={saving}
+                spellCheck={false}
+                placeholder="留空自动探测"
+                onChange={(event) => update("ffmpegPath", event.target.value)}
+              />
+            </Field>
+            <Field label="ffprobe 路径" hint="留空自动探测；与 ffmpeg 配套使用。">
+              <Input
+                value={draft.ffprobePath}
+                disabled={saving}
+                spellCheck={false}
+                placeholder="留空自动探测"
+                onChange={(event) => update("ffprobePath", event.target.value)}
               />
             </Field>
           </div>

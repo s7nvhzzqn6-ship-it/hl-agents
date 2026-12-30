@@ -1,4 +1,5 @@
 import type { Provider, ReasoningEffort, UsageCall } from "@hl/ai";
+import { providerSupportsVideo } from "@hl/contracts";
 import type { AgentRuntime, Tool } from "@hl/agent-core";
 import { NodeExecutorClient, NodeExecutorWorkspaceFs } from "../node-executor.ts";
 import {
@@ -201,6 +202,7 @@ export interface RuntimeCtx {
   authFallbackFor(entry: ModelEntry, sessionKey?: string): Provider | undefined;
   providerFor(entry: ModelEntry, sessionKey?: string): Provider;
   imageConfigFor(entry: ModelEntry): HarnessOptions["imageGenerate"];
+  transcribeAudioFile?(audioPath: string, signal?: AbortSignal): Promise<string>;
   memoryPrompt(botId: string): { content: string; path: string };
   rolePromptFor(
     botId: string,
@@ -318,8 +320,11 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         hasApiKey: Boolean(entry.apiKey),
         // 备用 key 引用变化要触发重建，否则新引用不会生效
         fallbackApiKeyRef: entry.fallbackApiKeyRef,
-        // 图片输入开关会改变 provider 行为，必须参与指纹，否则设置里打开后不会重建
+        // 图片/视频输入开关会改变 provider 行为，必须参与指纹，否则设置里打开后不会重建
         supportsImages: entry.supportsImages,
+        supportsVideo: entry.supportsVideo,
+        videoTransport: entry.videoTransport,
+        videoMaxBytes: entry.videoMaxBytes,
         // 附加请求头改变 provider 行为（如 x-opencode-session），同样要重建
         headers: entry.headers,
       },
@@ -713,6 +718,11 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               ...enabledTools,
               "workspace_file_link",
               "context_fold",
+              // 视频理解/重新附加属于只读基础能力，避免历史 enabledTools 白名单把它静默挡掉
+              "video_probe",
+              "video_frames",
+              "video_open",
+              "video_transcribe",
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
               // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
               PLAN_TOOL_NAME,
@@ -954,6 +964,20 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       webSearchBaseUrl: ctx.runtimeSettings.searchBaseUrl || undefined,
       webSearchAllowPrivate: ctx.runtimeSettings.searchAllowPrivate,
       imageGenerate,
+      video: {
+        nativeInput:
+          entry.supportsVideo ?? providerSupportsVideo(entry.provider, entry.model),
+        ...(ctx.runtimeSettings.ffmpegPath ? { ffmpegPath: ctx.runtimeSettings.ffmpegPath } : {}),
+        ...(ctx.runtimeSettings.ffprobePath ? { ffprobePath: ctx.runtimeSettings.ffprobePath } : {}),
+        ...((entry.supportsVideo ?? providerSupportsVideo(entry.provider, entry.model))
+          ? { maxBytes: entry.videoMaxBytes ?? 20 * 1024 * 1024 }
+          : entry.videoMaxBytes !== undefined
+            ? { maxBytes: entry.videoMaxBytes }
+            : {}),
+        ...(ctx.transcribeAudioFile
+          ? { transcribe: (audioPath: string, signal?: AbortSignal) => ctx.transcribeAudioFile!(audioPath, signal) }
+          : {}),
+      },
       // 群聊回合有独立的房间审批作用域，必须继续走 requestToolApproval 的阻塞审批；
       // 私聊在存在 toolGate 时改为持久化 ActionRequest，不再注入旧的 approveTool。
       ...(ctx.requireToolApproval && (roomMode || !ctx.toolGateForBot)

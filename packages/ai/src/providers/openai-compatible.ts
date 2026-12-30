@@ -1,4 +1,5 @@
 import { appendFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import type {
   CompletionRequest,
   ImageInput,
@@ -9,6 +10,8 @@ import type {
   ProviderEvent,
   StopReason,
   Usage,
+  VideoInput,
+  VideoTransportKind,
 } from "../types.ts";
 import { normalizeUsage } from "../usage.ts";
 
@@ -338,7 +341,39 @@ interface ToolCallAccumulator {
 
 type ChatPart =
   | { type: "text"; text: string }
-  | { type: "image_url"; image_url: { url: string; detail?: ImageInput["detail"] } };
+  | { type: "image_url"; image_url: { url: string; detail?: ImageInput["detail"] } }
+  | { type: "video_url"; video_url: { url: string; fps?: number } };
+
+/** 默认内联视频上限：20 MB（base64 后约 27 MB）；更大视频应由 Host 预处理压缩或改走文件上传。 */
+const DEFAULT_VIDEO_MAX_INLINE_BYTES = 20 * 1024 * 1024;
+const IMAGE_ATTACHMENT_NOTICE =
+  "[图片附件未发送：当前模型条目没有开启图片输入。请到「设置 → 模型」勾选「支持图片输入」，或改用支持视觉的模型。]";
+const VIDEO_ATTACHMENT_NOTICE =
+  "[视频附件未发送：当前模型条目没有开启视频输入。请到「设置 → 模型」勾选「支持视频输入」，或改用支持视频的模型。]";
+const VIDEO_TRANSPORT_NOTICE =
+  "[视频附件未发送：当前模型条目的视频传输方式为 none。请到「设置 → 模型」启用原生视频输入。]";
+
+async function materializeVideoDataUrl(video: VideoInput, maxBytes: number): Promise<string> {
+  if (video.url) return video.url;
+  if (!video.path) {
+    throw new ProviderError("视频输入缺少本地路径或 URL", 422, false, "VIDEO_INPUT_INVALID");
+  }
+  const info = await stat(video.path).catch(() => null);
+  if (!info?.isFile()) {
+    throw new ProviderError(`视频文件不存在：${video.path}`, 422, false, "VIDEO_INPUT_NOT_FOUND");
+  }
+  if (info.size > maxBytes) {
+    throw new ProviderError(
+      `视频文件 ${video.name ?? video.path} 超过当前模型内联上限 ${Math.round(maxBytes / (1024 * 1024))} MB，请先压缩或在模型设置中改用文件上传传输方式。`,
+      413,
+      false,
+      "VIDEO_TOO_LARGE",
+    );
+  }
+  const data = await readFile(video.path);
+  const mime = video.mime || "video/mp4";
+  return `data:${mime};base64,${data.toString("base64")}`;
+}
 
 interface ChatMessage {
   role: string;
@@ -426,6 +461,23 @@ export abstract class OpenAICompatibleProvider implements Provider {
     return this.config.supportsImages === true;
   }
 
+  /** 是否把视频作为原生视频 content parts 下发 */
+  protected supportsVideo(): boolean {
+    return this.config.supportsVideo === true;
+  }
+
+  /** 解析实际视频传输方式；base OpenAI 兼容适配器只支持 openai-video-url / none */
+  protected resolvedVideoTransport(): Exclude<VideoTransportKind, "auto"> {
+    const configured = this.config.videoTransport ?? "auto";
+    if (configured !== "auto") return configured;
+    return this.supportsVideo() ? "openai-video-url" : "none";
+  }
+
+  /** 供应商是否支持在 OpenAI 兼容请求中发送 video_url part */
+  protected supportsOpenAiVideoUrl(): boolean {
+    return true;
+  }
+
   /** 供应商对 max_tokens 的默认值要求 */
   protected resolveMaxTokens(request: CompletionRequest): number | undefined {
     return request.maxTokens;
@@ -452,7 +504,7 @@ export abstract class OpenAICompatibleProvider implements Provider {
       ]);
       const body: Record<string, unknown> = {
         model: request.model,
-        messages: this.toChatMessages(request.messages, toolAliases.outbound),
+        messages: await this.toChatMessages(request.messages, toolAliases.outbound),
         stream: true,
         ...(this.includeUsage() ? { stream_options: { include_usage: true } } : {}),
       };
@@ -681,21 +733,24 @@ export abstract class OpenAICompatibleProvider implements Provider {
     }
   }
 
-  /** OpenAI 兼容消息：有图片时升级为 content parts，纯文本仍保持字符串 */
-  protected toChatMessages(
+  /** OpenAI 兼容消息：有图片/视频时升级为 content parts，纯文本仍保持字符串 */
+  protected async toChatMessages(
     messages: Message[],
     toolName: (name: string) => string = (name) => name,
-  ): ChatMessage[] {
-    return messages.map((message) => {
+  ): Promise<ChatMessage[]> {
+    const out: ChatMessage[] = [];
+    const maxVideoBytes = this.config.videoMaxInlineBytes ?? DEFAULT_VIDEO_MAX_INLINE_BYTES;
+    for (const message of messages) {
       if (message.role === "tool") {
-        return {
+        out.push({
           role: "tool",
           content: message.content,
           tool_call_id: message.toolCallId,
-        };
+        });
+        continue;
       }
       if (message.role === "assistant" && message.toolCalls?.length) {
-        return {
+        out.push({
           role: "assistant",
           content: message.content || null,
           tool_calls: message.toolCalls.map((call) => ({
@@ -703,25 +758,80 @@ export abstract class OpenAICompatibleProvider implements Provider {
             type: "function",
             function: { name: toolName(call.name), arguments: call.arguments },
           })),
-        };
+        });
+        continue;
       }
-      if (!message.images?.length || message.role !== "user") {
-        return { role: message.role, content: message.content };
+      const hasImages = Boolean(message.images?.length);
+      const hasVideos = Boolean(message.videos?.length);
+      if (message.role !== "user" || (!hasImages && !hasVideos)) {
+        out.push({ role: message.role, content: message.content });
+        continue;
       }
-      if (!this.supportsImages()) {
-        return {
-          role: message.role,
-          content:
-            message.content +
-            "\n[图片附件未发送：当前模型条目没有开启图片输入。请到「设置 → 模型」勾选「支持图片输入」，或改用支持视觉的模型。]",
-        };
-      }
+
       const parts: ChatPart[] = [];
       if (message.content) parts.push({ type: "text", text: message.content });
-      for (const image of message.images) {
-        parts.push({ type: "image_url", image_url: { url: image.url, detail: image.detail } });
+      const notices: string[] = [];
+      if (hasImages) {
+        if (!this.supportsImages()) notices.push(IMAGE_ATTACHMENT_NOTICE);
+        else {
+          for (const image of message.images ?? []) {
+            parts.push({ type: "image_url", image_url: { url: image.url, detail: image.detail } });
+          }
+        }
       }
-      return { role: message.role, content: parts };
-    });
+      if (hasVideos) {
+        const transport = this.resolvedVideoTransport();
+        if (!this.supportsVideo()) notices.push(VIDEO_ATTACHMENT_NOTICE);
+        else if (transport === "none") notices.push(VIDEO_TRANSPORT_NOTICE);
+        else if (transport === "gemini-files") {
+          throw new ProviderError(
+            "gemini-files 视频传输需要 Google/Gemini 原生适配器；当前 OpenAI 兼容模型请改用 openai-video-url 或关闭视频输入。",
+            422,
+            false,
+            "VIDEO_TRANSPORT_UNSUPPORTED",
+          );
+        } else if (!this.supportsOpenAiVideoUrl()) {
+          throw new ProviderError(
+            "当前模型适配器不支持 video_url 视频内容；请改用 gemini-files（Google）或在模型设置里关闭视频输入。",
+            422,
+            false,
+            "VIDEO_TRANSPORT_UNSUPPORTED",
+          );
+        } else {
+          for (const video of message.videos ?? []) {
+            const url = await materializeVideoDataUrl(video, maxVideoBytes);
+            parts.push({
+              type: "video_url",
+              video_url: {
+                url,
+                ...(typeof video.fps === "number" && Number.isFinite(video.fps) && video.fps > 0
+                  ? { fps: video.fps }
+                  : {}),
+              },
+            });
+          }
+        }
+      }
+      if (notices.length > 0) {
+        if (parts.length === 0) {
+          out.push({ role: message.role, content: message.content + "\n" + notices.join("\n") });
+          continue;
+        }
+        parts.push({ type: "text", text: notices.join("\n") });
+      }
+      if (!parts.some((part) => part.type !== "text")) {
+        // 没有实际媒体 part（例如模型未开启图片/视频输入）时保持字符串消息，和旧行为一致
+        out.push({
+          role: message.role,
+          content: parts
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .filter(Boolean)
+            .join("\n"),
+        });
+      } else {
+        out.push({ role: message.role, content: parts });
+      }
+    }
+    return out;
   }
 }

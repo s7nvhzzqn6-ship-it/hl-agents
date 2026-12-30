@@ -3,6 +3,7 @@
 .hl/config.yaml
 .hl/config.yml
 .hl/uploads/
+.hl/video/
 .hl/screenshots/
 .hl/test-live/
 .env.*

@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { createProvider } from "@hl/ai";
 import { ConfigError, createFileLogger, createStderrLogger, ensureWorkspace, loadConfig } from "@hl/harness";
 import type { Logger } from "@hl/harness";
-import { providerSupportsImages } from "@hl/contracts";
+import { providerDefaultVideoTransport, providerSupportsImages, providerSupportsVideo } from "@hl/contracts";
 import { startWebServer } from "./server.ts";
 
 const require = createRequire(import.meta.url);
@@ -34,6 +34,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     baseUrl: config.baseUrl,
     model: config.model,
     supportsImages: providerSupportsImages(config.provider ?? "deepseek", config.model),
+    supportsVideo: providerSupportsVideo(config.provider ?? "deepseek", config.model),
+    videoTransport: providerDefaultVideoTransport(config.provider ?? "deepseek"),
     temperature: config.temperature,
     maxTokens: config.maxOutputTokens,
     timeoutMs: config.timeoutMs,

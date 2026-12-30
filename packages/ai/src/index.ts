@@ -1,6 +1,8 @@
 export type {
   CompletionRequest,
   ImageInput,
+  VideoInput,
+  VideoTransportKind,
   Message,
   Provider,
   ProviderConfig,

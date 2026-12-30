@@ -30,6 +30,9 @@ function toModelInput(entry: ModelEntryView) {
     baseUrl: entry.baseUrl,
     fallbackApiKeyRef: entry.fallbackApiKeyRef ?? "",
     supportsImages: entry.supportsImages,
+    supportsVideo: entry.supportsVideo,
+    videoTransport: entry.videoTransport,
+    ...(entry.videoMaxBytes ? { videoMaxBytes: entry.videoMaxBytes } : {}),
     ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
     ...(entry.pricing ? { pricing: entry.pricing } : {}),
   };
@@ -69,6 +72,8 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
       baseUrl: "",
       hasApiKey: false,
       supportsImages: false,
+      supportsVideo: false,
+      videoTransport: "auto",
     });
   }
   const fastOptions = view.models.map((entry) => ({
@@ -227,6 +232,7 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
                       <Badge tone="neutral">{providerLabel(entry.provider)}</Badge>
                       {entry.hasApiKey ? <Badge tone="success">密钥已配置</Badge> : null}
                       {entry.supportsImages ? <Badge tone="outline">支持图片</Badge> : null}
+                      {entry.supportsVideo ? <Badge tone="outline">支持视频</Badge> : null}
                     </div>
                     <div className="mt-1 truncate font-mono text-[11.5px] text-[var(--text-3)]">
                       {entry.model} · {entry.baseUrl}

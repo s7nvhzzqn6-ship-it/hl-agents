@@ -34,6 +34,7 @@ export {
   createEditTool,
   createImageGenerateTool,
   createImageViewTool,
+  createVideoTools,
   createHttpTool,
   createReadTool,
   createParallelTool,
@@ -50,7 +51,12 @@ export {
   scrubVaultSecrets,
   takeVaultArgs,
 } from "./tools/index.ts";
-export type { VaultInjectInput, ResolvedVault, RunScriptToolOptions } from "./tools/index.ts";
+export type {
+  VaultInjectInput,
+  ResolvedVault,
+  RunScriptToolOptions,
+  VideoToolsOptions,
+} from "./tools/index.ts";
 export { disposeWslSessions } from "./tools/index.ts";
 export { fail, InputError, PathFailure, assertAllowedUrl } from "./tools/index.ts";
 export { atomicWrite, resolveWorkspacePath } from "./tools/index.ts";
@@ -232,3 +238,31 @@ export { createFileLogger, createStderrLogger, logDirectory } from "./state/inde
 export type { Logger } from "./state/index.ts";
 export { CheckpointStore } from "./checkpoint/index.ts";
 export type { CheckpointStoreOptions } from "./checkpoint/index.ts";
+export {
+  ensureVideoTestSample,
+  extractAudioWav,
+  extractCachedFrames,
+  extractFrame,
+  extractPoster,
+  findOrPrepareVideoAsset,
+  formatVideoDurationMs,
+  normalizeVideo,
+  prepareVideoAsset,
+  probeVideo,
+  readFrameDataUrl,
+  requireFfmpegTools,
+  resolveFfmpegTools,
+  runFfmpegBinary,
+  sampleFrameTimes,
+  VideoError,
+} from "./video/index.ts";
+export type {
+  CachedFrame,
+  FfmpegLocateOptions,
+  FfmpegTools,
+  NormalizeVideoOptions,
+  PrepareVideoAssetOptions,
+  RunResult,
+  VideoAsset,
+  VideoProbeResult,
+} from "./video/index.ts";
