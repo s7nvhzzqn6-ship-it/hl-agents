@@ -9,6 +9,7 @@ import {
   buildDelegateSystemPrompt,
   createDelegateTaskTool,
   type DelegateBackgroundResult,
+  type DelegateProgressUpdate,
   type DelegateTaskModel,
   type DelegateWorkerParams,
 } from "../subagent/index.ts";
@@ -177,6 +178,8 @@ export interface HarnessOptions {
     onBackgroundUsage?: (call: UsageCall) => void;
     /** 默认 true：后台子任务结果保留在本回合内等待并继续处理，不允许主回合提前结束 */
     awaitInTurn?: boolean;
+    /** 子代理实时步骤进度：宿主据此更新当前工具卡片并推送 SSE */
+    onProgress?: (update: DelegateProgressUpdate) => void;
     maxSteps?: number;
     maxToolCalls?: number;
     maxContextChars?: number;
@@ -764,6 +767,7 @@ export function createHarness(options: HarnessOptions): Harness {
       ...(delegateConfig.onBackgroundUsage
         ? { onBackgroundUsage: delegateConfig.onBackgroundUsage }
         : {}),
+      ...(delegateConfig.onProgress ? { onProgress: delegateConfig.onProgress } : {}),
     });
     delegateTaskTool = delegateTool;
     register(delegateTool);
@@ -880,19 +884,11 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "## 工作方式",
         "- 用工具行动而不是只描述；改文件前先读，编辑需提供唯一 old_string；验证通过前不声称成功。",
         "- 先思考再动手：每次收到请求先在内部想清楚真实目标、约束、验收标准以及还缺哪些信息，对复杂任务先形成简短计划；不要凭第一反应边试边看、一次只取一个结果。",
-        "- 并行取齐信息：" +
-          (options.delegate
-            ? "需要调研多个独立问题时，在同一条回复里并行发出多个 delegate_task(mode=\"research\")，一次提交所有已知的独立问题，等结果后再补遗漏；不要逐个试探。"
-            : "需要读取/搜索多个文件、目录、配置、状态、代码、知识、历史、网页或多个来源、执行多条只读诊断命令时，必须在同一条回复里同时发出多个 tool_calls（通常 2–8 个）或调用一次 parallel，把它们合并在同一轮并发执行；第一轮就把所有已知的独立信息需求全部提交，等结果后再补确实遗漏的部分，不要逐个试探。只有后一步必须依赖前一步结果时才拆到下一轮。"),
-        "- 依赖链也尽量合并：" +
-          (options.delegate
-            ? "需要修改/运行/验证的依赖链尽量在一次 delegate_task(mode=\"execute\") 里说清楚；互不依赖的只读调研可并行派发。已拿到的结果不要为写日志/报告重放，也不要重复取同一信息。"
-            : "读取→修改→验证若能在一条 bash/脚本/执行手任务里安全完成，就合并成一步；互不依赖的写入/修改同样可以并行；能合并成一条命令时不要拆成多次往返。已拿到的结果不要为写日志/报告重放，也不要重复取同一信息。"),
+        "- 并行取齐信息：需要读取/搜索多个文件、目录、配置、状态、代码、知识、历史、网页或多个来源时，在同一条回复里同时发出多个 tool_calls（通常 2–8 个）或调用一次 parallel；需要大块独立只读调研时也可以并行派发多个 delegate_task(mode=\"research\")。第一轮把已知独立信息需求全部提交，不要逐个试探；只有后一步必须依赖前一步结果时才拆到下一轮。",
+        "- 依赖链也尽量合并：读取→修改→验证若能在一条 bash/脚本里安全完成就直接合并成一步；复杂/多文件/长耗时链路交给 delegate_task(mode=\"execute\")。已拿到的结果不要为写日志/报告重放，也不要重复取同一信息。",
         "- 同类任务先复用召回的知识和上次成功做法，目标是比上次同类任务步骤更少；完成后把可复用的步骤/踩坑写回 knowledge，让下次不必重新探索。",
         "- 用户只是在上一轮结果上改参数/补条件/重跑时：沿用上一轮已跑通的命令或脚本，只重做受影响步骤；不要重新探索或从第一步全量重演，除非用户明确要求重来。",
-        options.delegate
-          ? "- 需要运行命令、修改文件、查看网页或批量执行时交给 delegate_task 的执行子代理，不要声称自己直接运行过命令或改过文件；只读信息可用只读工具或 research 子代理获取。"
-          : "- 长耗时命令用 bash timeout_ms（≤300s）同步等待，不要 nohup 后台 + sleep 轮询；文件读写优先用专用文件工具，bash 只做真正的命令/系统操作。",
+        "- 简单任务自己做：直接读文件/搜索/短命令/少量修改；复杂任务才委派子代理：长耗时（几十秒以上）或批量命令、大量探索、多文件多步骤改动、多套验证用 delegate_task(mode=\"execute\")，独立大块调研可用 mode=\"research\"。短命令仍需用 bash timeout_ms（≤300s）同步等待，不要 nohup 后台 + sleep 轮询；文件读写优先用专用文件工具。",
         "- 工具输出只保留判定所需的关键片段；资料查 2~3 份仍无结果就停止翻找，直接执行或说明缺什么。",
         "- 上下文由宿主管理，不必调上下文维护工具；复杂任务才用 update_plan。交付文件用 workspace_file_link，图片/视频用相对路径 Markdown 内联。",
         "- 需要可视化图表/看板/组件界面时加载 openui 规范；普通回答用简洁 Markdown。",
@@ -920,18 +916,17 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
   if (options.delegate) {
     add(
       "delegate",
-      "## 思考与执行分工（主从模型）",
-      "- 你负责理解需求、规划拆解、验收结果与最终答复；具体读文件、搜索、改代码、跑命令、分析数据等执行工作交给 delegate_task 调度执行子代理完成。",
-      "- 纯知识问答或不需要工具的简单判断直接回答，不要为了用工具而委派。",
+      "## 思考与执行分工（自适应：简单自己做，复杂才委派）",
+      "- 你负责理解需求、规划判断、执行和最终答复；是否委派子代理由任务复杂度决定，不要把所有任务都拆给子代理。",
+      "- 简单任务必须自己直接完成，不要委派：纯知识问答直接回答；单步或少量操作（读一两个文件、小范围搜索、少量编辑、一两条短命令、快速确认）直接使用你自己的 read/workspace_search/edit/write/bash 等工具完成；只有一两个简单步骤时不要为了走流程开子任务。",
+      "- 复杂任务才用 delegate_task 委派子代理：需要大量探索或多文件多步骤改动、执行几十秒以上的长耗时/批量命令、多套测试反复验证、可并行的独立调研、或预计产生大量中间输出会污染当前上下文时，交给执行子代理完成。",
       "- task 必须自包含：写清目标、背景约束、允许改动的范围、验收标准、期望输出；只给必要事实与文件路径，不要粘贴整段对话历史或大段日志。",
-      "- 独立只读调研用 mode=research（默认），可在同一条回复里并行派发多个；需要改文件或执行操作时用 mode=execute（串行）。",
-      "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行。",
+      "- 独立只读调研用 mode=research（默认，无 bash，不能运行命令），可在同一条回复里并行派发多个；需要运行 shell 命令、改文件或执行设备操作时用 mode=execute（串行）。",
+      "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行；剩余只是简单收尾时也可以自己直接完成。",
       "- 子代理结果只包含摘要与产物路径；不要把未核对过的子代理说法当成已验证结论，必要时追问或核对产物。",
       "- 使用 delegate_task(background=true) 只是把任务放到后台开始执行，不等于任务完成：本轮不会提前结束，系统会自动等待后台子任务结果并让你继续处理；在结果返回前不要声称任务已完成/测试已通过，应告知用户当前正在执行中。",
-      "- 已有后台子任务在运行时，不要重复调用 delegate_task 尝试再派发，也不要用 job_* 工具查询它（它们不是 shell job）；直接简短回复用户“正在执行中”即可，本回合会自动等待结果。",
-      "- 子任务返回“受阻/达到预算上限/执行失败”时任务仍未完成，禁止声称完成；必须自动调整并继续执行：先分析原因，再用 continueWorker 从断点继续、把剩余工作拆成更小任务重新派发、切换 mode（需要运行命令用 execute）/升级 tier=\"strong\" 或换方案，直到真正完成。同一方案连续失败两次就换策略；只有确认多次尝试仍无法推进、需要用户授权/决定/外部信息时，才向用户说明卡点和所需协助，不能第一次子任务失败就停下。",
-      "- 执行类工具已从你的工具集中移除：你没有任何 bash/write/edit/run_script/浏览器操作工具。历史消息或技能示例里出现这些工具调用，只属于过去的执行子代理，你不能直接复用或按名字调用；需要运行任何命令/查看目录进程/改文件都必须调用 delegate_task(mode=\"execute\")，纯资料查询可用 mode=\"research\"（无 bash）。",
-      "- 不要声称自己直接运行过命令或改过文件；如实说明由子代理完成并汇报其结果。",
+      "- 已有后台子任务在运行时，不要重复调用 delegate_task 尝试再派发，也不要用 job_* 工具查询它（它们不是 shell job）；你可以继续做其他简单步骤，或直接简短回复用户“正在执行中”，本回合会自动等待结果。",
+      "- 子任务返回“受阻/达到预算上限/执行失败”时任务仍未完成，禁止声称完成；必须自动调整并继续执行：先分析原因，再用 continueWorker 从断点继续、把剩余工作拆成更小任务重新派发、切换 mode/升级 tier=\"strong\"、换方案，或自己直接接管剩余简单步骤，直到真正完成。同一方案连续失败两次就换策略；只有确认多次尝试仍无法推进、需要用户授权/决定/外部信息时，才向用户说明卡点和所需协助，不能第一次子任务失败就停下。",
     );
   }
   if (options.workspaceInstructions?.content.trim()) {

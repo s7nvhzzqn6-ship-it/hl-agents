@@ -14,6 +14,8 @@ export {
 export type {
   DelegateBackgroundResult,
   DelegateMode,
+  DelegateProgressStep,
+  DelegateProgressUpdate,
   DelegateTaskModel,
   DelegateTaskToolOptions,
   DelegateTier,

@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent, UsageCall } from "@hl/ai";
-import { createHarness, type DelegateBackgroundResult } from "@hl/harness";
+import { createHarness, type DelegateBackgroundResult, type DelegateProgressUpdate } from "@hl/harness";
 import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
 
 class ScriptedProvider implements Provider {
@@ -350,9 +350,17 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
       [{ type: "text", delta: "还没完成" }, { type: "done", stopReason: "end" }],
     ]);
     const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "worker_bash_1", name: "bash", arguments: JSON.stringify({ command: "echo progress-ok" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
       [{ type: "text", delta: "已修改 a.txt" }, { type: "done", stopReason: "end" }],
       [{ type: "text", delta: "补充了验证结果" }, { type: "done", stopReason: "end" }],
     ]);
+    const progress: DelegateProgressUpdate[] = [];
     let parentRefreshCalls = 0;
     let parentArchiveCalls = 0;
     const harness = createHarness({
@@ -374,6 +382,7 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
         execution: { provider: exec, model: "flash-model", modelName: "flash" },
         strong: { provider: main, model: "main-model", modelName: "main-model" },
         maxContextChars: 60_000,
+        onProgress: (update) => progress.push(update),
       },
     });
 
@@ -392,6 +401,16 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
     assert.equal(first.ok, true);
     assert.equal(parentRefreshCalls, 0, "worker must not inherit parent refreshContext/compaction hooks");
     assert.equal(parentArchiveCalls, 0, "worker must not inherit parent archive hooks");
+    // 子代理执行过程中实时推送步骤：running → done 都可被 UI 看到
+    assert.ok(progress.length > 0, "worker should emit live progress updates");
+    assert.ok(
+      progress.some((update) => update.steps?.some((step) => step.name === "bash" && step.state === "running")),
+      "progress should include running tool step",
+    );
+    assert.ok(
+      progress.some((update) => update.steps?.some((step) => step.name === "bash" && step.state === "done")),
+      "progress should include finished tool step",
+    );
     assert.equal(first.content, "已修改 a.txt");
     const delegate = first.meta?.delegate as { workerId: string; status: string; mode: string };
     assert.equal(delegate.status, "done");
@@ -416,7 +435,7 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
     const meta2 = second.meta?.delegate as { continuations: number; workerId: string };
     assert.equal(meta2.workerId, delegate.workerId);
     assert.equal(meta2.continuations, 1);
-    assert.equal(exec.requests.length, 2, "continuation reuses the same worker runtime");
+    assert.equal(exec.requests.length, 3, "continuation reuses the same worker runtime");
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

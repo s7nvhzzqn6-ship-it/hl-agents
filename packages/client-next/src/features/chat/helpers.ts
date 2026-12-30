@@ -188,6 +188,21 @@ export function applyRun(turn: TurnView, event: RunPayload): TurnView {
       ),
     };
   }
+  if (event.type === "tool_progress") {
+    const steps = normalizeToolSteps(event.steps);
+    return {
+      ...turn,
+      tools: turn.tools.map((tool) =>
+        tool.callId === event.callId
+          ? {
+              ...tool,
+              ...(steps ? { steps } : {}),
+              ...(event.content ? { preview: preview(event.content) } : {}),
+            }
+          : tool,
+      ),
+    };
+  }
   return turn;
 }
 

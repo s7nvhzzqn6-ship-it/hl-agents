@@ -1605,6 +1605,36 @@ export class BotManager {
     });
   }
 
+  /** 子代理实时步骤进度：更新当前回合工具卡片的 steps 并广播 SSE */
+  publishToolProgress(
+    botId: string,
+    update: import("@hl/harness").DelegateProgressUpdate,
+  ): void {
+    const state = this.states.get(botId);
+    if (!state) return;
+    const turn = [...state.record.turns]
+      .reverse()
+      .find((entry) => entry.status === "running" && !entry.forwardedTo);
+    if (!turn) return;
+    const tool = turn.tools.find((entry) => entry.callId === update.callId);
+    if (!tool) return;
+    if (update.steps) tool.steps = update.steps;
+    if (update.content !== undefined) tool.preview = update.content.slice(0, 2_000);
+    this.scheduleSave(state);
+    this.broadcast(state, (seq) => ({
+      type: "run",
+      turnId: turn.id,
+      event: {
+        type: "tool_progress",
+        callId: update.callId,
+        name: update.name,
+        ...(update.content !== undefined ? { content: update.content } : {}),
+        ...(update.steps ? { steps: update.steps } : {}),
+      },
+      seq,
+    }));
+  }
+
   /** 后台子任务完成后把结果写回对话；Bot 空闲时发起新回合向用户汇报 */
   deliverSubagentResult(
     botId: string,

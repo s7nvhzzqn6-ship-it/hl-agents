@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Provider, ReasoningEffort, UsageCall } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolContext, ToolResult } from "@hl/agent-core";
-import { DELEGATE_TASK_TOOL_NAME, type DelegateTaskStatus } from "@hl/contracts";
+import { DELEGATE_TASK_TOOL_NAME, summarizeToolArgs, type DelegateTaskStatus } from "@hl/contracts";
 
 /**
  * 通用执行子代理（delegate_task）：
@@ -51,6 +51,21 @@ export interface DelegateBackgroundResult {
   errorMessage?: string;
 }
 
+export interface DelegateProgressStep {
+  name: string;
+  state: "running" | "done" | "error";
+  summary?: string;
+  preview?: string;
+  errorCode?: string;
+}
+
+export interface DelegateProgressUpdate {
+  callId: string;
+  name: string;
+  content?: string;
+  steps?: DelegateProgressStep[];
+}
+
 export interface DelegateTaskToolOptions {
   /** 执行模型（默认 tier=fast） */
   execution: DelegateTaskModel;
@@ -73,6 +88,8 @@ export interface DelegateTaskToolOptions {
   onBackgroundResult?: (result: DelegateBackgroundResult) => void | Promise<void>;
   /** 后台子代理用量回调：宿主直接记账（主回合可能已经结束） */
   onBackgroundUsage?: (call: UsageCall) => void;
+  /** 子代理实时步骤进度（宿主推送到当前工具卡片，不进入模型历史） */
+  onProgress?: (update: DelegateProgressUpdate) => void;
   /**
    * true 时后台结果不通过 onBackgroundResult 唤醒新回合，而是留在工具内部，
    * 由主 runtime 在准备结束前通过 waitForBackground 等待并注入同一回合继续处理（默认 false）。
@@ -293,7 +310,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
   const runSession = async (
     session: WorkerSession,
     prompt: string,
-    opts: { parentSignal?: AbortSignal; useResearchSlot: boolean },
+    opts: { parentSignal?: AbortSignal; useResearchSlot: boolean; callId: string },
   ): Promise<WorkerOutcome> => {
     const started = Date.now();
     const controller = new AbortController();
@@ -313,6 +330,21 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
     let errorInfo: { code?: string; message: string } | undefined;
     const artifacts = new Set<string>();
     const artifactByCall = new Map<string, string>();
+    const progressSteps: DelegateProgressStep[] = [];
+    const progressStepByCall = new Map<string, DelegateProgressStep>();
+    const emitProgress = (content?: string): void => {
+      if (!options.onProgress) return;
+      try {
+        options.onProgress({
+          callId: opts.callId,
+          name: DELEGATE_TASK_TOOL_NAME,
+          ...(content !== undefined ? { content } : {}),
+          steps: progressSteps.map((step) => ({ ...step })),
+        });
+      } catch {
+        // 进度推送失败不影响子代理执行
+      }
+    };
     session.turns += 1;
     session.createdAt = Date.now();
 
@@ -331,12 +363,30 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           toolCalls += 1;
           const path = artifactPathOf(event.call.name, event.call.arguments);
           if (path) artifactByCall.set(event.call.id, path);
+          const step: DelegateProgressStep = {
+            name: event.call.name,
+            state: "running",
+            ...(summarizeToolArgs(event.call.name, event.call.arguments)
+              ? { summary: summarizeToolArgs(event.call.name, event.call.arguments) }
+              : {}),
+          };
+          progressSteps.push(step);
+          progressStepByCall.set(event.call.id, step);
+          emitProgress();
         } else if (event.type === "tool_result") {
           const path = artifactByCall.get(event.call.id);
           if (path) {
             artifactByCall.delete(event.call.id);
             if (event.result.ok) artifacts.add(path);
           }
+          const step = progressStepByCall.get(event.call.id);
+          if (step) {
+            step.state = event.result.ok ? "done" : "error";
+            const previewText = event.result.content.trim();
+            if (previewText) step.preview = previewText.slice(0, 300);
+            if (event.result.error?.code) step.errorCode = event.result.error.code;
+          }
+          emitProgress();
         } else if (event.type === "done") {
           if (currentStepText.trim()) lastText = currentStepText;
           break;
@@ -705,6 +755,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             const outcome = await runSession(backgroundSession, prompt, {
               parentSignal: bgController.signal,
               useResearchSlot,
+              callId: ctx.callId,
             });
             backgroundSession.running = false;
             if (activeExecute?.workerId === workerId) activeExecute = null;
@@ -783,6 +834,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         outcome = await runSession(session, prompt, {
           parentSignal: ctx.signal,
           useResearchSlot: !isContinuation && mode === "research",
+          callId: ctx.callId,
         });
       } finally {
         session.running = false;

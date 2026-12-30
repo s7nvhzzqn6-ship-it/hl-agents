@@ -111,6 +111,11 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
   const knownTool = label !== tool.name;
   const hasDetail = Boolean(summary || preview || tool.data || (tool.steps && tool.steps.length > 0));
   const [open, setOpen] = useState(false);
+  const [userToggled, setUserToggled] = useState(false);
+  // 子代理刚开始执行出步骤时自动展开，让用户能看到实时进度（用户手动收起后不再抢回）
+  useEffect(() => {
+    if (running && (tool.steps?.length ?? 0) > 0 && !userToggled) setOpen(true);
+  }, [running, tool.steps?.length, userToggled]);
   const expanded = hasDetail && open;
   const argsLabel =
     tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_")
@@ -127,7 +132,10 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
       <button
         type="button"
         onClick={() => {
-          if (hasDetail) setOpen((value) => !value);
+          if (hasDetail) {
+            setUserToggled(true);
+            setOpen((value) => !value);
+          }
         }}
         aria-expanded={expanded}
         aria-label={hasDetail ? `${expanded ? "收起" : "展开"} ${label} 详情` : undefined}
@@ -170,6 +178,9 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
           {running ? (
             <span className="inline-flex items-center gap-1 text-[var(--warning)]">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--warning)]" />
+              {tool.steps && tool.steps.length > 0 ? (
+                <span className="tabular-nums">{tool.steps.length} 步</span>
+              ) : null}
               {seconds !== null && seconds > 0 ? (
                 <span className="tabular-nums">{formatDuration(seconds)}</span>
               ) : null}
@@ -239,7 +250,11 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
                       <span
                         className={cn(
                           "h-1.5 w-1.5 shrink-0 rounded-full",
-                          step.state === "error" ? "bg-[var(--danger)]" : "bg-[var(--success)]",
+                          step.state === "error"
+                            ? "bg-[var(--danger)]"
+                            : step.state === "running"
+                              ? "animate-pulse bg-[var(--warning)]"
+                              : "bg-[var(--success)]",
                         )}
                       />
                       <span className="truncate font-medium text-[var(--text-2)]">{step.name}</span>

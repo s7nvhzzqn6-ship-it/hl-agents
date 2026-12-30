@@ -130,7 +130,7 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
             <div>
               <CardTitle>模型分工与备用模型</CardTitle>
               <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
-                默认模型负责思考、规划与验收；执行模型负责具体工具调用、调研与子任务执行。未选择执行模型时由默认模型完成全部工作；备用模型仅在主模型失败且未输出内容时切换。
+                默认模型负责理解、规划、验收，简单任务直接完成；复杂/长耗时任务可委派给执行模型运行子代理。未选择执行模型时不启用子代理分工；备用模型仅在主模型失败且未输出内容时切换。
               </p>
             </div>
           </CardHeader>
@@ -165,7 +165,7 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
             </Field>
             <Field
               label="执行模型"
-              hint="留空表示不启用分工，全部由默认模型完成。推荐选择更快、更便宜的模型（如 Flash）。"
+              hint="留空表示不启用子代理分工，全部由默认模型完成。推荐选择更快、更便宜的模型（如 Flash）承接复杂子任务。"
             >
               <Select
                 value={draft.fastModel}

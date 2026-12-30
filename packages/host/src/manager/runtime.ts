@@ -27,6 +27,7 @@ import {
   type ConnectorPackageDefinition,
   type HarnessOptions,
   type DeferredToolGroup,
+  type DelegateProgressUpdate,
   type SkillRegistry,
   type SkillAuthor,
 } from "@hl/harness";
@@ -284,6 +285,8 @@ export interface RuntimeCtx {
     context: { purpose: "bash" | "http" | "browser" | "browserUrl" | "mcp"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }>;
   requestToolApproval(botId: string, name: string, risk: string, input: unknown): Promise<boolean>;
+  /** 子代理实时步骤进度：更新当前回合工具卡片的 steps 并广播给前端 */
+  publishToolProgress?(botId: string, update: DelegateProgressUpdate): void;
   /** 后台子任务完成通知：把结果写回 Bot 对话（空闲时唤醒） */
   deliverSubagentResult?(
     botId: string,
@@ -298,38 +301,6 @@ export interface RuntimeCtx {
   broadcastHost(event: HostEvent): void;
 }
 
-
-/** 主从分工时思考模型仍可使用的写类元工具（计划/记忆/知识/事项等非执行操作） */
-const SPLIT_MAIN_ALLOWED_WRITE = new Set([
-  "skill_author",
-  "workspace_file_link",
-  "context_manage",
-  "context_fold",
-  "memory_append",
-  "note_write",
-  "daily_record",
-  "vault_propose",
-  "bot_notify_main",
-  COMPUTER_TASK_TOOL_NAME,
-]);
-
-/**
- * 思考模型工具过滤：只保留只读工具、规划/记忆类元工具和 delegate_task；
- * 代码/命令/文件写入/浏览器操作/执行手等实际执行工具都交给执行子代理。
- */
-function splitMainToolAllowed(tool: Tool): boolean {
-  if (tool.name === DELEGATE_TASK_TOOL_NAME) return true;
-  // parallel 的描述与用法偏向批量 bash/读写子调用；主从分工时主模型应直接 delegate_task，
-  // 保留会让模型尝试 parallel→bash 并得到 Unknown tool 的首步失败。
-  if (tool.name === "parallel") return false;
-  // job_* 后台命令任务属于执行侧工具，主模型统一通过 delegate_task 委派，避免误用 job_list/job_status 查询子代理
-  if (tool.name.startsWith("job_")) return false;
-  if (tool.risk === "read") return true;
-  // 隐藏的 computer_* 只供用户手动输入的行命令本地执行，不暴露给主模型
-  if (tool.hidden === true && tool.name.startsWith("computer_")) return true;
-  if (SPLIT_MAIN_ALLOWED_WRITE.has(tool.name)) return true;
-  return /^(matter_|profile_|knowledge_|gateway_)/.test(tool.name);
-}
 
 export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): RuntimeOptions {
     const env = state.profile.workspaceEnv ?? "windows";
@@ -966,13 +937,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     // system prompt 里宣传对应的工具组（否则模型会尝试 tool_load 一个空组）。
     const allowedTool = (name: string): boolean =>
       toolWhitelist === undefined || toolWhitelist.includes(name);
-    // 延迟工具组也必须遵守主从分工过滤：不要把已被过滤掉的执行类工具组继续写进 prompt
-    const deferredToolPassesSplit = (tool: Tool): boolean =>
-      !splitEnabled || splitMainToolAllowed(tool);
     const allowedNames = (tools: Tool[]): string[] =>
-      tools
-        .filter((tool) => allowedTool(tool.name) && deferredToolPassesSplit(tool))
-        .map((tool) => tool.name);
+      tools.filter((tool) => allowedTool(tool.name)).map((tool) => tool.name);
     if (!codeOnly) {
       const browserNames = allowedNames(browserTools);
       if (browserNames.length > 0) {
@@ -991,8 +957,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           tools: pluginNames,
         });
       }
-      // image_generate 属于写类执行工具：主从分工时由执行子代理使用，主模型不宣传该工具组
-      if (imageGenerate && allowedTool("image_generate") && !splitEnabled) {
+      if (imageGenerate && allowedTool("image_generate")) {
         deferredToolGroups.push({
           id: "image",
           description: "生成图片（image_generate）",
@@ -1041,8 +1006,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       authFallbackProvider,
       ...(splitEnabled && execution
         ? {
-            // 主模型只保留只读/规划元工具 + delegate_task；执行工具由子代理用执行模型完成。
-            toolFilter: splitMainToolAllowed,
+            // 自适应分工：主模型保留自己的工具，简单任务直接做；复杂任务才 delegate_task 委派给执行子代理。
             delegate: {
               execution: {
                 provider: execution.provider,
@@ -1084,6 +1048,13 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
                 ? {
                     onBackgroundUsage: (call: import("@hl/ai").UsageCall) => {
                       ctx.recordSubagentUsage?.(botId, call);
+                    },
+                  }
+                : {}),
+              ...(ctx.publishToolProgress
+                ? {
+                    onProgress: (update: DelegateProgressUpdate) => {
+                      ctx.publishToolProgress?.(botId, update);
                     },
                   }
                 : {}),

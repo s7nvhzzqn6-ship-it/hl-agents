@@ -50,7 +50,7 @@ export function normalizeToolSteps(value: unknown): ToolStepView[] | undefined {
     const errorCode = typeof raw.errorCode === "string" ? raw.errorCode.trim().slice(0, 80) : "";
     steps.push({
       name,
-      state: raw.state === "done" ? "done" : "error",
+      state: raw.state === "done" ? "done" : raw.state === "running" ? "running" : "error",
       ...(summary ? { summary } : {}),
       ...(preview ? { preview } : {}),
       ...(errorCode ? { errorCode } : {}),

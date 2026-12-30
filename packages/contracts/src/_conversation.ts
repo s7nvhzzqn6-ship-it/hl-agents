@@ -42,7 +42,7 @@ export function showToolDataList(_toolName: string): boolean {
 /** 子代理（如 computer_task）内部执行的单步摘要：只保留输入摘要与输出预览 */
 export interface ToolStepView {
   name: string;
-  state: "done" | "error";
+  state: "running" | "done" | "error";
   summary?: string;
   preview?: string;
   errorCode?: string;

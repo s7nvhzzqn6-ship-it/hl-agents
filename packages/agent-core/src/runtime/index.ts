@@ -23,6 +23,20 @@ export type RunEvent =
   | { type: "thinking"; delta: string }
   | { type: "tool_call"; call: ToolCall }
   | { type: "tool_result"; call: ToolCall; result: ToolResult }
+  /** 长任务工具（如子代理）的实时进度：更新已开始工具的子步骤/预览，不进入模型历史 */
+  | {
+      type: "tool_progress";
+      callId: string;
+      name: string;
+      content?: string;
+      steps?: Array<{
+        name: string;
+        state: "running" | "done" | "error";
+        summary?: string;
+        preview?: string;
+        errorCode?: string;
+      }>;
+    }
   | {
       type: "done";
       stopReason: StopReason;
