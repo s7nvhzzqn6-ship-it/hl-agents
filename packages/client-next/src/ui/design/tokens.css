@@ -104,6 +104,22 @@
   --success: #2f7d4f;
   --warning: #a16207;
   --danger: #b4233c;
+
+  /* 代码编辑器语义色（浅色）：语法高亮与选区/行号，随主题自动切换 */
+  --syntax-keyword: #9a4b2a;
+  --syntax-string: #2f7449;
+  --syntax-number: #9a5b10;
+  --syntax-comment: #7d7970;
+  --syntax-function: #3a5f8f;
+  --syntax-type: #74508f;
+  --syntax-variable: #2b2a27;
+  --syntax-operator: #7e4821;
+  --syntax-meta: #6a665e;
+  --syntax-invalid: #b4233c;
+  --editor-selection: rgba(181, 107, 54, 0.18);
+  --editor-active-line: rgba(181, 107, 54, 0.06);
+  --editor-gutter: #817d75;
+  --editor-match: rgba(214, 158, 83, 0.35);
 }
 
 /* ---------- semantic：深色主题（只覆盖语义层） ---------- */
@@ -130,6 +146,22 @@
   --success: #6bbf8a;
   --warning: #e5b05c;
   --danger: #f08a95;
+
+  /* 代码编辑器语义色（深色） */
+  --syntax-keyword: #e2a67e;
+  --syntax-string: #8fc9a0;
+  --syntax-number: #e5b05c;
+  --syntax-comment: #8a867d;
+  --syntax-function: #9dbbd8;
+  --syntax-type: #c9a7dd;
+  --syntax-variable: #f0eee8;
+  --syntax-operator: #d9b18f;
+  --syntax-meta: #b4b0a6;
+  --syntax-invalid: #f08a95;
+  --editor-selection: rgba(211, 154, 107, 0.26);
+  --editor-active-line: rgba(211, 154, 107, 0.08);
+  --editor-gutter: #8a867d;
+  --editor-match: rgba(229, 176, 92, 0.32);
 }
 
 /* ---------- 强调色预设（只覆盖强调相关 token） ---------- */

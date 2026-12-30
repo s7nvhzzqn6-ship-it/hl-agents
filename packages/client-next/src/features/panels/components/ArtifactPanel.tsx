@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, ExternalLink, FileText, Files } from "lucide-react";
 import { api } from "../../../core/index.ts";
 import { Badge, EmptyState, ErrorState } from "../../../ui/kit/index.ts";
+import { ConfirmDialog } from "../../../ui/overlays/index.ts";
 import { baseName, formatBytes, safeHttpUrl, type ArtifactFileItem } from "../types.ts";
 import { previewKindOf } from "../hooks/use-artifact-preview.ts";
 import { WorkspaceFileViewer } from "./WorkspaceFileViewer.tsx";
@@ -60,14 +61,63 @@ export function ArtifactPanel({
   }, [files, requestedPath]);
 
   const [activePath, setActivePath] = useState<string | null>(() => requestedPath ?? items[0]?.path ?? null);
+  const [dirty, setDirty] = useState(false);
+  const [pendingPath, setPendingPath] = useState<string | null>(null);
+  const dirtyRef = useRef(false);
+  const previousRequestedRef = useRef<string | null>(requestedPath);
+
+  function handleDirtyChange(next: boolean): void {
+    if (dirtyRef.current === next) return;
+    dirtyRef.current = next;
+    setDirty(next);
+  }
 
   useEffect(() => {
-    setActivePath((current) => {
-      if (requestedPath && items.some((item) => item.path === requestedPath)) return requestedPath;
-      if (current && items.some((item) => item.path === current)) return current;
-      return items[0]?.path ?? null;
-    });
-  }, [items, requestedPath]);
+    const requestedChanged = previousRequestedRef.current !== requestedPath;
+    previousRequestedRef.current = requestedPath;
+    const requestedValid =
+      !!requestedPath && items.some((item) => item.path === requestedPath);
+    const currentValid = !!activePath && items.some((item) => item.path === activePath);
+    if (requestedChanged && requestedValid && requestedPath !== activePath) {
+      if (dirtyRef.current) {
+        setPendingPath(requestedPath);
+        return;
+      }
+      setActivePath(requestedPath);
+      return;
+    }
+    if (currentValid) return;
+    const fallback = requestedValid ? requestedPath : items[0]?.path ?? null;
+    if (fallback === activePath) return;
+    if (fallback && dirtyRef.current && activePath) {
+      setPendingPath(fallback);
+      return;
+    }
+    setActivePath(fallback);
+  }, [activePath, items, requestedPath]);
+
+  useEffect(() => {
+    dirtyRef.current = false;
+    setDirty(false);
+    setPendingPath(null);
+  }, [botId]);
+
+  function requestSwitchPath(target: string | null): void {
+    if (!target || target === activePath) return;
+    if (dirty || dirtyRef.current) {
+      setPendingPath(target);
+      return;
+    }
+    setActivePath(target);
+  }
+
+  function confirmDiscardPending(): void {
+    const target = pendingPath;
+    setPendingPath(null);
+    if (!target) return;
+    handleDirtyChange(false);
+    setActivePath(target);
+  }
 
   if (!botId) {
     return <ErrorState title="未选择 Bot" message="请先选择 Bot 后再查看产物。" className="m-4" />;
@@ -129,7 +179,7 @@ export function ArtifactPanel({
             <button
               key={item.path}
               type="button"
-              onClick={() => setActivePath(item.path)}
+              onClick={() => requestSwitchPath(item.path)}
               title={item.path}
               className={`flex h-7 max-w-[200px] shrink-0 items-center gap-1.5 rounded-lg px-2 text-left text-[11.5px] transition ${
                 selected
@@ -156,6 +206,7 @@ export function ArtifactPanel({
               kindHint: active.kind,
             }}
             onSaved={onSaved}
+            onDirtyChange={handleDirtyChange}
           />
         ) : null}
       </div>
@@ -176,6 +227,22 @@ export function ArtifactPanel({
           </a>
         ) : null}
       </div>
+
+      <ConfirmDialog
+        open={pendingPath !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingPath(null);
+        }}
+        title="放弃未保存的修改？"
+        description={
+          pendingPath
+            ? `切换到 ${baseName(pendingPath)} 将丢弃当前尚未保存的修改。`
+            : undefined
+        }
+        confirmLabel="放弃修改"
+        destructive
+        onConfirm={confirmDiscardPending}
+      />
     </div>
   );
 }

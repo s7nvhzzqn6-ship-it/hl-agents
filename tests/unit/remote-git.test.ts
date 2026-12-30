@@ -131,6 +131,8 @@ test("remote git: gitDiff 对未跟踪文件经远端读取生成 patch", async 
     assert.match(diff.patch, /new file/);
     assert.match(diff.patch, /\+line1/);
     assert.match(diff.patch, /\+line2/);
+    assert.equal(diff.original, "");
+    assert.equal(diff.modified, "line1\nline2\n");
   } finally {
     setRemoteConnections(undefined);
     await rm(repo, { recursive: true, force: true });

@@ -40,46 +40,56 @@ export interface TextFileState {
   reload: () => void;
 }
 
-/** 读取工作区文本内容；取消/切换路径时忽略陈旧响应。 */
+/** 读取工作区文本内容；取消/切换路径时忽略陈旧响应，切换文件时立即丢弃旧文本。 */
 export function useWorkspaceText(botId: string, path: string | null): TextFileState {
-  const [text, setText] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const key = botId && path ? `${botId}\0${path}` : "";
+  const [state, setState] = useState<{
+    key: string;
+    text: string | null;
+    loading: boolean;
+    error: string | null;
+  }>({ key: "", text: null, loading: false, error: null });
   const [seq, setSeq] = useState(0);
 
   useEffect(() => {
     if (!botId || !path) {
-      setText(null);
-      setLoading(false);
-      setError(null);
+      setState({ key: "", text: null, loading: false, error: null });
       return;
     }
     let alive = true;
-    setLoading(true);
-    setError(null);
+    setState((previous) =>
+      previous.key === key
+        ? { ...previous, loading: true, error: null }
+        : { key, text: null, loading: true, error: null },
+    );
     void api
       .workspaceText(botId, path)
       .then((value) => {
         if (!alive) return;
-        setText(value);
+        setState((previous) =>
+          previous.key === key
+            ? { ...previous, text: value, loading: false, error: null }
+            : previous,
+        );
       })
       .catch((caught: unknown) => {
         if (!alive) return;
-        setText(null);
-        setError(errorMessage(caught));
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
+        setState((previous) =>
+          previous.key === key
+            ? { ...previous, text: null, loading: false, error: errorMessage(caught) }
+            : previous,
+        );
       });
     return () => {
       alive = false;
     };
-  }, [botId, path, seq]);
+  }, [botId, path, key, seq]);
 
+  const sameKey = state.key === key;
   return {
-    text,
-    loading,
-    error,
+    text: sameKey ? state.text : null,
+    loading: key ? (!sameKey ? true : state.loading) : false,
+    error: sameKey ? state.error : null,
     reload: () => setSeq((value) => value + 1),
   };
 }

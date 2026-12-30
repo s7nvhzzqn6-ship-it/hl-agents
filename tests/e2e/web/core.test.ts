@@ -3705,7 +3705,7 @@ test("web: failed tools are captured as pitfall knowledge", async () => {
         { type: "text", delta: updatedPitfall },
         { type: "done", stopReason: "end" },
       ],
-    ]);
+    ], { scriptedMaintenance: true });
     server = await start(workspace, dataDir, provider);
     const cookie = await authCookie(server);
     const headers = { "Content-Type": "application/json", Cookie: cookie };

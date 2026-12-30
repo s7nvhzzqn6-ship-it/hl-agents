@@ -1,14 +1,16 @@
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
-import { emptyMaintenanceEvents, isScriptedTurnPrompt, textReplyEvents } from "./scripted-provider.ts";
+import { emptyMaintenanceEvents, isBackgroundMaintenancePrompt, textReplyEvents } from "./scripted-provider.ts";
 
-export { isScriptedTurnPrompt } from "./scripted-provider.ts";
+export { isBackgroundMaintenancePrompt, isScriptedTurnPrompt } from "./scripted-provider.ts";
 
 export class FakeProvider implements Provider {
   readonly id = "fake";
   private readonly turns: ProviderEvent[][];
+  private readonly scriptedMaintenance: boolean;
 
-  constructor(turns: ProviderEvent[][]) {
+  constructor(turns: ProviderEvent[][], options: { scriptedMaintenance?: boolean } = {}) {
     this.turns = turns.map((turn) => [...turn]);
+    this.scriptedMaintenance = options.scriptedMaintenance === true;
   }
 
   async *complete(request?: CompletionRequest): AsyncIterable<ProviderEvent> {
@@ -22,8 +24,7 @@ export class FakeProvider implements Provider {
       yield* textReplyEvents("委托结论：已完成");
       return;
     }
-    // 后台记忆整理、事实抽取、主动审核等维护调用不消耗脚本 turn
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system) && !this.scriptedMaintenance) {
       yield* emptyMaintenanceEvents();
       return;
     }

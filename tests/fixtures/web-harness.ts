@@ -9,7 +9,7 @@ import type { RunningWebServer, WebServerOptions } from "@hl/host";
 import type { ServerEvent } from "@hl/contracts";
 import {
   emptyMaintenanceEvents,
-  isScriptedTurnPrompt,
+  isBackgroundMaintenancePrompt,
   textReplyEvents,
 } from "./scripted-provider.ts";
 
@@ -383,7 +383,7 @@ export class PhaseProvider implements Provider {
       return;
     }
     // 后台记忆整理等维护调用不是脚本回合，不消耗脚本
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield* emptyMaintenanceEvents();
       return;
     }
@@ -430,7 +430,7 @@ export class CompactProvider implements Provider {
       );
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield* emptyMaintenanceEvents();
       return;
     }
@@ -462,7 +462,7 @@ export class CheckpointProvider implements Provider {
       );
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield* emptyMaintenanceEvents();
       return;
     }
@@ -494,7 +494,7 @@ export class RebuildProvider implements Provider {
       yield* textReplyEvents("compacted summary");
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield* emptyMaintenanceEvents();
       return;
     }
@@ -532,7 +532,7 @@ export class RememberProvider implements Provider {
       yield* textReplyEvents(JSON.stringify({ facts }));
       return;
     }
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield* emptyMaintenanceEvents();
       return;
     }
@@ -585,7 +585,7 @@ export class HistoryProvider implements Provider {
       return;
     }
 
-    if (!isScriptedTurnPrompt(system)) {
+    if (isBackgroundMaintenancePrompt(system)) {
       yield* emptyMaintenanceEvents();
       return;
     }
@@ -643,7 +643,7 @@ export class PrefixProvider implements Provider {
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
     const requestSystem = request.messages.find((message) => message.role === "system")?.content ?? "";
     // 后台维护调用不是 Bot 对话：不记录也不消耗脚本
-    if (!isScriptedTurnPrompt(requestSystem)) {
+    if (isBackgroundMaintenancePrompt(requestSystem)) {
       yield* emptyMaintenanceEvents();
       return;
     }
@@ -663,3 +663,4 @@ export class PrefixProvider implements Provider {
     for (const event of turn) yield event;
   }
 }
+

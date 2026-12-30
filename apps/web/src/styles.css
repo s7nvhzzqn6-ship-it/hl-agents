@@ -272,3 +272,373 @@ html.keyboard-open .composer-dock {
     box-shadow: 0 0 0 0 transparent;
   }
 }
+
+/* ---------- 工作区代码编辑器（CodeMirror 6，仅作用于 .hl-code-editor 内部） ---------- */
+.hl-code-editor {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  overflow: hidden;
+  background: var(--surface-1);
+  color: var(--text-1);
+  text-align: left;
+}
+.hl-code-editor .cm-editor {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+}
+.hl-code-editor .cm-editor.cm-focused {
+  outline: none;
+}
+.hl-code-editor .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-mono);
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+.hl-code-editor .cm-scroller::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.hl-code-editor .cm-scroller::-webkit-scrollbar-track {
+  background: transparent;
+}
+.hl-code-editor .cm-scroller::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--hairline-strong);
+}
+.hl-code-editor .cm-scroller::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
+}
+.hl-code-editor .cm-content {
+  color: var(--text-1);
+  caret-color: var(--accent);
+}
+.hl-code-editor .cm-line {
+  color: var(--text-1);
+}
+.hl-code-editor .cm-gutters {
+  background: var(--surface-1);
+  color: var(--editor-gutter);
+  border-right: 1px solid var(--hairline);
+}
+.hl-code-editor .cm-lineNumbers .cm-gutterElement {
+  color: var(--editor-gutter);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.hl-code-editor .cm-activeLine {
+  background: var(--editor-active-line);
+}
+.hl-code-editor .cm-activeLineGutter {
+  background: var(--editor-active-line);
+  color: var(--text-1);
+}
+.hl-code-editor .cm-editor.cm-focused .cm-selectionBackground,
+.hl-code-editor .cm-selectionBackground,
+.hl-code-editor .cm-content ::selection {
+  background: var(--editor-selection);
+}
+.hl-code-editor .cm-cursor,
+.hl-code-editor .cm-dropCursor {
+  border-left-color: var(--accent);
+}
+.hl-code-editor .cm-selectionMatch {
+  background: var(--editor-match);
+}
+.hl-code-editor .cm-searchMatch {
+  background: var(--editor-match);
+  outline: 1px solid var(--hairline-strong);
+}
+.hl-code-editor .cm-searchMatch.cm-searchMatch-selected {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.hl-code-editor .cm-matchingBracket,
+.hl-code-editor .cm-editor.cm-focused .cm-matchingBracket {
+  background: var(--editor-match);
+  outline: 1px solid var(--hairline-strong);
+}
+.hl-code-editor .cm-nonmatchingBracket {
+  color: var(--syntax-invalid);
+}
+.hl-code-editor .cm-foldGutter .cm-gutterElement {
+  color: var(--text-3);
+  cursor: pointer;
+}
+.hl-code-editor .cm-foldGutter .cm-gutterElement:hover {
+  color: var(--text-1);
+}
+.hl-code-editor .cm-foldPlaceholder {
+  margin: 0 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+/* 搜索/替换面板：窄侧栏内自动换行、控件贴合暖色主题 */
+.hl-code-editor .cm-panels {
+  background: var(--surface-2);
+  color: var(--text-1);
+  border-color: var(--hairline);
+}
+.hl-code-editor .cm-panels.cm-panels-top {
+  border-bottom: 1px solid var(--hairline);
+}
+.hl-code-editor .cm-panels.cm-panels-bottom {
+  border-top: 1px solid var(--hairline);
+}
+.hl-code-editor .cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.hl-code-editor .cm-search br {
+  display: none;
+}
+.hl-code-editor .cm-search input[name="search"],
+.hl-code-editor .cm-search input[name="replace"] {
+  flex: 1 1 110px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-xs);
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  outline: none;
+}
+.hl-code-editor .cm-search input[name="search"]:focus,
+.hl-code-editor .cm-search input[name="replace"]:focus {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+.hl-code-editor .cm-search input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.hl-code-editor .cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.hl-code-editor .cm-search button,
+.hl-code-editor .cm-button {
+  padding: 2px 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-xs);
+  background-color: var(--surface-1);
+  background-image: none;
+  color: var(--text-1);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+.hl-code-editor .cm-search button:hover,
+.hl-code-editor .cm-button:hover {
+  background-color: var(--surface-3);
+}
+.hl-code-editor .cm-search button[name="close"] {
+  margin-left: auto;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 1;
+}
+.hl-code-editor .cm-search button[name="close"]:hover {
+  background: var(--surface-3);
+  color: var(--text-1);
+}
+/* 自动补全浮层 */
+.hl-code-editor .cm-tooltip {
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  color: var(--text-1);
+  box-shadow: var(--shadow-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  overflow: hidden;
+}
+.hl-code-editor .cm-tooltip-autocomplete > ul {
+  max-height: 220px;
+  font-family: var(--font-mono);
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+.hl-code-editor .cm-tooltip-autocomplete > ul > li {
+  padding: 2px 8px;
+  color: var(--text-1);
+}
+.hl-code-editor .cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--editor-selection);
+  color: var(--text-1);
+}
+.hl-code-editor .cm-completionMatchedText {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.hl-code-editor .cm-completionDetail {
+  color: var(--text-3);
+  font-style: normal;
+}
+.hl-code-editor .cm-panel.cm-search [name="close"] {
+  position: static;
+}
+/* 触屏输入控件 ≥16px，避免 iOS 聚焦 contenteditable 时放大页面 */
+@media (pointer: coarse) {
+  .hl-code-editor .cm-content,
+  .hl-code-editor .cm-tooltip,
+  .hl-code-editor .cm-tooltip-autocomplete > ul {
+    font-size: 16px;
+  }
+  .hl-code-editor .cm-search input[name="search"],
+  .hl-code-editor .cm-search input[name="replace"] {
+    font-size: 16px;
+  }
+}
+
+/* ---------- 工作区差异视图（CodeMirror MergeView，仅作用于 .hl-diff-viewer 内部） ---------- */
+.hl-diff-viewer {
+  position: relative;
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: clamp(220px, 42vh, 420px);
+  min-height: 180px;
+  overflow: hidden;
+  background: var(--surface-1);
+  text-align: left;
+}
+.hl-diff-viewer .cm-editor {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+}
+.hl-diff-viewer .cm-editor.cm-focused {
+  outline: none;
+}
+.hl-diff-viewer .cm-scroller {
+  font-family: var(--font-mono);
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+.hl-diff-viewer .cm-scroller::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.hl-diff-viewer .cm-scroller::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--hairline-strong);
+}
+.hl-diff-viewer .cm-content {
+  color: var(--text-1);
+  caret-color: transparent;
+}
+.hl-diff-viewer .cm-gutters {
+  background: var(--surface-1);
+  color: var(--editor-gutter);
+  border-right: 1px solid var(--hairline);
+}
+.hl-diff-viewer .cm-lineNumbers .cm-gutterElement {
+  color: var(--editor-gutter);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.hl-diff-viewer .cm-activeLine,
+.hl-diff-viewer .cm-activeLineGutter {
+  background: transparent;
+}
+/* 并排模式：两侧编辑器在容器内横向滚动，不撑破侧栏/页面 */
+.hl-diff-viewer .cm-mergeView {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 100%;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+.hl-diff-viewer .cm-mergeViewEditors {
+  width: 100%;
+  min-width: 0;
+  align-items: stretch;
+}
+.hl-diff-viewer .cm-mergeViewEditor {
+  min-width: 0;
+  overflow: hidden;
+}
+.hl-diff-viewer .cm-mergeViewEditor + .cm-mergeViewEditor {
+  border-left: 1px solid var(--hairline);
+}
+.hl-diff-viewer .cm-mergeView .cm-editor {
+  height: auto;
+  min-height: 0;
+}
+.hl-diff-viewer .cm-mergeView .cm-scroller {
+  overflow-x: auto;
+}
+.hl-diff-viewer .cm-mergeView .cm-gutters {
+  border-right: 1px solid var(--hairline);
+}
+.hl-diff-viewer .cm-changeGutter {
+  width: 3px;
+  padding-left: 1px;
+}
+/* 统一模式：单编辑器占满容器并自行滚动 */
+.hl-diff-viewer[data-diff-mode="unified"] > .cm-editor {
+  height: 100%;
+  overflow: hidden;
+}
+.hl-diff-viewer[data-diff-mode="unified"] > .cm-editor .cm-scroller {
+  overflow: auto;
+}
+.hl-diff-viewer .cm-deletedChunk {
+  padding: 0 12px 0 6px;
+}
+.hl-diff-viewer .cm-deletedChunk .cm-deletedLine {
+  white-space: pre;
+}
+.hl-diff-viewer .cm-deletedLine del,
+.hl-diff-viewer .cm-insertedLine ins {
+  text-decoration: none;
+}
+.hl-diff-viewer .cm-collapsedLines {
+  color: var(--text-2);
+  background: var(--surface-2);
+  font-family: var(--font-ui);
+  font-size: 11px;
+}
+@media (max-width: 640px) {
+  .hl-diff-viewer {
+    height: clamp(200px, 50vh, 360px);
+  }
+}

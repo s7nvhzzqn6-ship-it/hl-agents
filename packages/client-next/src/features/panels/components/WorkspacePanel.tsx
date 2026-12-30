@@ -12,6 +12,7 @@ import {
 import type { WorkspaceEntryView, WorkspaceTreeView } from "@hl/contracts";
 import { api } from "../../../core/index.ts";
 import { Badge, Button, ErrorState, IconButton, LoadingState } from "../../../ui/kit/index.ts";
+import { ConfirmDialog } from "../../../ui/overlays/index.ts";
 import { useWorkspaceTree } from "../hooks/use-workspace.ts";
 import { baseName, errorMessage, formatBytes } from "../types.ts";
 import { GitChangesPanel } from "./GitChangesPanel.tsx";
@@ -164,21 +165,44 @@ export function WorkspacePanel({
   const [activeFile, setActiveFile] = useState<ViewerFile | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [pendingFile, setPendingFile] = useState<ViewerFile | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
+  const dirtyRef = useRef(false);
+  const activePathRef = useRef<string | null>(null);
+  activePathRef.current = activeFile?.path ?? null;
+  const previousBotRef = useRef(botId);
   const seededPath = initialPath ?? path ?? null;
+
+  function handleDirtyChange(next: boolean): void {
+    if (dirtyRef.current === next) return;
+    dirtyRef.current = next;
+    setDirty(next);
+  }
 
   useEffect(() => {
     if (!botId || !seededPath) {
       setActiveFile(null);
+      setPendingFile(null);
       return;
     }
-    setActiveFile({ path: seededPath, name: baseName(seededPath) });
+    if (activePathRef.current === seededPath) return;
+    const next: ViewerFile = { path: seededPath, name: baseName(seededPath) };
+    if (dirtyRef.current) {
+      setPendingFile(next);
+      return;
+    }
+    setActiveFile(next);
   }, [botId, seededPath]);
 
   useEffect(() => {
+    if (previousBotRef.current === botId) return;
+    previousBotRef.current = botId;
     setActiveFile(null);
+    setPendingFile(null);
     setUploadError(null);
     setSidebarTab("files");
+    handleDirtyChange(false);
   }, [botId]);
 
   const changesCount = controller.git?.available ? controller.git.changes.length : 0;
@@ -205,9 +229,23 @@ export function WorkspacePanel({
 
   function openEntry(entry: WorkspaceEntryView | { path: string; name: string; size?: number }): void {
     if (!botId) return;
+    if (activeFile?.path === entry.path) return;
     const file: ViewerFile = { path: entry.path, name: baseName(entry.path), size: entry.size };
+    if (dirty || dirtyRef.current) {
+      setPendingFile(file);
+      return;
+    }
     api.prefetchWorkspaceText(botId, entry.path);
     setActiveFile(file);
+  }
+
+  function confirmDiscardPending(): void {
+    const next = pendingFile;
+    setPendingFile(null);
+    if (!next) return;
+    handleDirtyChange(false);
+    api.prefetchWorkspaceText(botId, next.path);
+    setActiveFile(next);
   }
 
   if (!botId) {
@@ -376,8 +414,25 @@ export function WorkspacePanel({
             controller.refreshGit();
             onSaved?.();
           }}
+          onDirtyChange={handleDirtyChange}
         />
       </div>
+
+      <ConfirmDialog
+        open={pendingFile !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingFile(null);
+        }}
+        title="放弃未保存的修改？"
+        description={
+          pendingFile
+            ? `切换到 ${pendingFile.name ?? baseName(pendingFile.path)} 将丢弃当前尚未保存的修改。`
+            : undefined
+        }
+        confirmLabel="放弃修改"
+        destructive
+        onConfirm={confirmDiscardPending}
+      />
     </div>
   );
 }

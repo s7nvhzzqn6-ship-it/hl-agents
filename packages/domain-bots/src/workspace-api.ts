@@ -275,7 +275,14 @@ export const workspaceApi = {
     if (!result) {
       return { path: rel, patch: "", truncated: false, error: "工作区不是 Git 仓库" };
     }
-    return { path: rel, patch: result.patch, truncated: result.truncated };
+    return {
+      path: rel,
+      patch: result.patch,
+      truncated: result.truncated,
+      ...(result.original !== undefined ? { original: result.original } : {}),
+      ...(result.modified !== undefined ? { modified: result.modified } : {}),
+      ...(result.binary ? { binary: true } : {}),
+    };
   },
 };
 

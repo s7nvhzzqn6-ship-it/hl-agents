@@ -46,6 +46,14 @@ export default defineConfig({
         manualChunks: (id) => {
           if (!id.includes("node_modules")) return undefined;
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
+          // 编辑器核心独立分包；语言包（@codemirror/lang-*）与对应 @lezer 语法保持动态按需加载。
+          if (
+            /\/node_modules\/(?:codemirror|@codemirror\/(?!lang-)|@lezer\/(?:common|highlight|lr)|crelt|style-mod|w3c-keyname)\//.test(
+              id,
+            )
+          ) {
+            return "code-editor";
+          }
           if (/@radix-ui|sonner|cmdk/.test(id)) return "ui-vendor";
           if (/react-markdown|remark-|rehype-|unified|micromark|mdast|hast|highlight\.js|lowlight/.test(id)) {
             return "markdown";
