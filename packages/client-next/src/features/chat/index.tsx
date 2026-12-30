@@ -19,7 +19,6 @@ import {
   PanelRight,
   RotateCcw,
   Search,
-  Square,
   Terminal,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -286,19 +285,6 @@ function ChatSession({
             }
             actions={
               <>
-                {activeRunning ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<Square size={11} />}
-                    loading={stopping}
-                    onClick={() => void stop()}
-                    aria-label="停止生成"
-                    className="px-2 sm:px-2.5"
-                  >
-                    <span className="hidden sm:inline">停止</span>
-                  </Button>
-                ) : null}
                 <IconButton
                   label="搜索"
                   tooltip="搜索（Ctrl/⌘ K）"
@@ -471,6 +457,9 @@ function ChatSession({
                       contextUsage={snapshot?.contextUsage}
                       composer={composer}
                       sending={sending}
+                      running={activeRunning}
+                      stopping={stopping}
+                      onStop={() => void stop()}
                     />
                   )}
                 </div>

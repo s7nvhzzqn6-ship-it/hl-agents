@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BotSummary, ContextUsageView } from "@hl/contracts";
-import { Camera, Paperclip, Scissors, Send } from "lucide-react";
+import { Camera, Paperclip, Scissors, Send, Square } from "lucide-react";
 import { Avatar, Button, IconButton, Textarea, cn } from "../../ui/kit/index.ts";
 import { CameraCaptureDialog } from "../../ui/overlays/index.ts";
 import { AttachmentChip } from "./content/attachment-chip.tsx";
@@ -43,6 +43,9 @@ export function ChatComposer({
   contextUsage,
   composer,
   sending,
+  running = false,
+  stopping = false,
+  onStop,
   disabled = false,
 }: {
   botId: string;
@@ -52,6 +55,9 @@ export function ChatComposer({
   contextUsage?: ContextUsageView;
   composer: ChatComposerController;
   sending: boolean;
+  running?: boolean;
+  stopping?: boolean;
+  onStop?: () => void;
   disabled?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -528,17 +534,31 @@ export function ChatComposer({
             spellCheck={false}
             className="thin-scroll min-h-[40px] max-h-[200px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[16px] leading-6 shadow-none focus:border-transparent focus:ring-0 sm:pointer-fine:text-[13.5px]"
           />
-          <Button
-            type="submit"
-            variant="primary"
-            size="md"
-            className="h-9 w-9 shrink-0 rounded-xl px-0"
-            disabled={!canSubmit}
-            loading={sending}
-            aria-label="发送消息"
-            icon={!sending ? <Send size={15} /> : undefined}
-            onMouseDown={(event) => event.preventDefault()}
-          />
+          {running && onStop ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              className="h-9 w-9 shrink-0 rounded-xl px-0"
+              loading={stopping}
+              aria-label="停止生成"
+              title="停止生成"
+              icon={!stopping ? <Square size={13} /> : undefined}
+              onClick={onStop}
+            />
+          ) : (
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              className="h-9 w-9 shrink-0 rounded-xl px-0"
+              disabled={!canSubmit}
+              loading={sending}
+              aria-label="发送消息"
+              icon={!sending ? <Send size={15} /> : undefined}
+              onMouseDown={(event) => event.preventDefault()}
+            />
+          )}
         </div>
         <div className="flex items-center gap-1 px-2 pb-1.5">
           <IconButton
