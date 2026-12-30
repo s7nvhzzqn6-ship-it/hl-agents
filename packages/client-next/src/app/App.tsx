@@ -7,6 +7,7 @@ import { ErrorState, TooltipProvider } from "../ui/kit/index.ts";import { Spinne
 import { Toaster, toast } from "../ui/overlays/index.ts";
 import { ThemeEffect } from "../ui/theme.tsx";
 import { AppSidebar } from "./Sidebar.tsx";
+import { TransportStatusBadge } from "./TransportStatusBadge.tsx";
 import { AuthScreen } from "./AuthScreen.tsx";
 import { CreateLocalRoomModal } from "./CreateLocalRoomModal.tsx";
 import { CreateSharedRoomModal } from "./CreateSharedRoomModal.tsx";
@@ -166,6 +167,7 @@ function AppInner() {
     closeMobileSidebar: () => setMobileSidebarOpen(false),
     closePage: closeCurrentPage,
     isRootPage,
+    mobileStatus: <TransportStatusBadge />,
     windowControls: hasDesktopWindow ? <WindowControls /> : undefined,
     toggleMaximizeWindow: () => desktopBridge()?.windowControls?.maximize?.(),
   };

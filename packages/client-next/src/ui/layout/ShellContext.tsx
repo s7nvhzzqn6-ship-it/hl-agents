@@ -11,6 +11,8 @@ export interface ShellContextValue {
   isRootPage?: boolean;
   /** 桌面端窗口控制按钮（最小化/最大化/关闭窗口）。 */
   windowControls?: ReactNode;
+  /** 移动端顶部显示的连接状态指示（桌面端在侧栏顶部显示）。 */
+  mobileStatus?: ReactNode;
   /** 双击标题栏切换最大化（桌面端）。 */
   toggleMaximizeWindow?: () => void;
 }

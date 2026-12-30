@@ -7,6 +7,7 @@ import {
 
 type Mode =
   | "local"
+  | "direct"
   | "p2p"
   | "relay"
   | "connecting"
@@ -49,6 +50,12 @@ const MODE_META: Record<Mode, { label: string; short: string; dot: string; title
     dot: "bg-emerald-500",
     title: "当前直接访问本机内嵌 Host，不经过 Gateway",
   },
+  direct: {
+    label: "直连",
+    short: "直连",
+    dot: "bg-emerald-500",
+    title: "当前直接连接电脑，未经过 P2P/中继传输层",
+  },
   p2p: {
     label: "P2P 直连",
     short: "P2P 直连",
@@ -89,9 +96,7 @@ export function TransportStatusBadge({ className = "" }: { className?: string })
 
   useEffect(() => subscribeClientTransport(setSnapshot), []);
 
-  if (!snapshot && !isDirectLocalOrigin()) return null;
-
-  const mode: Mode = snapshot ? resolveMode(snapshot) : "local";
+  const mode: Mode = snapshot ? resolveMode(snapshot) : isDirectLocalOrigin() ? "local" : "direct";
   const meta = MODE_META[mode];
   const fallbackCount = snapshot?.counts.fallbacks ?? 0;
   const lastErrorCode = (snapshot?.lastError as { code?: string } | null | undefined)?.code;

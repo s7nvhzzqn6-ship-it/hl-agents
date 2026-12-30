@@ -80,6 +80,9 @@ export function PageHeader({
         {subtitle ? <div className="truncate text-[11.5px] leading-4 text-[var(--text-3)]">{subtitle}</div> : null}
       </div>
       <div className="desktop-no-drag flex min-w-0 shrink-0 items-center gap-1">
+        {shell.mobileStatus ? (
+          <span className="flex shrink-0 items-center md:hidden">{shell.mobileStatus}</span>
+        ) : null}
         {actions}
         {menu}
         {trailing}
