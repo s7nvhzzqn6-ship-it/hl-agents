@@ -120,15 +120,17 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
     }
   }
 
+  const sameFastModel = Boolean(draft.fastModel && draft.model && draft.fastModel === draft.model);
+
   return (
     <div className="space-y-4">
       <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4">
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>默认模型与备用模型</CardTitle>
+              <CardTitle>模型分工与备用模型</CardTitle>
               <p className="mt-0.5 text-[11.5px] leading-4 text-[var(--text-3)]">
-                主模型请求失败且尚未输出内容时可自动切换备用模型；快模型用于目标定位、检查点等快判断。
+                默认模型负责思考、规划与验收；执行模型负责具体工具调用、调研与子任务执行。未选择执行模型时由默认模型完成全部工作；备用模型仅在主模型失败且未输出内容时切换。
               </p>
             </div>
           </CardHeader>
@@ -161,13 +163,16 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
                 ))}
               </Select>
             </Field>
-            <Field label="快模型" hint="留空表示复用当前模型并关闭思考。">
+            <Field
+              label="执行模型"
+              hint="留空表示不启用分工，全部由默认模型完成。推荐选择更快、更便宜的模型（如 Flash）。"
+            >
               <Select
                 value={draft.fastModel}
                 disabled={saving}
                 onChange={(event) => setDraft({ ...draft, fastModel: event.target.value })}
               >
-                <option value="">复用当前模型</option>
+                <option value="">不启用分工（全部由默认模型完成）</option>
                 {fastOptions.map((option) => (
                   <option key={option.name} value={option.name}>
                     {option.label}
@@ -175,6 +180,11 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
                 ))}
               </Select>
             </Field>
+            {sameFastModel ? (
+              <p className="text-[11.5px] leading-4 text-[var(--text-3)] sm:col-span-3">
+                执行模型与默认模型相同，分工不会降低成本。
+              </p>
+            ) : null}
           </CardContent>
         </Card>
         <FormError message={error} />
@@ -228,7 +238,7 @@ export function ModelsSection({ view, saving, onSave }: SectionProps) {
                       </span>
                       {entry.name === view.model ? <Badge tone="brand">默认</Badge> : null}
                       {entry.name === view.fallbackModel ? <Badge tone="info">备用</Badge> : null}
-                      {entry.name === view.fastModel ? <Badge tone="success">快模型</Badge> : null}
+                      {entry.name === view.fastModel ? <Badge tone="success">执行模型</Badge> : null}
                       <Badge tone="neutral">{providerLabel(entry.provider)}</Badge>
                       {entry.hasApiKey ? <Badge tone="success">密钥已配置</Badge> : null}
                       {entry.supportsImages ? <Badge tone="outline">支持图片</Badge> : null}

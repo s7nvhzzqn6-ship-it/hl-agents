@@ -1,6 +1,23 @@
 export { loadConfig, ConfigError } from "./config/index.ts";
 export type { AppConfig } from "./config/index.ts";
 export { buildSystemPrompt, createHarness, ensureWorkspace, promptFingerprint, systemPromptSectionSizes } from "./app/index.ts";
+export {
+  buildDelegateSystemPrompt,
+  createDelegateTaskTool,
+  DELEGATE_MAX_CONCURRENT_RESEARCH,
+  DELEGATE_MAX_CONTINUATIONS,
+  DELEGATE_WORKER_MAX_CONTEXT_CHARS,
+  DELEGATE_WORKER_MAX_DURATION_MS,
+  DELEGATE_WORKER_MAX_STEPS,
+  DELEGATE_WORKER_MAX_TOOL_CALLS,
+} from "./subagent/index.ts";
+export type {
+  DelegateMode,
+  DelegateTaskModel,
+  DelegateTaskToolOptions,
+  DelegateTier,
+  DelegateWorkerParams,
+} from "./subagent/index.ts";
 export { assertMcpUrl, inferMcpReadOnly, McpManager } from "./mcp/index.ts";
 export type {
   McpReconnectOptions,

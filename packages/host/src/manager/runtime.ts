@@ -44,7 +44,7 @@ import type {
   RuntimeSettings,
   WorkspaceEnvironment,
 } from "@hl/contracts";
-import { COMPUTER_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/contracts";
+import { COMPUTER_TASK_TOOL_NAME, DELEGATE_TASK_TOOL_NAME, PLAN_TOOL_NAME } from "@hl/contracts";
 import { collectCapabilities, aggregateCapabilities } from "@hl/capabilities";
 import type { ConversationState, RuntimeOptions } from "../manager.ts";
 import { codeAgentEnvForBot, planToolOffload } from "@hl/domain-bots";
@@ -142,6 +142,23 @@ export interface RuntimeCtx {
   runtimeSettings: RuntimeSettings;
   /** 快模型条目的名字；空表示复用当前模型并关闭思考 */
   fastModel: string;
+  /**
+   * 执行模型（全局 fastModel 条目）：配置且条目存在时启用思考/执行分工。
+   * 未配置或条目已被删除时返回 undefined，回退为单模型行为。
+   */
+  executionModelFor?(
+    primaryName?: string,
+    sessionKey?: string,
+  ):
+    | {
+        entry: ModelEntry;
+        provider: Provider;
+        model: string;
+        name: string;
+        fallback?: { provider: Provider; model: string; name: string };
+        authFallbackProvider?: Provider;
+      }
+    | undefined;
   /** 快模型 provider/model；视觉定位要求快模型支持图片，否则回退主模型 */
   fastVisionFor(
     primaryName?: string,
@@ -275,6 +292,33 @@ export interface RuntimeCtx {
 }
 
 
+/** 主从分工时思考模型仍可使用的写类元工具（计划/记忆/知识/事项等非执行操作） */
+const SPLIT_MAIN_ALLOWED_WRITE = new Set([
+  "skill_author",
+  "workspace_file_link",
+  "context_manage",
+  "context_fold",
+  "memory_append",
+  "note_write",
+  "daily_record",
+  "vault_propose",
+  "bot_notify_main",
+  COMPUTER_TASK_TOOL_NAME,
+]);
+
+/**
+ * 思考模型工具过滤：只保留只读工具、规划/记忆类元工具和 delegate_task；
+ * 代码/命令/文件写入/浏览器操作/执行手等实际执行工具都交给执行子代理。
+ */
+function splitMainToolAllowed(tool: Tool): boolean {
+  if (tool.name === DELEGATE_TASK_TOOL_NAME) return true;
+  if (tool.risk === "read") return true;
+  // 隐藏的 computer_* 只供用户手动输入的行命令本地执行，不暴露给主模型
+  if (tool.hidden === true && tool.name.startsWith("computer_")) return true;
+  if (SPLIT_MAIN_ALLOWED_WRITE.has(tool.name)) return true;
+  return /^(matter_|profile_|knowledge_|gateway_)/.test(tool.name);
+}
+
 export function runtimeOptionsFor(ctx: RuntimeCtx, state: ConversationState): RuntimeOptions {
     const env = state.profile.workspaceEnv ?? "windows";
     return {
@@ -348,6 +392,25 @@ export function runtimeFingerprint(ctx: RuntimeCtx, options: RuntimeOptions): st
         : {}),
       fallbackModel: ctx.fallbackModel,
       fastModel: ctx.fastModel,
+      // 执行模型条目内容变化（换模型/换地址/换 key/能力开关）必须重建主从分工的 runtime
+      executionModel: (() => {
+        const execution = ctx.executionModelFor?.(options.model, options.botId);
+        if (!execution) return null;
+        const ex = execution.entry;
+        return {
+          name: ex.name,
+          provider: ex.provider,
+          model: ex.model,
+          baseUrl: ex.baseUrl,
+          hasApiKey: Boolean(ex.apiKey),
+          fallbackApiKeyRef: ex.fallbackApiKeyRef,
+          supportsImages: ex.supportsImages,
+          supportsVideo: ex.supportsVideo,
+          videoTransport: ex.videoTransport,
+          videoMaxBytes: ex.videoMaxBytes,
+          headers: ex.headers,
+        };
+      })(),
       // 电脑操作的开关与分档决定工具注册与提示词走向，变更时需要重建运行时
       computer: ctx.computerSettings,
       // 这些内容不在 RuntimeOptions 里，但会进入 system prompt；纳入指纹避免设置变更时漏重建。
@@ -539,6 +602,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       roomMode = false,
     } = options;
     const entry = ctx.modelEntry(model);
+    // 执行模型：全局 fastModel 条目配置且存在时启用思考/执行分工；缺失则保持单模型行为。
+    const execution = ctx.executionModelFor?.(model, botId);
+    const splitEnabled = Boolean(execution);
     // 主 runtime 在 harness 创建后才拿到实例；子代理/快模型的用量回调经它并入当前轮。
     let mainRuntime: AgentRuntime | undefined;
     const reportExternalUsage = (call: UsageCall): void => {
@@ -723,6 +789,8 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
               "video_frames",
               "video_open",
               "video_transcribe",
+              // 思考/执行分工时委派工具常驻，避免历史 enabledTools 白名单把它挡掉
+              ...(splitEnabled ? [DELEGATE_TASK_TOOL_NAME] : []),
               // 计划工具是复杂任务的执行基础设施，与 workspace_file_link 一样常驻，
               // 避免历史 Bot 保存的显式白名单把它静默挡掉（设置页可开关其余工具）。
               PLAN_TOOL_NAME,
@@ -946,6 +1014,44 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       fallbackModel: fallback?.model,
       ...(fallback ? { fallbackModelName: fallback.name } : {}),
       authFallbackProvider,
+      ...(splitEnabled && execution
+        ? {
+            // 主模型只保留只读/规划元工具 + delegate_task；执行工具由子代理用执行模型完成。
+            toolFilter: splitMainToolAllowed,
+            delegate: {
+              execution: {
+                provider: execution.provider,
+                model: execution.model,
+                modelName: execution.name,
+                ...(execution.fallback
+                  ? {
+                      fallbackProvider: execution.fallback.provider,
+                      fallbackModel: execution.fallback.model,
+                      fallbackModelName: execution.fallback.name,
+                    }
+                  : {}),
+                ...(execution.authFallbackProvider
+                  ? { authFallbackProvider: execution.authFallbackProvider }
+                  : {}),
+              },
+              strong: {
+                provider: primaryProvider,
+                model: entry.model,
+                modelName: entry.name,
+                ...(fallback
+                  ? {
+                      fallbackProvider: fallback.provider,
+                      fallbackModel: fallback.model,
+                      fallbackModelName: fallback.name,
+                    }
+                  : {}),
+                ...(authFallbackProvider ? { authFallbackProvider } : {}),
+              },
+              onUsage: reportExternalUsage,
+              maxContextChars: contextChars,
+            },
+          }
+        : {}),
       allowBash: ctx.allowBash,
       workspaceEnv: actualEnv,
       wslDistro: wslDistro(),
@@ -1116,6 +1222,7 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
         enabledConnectors,
         codeAgent: codeAgent ?? null,
         codeAgentRevision: ctx.codeAgentRevision,
+        split: splitEnabled ? (execution?.name ?? true) : null,
         computer: computerTaskTool
           ? {
               mode: computerSettings.mode,

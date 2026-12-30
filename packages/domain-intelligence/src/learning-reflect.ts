@@ -120,7 +120,8 @@ export function shouldReflect(trace: TurnTrace): boolean {
     trace.toolErrors > 0 ||
     trace.signals.includes("budget_steps") ||
     trace.signals.includes("budget_tools") ||
-    trace.signals.includes("subagent_failure");
+    trace.signals.includes("subagent_failure") ||
+    trace.signals.includes("friction");
   const complex =
     trace.toolCalls >= 4 ||
     trace.steps >= 5 ||

@@ -4,6 +4,13 @@ import { AgentRuntime, ToolRegistry } from "@hl/agent-core";
 import type { Provider, UsageCall } from "@hl/ai";
 import type { AppConfig } from "../config/index.ts";
 import { parseComputerActionLine, parseLocalComputerCommand } from "../computer/tools.ts";
+import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
+import {
+  buildDelegateSystemPrompt,
+  createDelegateTaskTool,
+  type DelegateTaskModel,
+  type DelegateWorkerParams,
+} from "../subagent/index.ts";
 import {
   createBashTool,
   createBrowserTool,
@@ -151,6 +158,22 @@ export interface HarnessOptions {
   video?: Omit<VideoToolsOptions, "extraRoots" | "fs" | "logger">;
   /** 宿主层注入的额外工具（如 web 的管理工具） */
   extraTools?: import("@hl/agent-core").Tool[];
+  /** 工具注册过滤器：返回 false 的工具不注册（用于主从分工时收窄主模型工具集 / 子代理权限） */
+  toolFilter?: (tool: import("@hl/agent-core").Tool) => boolean;
+  /**
+   * 思考/执行分工：提供后注册 delegate_task 工具，把具体执行交给独立子代理。
+   * 未提供时行为与单模型完全一致。
+   */
+  delegate?: {
+    execution: DelegateTaskModel;
+    strong: DelegateTaskModel;
+    /** 子代理模型调用的用量回调（宿主用来把子代理用量并入当前回合账本） */
+    onUsage?: (call: UsageCall) => void;
+    maxSteps?: number;
+    maxToolCalls?: number;
+    maxContextChars?: number;
+    maxDurationMs?: number;
+  };
   /** 仅注册这些工具名；undefined 表示全部 */
   enabledTools?: string[];
   /** 群聊等受限场景额外禁用的工具（注册入口直接拦截，含技能/连接器/额外工具） */
@@ -184,6 +207,7 @@ export function createHarness(options: HarnessOptions): Harness {
   const registry = new ToolRegistry();
   const enabled = options.enabledTools ? new Set(options.enabledTools) : null;
   const disabled = options.disabledTools ? new Set(options.disabledTools) : null;
+  const toolFilter = options.toolFilter;
   const deferredGroups = options.deferredToolGroups ?? [];
   const deferredToolGroup = new Map<string, DeferredToolGroup>();
   for (const group of deferredGroups) {
@@ -215,6 +239,7 @@ export function createHarness(options: HarnessOptions): Harness {
   };
   const register = (tool: import("@hl/agent-core").Tool): void => {
     if (disabled?.has(tool.name)) return;
+    if (toolFilter && !toolFilter(tool)) return;
     if (!enabled || enabled.has(tool.name)) {
       // 同名工具（内置/MCP/插件间冲突）不能让整个 runtime 构建失败。
       // 保留先注册者并记日志，避免一个畸形插件 DoS 所有 Bot。
@@ -518,6 +543,7 @@ export function createHarness(options: HarnessOptions): Harness {
   // 否则历史 settings.json 里保存的工具白名单会把新工具静默屏蔽。
   for (const tool of options.skillTools ?? []) {
     if (disabled?.has(tool.name)) continue;
+    if (toolFilter && !toolFilter(tool)) continue;
     // 与内置/MCP/插件工具同名时跳过，避免 runtime 构建失败。
     if (registry.get(tool.name)) {
       options.logger?.({ event: "tool.duplicate_skipped", name: tool.name, channel: "skill" });
@@ -627,6 +653,61 @@ export function createHarness(options: HarnessOptions): Harness {
     });
   }
 
+  // 思考/执行分工：主（思考）模型只拿到 delegate_task，执行子代理用独立 runtime 与执行模型。
+  if (options.delegate) {
+    const {
+      delegate: delegateConfig,
+      systemPromptOverride: _parentPrompt,
+      toolFilter: _parentToolFilter,
+      onUsage: _parentOnUsage,
+      ...workerBase
+    } = options;
+    const createWorker = (params: DelegateWorkerParams): AgentRuntime => {
+      const workerHarness = createHarness({
+        ...workerBase,
+        ...(delegateConfig.onUsage ? { onUsage: delegateConfig.onUsage } : {}),
+        config: {
+          ...workerBase.config,
+          model: params.model.model,
+          maxSteps: params.maxSteps,
+          maxToolCalls: params.maxToolCalls,
+          maxContextChars: params.maxContextChars,
+        },
+        provider: params.model.provider,
+        modelName: params.model.modelName ?? params.model.model,
+        ...(params.model.fallbackProvider ? { fallbackProvider: params.model.fallbackProvider } : {}),
+        ...(params.model.fallbackModel ? { fallbackModel: params.model.fallbackModel } : {}),
+        ...(params.model.fallbackModelName ? { fallbackModelName: params.model.fallbackModelName } : {}),
+        ...(params.model.authFallbackProvider ? { authFallbackProvider: params.model.authFallbackProvider } : {}),
+        systemPromptOverride: params.systemPrompt,
+        toolFilter: (tool) => {
+          // 子代理不得再派生下级代理，也不直接操作桌面专用子代理
+          if (tool.name === DELEGATE_TASK_TOOL_NAME || tool.name === "bot_delegate") return false;
+          if (tool.name === "computer_task" || tool.name.startsWith("computer_")) return false;
+          // 只读调研只允许只读工具
+          return params.mode === "research" ? tool.risk === "read" : true;
+        },
+        deferredToolGroups: [],
+        autoLoadDeferredTools: false,
+      });
+      return workerHarness.runtime;
+    };
+    const delegateTool = createDelegateTaskTool({
+      execution: delegateConfig.execution,
+      strong: delegateConfig.strong,
+      createWorker,
+      workspace: options.config.workspace,
+      ...(options.logger ? { logger: options.logger } : {}),
+      ...(options.config.temperature !== undefined ? { temperature: options.config.temperature } : {}),
+      ...(options.skillMenu ? { skillMenu: options.skillMenu } : {}),
+      ...(delegateConfig.maxSteps !== undefined ? { maxSteps: delegateConfig.maxSteps } : {}),
+      ...(delegateConfig.maxToolCalls !== undefined ? { maxToolCalls: delegateConfig.maxToolCalls } : {}),
+      ...(delegateConfig.maxContextChars !== undefined ? { maxContextChars: delegateConfig.maxContextChars } : {}),
+      ...(delegateConfig.maxDurationMs !== undefined ? { maxDurationMs: delegateConfig.maxDurationMs } : {}),
+    });
+    register(delegateTool);
+  }
+
   const systemPrompt = options.systemPromptOverride ?? buildSystemPrompt(options);
 
   const runtime = new AgentRuntime({
@@ -734,11 +815,19 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
         "## 工作方式",
         "- 用工具行动而不是只描述；改文件前先读，编辑需提供唯一 old_string；验证通过前不声称成功。",
         "- 先思考再动手：每次收到请求先在内部想清楚真实目标、约束、验收标准以及还缺哪些信息，对复杂任务先形成简短计划；不要凭第一反应边试边看、一次只取一个结果。",
-        "- 并行取齐信息：需要读取/搜索多个文件、目录、配置、状态、代码、知识、历史、网页或多个来源、执行多条只读诊断命令时，必须在同一条回复里同时发出多个 tool_calls（通常 2–8 个）或调用一次 parallel，把它们合并在同一轮并发执行；第一轮就把所有已知的独立信息需求全部提交，等结果后再补确实遗漏的部分，不要逐个试探。只有后一步必须依赖前一步结果时才拆到下一轮。",
-        "- 依赖链也尽量合并：读取→修改→验证若能在一条 bash/脚本/执行手任务里安全完成，就合并成一步；互不依赖的写入/修改同样可以并行；能合并成一条命令时不要拆成多次往返。已拿到的结果不要为写日志/报告重放，也不要重复取同一信息。",
+        "- 并行取齐信息：" +
+          (options.delegate
+            ? "需要调研多个独立问题时，在同一条回复里并行发出多个 delegate_task(mode=\"research\")，一次提交所有已知的独立问题，等结果后再补遗漏；不要逐个试探。"
+            : "需要读取/搜索多个文件、目录、配置、状态、代码、知识、历史、网页或多个来源、执行多条只读诊断命令时，必须在同一条回复里同时发出多个 tool_calls（通常 2–8 个）或调用一次 parallel，把它们合并在同一轮并发执行；第一轮就把所有已知的独立信息需求全部提交，等结果后再补确实遗漏的部分，不要逐个试探。只有后一步必须依赖前一步结果时才拆到下一轮。"),
+        "- 依赖链也尽量合并：" +
+          (options.delegate
+            ? "需要修改/运行/验证的依赖链尽量在一次 delegate_task(mode=\"execute\") 里说清楚；互不依赖的只读调研可并行派发。已拿到的结果不要为写日志/报告重放，也不要重复取同一信息。"
+            : "读取→修改→验证若能在一条 bash/脚本/执行手任务里安全完成，就合并成一步；互不依赖的写入/修改同样可以并行；能合并成一条命令时不要拆成多次往返。已拿到的结果不要为写日志/报告重放，也不要重复取同一信息。"),
         "- 同类任务先复用召回的知识和上次成功做法，目标是比上次同类任务步骤更少；完成后把可复用的步骤/踩坑写回 knowledge，让下次不必重新探索。",
         "- 用户只是在上一轮结果上改参数/补条件/重跑时：沿用上一轮已跑通的命令或脚本，只重做受影响步骤；不要重新探索或从第一步全量重演，除非用户明确要求重来。",
-        "- 长耗时命令用 bash timeout_ms（≤300s）同步等待，不要 nohup 后台 + sleep 轮询；文件读写优先用专用文件工具，bash 只做真正的命令/系统操作。",
+        options.delegate
+          ? "- 需要运行命令、修改文件、查看网页或批量执行时交给 delegate_task 的执行子代理，不要声称自己直接运行过命令或改过文件；只读信息可用只读工具或 research 子代理获取。"
+          : "- 长耗时命令用 bash timeout_ms（≤300s）同步等待，不要 nohup 后台 + sleep 轮询；文件读写优先用专用文件工具，bash 只做真正的命令/系统操作。",
         "- 工具输出只保留判定所需的关键片段；资料查 2~3 份仍无结果就停止翻找，直接执行或说明缺什么。",
         "- 上下文由宿主管理，不必调上下文维护工具；复杂任务才用 update_plan。交付文件用 workspace_file_link，图片/视频用相对路径 Markdown 内联。",
         "- 需要可视化图表/看板/组件界面时加载 openui 规范；普通回答用简洁 Markdown。",
@@ -763,6 +852,19 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
     if (line) add("model-profile", "## 模型执行偏好", line);
   }
   if (options.rolePrompt?.trim()) add("role", options.rolePrompt.trim());
+  if (options.delegate) {
+    add(
+      "delegate",
+      "## 思考与执行分工（主从模型）",
+      "- 你负责理解需求、规划拆解、验收结果与最终答复；具体读文件、搜索、改代码、跑命令、分析数据等执行工作交给 delegate_task 调度执行子代理完成。",
+      "- 纯知识问答或不需要工具的简单判断直接回答，不要为了用工具而委派。",
+      "- task 必须自包含：写清目标、背景约束、允许改动的范围、验收标准、期望输出；只给必要事实与文件路径，不要粘贴整段对话历史或大段日志。",
+      "- 独立只读调研用 mode=research（默认），可在同一条回复里并行派发多个；需要改文件或执行操作时用 mode=execute（串行）。",
+      "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行。",
+      "- 子代理结果只包含摘要与产物路径；不要把未核对过的子代理说法当成已验证结论，必要时追问或核对产物。",
+      "- 执行类工具已从你的工具集中移除，不要声称自己直接运行过命令或改过文件；如实说明由子代理完成并汇报其结果。",
+    );
+  }
   if (options.workspaceInstructions?.content.trim()) {
     add(
       "workspace-instructions",

@@ -65,6 +65,13 @@ export const PLAN_TOOL_NAME = "update_plan";
 /** 电脑操作委派工具名：主模型只看到这一个工具，内部 computer_* 由专用子代理执行 */
 export const COMPUTER_TASK_TOOL_NAME = "computer_task";
 
+/** 通用执行子代理委派工具名：思考模型用它把具体工作交给执行模型 */
+export const DELEGATE_TASK_TOOL_NAME = "delegate_task";
+
+/** 支持委派的执行子代理结果状态 */
+export const DELEGATE_TASK_STATUSES = ["done", "blocked", "budget", "error"] as const;
+export type DelegateTaskStatus = (typeof DELEGATE_TASK_STATUSES)[number];
+
 /** 计划步数与单步文本上限：工具校验与展示层解析共用，避免两边漂移 */
 export const PLAN_MAX_STEPS = 12;
 export const PLAN_MAX_STEP_CHARS = 200;

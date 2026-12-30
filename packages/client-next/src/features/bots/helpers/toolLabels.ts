@@ -1,4 +1,9 @@
-import { COMPUTER_TASK_TOOL_NAME, errorLabelOf, PLAN_TOOL_NAME } from "@hl/contracts";
+import {
+  COMPUTER_TASK_TOOL_NAME,
+  DELEGATE_TASK_TOOL_NAME,
+  errorLabelOf,
+  PLAN_TOOL_NAME,
+} from "@hl/contracts";
 
 /** 纯展示辅助：工具名/说明/错误码中文标签（从旧 UI 迁移，不依赖旧 UI 组件）。 */
 export const TOOL_LABELS_CLIENT: Record<string, string> = {
@@ -49,6 +54,7 @@ export const TOOL_LABELS_CLIENT: Record<string, string> = {
   bug_list: "Bug 单列表",
   issue_list: "问题列表",
   bot_delegate: "委派其他 Bot",
+  [DELEGATE_TASK_TOOL_NAME]: "子任务",
   mcp_list: "列出 MCP server",
   mcp_test: "测试 MCP 连接",
   mcp_save: "安装/更新 MCP",

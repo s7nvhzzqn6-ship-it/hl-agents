@@ -573,6 +573,8 @@ export class BotManager {
   private fallbackModel: string;
   /** 快模型名（模型池条目）；空表示复用当前模型并关闭思考 */
   private fastModel: string;
+  /** 已告警过的失效执行模型名，避免每次解析/建 runtime 重复刷日志 */
+  private readonly loggedMissingExecutionModel = new Set<string>();
   /** 通用默认值（新 Bot 继承） */
   private defaults: {
     maxSteps: number;
@@ -1530,6 +1532,45 @@ export class BotManager {
       provider: this.providerFor(entry, sessionKey),
       model: entry.model,
       name: entry.name,
+    };
+  }
+
+  /**
+   * 执行模型解析（主从分工）：全局 fastModel 配置了模型池中的条目时才启用；
+   * 留空或条目已被删除时返回 undefined，调用方保持单模型行为。
+   */
+  private executionModelFor(
+    primaryName?: string,
+    sessionKey?: string,
+  ):
+    | {
+        entry: ModelEntry;
+        provider: Provider;
+        model: string;
+        name: string;
+        fallback?: { provider: Provider; model: string; name: string };
+        authFallbackProvider?: Provider;
+      }
+    | undefined {
+    const name = this.fastModel?.trim();
+    if (!name) return undefined;
+    const entry = this.models.find((model) => model.name === name);
+    if (!entry) {
+      if (!this.loggedMissingExecutionModel.has(name)) {
+        this.loggedMissingExecutionModel.add(name);
+        this.logger?.({ event: "runtime.execution_model_missing", model: name });
+      }
+      return undefined;
+    }
+    const fallback = this.fallbackFor(entry.name, sessionKey);
+    const authFallbackProvider = this.authFallbackFor(entry, sessionKey);
+    return {
+      entry,
+      provider: this.providerFor(entry, sessionKey),
+      model: entry.model,
+      name: entry.name,
+      ...(fallback ? { fallback } : {}),
+      ...(authFallbackProvider ? { authFallbackProvider } : {}),
     };
   }
 

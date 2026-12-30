@@ -1,0 +1,199 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { CompletionRequest, Provider, ProviderEvent, UsageCall } from "@hl/ai";
+import { createHarness } from "@hl/harness";
+import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
+
+class ScriptedProvider implements Provider {
+  readonly id = "scripted";
+  readonly requests: Array<{ model: string; toolNames: string[]; system: string; messages: unknown }> = [];
+  private readonly steps: ProviderEvent[][];
+
+  constructor(steps: ProviderEvent[][]) {
+    this.steps = steps.map((step) => [...step]);
+  }
+
+  async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
+    const system = request.messages.find((message) => message.role === "system")?.content;
+    this.requests.push({
+      model: request.model,
+      toolNames: (request.tools ?? []).map((tool) => tool.name).sort(),
+      system: typeof system === "string" ? system : "",
+      messages: request.messages,
+    });
+    const step = this.steps.shift();
+    if (!step) throw new Error("ScriptedProvider: no scripted step left");
+    for (const event of step) yield event;
+  }
+}
+
+const config = (workspace: string) => ({
+  apiKey: "",
+  baseUrl: "http://127.0.0.1:1",
+  model: "main-model",
+  workspace,
+  maxSteps: 8,
+  maxToolCalls: 16,
+  maxContextChars: 60_000,
+  configPath: null,
+});
+
+test("delegate_task: 主模型只看到只读元工具与委派工具，子代理用执行模型且只回收摘要", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_delegate_1",
+            name: DELEGATE_TASK_TOOL_NAME,
+            arguments: JSON.stringify({ task: "调研 X 的取值", mode: "research" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "最终答复：X=1" }, { type: "done", stopReason: "end" }],
+    ]);
+    const exec = new ScriptedProvider([
+      [
+        { type: "text", delta: "找到结果：X=1（来源 y）" },
+        { type: "usage", usage: { inputTokens: 10, outputTokens: 5 } },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const usage: UsageCall[] = [];
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      // 模拟宿主在主从分工时对主模型的工具过滤
+      toolFilter: (tool) =>
+        tool.name === DELEGATE_TASK_TOOL_NAME ||
+        tool.risk === "read" ||
+        ["update_plan", "context_manage"].includes(tool.name),
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        onUsage: (call) => usage.push(call),
+        maxContextChars: 60_000,
+      },
+    });
+
+    const mainTools = harness.registry.schemas().map((schema) => schema.name);
+    assert.ok(mainTools.includes(DELEGATE_TASK_TOOL_NAME), "main should see delegate_task");
+    assert.ok(mainTools.includes("read"), "main keeps read-only tools");
+    assert.ok(!mainTools.includes("bash"), "main must not see bash");
+    assert.ok(!mainTools.includes("write"), "main must not see write");
+    assert.ok(!mainTools.includes("edit"), "main must not see edit");
+    assert.ok(!mainTools.includes("run_script"), "main must not see run_script");
+    assert.ok(harness.systemPrompt.includes("思考与执行分工"), "main prompt explains delegation");
+
+    const events = [];
+    for await (const event of harness.runtime.run("帮我查一下 X", new AbortController().signal)) {
+      events.push(event);
+    }
+    assert.ok(events.some((event) => event.type === "done"), "main run finished");
+
+    // 子代理用执行模型、独立系统提示词与收窄后的只读工具集
+    assert.equal(exec.requests.length, 1);
+    assert.equal(exec.requests[0]!.model, "flash-model");
+    assert.ok(exec.requests[0]!.system.includes("执行子代理"), "worker gets dedicated prompt");
+    assert.ok(exec.requests[0]!.toolNames.includes("read"), "research worker can read");
+    assert.ok(!exec.requests[0]!.toolNames.includes("bash"), "research worker cannot run bash");
+    assert.ok(!exec.requests[0]!.toolNames.includes("write"), "research worker cannot write");
+    assert.ok(
+      !exec.requests[0]!.toolNames.includes(DELEGATE_TASK_TOOL_NAME),
+      "worker cannot delegate further",
+    );
+    // 主模型第二轮拿到的是子代理摘要
+    const mainSecond = main.requests[1]!;
+    assert.ok(JSON.stringify(mainSecond.messages).includes("找到结果：X=1（来源 y）"));
+    // 子代理用量通过回调并入主回合（按执行模型记账）
+    assert.ok(usage.length > 0, "worker usage should be reported");
+    assert.ok(usage.every((call) => call.model === "flash"), "worker usage uses execution model name");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且不暴露嵌套委派", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_delegate_1",
+            name: DELEGATE_TASK_TOOL_NAME,
+            arguments: JSON.stringify({ task: "把 a.txt 改成 b", mode: "execute" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "还没完成" }, { type: "done", stopReason: "end" }],
+    ]);
+    const exec = new ScriptedProvider([
+      [{ type: "text", delta: "已修改 a.txt" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", delta: "补充了验证结果" }, { type: "done", stopReason: "end" }],
+    ]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      toolFilter: (tool) => tool.name === DELEGATE_TASK_TOOL_NAME || tool.risk === "read",
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        maxContextChars: 60_000,
+      },
+    });
+
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const ctx = {
+      turnId: "turn-1",
+      runId: "run-1",
+      workspace,
+      signal: new AbortController().signal,
+      log: () => {},
+      budget: { maxSteps: 8, maxToolCalls: 16 },
+      callId: "call-1",
+    };
+    const first = await tool.run({ task: "把 a.txt 改成 b", mode: "execute" }, ctx);
+    assert.equal(first.ok, true);
+    assert.equal(first.content, "已修改 a.txt");
+    const delegate = first.meta?.delegate as { workerId: string; status: string; mode: string };
+    assert.equal(delegate.status, "done");
+    assert.equal(delegate.mode, "execute");
+    assert.ok(delegate.workerId);
+    // execute 模式拥有读写/命令工具，但仍不能嵌套委派
+    assert.ok(exec.requests[0]!.toolNames.includes("write"));
+    assert.ok(exec.requests[0]!.toolNames.includes("bash"));
+    assert.ok(!exec.requests[0]!.toolNames.includes(DELEGATE_TASK_TOOL_NAME));
+    assert.ok(!exec.requests[0]!.toolNames.includes("computer_task"));
+
+    const second = await tool.run(
+      {
+        task: "请补充验证结果",
+        mode: "execute",
+        continueWorker: delegate.workerId,
+      },
+      { ...ctx, turnId: "turn-1", callId: "call-2" },
+    );
+    assert.equal(second.ok, true);
+    assert.equal(second.content, "补充了验证结果");
+    const meta2 = second.meta?.delegate as { continuations: number; workerId: string };
+    assert.equal(meta2.workerId, delegate.workerId);
+    assert.equal(meta2.continuations, 1);
+    assert.equal(exec.requests.length, 2, "continuation reuses the same worker runtime");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

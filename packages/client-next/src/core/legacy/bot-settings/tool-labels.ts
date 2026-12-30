@@ -1,4 +1,9 @@
-import { COMPUTER_TASK_TOOL_NAME, errorLabelOf, PLAN_TOOL_NAME } from "@hl/contracts";
+import {
+  COMPUTER_TASK_TOOL_NAME,
+  DELEGATE_TASK_TOOL_NAME,
+  errorLabelOf,
+  PLAN_TOOL_NAME,
+} from "@hl/contracts";
 
 export const TOOL_LABELS_CLIENT: Record<string, string> = {
   read: "读取文件",
@@ -48,6 +53,7 @@ export const TOOL_LABELS_CLIENT: Record<string, string> = {
   bug_list: "Bug 单列表",
   issue_list: "问题列表",
   bot_delegate: "委派其他 Bot",
+  [DELEGATE_TASK_TOOL_NAME]: "子任务",
   mcp_list: "列出 MCP server",
   mcp_test: "测试 MCP 连接",
   mcp_save: "安装/更新 MCP",

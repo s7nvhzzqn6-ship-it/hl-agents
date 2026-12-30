@@ -181,6 +181,19 @@ interface StreamActionTask {
   emittedResult?: boolean;
 }
 
+interface FrictionFailureEntry {
+  tool: string;
+  code?: string;
+  count: number;
+  hintedAt: number;
+}
+
+interface FrictionCallEntry {
+  tool: string;
+  count: number;
+  hintedAt: number;
+}
+
 /** 连续只读查资料达到该次数后开始注入停滞警告 */
 const EXPLORATION_NUDGE_AT = 8;
 /** 连续只读查资料达到该次数后暂停继续执行只读工具，强制模型行动或收尾 */
@@ -538,6 +551,10 @@ export class AgentRuntime {
   private runBudget = { maxSteps: 16, maxToolCalls: 32 };
   /** 只读/只探索工具的本回合重复调用缓存：相同参数且结果相同达到阈值后熔断 */
   private duplicateCallState = new Map<string, { content: string; ok: boolean; identical: number }>();
+  /** 本回合模型工具执行的重复受阻信号：同类失败 / 守卫拒绝 / 相同调用；只用于临时提示 */
+  private frictionFailures = new Map<string, FrictionFailureEntry>();
+  private frictionCalls = new Map<string, FrictionCallEntry>();
+  private frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
   /** 本批工具结果是否全部为重复熔断结果（用于连续无进展中止） */
   private duplicateResultCallIds = new Set<string>();
   private generation = 0;
@@ -879,6 +896,9 @@ export class AgentRuntime {
     this.contextRefreshHint = "";
     this.duplicateCallState.clear();
     this.duplicateResultCallIds.clear();
+    this.frictionFailures.clear();
+    this.frictionCalls.clear();
+    this.frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
     const directRequested = options.mode === "direct";
     let runMaxSteps = Math.max(1, Math.floor(options.maxSteps ?? this.maxSteps));
     let runMaxToolCalls = Math.max(0, Math.floor(options.maxToolCalls ?? this.maxToolCalls));
@@ -1173,7 +1193,8 @@ export class AgentRuntime {
           ? `【步骤预算】已进入第 ${step} 个模型回合（软预算 ${options.softSteps}，硬上限 ${runMaxSteps}）。` +
             "如果能回答或交付，请立即收尾；确有未完成进展时只做最短必要操作，不要重复探索或重复调用已成功的工具。"
           : "";
-      this.efficiencyHint = [initialPlanHint, batchHint, exploreHint, budgetHint]
+      const frictionHint = this.buildFrictionHint();
+      this.efficiencyHint = [initialPlanHint, batchHint, exploreHint, budgetHint, frictionHint]
         .filter(Boolean)
         .join("\n");
       // 自适应思考强度整轮固定为同一档，保证请求前缀与缓存分区稳定。
@@ -1672,6 +1693,9 @@ export class AgentRuntime {
       this.activeAllowedTools = undefined;
       this.duplicateCallState.clear();
       this.duplicateResultCallIds.clear();
+      this.frictionFailures.clear();
+      this.frictionCalls.clear();
+      this.frictionGuard = { count: 0, hintedAt: 0, tool: "", code: "" };
     }
   }
 
@@ -1872,11 +1896,16 @@ export class AgentRuntime {
       name,
       arguments: JSON.stringify(input ?? {}),
     };
-    return await this.executeTool(call, {
-      turnId: parent.turnId,
-      runId: parent.runId,
-      signal: parent.signal,
-    });
+    return await this.executeTool(
+      call,
+      {
+        turnId: parent.turnId,
+        runId: parent.runId,
+        signal: parent.signal,
+      },
+      false,
+      true,
+    );
   }
 
   /**
@@ -1905,7 +1934,114 @@ export class AgentRuntime {
     return true;
   }
 
+  /** 记录模型侧工具执行的重复受阻信号；只保留客观计数与工具/错误码，不存原始输出。 */
+  private recordFriction(call: ToolCall, result: ToolResult): void {
+    if (!result.ok) {
+      const code = result.error?.code;
+      const reasonKey = code ?? result.content.slice(0, 80);
+      const failureKey = call.name + "\0" + reasonKey;
+      const previous = this.frictionFailures.get(failureKey);
+      this.frictionFailures.set(failureKey, {
+        tool: call.name,
+        ...(code ? { code } : {}),
+        count: (previous?.count ?? 0) + 1,
+        hintedAt: previous?.hintedAt ?? 0,
+      });
+      if (code === "SKILL_WRAPPER_PREFERRED" || code === "SKILL_SCRIPT_PREFERRED") {
+        this.frictionGuard = {
+          count: this.frictionGuard.count + 1,
+          hintedAt: this.frictionGuard.hintedAt,
+          tool: call.name,
+          code,
+        };
+      }
+    }
+    let normalizedArgs: string;
+    try {
+      const parsed = call.arguments.trim() ? JSON.parse(call.arguments) : {};
+      normalizedArgs = JSON.stringify(canonicalJsonValue(parsed));
+    } catch {
+      return;
+    }
+    const callKey = call.name + "\0" + normalizedArgs;
+    const previousCall = this.frictionCalls.get(callKey);
+    this.frictionCalls.set(callKey, {
+      tool: call.name,
+      count: (previousCall?.count ?? 0) + 1,
+      hintedAt: previousCall?.hintedAt ?? 0,
+    });
+  }
+
+  private frictionDue(count: number, threshold: number, hintedAt: number): boolean {
+    if (count < threshold) return false;
+    return hintedAt === 0 || count >= hintedAt + 2;
+  }
+
+  /** 构造本次请求的重复受阻提示；同一类信号每新增 2 次才再提示一次，避免刷屏。 */
+  private buildFrictionHint(): string {
+    const parts: string[] = [];
+    const suffix =
+      "停止原样重试；先 skill_search / knowledge_search / history_search 查已有入口或经验，说明原因与新假设后再换做法；仍无法推进就向用户说明卡点。";
+
+    let worstFailure: FrictionFailureEntry | undefined;
+    for (const entry of this.frictionFailures.values()) {
+      if (!worstFailure || entry.count > worstFailure.count) worstFailure = entry;
+    }
+    if (worstFailure && this.frictionDue(worstFailure.count, 2, worstFailure.hintedAt)) {
+      worstFailure.hintedAt = worstFailure.count;
+      const label = worstFailure.tool + (worstFailure.code ? "/" + worstFailure.code : "");
+      parts.push(`【重复受阻】同类失败已出现 ${worstFailure.count} 次（${label}）。${suffix}`);
+      this.logger?.({
+        event: "runtime.friction",
+        kind: "repeated_failure",
+        count: worstFailure.count,
+        tool: worstFailure.tool,
+        ...(worstFailure.code ? { code: worstFailure.code } : {}),
+      });
+    }
+
+    if (this.frictionGuard.count >= 2 && this.frictionDue(this.frictionGuard.count, 2, this.frictionGuard.hintedAt)) {
+      this.frictionGuard.hintedAt = this.frictionGuard.count;
+      const label = this.frictionGuard.tool + (this.frictionGuard.code ? "/" + this.frictionGuard.code : "");
+      parts.push(`【重复受阻】工具入口被拦截已出现 ${this.frictionGuard.count} 次（${label}）。${suffix}`);
+      this.logger?.({
+        event: "runtime.friction",
+        kind: "guard_rejection",
+        count: this.frictionGuard.count,
+        tool: this.frictionGuard.tool,
+        ...(this.frictionGuard.code ? { code: this.frictionGuard.code } : {}),
+      });
+    }
+
+    let worstCall: FrictionCallEntry | undefined;
+    for (const entry of this.frictionCalls.values()) {
+      if (!worstCall || entry.count > worstCall.count) worstCall = entry;
+    }
+    if (worstCall && this.frictionDue(worstCall.count, 3, worstCall.hintedAt)) {
+      worstCall.hintedAt = worstCall.count;
+      parts.push(`【重复受阻】相同工具调用已重复 ${worstCall.count} 次（${worstCall.tool}）。${suffix}`);
+      this.logger?.({
+        event: "runtime.friction",
+        kind: "repeated_call",
+        count: worstCall.count,
+        tool: worstCall.tool,
+      });
+    }
+    return parts.join("\n");
+  }
+
   private async executeTool(
+    call: ToolCall,
+    ids: { turnId: string; runId: string; signal: AbortSignal },
+    fromModel = false,
+    trackFriction = fromModel,
+  ): Promise<ToolResult> {
+    const result = await this.executeToolCore(call, ids, fromModel);
+    if (trackFriction) this.recordFriction(call, result);
+    return result;
+  }
+
+  private async executeToolCore(
     call: ToolCall,
     ids: { turnId: string; runId: string; signal: AbortSignal },
     fromModel = false,

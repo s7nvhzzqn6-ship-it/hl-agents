@@ -26,7 +26,8 @@ export type LearningSignal =
   | "user_correction"
   | "delegated"
   | "scheduled"
-  | "subagent_failure";
+  | "subagent_failure"
+  | "friction";
 
 export type LearningSource = "user" | "delegated" | "scheduled";
 
@@ -336,6 +337,30 @@ export function analyzeSubagentSteps(
   return { steps: steps.length, errors, undos, oversizedBatch, actions, sequence, patterns };
 }
 
+const FRICTION_GUARD_CODES = new Set(["SKILL_WRAPPER_PREFERRED", "SKILL_SCRIPT_PREFERRED"]);
+
+/** 客观摩擦证据：同一工具+错误码重复失败、守卫拒绝累计或错误总数过高。 */
+function hasFriction(
+  tools: readonly TurnView["tools"][number][],
+  toolErrors: number,
+): boolean {
+  if (toolErrors >= 4) return true;
+  const failedByKey = new Map<string, number>();
+  const guardCounts = new Map<string, number>();
+  for (const tool of tools) {
+    if (tool.errorCode && FRICTION_GUARD_CODES.has(tool.errorCode)) {
+      guardCounts.set(tool.errorCode, (guardCounts.get(tool.errorCode) ?? 0) + 1);
+      if ((guardCounts.get(tool.errorCode) ?? 0) >= 2) return true;
+    }
+    if (tool.state !== "error") continue;
+    const key = tool.name + "\0" + (tool.errorCode ?? "");
+    const count = (failedByKey.get(key) ?? 0) + 1;
+    failedByKey.set(key, count);
+    if (count >= 2) return true;
+  }
+  return false;
+}
+
 function signalsOf(
   turn: TurnView,
   toolErrors: number,
@@ -355,6 +380,7 @@ function signalsOf(
   if (turn.forwardedBy) signals.push("delegated");
   if (turn.clientTurnId.startsWith("sched-")) signals.push("scheduled");
   if (subagentFailed) signals.push("subagent_failure");
+  if (hasFriction(turn.tools, toolErrors)) signals.push("friction");
   return [...new Set(signals)];
 }
 
