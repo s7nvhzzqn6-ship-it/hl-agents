@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { atomicWriteJson } from "@hl/harness";
 
 test("atomicWriteJson: 并发读取时写入不因 Windows rename 占用而失败", async () => {

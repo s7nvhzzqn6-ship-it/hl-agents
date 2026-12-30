@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { chromium } from "playwright";
 import { startWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
@@ -14,6 +15,11 @@ async function json<T>(response: Response): Promise<T> {
 }
 
 test("新前端页面基线：所有路由可达、统一 PageHeader、无运行时异常", async (t) => {
+  const staticDir = path.resolve("apps/web/dist");
+  if (!existsSync(path.join(staticDir, "index.html"))) {
+    t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
+    return;
+  }
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-next-pages-"));
   let server: Awaited<ReturnType<typeof startWebServer>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -34,7 +40,7 @@ test("新前端页面基线：所有路由可达、统一 PageHeader、无运行
       botsDir: path.join(dir, "bots-registry"),
       skillsDir: path.join(dir, "skills"),
       port: 0,
-      staticDir: path.resolve("apps/web/dist"),
+      staticDir,
     });
     const headers = { "Content-Type": "application/json" };
     const createdBot = await json<{ id: string; name: string }>(

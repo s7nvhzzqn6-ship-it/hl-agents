@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { NotificationDispatcher, renderNotificationTemplate } from "@hl/host";
 import type { ConnectorCallInput } from "@hl/host";

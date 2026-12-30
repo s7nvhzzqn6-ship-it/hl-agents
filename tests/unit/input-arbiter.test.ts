@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { InputArbiter, USER_INPUT_TAG, type UserInputEvent } from "@hl/harness";
 

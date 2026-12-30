@@ -1,4 +1,4 @@
-import test, { after, before } from "node:test";
+import { test, afterAll, beforeAll } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -33,13 +33,13 @@ function config(workspace: string) {
 
 let stateDir = "";
 
-before(async () => {
+beforeAll(async () => {
   stateDir = await mkdtemp(path.join(os.tmpdir(), "hl-computer-host-state-"));
   process.env.HL_COMPUTER_STATE_DIR = stateDir;
   resetComputerBackendForTest();
 });
 
-after(async () => {
+afterAll(async () => {
   delete process.env.HL_COMPUTER_STATE_DIR;
   resetComputerBackendForTest();
   await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -527,3 +527,4 @@ test("host computer api: 实时桌面 WebSocket 推送二进制帧并校验接�
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+

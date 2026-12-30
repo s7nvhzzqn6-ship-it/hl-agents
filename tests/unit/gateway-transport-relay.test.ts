@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { ChannelType, TransportMux, decodeFrame, encodeFrame } from "@hl/transport";
 import type { ChannelMetadata, ChannelSnapshot, TransportMuxOptions } from "@hl/transport";

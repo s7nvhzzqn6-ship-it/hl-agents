@@ -1,4 +1,3 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -6,9 +5,13 @@ import path from "node:path";
 import type { CompletionRequest, Message, Provider, ProviderEvent } from "@hl/ai";
 import { INJECTED_CONTEXT_PREFIX } from "@hl/agent-core";
 import { FactStore, startWebServer } from "@hl/host";
-import type { RunningWebServer } from "@hl/host";
+import type { RunningWebServer, WebServerOptions } from "@hl/host";
 import type { ServerEvent } from "@hl/contracts";
-import { FakeProvider, isBackgroundMaintenancePrompt } from "../fixtures/fake-provider.ts";
+import {
+  emptyMaintenanceEvents,
+  isBackgroundMaintenancePrompt,
+  textReplyEvents,
+} from "./scripted-provider.ts";
 
 export const BOT = "/api/bots/main";
 
@@ -42,65 +45,184 @@ export function config(workspace: string) {
   };
 }
 
+export interface StartOptions {
+  allowBash?: boolean;
+  port?: number;
+  logger?: (event: Record<string, unknown>) => void;
+  /** 透传给 startWebServer 的其他选项；config/provider/dataDir/botsDir/port 仍由 harness 控制。 */
+  extra?: Partial<Omit<WebServerOptions, "config" | "provider" | "dataDir" | "botsDir" | "port" | "logger">>;
+}
+
+export interface HarnessServerMeta {
+  workspace: string;
+  dataDir: string;
+  overrides: Partial<ReturnType<typeof config>>;
+  allowBash: boolean;
+  port: number;
+  startedAt: number;
+  logs: Array<Record<string, unknown>>;
+}
+
+const serverMeta = new WeakMap<RunningWebServer, HarnessServerMeta>();
+
+/** 读取 start() 挂载的弱引用元信息（日志/临时目录等），不会修改 server 返回值。 */
+export function getHarnessMeta(server: RunningWebServer): HarnessServerMeta | undefined {
+  return serverMeta.get(server);
+}
+
+/** 生成可用于失败诊断的 server 状态与日志摘要。 */
+export function describeHarnessServer(server: RunningWebServer): string {
+  const meta = serverMeta.get(server);
+  const lines = [
+    `url=${server.url} port=${server.port}` +
+      (meta ? ` uptimeMs=${Date.now() - meta.startedAt}` : ""),
+  ];
+  if (!meta) {
+    lines.push("meta=<unavailable: server was not started via web-harness>");
+    return lines.join("\n");
+  }
+  lines.push(`workspace=${meta.workspace} dataDir=${meta.dataDir} allowBash=${meta.allowBash}`);
+  const recent = meta.logs.slice(-20);
+  const logText = recent.length ? JSON.stringify(recent) : "[]";
+  lines.push(
+    `logs(total=${meta.logs.length}, shown=${recent.length})=${logText.length > 4000 ? logText.slice(0, 4000) + "…" : logText}`,
+  );
+  return lines.join("\n");
+}
+
+/** 带超时的 server.close()，防止 SSE/长连接让 teardown 永久挂起。 */
+export async function closeServerWithTimeout(
+  server: Pick<RunningWebServer, "close">,
+  timeoutMs = 5_000,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => server.close()),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`server.close() timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function start(
   workspace: string,
   dataDir: string,
   provider: Provider,
   overrides: Partial<ReturnType<typeof config>> = {},
-  options: { allowBash?: boolean } = {},
+  options: StartOptions = {},
 ): Promise<RunningWebServer> {
-  return await startWebServer({
+  const meta: HarnessServerMeta = {
+    workspace,
+    dataDir,
+    overrides,
+    allowBash: options.allowBash ?? false,
+    port: options.port ?? 0,
+    startedAt: Date.now(),
+    logs: [],
+  };
+  const logger = (event: Record<string, unknown>) => {
+    meta.logs.push({ at: Date.now(), ...event });
+    if (meta.logs.length > 200) meta.logs.splice(0, meta.logs.length - 200);
+    options.logger?.(event);
+  };
+  const server = await startWebServer({
+    ...options.extra,
     config: { ...config(workspace), ...overrides },
     provider,
     allowBash: options.allowBash ?? false,
     dataDir,
     botsDir: path.join(dataDir, "bots-registry"),
-    port: 0,
+    port: options.port ?? 0,
+    logger,
   });
+  serverMeta.set(server, meta);
+  return server;
 }
 
 export async function authCookie(_server: RunningWebServer): Promise<string> {
   return "";
 }
 
+export interface ConversationSnapshot {
+  conversation: { botId: string; status: string };
+  turns: Array<{
+    id: string;
+    status: string;
+    retryable?: boolean;
+    forwardedBy?: string;
+    forwardedTask?: string;
+    forwardedContext?: string;
+    user: { content: string; attachments?: Array<{ name: string; path: string }> };
+    userMessages?: Array<{ id: string; content: string }>;
+    assistant?: { content: string; deliveryStatus: string };
+    usage?: { inputTokens: number };
+    cost?: number | null;
+    tools: Array<{ state: string; preview?: string }>;
+  }>;
+  activeTurn: {
+    assistant?: { content: string };
+    userMessages?: Array<{ id: string; content: string }>;
+  } | null;
+  activeTurns?: Array<{
+    id: string;
+    queued?: boolean;
+    forwardedBy?: string;
+    forwardedTask?: string;
+    forwardedContext?: string;
+    user: { content: string };
+    userMessages?: Array<{ id: string; content: string }>;
+  }>;
+  lastSeq: number;
+}
+
 export async function conversation(
   server: RunningWebServer,
   headers: Record<string, string>,
   botPath = BOT,
-) {
+): Promise<ConversationSnapshot> {
   const response = await fetch(server.url + botPath + "/conversation", { headers });
   assert.equal(response.status, 200);
-  return (await response.json()) as {
-    conversation: { botId: string; status: string };
-    turns: Array<{
-      id: string;
-      status: string;
-      retryable?: boolean;
-      forwardedBy?: string;
-      forwardedTask?: string;
-      forwardedContext?: string;
-      user: { content: string; attachments?: Array<{ name: string; path: string }> };
-      userMessages?: Array<{ id: string; content: string }>;
-      assistant?: { content: string; deliveryStatus: string };
-      usage?: { inputTokens: number };
-      cost?: number | null;
-      tools: Array<{ state: string; preview?: string }>;
-    }>;
-    activeTurn: {
-      assistant?: { content: string };
-      userMessages?: Array<{ id: string; content: string }>;
-    } | null;
-    activeTurns?: Array<{
-      id: string;
-      queued?: boolean;
-      forwardedBy?: string;
-      forwardedTask?: string;
-      forwardedContext?: string;
-      user: { content: string };
-      userMessages?: Array<{ id: string; content: string }>;
-    }>;
-    lastSeq: number;
-  };
+  return (await response.json()) as ConversationSnapshot;
+}
+
+export interface WaitForTurnsOptions {
+  /** 总超时，默认 6000ms（保持原有 120 × 50ms 行为）。 */
+  timeoutMs?: number;
+  /** 轮询间隔，默认 50ms。 */
+  pollMs?: number;
+  /** 满足条件后的落盘等待，默认 100ms。 */
+  settleMs?: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 生成 conversation 快照的单行摘要，用于 waitForTurns 超时错误。 */
+export function summarizeConversation(snapshot: ConversationSnapshot | undefined): string {
+  if (!snapshot) return "no conversation snapshot available";
+  const statuses =
+    snapshot.turns.map((turn, index) => `${index + 1}:${turn.status}`).join(",") || "none";
+  const last = snapshot.turns[snapshot.turns.length - 1];
+  const raw = last?.user?.content ?? "";
+  const clean = raw.replace(/\s+/g, " ").trim();
+  const preview = clean.length > 40 ? clean.slice(0, 40) + "…" : clean;
+  return [
+    `turns=${snapshot.turns.length}`,
+    `statuses=[${statuses}]`,
+    `last=${last ? `${last.status}("${preview}")` : "none"}`,
+    `activeTurn=${snapshot.activeTurn ? "yes" : "no"}`,
+    `activeTurns=${snapshot.activeTurns?.length ?? 0}`,
+    `lastSeq=${snapshot.lastSeq}`,
+  ].join(" ");
 }
 
 export async function waitForTurns(
@@ -108,37 +230,68 @@ export async function waitForTurns(
   headers: Record<string, string>,
   count: number,
   botPath = BOT,
-) {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    const snap = await conversation(server, headers, botPath);
-    const last = snap.turns[snap.turns.length - 1];
-    if (snap.turns.length >= count && last && last.status !== "running") {
-      // 内存里先标 done，落盘 saveNow / turn.end 日志紧随其后；读文件或日志的测试需要等它们完成。
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      return snap;
+  options: WaitForTurnsOptions = {},
+): Promise<ConversationSnapshot> {
+  const timeoutMs = options.timeoutMs ?? 6_000;
+  const pollMs = options.pollMs ?? 50;
+  const settleMs = options.settleMs ?? 100;
+  const deadline = Date.now() + timeoutMs;
+  let snapshot: ConversationSnapshot | undefined;
+  let lastError: unknown;
+  for (;;) {
+    try {
+      snapshot = await conversation(server, headers, botPath);
+      lastError = undefined;
+      const last = snapshot.turns[snapshot.turns.length - 1];
+      if (snapshot.turns.length >= count && last && last.status !== "running") {
+        // 内存里先标 done，落盘 saveNow / turn.end 日志紧随其后；读文件或日志的测试需要等它们完成。
+        if (settleMs > 0) await sleep(settleMs);
+        return snapshot;
+      }
+    } catch (error) {
+      lastError = error;
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(pollMs, remaining));
   }
-  throw new Error("turn did not finish");
+  const errorText =
+    lastError instanceof Error ? lastError.message : lastError ? String(lastError) : "";
+  throw new Error(
+    `turn did not finish within ${timeoutMs}ms (botPath=${botPath}, expected at least ${count} turn(s)): ` +
+      `${summarizeConversation(snapshot)}` +
+      (errorText ? `; last error: ${errorText}` : ""),
+  );
+}
+
+export interface WaitForFileOptions {
+  timeoutMs?: number;
+  pollMs?: number;
 }
 
 export async function waitForFile(
   file: string,
   label: string,
   predicate: (text: string) => boolean,
+  options: WaitForFileOptions = {},
 ): Promise<string> {
   // 空闲整合里可能有一次模型调用；system prompt 增大后全量测试整体变慢，
   // 并发跑时 20 秒偶发不够，放宽到 60 秒吸收负载抖动（正常情况 predicate 很快满足）。
-  for (let attempt = 0; attempt < 3_000; attempt += 1) {
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  const pollMs = options.pollMs ?? 20;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
     try {
       const text = await readFile(file, "utf8");
       if (predicate(text)) return text;
     } catch {
       // not written yet
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(pollMs, remaining));
   }
-  throw new Error(label + " was not written");
+  throw new Error(`${label} was not written within ${timeoutMs}ms: ${file}`);
 }
 
 export async function collectUntilTurnEnd(url: string, cookie: string): Promise<ServerEvent[]> {
@@ -182,6 +335,16 @@ export async function collectUntilTurnEnd(url: string, cookie: string): Promise<
   return events;
 }
 
+function systemTextOf(request: CompletionRequest): string {
+  return request.messages[0]?.content ?? "";
+}
+
+function takeScriptedTurn(turns: ProviderEvent[][], label: string): ProviderEvent[] {
+  const turn = turns.shift();
+  if (!turn) throw new Error(`${label}: no scripted turn left`);
+  return turn;
+}
+
 export class SlowProvider implements Provider {
   readonly id = "slow";
   private readonly delayMs: number;
@@ -216,14 +379,12 @@ export class PhaseProvider implements Provider {
     const system =
       request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
     if (system.includes("fact proposals")) {
-      yield { type: "text", delta: '{"facts":[]}' };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents('{"facts":[]}');
       return;
     }
     // 后台记忆整理等维护调用不是脚本回合，不消耗脚本
     if (isBackgroundMaintenancePrompt(system)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
     this.calls += 1;
@@ -254,33 +415,26 @@ export class CompactProvider implements Provider {
   }
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
-    const system = request.messages[0]?.content ?? "";
+    const system = systemTextOf(request);
     if (system.includes("long-term summary")) {
-      yield { type: "text", delta: "compacted summary" };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents("compacted summary");
       return;
     }
     if (system.includes("fact proposals")) {
-      yield { type: "text", delta: '{"facts":[]}' };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents('{"facts":[]}');
       return;
     }
     if (system.includes("structured session state")) {
-      yield {
-        type: "text",
-        delta:
-          '{"currentTopic":"测试","openCommitments":[],"constraints":[],"decisions":[],"pendingQuestions":[],"corrections":[],"nextAction":""}',
-      };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents(
+        '{"currentTopic":"测试","openCommitments":[],"constraints":[],"decisions":[],"pendingQuestions":[],"corrections":[],"nextAction":""}',
+      );
       return;
     }
     if (isBackgroundMaintenancePrompt(system)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
-    const turn = this.turns.shift();
-    if (!turn) throw new Error("CompactProvider: no scripted turn left");
+    const turn = takeScriptedTurn(this.turns, "CompactProvider");
     for (const event of turn) yield event;
   }
 }
@@ -293,11 +447,10 @@ export class CheckpointProvider implements Provider {
   }
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
-    const system = request.messages[0]?.content ?? "";
+    const system = systemTextOf(request);
     if (system.includes("structured session state")) {
-      yield {
-        type: "text",
-        delta: JSON.stringify({
+      yield* textReplyEvents(
+        JSON.stringify({
           currentTopic: "整理记忆方案",
           openCommitments: [{ text: "周五前交评审稿" }],
           constraints: [],
@@ -306,17 +459,14 @@ export class CheckpointProvider implements Provider {
           corrections: [],
           nextAction: "补 C1 测试",
         }),
-      };
-      yield { type: "done", stopReason: "end" };
+      );
       return;
     }
     if (isBackgroundMaintenancePrompt(system)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
-    const turn = this.turns.shift();
-    if (!turn) throw new Error("CheckpointProvider: no scripted turn left");
+    const turn = takeScriptedTurn(this.turns, "CheckpointProvider");
     for (const event of turn) yield event;
   }
 }
@@ -325,11 +475,10 @@ export class RebuildProvider implements Provider {
   rebuiltSystem = "";
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
-    const system = request.messages[0]?.content ?? "";
+    const system = systemTextOf(request);
     if (system.includes("structured session state")) {
-      yield {
-        type: "text",
-        delta: JSON.stringify({
+      yield* textReplyEvents(
+        JSON.stringify({
           currentTopic: "准备周五评审",
           openCommitments: [{ text: "周五前交评审稿", due: "2026-11-28" }],
           constraints: [],
@@ -338,18 +487,15 @@ export class RebuildProvider implements Provider {
           corrections: [],
           nextAction: "整理评审稿",
         }),
-      };
-      yield { type: "done", stopReason: "end" };
+      );
       return;
     }
     if (system.includes("long-term summary")) {
-      yield { type: "text", delta: "compacted summary" };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents("compacted summary");
       return;
     }
     if (isBackgroundMaintenancePrompt(system)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
     const input = lastRealUser(request.messages)?.content ?? "";
@@ -370,7 +516,7 @@ export class RememberProvider implements Provider {
   systems: string[] = [];
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
-    const system = request.messages[0]?.content ?? "";
+    const system = systemTextOf(request);
     if (system.includes("fact proposals")) {
       this.factCalls += 1;
       const prompt = request.messages.map((message) => message.content).join("\n");
@@ -383,13 +529,11 @@ export class RememberProvider implements Provider {
       if (prompt.includes("喜欢用中文")) {
         facts.push({ key: "user.preferred_language", body: "中文", volatility: "persistent" });
       }
-      yield { type: "text", delta: JSON.stringify({ facts }) };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents(JSON.stringify({ facts }));
       return;
     }
     if (isBackgroundMaintenancePrompt(system)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
     // 只记录当前回合的 user 消息与追加在尾部的动态上下文（不含更早历史）
@@ -417,21 +561,18 @@ export class HistoryProvider implements Provider {
   answers: string[] = [];
 
   async *complete(request: CompletionRequest): AsyncIterable<ProviderEvent> {
-    const system = request.messages[0]?.content ?? "";
+    const system = systemTextOf(request);
     if (system.includes("fact proposals")) {
-      yield { type: "text", delta: '{"facts":[]}' };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents('{"facts":[]}');
       return;
     }
     if (system.includes("long-term summary")) {
-      yield { type: "text", delta: "compacted summary" };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents("compacted summary");
       return;
     }
     if (system.includes("structured session state")) {
-      yield {
-        type: "text",
-        delta: JSON.stringify({
+      yield* textReplyEvents(
+        JSON.stringify({
           currentTopic: "历史检索",
           openCommitments: [],
           constraints: [],
@@ -440,14 +581,12 @@ export class HistoryProvider implements Provider {
           corrections: [],
           nextAction: "",
         }),
-      };
-      yield { type: "done", stopReason: "end" };
+      );
       return;
     }
 
     if (isBackgroundMaintenancePrompt(system)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
     const last = lastRealMessage(request.messages);
@@ -505,8 +644,7 @@ export class PrefixProvider implements Provider {
     const requestSystem = request.messages.find((message) => message.role === "system")?.content ?? "";
     // 后台维护调用不是 Bot 对话：不记录也不消耗脚本
     if (isBackgroundMaintenancePrompt(requestSystem)) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
     this.requests.push({
@@ -521,8 +659,8 @@ export class PrefixProvider implements Provider {
             : ""),
       })),
     });
-    const turn = this.script.shift();
-    if (!turn) throw new Error("PrefixProvider: no scripted turn left");
+    const turn = takeScriptedTurn(this.script, "PrefixProvider");
     for (const event of turn) yield event;
   }
 }
+

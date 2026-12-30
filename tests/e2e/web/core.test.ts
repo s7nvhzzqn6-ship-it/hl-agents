@@ -1,4 +1,4 @@
-import test, { describe } from "node:test";
+import { test, describe } from "vitest";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -29,7 +29,7 @@ import {
 
 // 每个用例都自建临时工作区、数据目录和 0 号随机端口，互不共享状态；
 // 串行执行时这个文件约占整套测试的一半时间，因此在这里做文件内并发。
-describe("web e2e", { concurrency: 4 }, () => {
+describe.concurrent("web e2e", () => {
   test("web: auth, continuous conversation, streaming and persistence", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-web-ws-"));
   const dataDir = path.join(workspace, "web");

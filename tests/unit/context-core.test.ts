@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -17,7 +17,7 @@ import {
 
 test("context store: 事件日志只追加、幂等去重、可重载；对象存储内容寻址去重", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-context-store-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const store = new ContextStore(dir);
   const first = await store.append("main", {
     type: "message",

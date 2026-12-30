@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { startGateway, type RunningGateway } from "@hl/gateway";
 
 test("Gateway 后台与用户入口均提供自签 CA 根证书下载", async () => {

@@ -12,10 +12,15 @@ export default defineConfig({
     ],
   },
   test: {
+    name: "client-next",
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     css: false,
+    maxWorkers: process.env.HL_UNIT_WORKERS
+      ? Math.max(1, Number(process.env.HL_UNIT_WORKERS) || 1)
+      : 8,
+    sequence: { groupOrder: 0 },
   },
 });

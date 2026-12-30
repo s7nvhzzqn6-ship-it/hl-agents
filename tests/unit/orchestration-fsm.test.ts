@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { createEventRing, type FsmDefinition } from "@hl/orchestration";
 
 test("orchestration: 事件环有界且按顺序回放", () => {

@@ -5,9 +5,17 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
+  schedule:
+    # 每天 18:00 UTC（北京时间次日 02:00）跑一次夜间全量 Windows e2e
+    - cron: "0 18 * * *"
+
+permissions:
+  contents: read
 
 jobs:
-  verify:
+  linux-verify:
+    name: Linux verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -19,15 +27,145 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Install Playwright browsers
-        run: pnpm exec playwright install chromium --with-deps
       - name: Type check
-        run: pnpm check && pnpm check:web
+        run: pnpm check && pnpm check:web && pnpm check:next
       - name: Lint
         run: pnpm lint
       - name: Architecture check
         run: pnpm arch:check
       - name: Build web UI
         run: pnpm web:build
-      - name: Test
+      - name: Fast tests (unit + contract + client-next)
         run: pnpm test
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-linux-verify
+          path: tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  linux-e2e:
+    name: Linux e2e (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium --with-deps
+      - name: Build web UI
+        run: pnpm web:build
+      - name: Run e2e shard
+        run: pnpm test:e2e --shard=${{ matrix.shard }}/4
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-linux-e2e-${{ matrix.shard }}
+          path: tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  linux-ui:
+    name: Linux next UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium --with-deps
+      - name: Build web UI
+        run: pnpm web:build
+      - name: Run next UI tests (Playwright Chromium)
+        run: pnpm test:next:ui
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-linux-ui
+          path: tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-verify:
+    name: Windows verify
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Type check
+        run: pnpm check && pnpm check:web && pnpm check:next
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+      - name: Build web UI
+        run: pnpm web:build
+      - name: Fast tests (unit + contract + client-next)
+        run: pnpm test
+      - name: Next browser tests
+        run: pnpm test:next:ui
+      - name: E2E core subset (Windows compatibility)
+        run: pnpm test:e2e tests/e2e/turn-concurrency.test.ts tests/e2e/web/task-execution.test.ts tests/e2e/attachments.test.ts tests/e2e/connectors.test.ts
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-windows-verify
+          path: tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-e2e-full:
+    name: Windows full e2e (nightly / manual)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: windows-verify
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+      - name: Build web UI
+        run: pnpm web:build
+      - name: Run full e2e suite
+        run: pnpm test:e2e
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-windows-e2e-full
+          path: tmp/test-results
+          if-no-files-found: ignore
+          retention-days: 14

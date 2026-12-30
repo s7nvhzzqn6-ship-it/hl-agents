@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -111,11 +111,11 @@ test("Gateway 控制台好友二维码：生成、刷新、扫码图片上传与
     assert.equal(await page.locator('[data-action="qr-scan-start"]').isVisible(), true);
 
     // 用 QR 渲染器生成 bob 邀请二维码 PNG，再上传到「扫一扫」
-    const b64 = await page.evaluate(async (payload) => {
-      const g = globalThis as any;
-      const qrModulePath: string = "/gateway-assets/qr.js";
-      const mod = (await import(qrModulePath)) as { renderQrSvg: (text: string, label: string) => string };
-      const svg = mod.renderQrSvg(payload, "bob").replace('width="100%" height="100%"', 'width="320" height="320"');
+    // 以字符串形式交给 Playwright 执行：避免 Vitest/Vite 把 page.evaluate 内的动态 import 改写成 SSR 运行时函数。
+    const b64 = await page.evaluate<string>(`(async () => {
+      const g = globalThis;
+      const mod = await import("/gateway-assets/qr.js");
+      const svg = mod.renderQrSvg(${JSON.stringify(`hl-agents://friend-invite/${bobInvite.token}`)}, "bob").replace('width="100%" height="100%"', 'width="320" height="320"');
       const img = new g.Image();
       img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
       await new Promise((resolve, reject) => {
@@ -125,12 +125,12 @@ test("Gateway 控制台好友二维码：生成、刷新、扫码图片上传与
       const canvas = g.document.createElement("canvas");
       canvas.width = 360;
       canvas.height = 360;
-      const ctx = canvas.getContext("2d")!;
+      const ctx = canvas.getContext("2d");
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, 360, 360);
       ctx.drawImage(img, 20, 20, 320, 320);
-      return canvas.toDataURL("image/png").split(",")[1]!;
-    }, `hl-agents://friend-invite/${bobInvite.token}`);
+      return canvas.toDataURL("image/png").split(",")[1];
+    })()`);
     const pngPath = path.join(dir, "bob-invite.png");
     await writeFile(pngPath, Buffer.from(b64, "base64"));
     await page.setInputFiles("#qr-upload-input", pngPath);

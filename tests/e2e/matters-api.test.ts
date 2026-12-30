@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -46,7 +46,7 @@ type Today = {
 test("matters API：创建 → 提问进入今天 → 回答唤醒助理 → 完成后离开列表", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-matters-api-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -159,7 +159,7 @@ test("matters API：创建 → 提问进入今天 → 回答唤醒助理 → 完
 test("matters API：跨助理事项只计入负责助理，避免今天徽标重复计数", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-matters-pulse-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -191,7 +191,7 @@ test("matters API：跨助理事项只计入负责助理，避免今天徽标重
 test("matters API：能力包通过 Bot 设置保存并出现在 Bot 摘要与可用工具里", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-capability-api-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -231,7 +231,7 @@ test("matters API：能力包通过 Bot 设置保存并出现在 Bot 摘要与�
 test("matters API：晚点再说隐藏待决定，详情保留历史；非法输入返回 4xx", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-matters-api-snooze-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

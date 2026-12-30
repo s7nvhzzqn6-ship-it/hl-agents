@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { HttpError, type User } from "@hl/contracts";
 import { DmStore, type DmStoreOptions } from "../../packages/gateway/src/dm.ts";
 import type { GatewayAccounts } from "../../packages/gateway/src/accounts.ts";

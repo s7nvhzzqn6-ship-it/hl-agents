@@ -1,16 +1,7 @@
 import type { CompletionRequest, Provider, ProviderEvent } from "@hl/ai";
+import { emptyMaintenanceEvents, isBackgroundMaintenancePrompt, textReplyEvents } from "./scripted-provider.ts";
 
-/** 后台诊断、复盘、记忆整理与主动审核等维护调用默认返回空结果，不消耗脚本回合。 */
-export function isBackgroundMaintenancePrompt(system: string): boolean {
-  return (
-    system.startsWith("你是 Agent 运行诊断员") ||
-    system.startsWith("你是任务复盘员") ||
-    system.includes("长期记忆整理器") ||
-    system.includes("主动审核环节") ||
-    system.includes("structured session state") ||
-    system.includes("You maintain the long-term summary")
-  );
-}
+export { isBackgroundMaintenancePrompt, isScriptedTurnPrompt } from "./scripted-provider.ts";
 
 export class FakeProvider implements Provider {
   readonly id = "fake";
@@ -26,18 +17,15 @@ export class FakeProvider implements Provider {
     // 跨 Bot 委托的结论浓缩调用：不消耗脚本 turn
     const system = request?.messages[0]?.role === "system" ? request.messages[0].content : "";
     if (system.includes("fact proposals")) {
-      yield { type: "text", delta: '{"facts":[]}' };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents('{"facts":[]}');
       return;
     }
     if (system.includes("跨 Bot 委托")) {
-      yield { type: "text", delta: "委托结论：已完成" };
-      yield { type: "done", stopReason: "end" };
+      yield* textReplyEvents("委托结论：已完成");
       return;
     }
     if (isBackgroundMaintenancePrompt(system) && !this.scriptedMaintenance) {
-      yield { type: "text", delta: "{}" };
-      yield { type: "done", stopReason: "end" };
+      yield* emptyMaintenanceEvents();
       return;
     }
     const turn = this.turns.shift();

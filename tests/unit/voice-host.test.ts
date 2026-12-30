@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test , type TestContext } from "vitest";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -75,7 +75,7 @@ class WaitingProvider implements Provider {
   }
 }
 
-async function setup(t: test.TestContext): Promise<Harness> {
+async function setup(t: TestContext): Promise<Harness> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-voice-host-"));
   const workspace = path.join(dir, "workspace");
   await mkdir(workspace, { recursive: true });
@@ -98,7 +98,7 @@ async function setup(t: test.TestContext): Promise<Harness> {
     skillsDir: path.join(dir, "skills"),
     port: 0,
   });
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
@@ -236,7 +236,7 @@ test("干净中断：保留部分回复为 interrupted，不写失败摘要、�
   const unsubscribe = await h.server.manager.subscribe(h.botId, undefined, (event) => {
     events.push(event);
   });
-  t.after(() => unsubscribe());
+  t.onTestFinished(() => unsubscribe());
 
   const started = await h.call(`/api/bots/${h.botId}/turns`, "POST", {
     input: "等待打断",
@@ -351,7 +351,7 @@ test("recordVoiceExchange：落盘语音 Turn、广播 channel=voice 并可继�
   const unsubscribe = await h.server.manager.subscribe(h.botId, undefined, (event) => {
     events.push(event);
   });
-  t.after(() => unsubscribe());
+  t.onTestFinished(() => unsubscribe());
 
   const startedAt = Date.now() - 1500;
   const endedAt = Date.now();

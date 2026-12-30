@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -22,7 +22,7 @@ async function start(dir: string, script: ProviderEvent[][] = []) {
 test("bot proposals：主助理提议 → 用户接受后创建助理并带入能力包", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-bot-proposals-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -60,7 +60,7 @@ test("bot proposals：主助理提议 → 用户接受后创建助理并带入�
 test("profile：基础/敏感分区、助理读取范围与提议写入", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-profile-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -113,7 +113,7 @@ test("profile：基础/敏感分区、助理读取范围与提议写入", async 
 test("action gate：standard 模式拦截工具调用生成待确认动作，确认后唤醒助理", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-action-gate-run-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -195,7 +195,7 @@ test("action gate：standard 模式拦截工具调用生成待确认动作，确
 test("action gate API：模式切换与待确认动作列表", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-action-gate-api-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });

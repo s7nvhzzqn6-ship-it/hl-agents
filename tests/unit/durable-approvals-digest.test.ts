@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -7,7 +7,7 @@ import { ApprovalCenterStore, DigestSettingsStore } from "@hl/host";
 
 test("approval center：工作流审批持久化、重启后仍待处理、裁决幂等、可超时", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-approval-center-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const store = new ApprovalCenterStore(dir);
   await store.load();
   const record = await store.ensureWorkflow({
@@ -47,7 +47,7 @@ test("approval center：工作流审批持久化、重启后仍待处理、裁�
 
 test("digest settings：按 owner 隔离、默认值、写入缓存与发送日期", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-digest-settings-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const store = new DigestSettingsStore(dir);
   await store.load();
   assert.deepEqual(store.get("owner"), { digestTime: "09:00", quietStart: "22:00", quietEnd: "08:00", narrative: false });

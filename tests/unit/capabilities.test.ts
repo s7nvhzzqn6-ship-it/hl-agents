@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { collectCapabilities, aggregateCapabilities } from "@hl/capabilities";
 import type { CapabilityInputs } from "@hl/capabilities";

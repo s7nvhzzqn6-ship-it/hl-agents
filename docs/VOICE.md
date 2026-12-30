@@ -280,7 +280,7 @@
 1. 静态检查与自动化测试（当前落地版本）：
 ```bash
 pnpm check:web && pnpm check && pnpm arch:check
-node --import ./scripts/workspace-ts-loader.mjs --test tests/unit/voice-*.test.ts tests/e2e/voice-call.test.ts
+pnpm exec vitest run tests/unit/voice-*.test.ts tests/e2e/voice-call.test.ts
 pnpm test
 pnpm web:build
 ```
@@ -291,3 +291,4 @@ pnpm web:build
    - 原生实时：确认打断时上游收到 `response.cancel`+`conversation.item.truncate`（用假服务日志验证），迟到旧音频不播放；委托任务（如“帮我看下工作区里的 xxx 文件”）走后台 Agent 并语音播报结果；打断播报不会取消委托，挂断会取消委托。
    - 切换静音、挂断、刷新/切换 Bot，确认麦克风轨道、AudioContext、WS、后台任务全部释放；Electron 桌面端与本机浏览器麦克风授权正常，局域网 HTTP 下显示明确提示。
 3. 若暂无真实实时语音模型/麦克风，需用假 STT/TTS/Realtime WS 的自动化测试覆盖握手、字幕、打断、取消与技能委托，并至少完成 UI 层打开/关闭/错误态验证。
+

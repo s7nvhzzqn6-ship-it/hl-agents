@@ -1,18 +1,35 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startWebServer, type RunningWebServer } from "@hl/host";
 import { FakeProvider } from "../fixtures/fake-provider.ts";
-import type { ProviderEvent } from "@hl/ai";
+import type { Provider, ProviderEvent } from "@hl/ai";
+
+function digestProvider(script: ProviderEvent[][]): Provider {
+  const fallback = new FakeProvider([]);
+  return {
+    id: "fake",
+    async *complete(request) {
+      const system = request.messages[0]?.role === "system" ? request.messages[0].content : "";
+      if (system.startsWith("你是用户的个人主助理")) {
+        const turn = script.shift();
+        if (!turn) throw new Error("DigestProvider: no scripted turn left");
+        for (const event of turn) yield event;
+        return;
+      }
+      yield* fallback.complete(request);
+    },
+  };
+}
 
 function localDateKey(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-async function start(dir: string, provider: FakeProvider): Promise<RunningWebServer> {
+async function start(dir: string, provider: Provider): Promise<RunningWebServer> {
   return startWebServer({
     config: {
       apiKey: "fake", baseUrl: "http://fake", model: "fake", workspace: path.join(dir, "ws"),
@@ -27,14 +44,14 @@ async function start(dir: string, provider: FakeProvider): Promise<RunningWebSer
 test("digest scheduler：到点且有内容时启动补发当日简报，并缓存主助理 narrative；同日不重复发送", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hl-digest-scheduler-"));
   let server: RunningWebServer | undefined;
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await server?.close().catch(() => undefined);
     await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   });
   const script: ProviderEvent[][] = [
     [{ type: "text", delta: "今天先处理换护照这件事，其他都在跟进中。" }, { type: "done", stopReason: "end" }],
   ];
-  const provider = new FakeProvider(script);
+  const provider = digestProvider(script);
   server = await start(dir, provider);
   let base = server.url.replace(/\/$/, "");
   const headers = { "content-type": "application/json" };

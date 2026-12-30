@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -7,7 +7,7 @@ import { BotRegistry, effectiveCapabilityPack } from "@hl/domain-bots";
 
 test("bot capability: 典型求助/边界/自主级别/主动性规范化并持久化", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-bot-capability-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const registry = new BotRegistry(root);
   const bot = await registry.upsert({
     id: "study",

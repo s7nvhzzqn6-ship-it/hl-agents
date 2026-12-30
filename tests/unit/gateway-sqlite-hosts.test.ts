@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { HttpError } from "@hl/contracts";
 import { GatewayAccounts } from "../../packages/gateway/src/accounts.ts";
 import { HostStore } from "../../packages/gateway/src/hosts.ts";

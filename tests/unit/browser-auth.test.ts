@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import type { ToolContext } from "@hl/agent-core";
 import { createBrowserUiTools, detectBrowserAuthChallenge, detectPromptInjectionRisk } from "@hl/harness";
 import { BrowserSiteAccountStore } from "../../packages/host/src/browser-site-accounts.ts";

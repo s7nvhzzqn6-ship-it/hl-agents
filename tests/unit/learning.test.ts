@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { appendFile, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";

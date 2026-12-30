@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { parseHash, serializeRoute, EMPTY_ROUTE, type RouteView } from "../../packages/client-next/src/core/legacy/router-core.ts";
 

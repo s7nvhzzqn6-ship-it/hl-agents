@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 import { GatewayAccounts } from "../../packages/gateway/src/accounts.ts";
 import { HostStore } from "../../packages/gateway/src/hosts.ts";
 

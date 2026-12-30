@@ -201,7 +201,7 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - `tests/unit/computer-live.test.ts`：实时抓帧的二进制返回与临时文件清理、输入事件协议映射与非法参数校验、拆包 / 重同步帧解码、流命令映射（物理键 / 滚轮累计 / 多行文本）与远端 SSH 实时流收发。
 - `tests/e2e/computer-runtime.test.ts`：禁用不注入工具；启用后工具与提示词注入；未批准调用被拒并提示 `/computer`；lite 生效。
 
-本地验证命令：`pnpm check`、`pnpm check:web`，以及 `node --import ./scripts/workspace-ts-loader.mjs --test tests/unit/computer-*.test.ts tests/unit/host-computer-api.test.ts tests/e2e/computer-runtime.test.ts`。
+本地验证命令：`pnpm check`、`pnpm check:web`，以及 `pnpm exec vitest run tests/unit/computer-*.test.ts tests/unit/host-computer-api.test.ts tests/e2e/computer-runtime.test.ts`。
 
 启用后可在对话里让 Bot 调用 `computer_doctor`，或到「全局设置 → 电脑操作」点「检测环境」，应显示 PowerShell 版本、`UI Automation：可用`、状态目录可写与当前前台窗口；远端工作区 Bot 的检测接口（`/api/computer/doctor?botId=` 或 `computer_doctor`）会显示远端系统、桌面会话与锁屏状态、`AT-SPI：可用`、`uinput：可用`与远端前台窗口。手动冒烟时不要直接验证点击类工具，可用 `computer_list_windows`、`computer_get_cursor_position`、`computer_screenshot` 与 `computer_snapshot`。
 
@@ -291,3 +291,4 @@ Bot 设置 → 基本的「自动弹出远程桌面」（`autoOpenRemoteDesktop`
 - **不误判用户接管**：拟人移动全部走 `SendInput` 绝对坐标（`MOUSEEVENTF_MOVE|ABSOLUTE|VIRTUALDESK`，支持多屏 / 负坐标），并带 `dwExtraInfo=0x05C7D1FE` 事件标记；Windows 低层 hook 监听会将其视为 Agent 注入并忽略，不会触发「三连移动即用户接管」。`input.ps1` 默认非拟人（远程桌面面板接管要求低延迟），可传 `"human": true` 开启拟人节奏。
 - **本地 OCR 定位**（可选安装）：`python -m pip install rapidocr-onnxruntime` 后自动生效——模型为 PP-OCRv4 det/rec/cls（合计约 15MB，纯 CPU）；常驻子进程首次加载 + 首次推理预热约 2–8 秒（视文字密度与磁盘缓存），后续 1280 宽截图约 0.4–2.2 秒（文字越密越慢）；空闲 2 分钟自动退出。`computer_locate_text` / `computer_click_text` 的定位顺序变为：前台窗口 UIA 控件表 → 本地 OCR 文本框匹配（默认只接受**前台窗口矩形内**的文字框，避免点到后台同名文字，思路参考 OmniParser / ScreenSpot 的区域化落地；去空格小写化，精确匹配优先，其次互相包含且文字更短更贴近者优先）→ 快模型看截图。行命令 `press add/subtract/multiply/divide/decimal` 可发送小键盘运算符。未安装 Python / `rapidocr_onnxruntime` 时静默跳过并冷却 10 分钟再试，不影响原有路径。开关与 Python 路径在「全局设置 → 电脑操作 → 本地 OCR」配置；旧环境变量 `HL_OCR_PYTHON` / `HL_OCR_DISABLED=1` 仅作为未保存配置时的兜底。
 - **本地更小 VLM 备选**：若需要按外观/图标语义定位（而非文字），本机 RTX 5070 Laptop（8GB 显存）可跑 Ollama / llama.cpp 暴露 OpenAI 兼容接口，把模型条目设为 `supportsImages: true` 并选作「快模型」（`fastModel`）即可复用现有 `fastVision` 链路；纯文字定位优先用上面的 15MB OCR，成本最低。
+

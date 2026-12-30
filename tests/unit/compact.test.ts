@@ -1,4 +1,4 @@
-import test from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
 import { ProviderError } from "@hl/ai";
 import type { Message, Provider, ProviderEvent } from "@hl/ai";
