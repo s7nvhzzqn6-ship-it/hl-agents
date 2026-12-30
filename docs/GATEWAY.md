@@ -277,7 +277,7 @@ https://:2025 {
 
 - 2025 管理后台与 2026 用户入口统一使用桌面端同一套设计 token（暖中性灰 + 低饱和暖铜，支持跟随系统/浅色/深色），共享 `gateway-assets/tokens.css` 由 `pnpm tokens:sync` 从 `packages/client/src/ui/design/tokens.css` 同步，`pnpm arch:check` 会校验两者一致
 - 静态资源统一走独立命名空间 `/gateway-assets/*`，由 Gateway 主服务与 2026 入口在鉴权/隧道转发之前提供，避免与 Host 自身的 `/assets/*` 冲突；页面开启 `script-src 'self'` CSP
-- 2025 控制台页面：概览（用户/电脑/流量/未读统计、电脑在线、最近私聊、最近备份、快捷操作）、用户管理（创建/角色/重置密码/删除，全部弹窗确认）、电脑与 Bot（全部主机只读列表 + 自己拥有/管理的 Host 可编辑、成员角色、邀请生成/列表/撤销、唯一桌面控制用户、轮换 hostSecret、移除主机、注册 Host、接受邀请；在线电脑卡片提供「进入」按钮）、好友（搜索用户后发请求、二维码生成/扫一扫/上传二维码/邀请口令、分组、置顶、备注、拉黑、请求处理）、私聊（会话搜索、消息历史/加载更早、主 Bot 授权说明、Bot 草稿使用/发送/忽略）、隐私与账号（隐私开关、自助改密、Push 订阅状态）、运维（今日流量与上限进度、备份列表、手动备份）
+- 2025 控制台页面：概览（用户/电脑/流量/未读统计、传输与连接面板展示 Transport v2/P2P/Relay 实时状态、电脑在线、最近私聊、最近备份、快捷操作）、用户管理（创建/角色/重置密码/删除，全部弹窗确认）、电脑与 Bot（全部主机只读列表 + 自己拥有/管理的 Host 可编辑、成员角色、邀请生成/列表/撤销、唯一桌面控制用户、轮换 hostSecret、移除主机、注册 Host、接受邀请；在线电脑卡片显示传输能力与 Relay v2 状态并提供「进入」按钮）、好友（搜索用户后发请求、二维码生成/扫一扫/上传二维码/邀请口令、分组、置顶、备注、拉黑、请求处理）、私聊（会话搜索、消息历史/加载更早、主 Bot 授权说明、Bot 草稿使用/发送/忽略）、隐私与账号（隐私开关、自助改密、Push 订阅状态）、运维（今日流量与上限进度、P2P 信令统计与 STUN/TURN 配置摘要、Relay v2 中继统计及按 Host 细分、备份列表、手动备份）
 - 全局 admin 从 2025「电脑与 Bot」点击「进入」后：`GET /api/admin/hosts/:id/enter` 写入目标 `hl_entry_host` 并跳到 2026 入口，浏览器复用已登录的 Gateway 会话直接进入该电脑 Bot 界面，无需再次输入账号密码；Host 侧将该全局 admin 映射为目标主机所有者视图（`globalAdmin: true`，可查看/操作该电脑上的全部 Bot 与主机级资源），非全局 admin 或离线电脑不可进入
 - 桌面端「连接 → 好友与私聊」增加「电脑」页签：普通用户可接受主机邀请、查看自己/共享电脑的成员与 Bot、生成/查看/撤销邀请、调整成员角色、指定桌面控制用户、轮换 hostSecret、移除自己的主机（仍复用同一套主机权限校验）
 - 2026 入口页使用同一品牌视觉：登录、等待电脑上线 / 流量上限保护、选择电脑；轮询时只局部更新状态
@@ -332,13 +332,15 @@ https://:2025 {
 
 新增存储模式、二进制多路复用隧道（Transport v2）与 WebRTC P2P 旁路均**默认关闭**，按阶段开启、可开关回滚；完整架构、环境变量表、SQLite 迁移 runbook、coturn 部署、灰度步骤与验证矩阵见 **[docs/transports/ROLLOUT.md](transports/ROLLOUT.md)**（协议设计见 [docs/transports/P2P_AND_CHANNELS.md](transports/P2P_AND_CHANNELS.md)）。
 
+**推荐用页面总开关**：2025 管理后台概览/运维页的「传输开关」一个开关同时控制 Transport v2 与 P2P 信令，保存后立即生效（无需重启 Gateway），并持久化到 `<dataDir>/gateway-transport-settings.json`；该文件存在时优先于 `HL_GATEWAY_TRANSPORT_V2` / `HL_GATEWAY_P2P_ENABLED`。日常开启只需点这个开关，不需要再配置两个布尔环境变量；只有自定义 STUN/TURN、超时等高级参数时才需要下面的环境变量。
+
 主要新增环境变量（默认值）：
 
 - 存储：`HL_GATEWAY_STORAGE`（`json`；可切 `sqlite`，库文件默认 `<dataDir>/gateway.sqlite`，支持 `node --import ./scripts/workspace-ts-loader.mjs scripts/migrate-gateway-storage.mjs --data-dir <dir> --dry-run|--backup` 演练/迁移）
 - Transport v2：Gateway `HL_GATEWAY_TRANSPORT_V2`（`0`，注意不是 `_ENABLED`）、Host `HL_HOST_TRANSPORT_V2`（`0`，或 `gateway.transportVersion: 2`）
 - P2P：Gateway `HL_GATEWAY_P2P_ENABLED`（`0`）、`HL_GATEWAY_STUN_URLS`、`HL_GATEWAY_TURN_URLS`、`HL_GATEWAY_TURN_SECRET`（与 coturn `static-auth-secret` 一致）、`HL_GATEWAY_P2P_CONNECT_TIMEOUT_MS`（服务启动路径默认 15000，建议显式设 4000）、`HL_GATEWAY_P2P_TICKET_KEY`（PEM 文本或路径；缺省自动生成 `<dataDir>/gateway-transport-ticket-key.pem`）；Host `HL_HOST_P2P_ENABLED` / `HL_HOST_P2P`（`0`）
 - 客户端（浏览器/PWA/桌面内嵌）：`localStorage["hl.transport.v2"]="1"`、`localStorage["hl.transport.p2p"]="1"`、`localStorage["hl.transport.debug"]="1"`、`window.__HL_TRANSPORT_V2__=true`、`?transport=v2`
-- 就绪与指标：`GET /api/ready`（`checks.storage` / `checks.transport.v2` / `checks.p2p`）、`GET /api/admin/metrics`（`transport.p2p.signaling` 与 `transport.relay` 统计）；SQLite 模式的自动 JSON 备份不包含 `gateway.sqlite`，需单独备份（含 `-wal/-shm`）
+- 就绪与指标：`GET /api/ready`（`checks.storage` / `checks.transport.v2` / `checks.p2p`）、`GET /api/admin/metrics`（`transport.v2`、`transport.p2p.enabled/config/signaling` 与 `transport.relay` 统计）；2025 控制台概览与运维页直接展示这些传输状态，Host 启动后通过心跳上报 `transport.versions/p2p/channels` 能力供电脑卡片显示；SQLite 模式的自动 JSON 备份不包含 `gateway.sqlite`，需单独备份（含 `-wal/-shm`）
 
 ## 云端运维清理（2026-12 已执行）
 

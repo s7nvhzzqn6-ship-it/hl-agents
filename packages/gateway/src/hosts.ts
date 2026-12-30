@@ -4,7 +4,15 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
-import type { GatewayHostView, HostBotSummary, HostInviteSummary, HostInviteView, HostMemberRole, User } from "@hl/contracts";
+import type {
+  GatewayHostView,
+  HostBotSummary,
+  HostInviteSummary,
+  HostInviteView,
+  HostMemberRole,
+  HostTransportCapabilityView,
+  User,
+} from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 import type { GatewayAccounts } from "./accounts.ts";
 import type { SqliteDatabase } from "./storage/database.ts";
@@ -14,6 +22,7 @@ import {
   isHostRole,
   ROLE_RANK,
   sanitizeBots,
+  sanitizeHostTransportCapability,
   SqliteHostStore,
   type HostInviteRecord,
   type HostMemberRecord,
@@ -45,6 +54,8 @@ export class HostStore {
   private readonly sqlite?: SqliteHostStore;
   private readonly maxHostsPerUser?: number;
   private state: HostState = { hosts: [], members: [], invites: [], homes: {} };
+  /** 最近一次心跳上报的 Host 传输能力（内存态：重启后由 Host 下一次心跳补回，避免额外迁移） */
+  private readonly hostTransport = new Map<string, HostTransportCapabilityView>();
 
   constructor(
     dataDir: string,
@@ -121,6 +132,19 @@ export class HostStore {
     return this.state.members.find((entry) => entry.hostId === hostId && entry.userId === userId);
   }
 
+  private withTransport<T extends { id: string }>(
+    host: T,
+  ): T & { transport?: HostTransportCapabilityView } {
+    const transport = this.hostTransport.get(host.id);
+    return transport ? { ...host, transport } : host;
+  }
+
+  private rememberTransport(hostId: string, input: unknown): void {
+    if (input === undefined) return;
+    const transport = sanitizeHostTransportCapability(input);
+    if (transport) this.hostTransport.set(hostId, transport);
+  }
+
   private requireMember(hostId: string, userId: string, minRole: HostMemberRole = "viewer"): HostMemberRecord {
     const host = this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
@@ -158,11 +182,11 @@ export class HostStore {
   }
 
   listHosts(userId: string): GatewayHostView[] {
-    if (this.sqlite) return this.sqlite.listHosts(userId);
+    if (this.sqlite) return this.sqlite.listHosts(userId).map((host) => this.withTransport(host));
     const out: GatewayHostView[] = [];
     for (const host of this.state.hosts) {
       const member = this.memberOf(host.id, userId);
-      if (member) out.push(this.view(host, userId, member.role));
+      if (member) out.push(this.withTransport(this.view(host, userId, member.role)));
     }
     return out.sort((a, b) => {
       if (a.isHome !== b.isHome) return a.isHome ? -1 : 1;
@@ -171,10 +195,10 @@ export class HostStore {
   }
 
   getHostView(userId: string, hostId: string): GatewayHostView {
-    if (this.sqlite) return this.sqlite.getHostView(userId, hostId);
+    if (this.sqlite) return this.withTransport(this.sqlite.getHostView(userId, hostId));
     const member = this.requireMember(hostId, userId, "viewer");
     const host = this.state.hosts.find((entry) => entry.id === hostId)!;
-    return this.view(host, userId, member.role);
+    return this.withTransport(this.view(host, userId, member.role));
   }
 
   /** 用户日常登录：查看自己作为 owner 的 Host 及其上报的 Bot 摘要 */
@@ -186,19 +210,22 @@ export class HostStore {
     isHome: boolean;
     endpoint?: string;
     bots: HostBotSummary[];
+    transport?: HostTransportCapabilityView;
   }> {
-    if (this.sqlite) return this.sqlite.botsForUser(userId);
+    if (this.sqlite) return this.sqlite.botsForUser(userId).map((host) => this.withTransport(host));
     return this.state.hosts
       .filter((host) => host.ownerUserId === userId)
-      .map((host) => ({
-        id: host.id,
-        name: host.name,
-        platform: host.platform,
-        status: host.status,
-        isHome: this.state.homes[userId] === host.id,
-        ...(host.endpoint ? { endpoint: host.endpoint } : {}),
-        bots: host.bots ?? [],
-      }));
+      .map((host) =>
+        this.withTransport({
+          id: host.id,
+          name: host.name,
+          platform: host.platform,
+          status: host.status,
+          isHome: this.state.homes[userId] === host.id,
+          ...(host.endpoint ? { endpoint: host.endpoint } : {}),
+          bots: host.bots ?? [],
+        }),
+      );
   }
 
   /** 管理员控制台：查看所有主机与成员（不暴露 secretHash） */
@@ -215,28 +242,31 @@ export class HostStore {
     lastSeenAt?: number;
     bots: HostBotSummary[];
     members: Array<{ userId: string; name: string; role: HostMemberRole }>;
+    transport?: HostTransportCapabilityView;
   }> {
-    if (this.sqlite) return this.sqlite.adminList();
-    return this.state.hosts.map((host) => ({
-      id: host.id,
-      ownerUserId: host.ownerUserId,
-      name: host.name,
-      platform: host.platform,
-      ...(host.version ? { version: host.version } : {}),
-      ...(host.endpoint ? { endpoint: host.endpoint } : {}),
-      status: host.status,
-      desktopControlUserId: host.desktopControlUserId,
-      createdAt: host.createdAt,
-      ...(typeof host.lastSeenAt === "number" ? { lastSeenAt: host.lastSeenAt } : {}),
-      bots: host.bots ?? [],
-      members: this.state.members
-        .filter((entry) => entry.hostId === host.id)
-        .map((entry) => ({
-          userId: entry.userId,
-          name: this.accounts.user(entry.userId)?.name ?? entry.userId,
-          role: entry.role,
-        })),
-    }));
+    if (this.sqlite) return this.sqlite.adminList().map((host) => this.withTransport(host));
+    return this.state.hosts.map((host) =>
+      this.withTransport({
+        id: host.id,
+        ownerUserId: host.ownerUserId,
+        name: host.name,
+        platform: host.platform,
+        ...(host.version ? { version: host.version } : {}),
+        ...(host.endpoint ? { endpoint: host.endpoint } : {}),
+        status: host.status,
+        desktopControlUserId: host.desktopControlUserId,
+        createdAt: host.createdAt,
+        ...(typeof host.lastSeenAt === "number" ? { lastSeenAt: host.lastSeenAt } : {}),
+        bots: host.bots ?? [],
+        members: this.state.members
+          .filter((entry) => entry.hostId === host.id)
+          .map((entry) => ({
+            userId: entry.userId,
+            name: this.accounts.user(entry.userId)?.name ?? entry.userId,
+            role: entry.role,
+          })),
+      }),
+    );
   }
 
   /** 某 Host 的所有者 userId（在线状态与主电脑语义判定用） */
@@ -617,7 +647,11 @@ export class HostStore {
 
   /** 用户移除自己的 Host（解绑/清理旧主机；会同时清理成员、邀请与主电脑映射） */
   async removeHost(userId: string, hostId: string): Promise<string> {
-    if (this.sqlite) return this.sqlite.removeHost(userId, hostId);
+    if (this.sqlite) {
+      const removed = await this.sqlite.removeHost(userId, hostId);
+      this.hostTransport.delete(removed);
+      return removed;
+    }
     const member = this.memberOf(hostId, userId);
     if (!member) throw new HttpError(404, "HOST_NOT_FOUND", "主机不存在");
     if (member.role !== "owner") throw new HttpError(403, "FORBIDDEN", "只有主机所有者可以移除主机");
@@ -627,6 +661,7 @@ export class HostStore {
     for (const [uid, hid] of Object.entries(this.state.homes)) {
       if (hid === hostId) delete this.state.homes[uid];
     }
+    this.hostTransport.delete(hostId);
     await this.persist();
     return hostId;
   }
@@ -693,8 +728,13 @@ export class HostStore {
     hostSecret: string,
     bots?: unknown,
     endpoint?: unknown,
+    transport?: unknown,
   ): Promise<void> {
-    if (this.sqlite) return this.sqlite.heartbeat(hostId, hostSecret, bots, endpoint);
+    if (this.sqlite) {
+      await this.sqlite.heartbeat(hostId, hostSecret, bots, endpoint);
+      this.rememberTransport(hostId, transport);
+      return;
+    }
     const host = this.verifyHostSecret(hostId, hostSecret) && this.state.hosts.find((entry) => entry.id === hostId);
     if (!host) throw new HttpError(401, "INVALID_HOST_SECRET", "主机凭证无效");
     const now = Date.now();
@@ -707,6 +747,7 @@ export class HostStore {
       if (!value) delete host.endpoint;
       else if (/^https?:\/\//i.test(value) && value.length <= 500) host.endpoint = value;
     }
+    this.rememberTransport(hostId, transport);
     await this.persist();
   }
 
@@ -731,7 +772,11 @@ export class HostStore {
   async cleanupUser(
     userId: string,
   ): Promise<{ deletedHostIds: string[]; touchedHostIds: string[]; affectedUserIds: string[] }> {
-    if (this.sqlite) return this.sqlite.cleanupUser(userId);
+    if (this.sqlite) {
+      const result = await this.sqlite.cleanupUser(userId);
+      for (const id of result.deletedHostIds) this.hostTransport.delete(id);
+      return result;
+    }
     const deletedHostIds = this.state.hosts
       .filter((entry) => entry.ownerUserId === userId)
       .map((entry) => entry.id);
@@ -768,6 +813,7 @@ export class HostStore {
       delete this.state.homes[userId];
       changed = true;
     }
+    for (const id of deletedHostIds) this.hostTransport.delete(id);
     if (changed) await this.persist();
     return { deletedHostIds, touchedHostIds, affectedUserIds: [...affectedUserIds] };
   }

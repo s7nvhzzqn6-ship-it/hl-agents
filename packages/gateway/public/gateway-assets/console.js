@@ -64,9 +64,10 @@ function freshState() {
     myHosts: [],
     traffic: null,
     backups: [],
+    metrics: null,
     pushStatus: null,
-    loaded: { users: false, social: false, hosts: false, ops: false, push: false },
-    errors: { users: "", social: "", hosts: "", ops: "", push: "" },
+    loaded: { users: false, social: false, hosts: false, ops: false, metrics: false, push: false },
+    errors: { users: "", social: "", hosts: "", ops: "", metrics: "", push: "" },
     page: "overview",
     dmConvId: "",
     friendsTab: "list",
@@ -88,6 +89,7 @@ function freshState() {
     dmConvError: "",
     drafts: [],
     activeHostModalId: "",
+    transportSaving: false,
     mobileNavOpen: false,
     scrollToBottom: false,
     scrollAdjust: null,
@@ -306,6 +308,20 @@ async function refreshPushStatus() {
   }
 }
 
+async function refreshMetrics() {
+  try {
+    const res = await api("/api/admin/metrics");
+    S.metrics = res && typeof res === "object" ? res : null;
+    S.loaded.metrics = true;
+    S.errors.metrics = "";
+    return true;
+  } catch (error) {
+    if (error?.status === 401) return false;
+    S.errors.metrics = error instanceof Error ? error.message : String(error);
+    return false;
+  }
+}
+
 async function refreshMe() {
   const res = await api("/api/auth/me");
   if (res?.user) S.me = res.user;
@@ -313,19 +329,19 @@ async function refreshMe() {
 }
 
 async function refreshAll() {
-  await Promise.allSettled([refreshUsers(), refreshSocial(), refreshHosts(), refreshOps(), refreshPushStatus()]);
+  await Promise.allSettled([refreshUsers(), refreshSocial(), refreshHosts(), refreshOps(), refreshMetrics(), refreshPushStatus()]);
 }
 
 function pageErrorBanner() {
   const errors = [];
   const relevant = {
-    overview: ["users", "social", "hosts", "ops"],
+    overview: ["users", "social", "hosts", "ops", "metrics"],
     users: ["users"],
-    hosts: ["hosts", "users"],
+    hosts: ["hosts", "users", "metrics"],
     friends: ["social"],
     dm: ["social"],
     privacy: ["push"],
-    ops: ["ops"],
+    ops: ["ops", "metrics"],
   }[S.page] || [];
   for (const key of relevant) {
     if (S.errors[key]) errors.push(S.errors[key]);
@@ -359,6 +375,155 @@ function hostRoleBadge(role) {
   if (role === "member") return `<span class="badge">共享成员</span>`;
   if (role === "viewer") return `<span class="badge">只读共享</span>`;
   return "";
+}
+
+/* ---------------- Transport helpers ---------------- */
+
+function recordOrNull(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+function numericMetric(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function transportMetrics() {
+  return recordOrNull(recordOrNull(S.metrics)?.transport);
+}
+
+function p2pMetrics() {
+  return recordOrNull(transportMetrics()?.p2p);
+}
+
+function p2pConfig() {
+  return recordOrNull(p2pMetrics()?.config);
+}
+
+function p2pSignaling() {
+  return recordOrNull(p2pMetrics()?.signaling);
+}
+
+function relayMetrics() {
+  return recordOrNull(transportMetrics()?.relay);
+}
+
+function relayHostStats(hostId) {
+  const hosts = recordOrNull(relayMetrics()?.hosts);
+  return hosts ? recordOrNull(hosts[hostId]) : null;
+}
+
+function transportModeBadge() {
+  const transport = transportMetrics();
+  if (!transport) return `<span class="badge">未获取</span>`;
+  const v2 = transport.v2 === true;
+  const p2p = p2pMetrics()?.enabled === true;
+  if (v2 && p2p) {
+    return `<span class="badge badge-success"><span class="status-dot is-online"></span>v2 + P2P</span>`;
+  }
+  if (v2) return `<span class="badge badge-accent">v2 中继</span>`;
+  if (p2p) return `<span class="badge badge-warning">P2P · v2 未开</span>`;
+  return `<span class="badge">Legacy v1</span>`;
+}
+
+function p2pStateBadge() {
+  if (!S.loaded.metrics) return `<span class="badge">加载中</span>`;
+  const p2p = p2pMetrics();
+  if (!transportMetrics() || !p2p) return `<span class="badge">未获取</span>`;
+  return p2p.enabled === true
+    ? `<span class="badge badge-success"><span class="status-dot is-online"></span>P2P 已启用</span>`
+    : `<span class="badge">P2P 未启用</span>`;
+}
+
+function transportMasterEnabled() {
+  return transportMetrics()?.v2 === true && p2pMetrics()?.enabled === true;
+}
+
+function transportSwitchLabel() {
+  if (S.transportSaving) return "保存中…";
+  const v2 = transportMetrics()?.v2 === true;
+  const p2p = p2pMetrics()?.enabled === true;
+  if (v2 && p2p) return "已开启";
+  if (v2 || p2p) return "混合状态";
+  return "已关闭";
+}
+
+function renderTransportSwitch() {
+  const enabled = transportMasterEnabled();
+  const disabled = S.transportSaving || !S.loaded.metrics || !transportMetrics();
+  const checked = enabled && !S.transportSaving;
+  return `<span class="transport-switch">
+    <span class="transport-switch-label">${esc(transportSwitchLabel())}</span>
+    <button type="button" class="switch" role="switch" aria-checked="${checked ? "true" : "false"}" data-action="toggle-transport" aria-label="启用 Transport v2 与 P2P" title="一个开关同时控制 Transport v2 与 P2P 信令，保存后立即生效" ${disabled ? "disabled" : ""}></button>
+  </span>`;
+}
+
+async function setTransportEnabled(enabled) {
+  if (S.transportSaving) return;
+  S.transportSaving = true;
+  render();
+  try {
+    await api("/api/admin/transport", { method: "PUT", body: { enabled } });
+    await refreshMetrics();
+    S.transportSaving = false;
+    render();
+    toast(
+      enabled
+        ? "Transport v2 与 P2P 已同时开启；Host 会在重连后自动协商 P2P/Relay v2"
+        : "Transport v2 与 P2P 已关闭，回退 Legacy v1",
+      "success",
+      "传输开关已保存",
+    );
+  } catch (error) {
+    S.transportSaving = false;
+    render();
+    handleActionError(error, "保存传输开关失败");
+  }
+}
+
+function hostP2PBadge(host) {
+  const capability = recordOrNull(host?.transport);
+  if (!capability) return "";
+  const gatewayP2p = p2pMetrics()?.enabled === true;
+  if (capability.p2p === true) {
+    return gatewayP2p
+      ? `<span class="badge badge-success">P2P 可用</span>`
+      : `<span class="badge badge-warning">P2P 已开 · 网关未开</span>`;
+  }
+  return `<span class="badge">P2P 未开启</span>`;
+}
+
+function hostTransportLabel(host) {
+  const capability = recordOrNull(host?.transport);
+  if (!capability) return "未上报";
+  const versions = Array.isArray(capability.versions)
+    ? capability.versions.map((item) => Number(item)).filter((item) => Number.isFinite(item))
+    : [];
+  const versionText = versions.length ? `v${versions.join("/v")}` : "未知版本";
+  const p2pText = capability.p2p === true ? "P2P 就绪" : "P2P 未开";
+  const channelCount = Array.isArray(capability.channels) ? capability.channels.length : 0;
+  return `${versionText} · ${p2pText}${channelCount ? ` · ${channelCount} 通道` : ""}`;
+}
+
+function transportSummaryNote() {
+  if (!S.loaded.metrics) return "正在读取传输指标…";
+  if (S.errors.metrics) return `传输指标读取失败：${S.errors.metrics}`;
+  const transport = transportMetrics();
+  if (!transport) return "暂未获取到传输指标，请点击右上角刷新重试。";
+  const v2 = transport.v2 === true;
+  const p2p = p2pMetrics()?.enabled === true;
+  if (p2p) {
+    const config = p2pConfig();
+    const parts = [];
+    if (config) {
+      parts.push(`STUN ${numericMetric(config.stunServerCount)} 个`);
+      parts.push(`TURN ${numericMetric(config.turnServerCount)} 个${config.turnConfigured === true ? "（凭据已配置）" : "（未配置凭据）"}`);
+    }
+    return `Transport v2 与 P2P 已启用${parts.length ? ` · ${parts.join(" · ")}` : ""}${v2 ? "" : "；当前为混合状态，打开开关会同时开启 v2 与 P2P"}。`;
+  }
+  return v2
+    ? "Transport v2 已开启，P2P 未启用；打开开关可同时启用两者。"
+    : "当前未开启：打开右上角开关即可同时启用 Transport v2 与 P2P 信令，保存后立即生效（无需重启 Gateway）。Host 端默认自动协商 P2P，失败回退 Relay。";
 }
 
 /* ---------------- Render shell ---------------- */
@@ -516,6 +681,47 @@ function pageHtml() {
 
 /* ---------------- Overview ---------------- */
 
+function renderTransportOverviewCard() {
+  const transport = transportMetrics();
+  const p2p = p2pMetrics();
+  const signaling = p2pSignaling();
+  const relay = relayMetrics();
+  const v2 = transport?.v2 === true;
+  const p2pEnabled = p2p?.enabled === true;
+  const activeSessions = signaling ? numericMetric(signaling.active) : null;
+  const relayClients = relay ? numericMetric(relay.clientConnections) : null;
+  const relayHosts = relay ? numericMetric(relay.connectedHosts) : null;
+  const badge =
+    S.loaded.metrics && transport
+      ? transportModeBadge()
+      : `<span class="badge">${S.errors.metrics ? "读取失败" : "加载中"}</span>`;
+  return `<section class="card transport-card" data-transport-card="overview">
+    <div class="card-header has-border">
+      <div>
+        <h2 class="card-title">${icon("wifi", 15)}传输与连接</h2>
+        <p class="card-subtitle">Transport v2、P2P 直连与 Relay 中继的实时状态 · 数据来自 /api/admin/metrics</p>
+      </div>
+      <div class="card-actions">
+        ${renderTransportSwitch()}
+        ${badge}
+        <button type="button" class="btn btn-secondary btn-sm" data-action="navigate" data-page="ops">查看运维${icon("chevronRight", 13)}</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="ops-mini-grid transport-mini-grid">
+        <div class="ops-mini"><span>Transport v2</span><b class="${v2 ? "is-success" : ""}">${v2 ? "已开启" : "未开启"}</b></div>
+        <div class="ops-mini"><span>P2P 直连</span><b class="${p2pEnabled ? "is-success" : ""}">${p2pEnabled ? "已启用" : "未启用"}</b></div>
+        <div class="ops-mini"><span>活跃 P2P 会话</span><b>${activeSessions === null ? "—" : formatNumber(activeSessions)}</b></div>
+        <div class="ops-mini"><span>Relay v2 中继</span><b>${relay ? `${formatNumber(relayClients)} 客户端 · ${formatNumber(relayHosts)} Host` : "—"}</b></div>
+      </div>
+      <div class="inline-note transport-note">
+        ${icon("info", 14)}
+        <span>${esc(transportSummaryNote())}</span>
+      </div>
+    </div>
+  </section>`;
+}
+
 function renderOverviewPage() {
   const hosts = mergeHosts(S.adminHosts, S.myHosts);
   const totalHosts = hosts.length;
@@ -547,6 +753,8 @@ function renderOverviewPage() {
     ${statCard("今日中转流量", formatBytes(totalBytes), trafficHint, "activity", Boolean(traffic?.exceeded))}
     ${statCard("私聊未读", formatNumber(unreadTotal), `好友 ${S.friends.length} 人 · 待处理请求 ${S.incoming.length} 个`, "messages")}
   </div>
+
+  ${renderTransportOverviewCard()}
 
   <div class="grid-2">
     <div class="stack-4">
@@ -810,6 +1018,7 @@ function renderHostCard(host) {
   const members = Array.isArray(host.members) ? host.members : [];
   const ownerName = userName(host.ownerUserId);
   const desktopName = userName(host.desktopControlUserId);
+  const relayHost = relayHostStats(host.id);
   return `<article class="host-card">
     <div class="host-card-head">
       <span class="host-card-icon">${icon("monitor", 18)}</span>
@@ -819,11 +1028,13 @@ function renderHostCard(host) {
           ${host.isHome ? `<span class="badge badge-accent">主电脑</span>` : ""}
           ${online ? `<span class="badge badge-success"><span class="status-dot is-online"></span>在线</span>` : `<span class="badge">离线</span>`}
           ${hostRoleBadge(host.role)}
+          ${hostP2PBadge(host)}
         </div>
         <div class="host-card-meta">
           <span>${esc(platformLabel(host.platform))}</span>
           ${host.version ? `<span>· v${esc(host.version)}</span>` : ""}
           <span>· ${online ? "隧道在线" : `最后在线 ${relativeTime(host.lastSeenAt)}`}</span>
+          ${relayHost ? `<span>· Relay v2${online ? " 已连接" : ""}</span>` : ""}
         </div>
       </div>
     </div>
@@ -831,6 +1042,8 @@ function renderHostCard(host) {
       <div class="host-fact"><span>Host ID</span><div><button type="button" class="copy-chip" data-action="copy" data-copy="${esc(host.id)}" title="复制 Host ID">${esc(host.id)} ${icon("copy", 11)}</button></div></div>
       <div class="host-fact"><span>所有者</span><div title="${esc(host.ownerUserId)}">${esc(ownerName)}</div></div>
       <div class="host-fact"><span>桌面控制</span><div title="${esc(host.desktopControlUserId)}">${esc(desktopName)}</div></div>
+      <div class="host-fact"><span>传输能力</span><div title="${esc(hostTransportLabel(host))}">${esc(hostTransportLabel(host))}</div></div>
+      ${relayHost ? `<div class="host-fact"><span>Relay v2 通道</span><div>${formatNumber(relayHost.activeChannels)} 活跃 · ${formatNumber(relayHost.pendingChannels)} 等待</div></div>` : ""}
       ${host.endpoint ? `<div class="host-fact"><span>访问地址</span><div title="${esc(host.endpoint)}">${esc(host.endpoint)}</div></div>` : ""}
       <div>
         <div class="host-bots-label"><span>Bot</span><span>${bots.length} 个</span></div>
@@ -1669,6 +1882,146 @@ function renderPrivacyPage() {
 
 /* ---------------- Ops ---------------- */
 
+function renderTransportP2PCard() {
+  const transport = transportMetrics();
+  const p2p = p2pMetrics();
+  const config = p2pConfig();
+  const signaling = p2pSignaling();
+  const v2 = transport?.v2 === true;
+  const enabled = p2p?.enabled === true;
+  const metric = (label, value) =>
+    `<div class="ops-mini"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+  const signalValue = (value) =>
+    enabled && signaling ? formatNumber(numericMetric(value)) : "—";
+  let noteClass = "inline-note transport-note";
+  let noteText = "正在读取传输指标…";
+  if (S.errors.metrics) {
+    noteClass = "inline-note is-danger transport-note";
+    noteText = `传输指标读取失败：${S.errors.metrics}`;
+  } else if (S.loaded.metrics && !p2p) {
+    noteText = "尚未获取到 P2P 指标。";
+  } else if (S.loaded.metrics && p2p && !enabled) {
+    noteClass = "inline-note is-warning transport-note";
+    noteText =
+      "当前未启用。打开右上角开关即可同时开启 Transport v2 与 P2P 信令，保存后立即生效（无需重启 Gateway）；Host 端默认会自动协商 P2P，失败回退 Relay。STUN/TURN 仅在需要自定义/公网中继时于部署端配置。";
+  } else if (S.loaded.metrics && enabled && !signaling) {
+    noteClass = "inline-note is-danger transport-note";
+    noteText = "P2P 开关已开启但信令服务未初始化，请检查启动日志与 P2P ticket 密钥配置。";
+  } else if (S.loaded.metrics && enabled) {
+    noteText = "P2P 信令服务运行中；客户端协商成功时侧栏显示「P2P 直连」，失败自动回退 Relay v2。";
+  }
+  const configPills = config
+    ? [
+        ["STUN", `${numericMetric(config.stunServerCount)} 个`],
+        ["TURN", `${numericMetric(config.turnServerCount)} 个`],
+        ["TURN 凭据", config.turnConfigured === true ? "已配置" : "未配置"],
+        ["仅 TURN", config.turnOnly === true ? "是" : "否"],
+        ["连接超时", `${(numericMetric(config.connectTimeoutMs) / 1000).toFixed(numericMetric(config.connectTimeoutMs) % 1000 === 0 ? 0 : 1)}s`],
+      ]
+        .map(([label, value]) => `<span class="transport-pill">${esc(label)} <b>${esc(value)}</b></span>`)
+        .join("")
+    : `<span class="transport-pill">配置摘要不可用</span>`;
+  return `<section class="card transport-card" data-transport-card="p2p">
+    <div class="card-header has-border">
+      <div>
+        <h2 class="card-title">${icon("wifi", 15)}传输与 P2P</h2>
+        <p class="card-subtitle">P2P 信令状态机与 STUN/TURN 配置摘要；右上角总开关即时生效并持久化，STUN/TURN 等高级参数由部署端环境变量控制。</p>
+      </div>
+      <div class="card-actions">
+        ${renderTransportSwitch()}
+        <span class="badge ${v2 ? "badge-success" : ""}">Transport v2 ${v2 ? "已开启" : "未开启"}</span>
+        ${p2pStateBadge()}
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="${noteClass}">${icon(enabled ? "info" : "alert", 14)}<span>${esc(noteText)}</span></div>
+      ${
+        enabled && !v2
+          ? `<div class="inline-note is-warning transport-note">${icon("alert", 14)}<span>Transport v2 当前未开启：客户端无法建立 Relay v2 多路复用隧道，P2P 失败回退只能走 Legacy v1。</span></div>`
+          : ""
+      }
+      <div class="ops-mini-grid transport-metrics-grid">
+        ${metric("活跃会话", signalValue(signaling?.active))}
+        ${metric("已创建", signalValue(signaling?.created))}
+        ${metric("已连接", signalValue(signaling?.connected))}
+        ${metric("失败", signalValue(signaling?.failed))}
+        ${metric("回退 Relay", signalValue(signaling?.fallback))}
+        ${metric("已关闭", signalValue(signaling?.closed))}
+        ${metric("已撤销", signalValue(signaling?.revoked))}
+        ${metric("已过期", signalValue(signaling?.expired))}
+        ${metric("接受信令", signalValue(signaling?.signalsAccepted))}
+        ${metric("信令数据", enabled && signaling ? formatBytes(signaling.signalBytes) : "—")}
+      </div>
+      <div class="transport-config-row">${configPills}</div>
+    </div>
+  </section>`;
+}
+
+function renderTransportRelayCard() {
+  const relay = relayMetrics();
+  const metric = (label, value) =>
+    `<div class="ops-mini"><span>${esc(label)}</span><b>${esc(value)}</b></div>`;
+  const relayValue = (value) => (relay ? formatNumber(numericMetric(value)) : "—");
+  const relayBytes = (value) => (relay ? formatBytes(numericMetric(value)) : "—");
+  const hostEntries = relay
+    ? Object.entries(recordOrNull(relay.hosts) || {})
+        .map(([id, raw]) => [id, recordOrNull(raw)])
+        .filter(([, stats]) => Boolean(stats))
+    : [];
+  hostEntries.sort((a, b) => numericMetric(b[1]?.activeChannels) - numericMetric(a[1]?.activeChannels));
+  const hostRows = hostEntries
+    .map(([id, stats]) => {
+      const host = hostById(id);
+      const name = host?.name || id;
+      return `<div class="transport-host-row">
+        <div class="transport-host-main">
+          <b title="${esc(name)}">${esc(name)}</b>
+          <span title="${esc(id)}">${esc(id)}</span>
+        </div>
+        <div class="transport-host-metrics">
+          <span>活跃通道 <b>${formatNumber(stats.activeChannels)}</b></span>
+          <span>等待 <b>${formatNumber(stats.pendingChannels)}</b></span>
+          <span>桥接 <b>${formatNumber(stats.bridges)}</b></span>
+          <span>本地会话 <b>${formatNumber(stats.localSessions)}</b></span>
+          <span>入/出 <b>${formatBytes(stats.bytesIn)} / ${formatBytes(stats.bytesOut)}</b></span>
+        </div>
+      </div>`;
+    })
+    .join("");
+  return `<section class="card transport-card" data-transport-card="relay">
+    <div class="card-header has-border">
+      <div>
+        <h2 class="card-title">${icon("link", 15)}Relay v2 中继</h2>
+        <p class="card-subtitle">Transport v2 多路复用隧道的 Host 连接、通道与字节计数（自 Gateway 启动累计）。</p>
+      </div>
+      <div class="card-actions">
+        <span class="badge ${relay ? "badge-accent" : ""}">${relay ? `${relayValue(relay.connectedHosts)} 台 Host 已连接` : "暂无数据"}</span>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="ops-mini-grid transport-metrics-grid">
+        ${metric("连接 Host", relayValue(relay?.connectedHosts))}
+        ${metric("客户端连接", relayValue(relay?.clientConnections))}
+        ${metric("活跃通道", relayValue(relay?.activeChannels))}
+        ${metric("等待通道", relayValue(relay?.pendingChannels))}
+        ${metric("累计通道", relayValue(relay?.totalChannels))}
+        ${metric("拒绝通道", relayValue(relay?.rejectedChannels))}
+        ${metric("入站字节", relayBytes(relay?.bytesIn))}
+        ${metric("出站字节", relayBytes(relay?.bytesOut))}
+        ${metric("关闭", relayValue(relay?.closes))}
+        ${metric("重置", relayValue(relay?.resets))}
+        ${metric("取消", relayValue(relay?.cancels))}
+        ${metric("错误", relayValue(relay?.errors))}
+      </div>
+      ${
+        hostRows
+          ? `<div class="transport-host-list">${hostRows}</div>`
+          : `<div class="inline-note transport-note">${icon("info", 14)}<span>${relay ? "当前没有 Host 通过 Relay v2 连接；Host 需开启 Transport v2，且 Gateway 的 HL_GATEWAY_TRANSPORT_V2=1。" : "正在读取 Relay v2 指标或指标不可用。"}</span></div>`
+      }
+    </div>
+  </section>`;
+}
+
 function renderOpsPage() {
   const traffic = S.traffic || { day: "", inboundBytes: 0, outboundBytes: 0, totalBytes: 0, requests: 0, wsMessages: 0, dailyLimitBytes: 0, exceeded: false };
   const limit = Number(traffic.dailyLimitBytes || 0);
@@ -1709,6 +2062,10 @@ function renderOpsPage() {
         </div>
       </div>
     </section>
+
+    ${renderTransportP2PCard()}
+
+    ${renderTransportRelayCard()}
 
     <section class="card list-card">
       <div class="card-header">
@@ -2237,9 +2594,9 @@ async function openHostManager(hostId) {
 async function refreshCurrentPage(manual = false) {
   if (!S.me) return;
   const tasks = [];
-  if (S.page === "overview") tasks.push(refreshUsers(), refreshSocial(), refreshHosts(), refreshOps());
+  if (S.page === "overview") tasks.push(refreshUsers(), refreshSocial(), refreshHosts(), refreshOps(), refreshMetrics());
   else if (S.page === "users") tasks.push(refreshUsers(), refreshHosts());
-  else if (S.page === "hosts") tasks.push(refreshHosts(), refreshUsers());
+  else if (S.page === "hosts") tasks.push(refreshHosts(), refreshUsers(), refreshMetrics());
   else if (S.page === "friends") tasks.push(refreshSocial(), refreshUsers());
   else if (S.page === "dm") {
     tasks.push(refreshSocial());
@@ -2248,11 +2605,11 @@ async function refreshCurrentPage(manual = false) {
     if (res?.user) S.me = res.user;
     if (res?.privacy) S.privacy = res.privacy;
   }).catch(() => undefined)));
-  else if (S.page === "ops") tasks.push(refreshOps());
+  else if (S.page === "ops") tasks.push(refreshOps(), refreshMetrics());
   await Promise.allSettled(tasks);
   if (manual) {
     render();
-    if (S.errors.users || S.errors.social || S.errors.hosts || S.errors.ops) toast("部分数据刷新失败，请稍后重试", "warning");
+    if (S.errors.users || S.errors.social || S.errors.hosts || S.errors.ops || S.errors.metrics) toast("部分数据刷新失败，请稍后重试", "warning");
     else toast("已刷新当前页面", "success");
   }
 }
@@ -2767,9 +3124,9 @@ function startPolling() {
     if (document.querySelector(".modal-backdrop")) return;
     if (!["overview", "hosts", "ops"].includes(S.page)) return;
     void (async () => {
-      if (S.page === "overview") await Promise.allSettled([refreshHosts(), refreshOps(), refreshUsers(), refreshSocial()]);
-      else if (S.page === "hosts") await refreshHosts();
-      else if (S.page === "ops") await refreshOps();
+      if (S.page === "overview") await Promise.allSettled([refreshHosts(), refreshOps(), refreshMetrics(), refreshUsers(), refreshSocial()]);
+      else if (S.page === "hosts") await Promise.allSettled([refreshHosts(), refreshMetrics()]);
+      else if (S.page === "ops") await Promise.allSettled([refreshOps(), refreshMetrics()]);
       if (S.me && S.page !== "privacy" && !document.querySelector(".modal-backdrop")) render();
     })();
   }, 15_000);
@@ -2944,6 +3301,7 @@ const clickActions = {
     el.setAttribute("aria-checked", next ? "true" : "false");
   },
   "create-backup": () => createBackup(),
+  "toggle-transport": () => setTransportEnabled(!transportMasterEnabled()),
   "change-password": () => openChangePasswordModal(),
 };
 

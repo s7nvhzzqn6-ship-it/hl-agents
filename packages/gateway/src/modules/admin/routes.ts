@@ -8,6 +8,7 @@
  *
  * Included routes:
  * - GET `/api/admin/metrics`
+ * - GET `/api/admin/transport`, PUT `/api/admin/transport` (runtime master switch for Transport v2 + P2P)
  * - GET `/api/admin/traffic`
  * - GET `/api/admin/backups`
  * - POST `/api/admin/backup`
@@ -18,9 +19,21 @@
  * - `/api/health`, `/api/ready`, `/api/ca.crt`, `/ca.crt` (kept inline in server.ts)
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { User } from "@hl/contracts";
+import { HttpError, type User } from "@hl/contracts";
 import type { AuditEntry, AuditInput } from "../../audit.ts";
 import type { GatewayBackupSummary } from "../../maintenance.ts";
+
+export interface GatewayAdminTransportState {
+  /** 总开关：同时开启/关闭 Transport v2 与 P2P 信令 */
+  enabled: boolean;
+  v2: boolean;
+  p2p: boolean;
+}
+
+export interface GatewayAdminTransportControl {
+  get(): GatewayAdminTransportState;
+  setEnabled(enabled: boolean): Promise<GatewayAdminTransportState>;
+}
 
 export interface GatewayAdminAuditListOptions {
   limit?: number;
@@ -39,6 +52,13 @@ export interface GatewayAdminMetricsTransport {
   v2: boolean;
   p2p: {
     enabled: boolean;
+    config?: {
+      stunServerCount: number;
+      turnServerCount: number;
+      turnConfigured: boolean;
+      turnOnly: boolean;
+      connectTimeoutMs: number;
+    };
     signaling: unknown;
   };
   relay: unknown;
@@ -105,10 +125,14 @@ export interface GatewayAdminRouteContext {
   version: string;
   service?: string;
   runtime?: GatewayAdminRuntime;
+  /** Runtime master switch for Transport v2 + P2P (persisted by the server closure). */
+  transport?: GatewayAdminTransportControl;
   /** Audit writer bound to client IP; the backup route awaits it. */
   recordAudit(req: IncomingMessage, input: Omit<AuditInput, "ip">): Promise<void> | void;
   /** Same-origin CSRF guard applied to mutating requests. */
   assertSameOrigin(req: IncomingMessage): void;
+  /** JSON body reader for mutating admin routes. */
+  readJson(req: IncomingMessage): Promise<Record<string, unknown>>;
   /** HTTP helper shared with the main server. */
   sendJson(
     res: ServerResponse,
@@ -127,6 +151,7 @@ export type GatewayAdminRequestHandler = (
 
 const ADMIN_PATHS = new Set<string>([
   "/api/admin/metrics",
+  "/api/admin/transport",
   "/api/admin/traffic",
   "/api/admin/backups",
   "/api/admin/backup",
@@ -185,6 +210,36 @@ export function createGatewayAdminRoutes(ctx: GatewayAdminRouteContext): Gateway
       ctx.sendJson(res, 200, {
         entries: ctx.audit.list(readAuditQuery(url)),
       });
+      return true;
+    }
+    if (method === "GET" && pathname === "/api/admin/transport") {
+      ctx.accounts.requireAdmin(req.headers.cookie);
+      if (!ctx.transport) {
+        throw new HttpError(503, "TRANSPORT_CONTROL_UNAVAILABLE", "传输开关暂不可用");
+      }
+      ctx.sendJson(res, 200, { transport: ctx.transport.get() });
+      return true;
+    }
+    if (method === "PUT" && pathname === "/api/admin/transport") {
+      const actor = ctx.accounts.requireAdmin(req.headers.cookie);
+      if (!ctx.transport) {
+        throw new HttpError(503, "TRANSPORT_CONTROL_UNAVAILABLE", "传输开关暂不可用");
+      }
+      const body = await ctx.readJson(req);
+      if (typeof body.enabled !== "boolean") {
+        throw new HttpError(422, "INVALID_INPUT", "enabled 必须是布尔值");
+      }
+      const before = ctx.transport.get();
+      const transport = await ctx.transport.setEnabled(body.enabled);
+      await ctx.recordAudit(req, {
+        action: "admin.transport_update",
+        actorUserId: actor.id,
+        actorName: actor.name,
+        targetType: "transport",
+        targetId: "master",
+        detail: { enabled: transport.enabled, previous: before.enabled },
+      });
+      ctx.sendJson(res, 200, { ok: true, transport });
       return true;
     }
     if (method === "GET" && pathname === "/api/admin/metrics") {

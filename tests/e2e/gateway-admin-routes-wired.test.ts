@@ -107,6 +107,11 @@ test("Gateway admin routes wired: metrics/traffic/backups/backup/audit, CSRF and
     assert.equal(metrics.body.transport.v2, false);
     assert.equal(metrics.body.transport.p2p.enabled, false);
     assert.equal(metrics.body.transport.p2p.signaling, null);
+    assert.ok(metrics.body.transport.p2p.config.stunServerCount >= 1);
+    assert.equal(metrics.body.transport.p2p.config.turnServerCount, 0);
+    assert.equal(metrics.body.transport.p2p.config.turnConfigured, false);
+    assert.equal(metrics.body.transport.p2p.config.turnOnly, false);
+    assert.equal(typeof metrics.body.transport.p2p.config.connectTimeoutMs, "number");
     assert.equal(typeof metrics.body.transport.relay, "object");
     assert.equal(typeof metrics.body.auditEntries, "number");
     assert.ok(metrics.body.auditEntries >= 2);

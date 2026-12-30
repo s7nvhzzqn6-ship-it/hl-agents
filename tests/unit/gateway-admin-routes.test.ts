@@ -76,6 +76,9 @@ interface HarnessState {
   auditEntries: AuditEntry[];
   auditCount: number;
   runtime: GatewayAdminRouteContext["runtime"];
+  nextBody: Record<string, unknown>;
+  transportEnabled: boolean;
+  transportUpdates: boolean[];
 }
 
 interface Harness {
@@ -124,6 +127,9 @@ function createHarness(): Harness {
     auditEntries: [AUDIT_ENTRY],
     auditCount: 7,
     runtime: undefined,
+    nextBody: {},
+    transportEnabled: false,
+    transportUpdates: [],
   };
 
   const ctx: GatewayAdminRouteContext = {
@@ -184,11 +190,28 @@ function createHarness(): Harness {
     recordAudit(req, input) {
       state.auditRecordCalls.push({ req, input });
     },
+    transport: {
+      get() {
+        return {
+          enabled: state.transportEnabled,
+          v2: state.transportEnabled,
+          p2p: state.transportEnabled,
+        };
+      },
+      async setEnabled(enabled) {
+        state.transportEnabled = enabled;
+        state.transportUpdates.push(enabled);
+        return { enabled, v2: enabled, p2p: enabled };
+      },
+    },
     assertSameOrigin(_req) {
       state.csrfCalls += 1;
       if (state.rejectOrigin) {
         throw new HttpError(403, "CSRF_REJECTED", "请求来源不被允许");
       }
+    },
+    async readJson(_req) {
+      return state.nextBody;
     },
     sendJson(res, status, body, headers) {
       state.responses.push({ status, body, ...(headers ? { headers } : {}) });
@@ -514,6 +537,50 @@ test("gateway admin routes: GET /api/admin/metrics propagates snapshot/backup er
     /list failed/,
   );
   assert.equal(backupFailure.state.responses.length, 0);
+});
+
+test("gateway admin routes: GET/PUT /api/admin/transport toggles master switch, validates body and audits", async () => {
+  const harness = createHarness();
+  const getHandled = await invoke(harness, "GET", "/api/admin/transport", adminHeaders());
+  assert.equal(getHandled, true);
+  assert.deepEqual(lastResponse(harness), {
+    status: 200,
+    body: { transport: { enabled: false, v2: false, p2p: false } },
+  });
+
+  harness.state.nextBody = { enabled: true };
+  const putHandled = await invoke(harness, "PUT", "/api/admin/transport", adminHeaders({ origin: "https://gateway.example" }));
+  assert.equal(putHandled, true);
+  assert.equal(harness.state.csrfCalls, 1);
+  assert.deepEqual(harness.state.transportUpdates, [true]);
+  assert.deepEqual(lastResponse(harness), {
+    status: 200,
+    body: { ok: true, transport: { enabled: true, v2: true, p2p: true } },
+  });
+  assert.equal(harness.state.auditRecordCalls.length, 1);
+  assert.deepEqual(harness.state.auditRecordCalls[0]!.input, {
+    action: "admin.transport_update",
+    actorUserId: ADMIN.id,
+    actorName: ADMIN.name,
+    targetType: "transport",
+    targetId: "master",
+    detail: { enabled: true, previous: false },
+  });
+
+  harness.state.nextBody = { enabled: "yes" };
+  await assert.rejects(
+    () => invoke(harness, "PUT", "/api/admin/transport", adminHeaders({ origin: "https://gateway.example" })),
+    (error: unknown) => error instanceof HttpError && error.status === 422 && error.code === "INVALID_INPUT",
+  );
+  assert.deepEqual(harness.state.transportUpdates, [true]);
+
+  const member = createHarness();
+  member.state.nextBody = { enabled: true };
+  await assert.rejects(
+    () => invoke(member, "PUT", "/api/admin/transport", { cookie: "cookie-member" }),
+    (error: unknown) => error instanceof HttpError && error.status === 403,
+  );
+  assert.deepEqual(member.state.transportUpdates, []);
 });
 
 test("gateway admin routes: trailing slash paths are normalized and handled", async () => {

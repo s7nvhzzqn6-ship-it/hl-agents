@@ -15,6 +15,7 @@ import type {
   HostInviteSummary,
   HostInviteView,
   HostMemberRole,
+  HostTransportCapabilityView,
   User,
 } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
@@ -60,6 +61,47 @@ export function sanitizeBots(value: unknown): HostBotSummary[] | undefined {
     if (out.length >= 100) break;
   }
   return out;
+}
+
+/**
+ * 清洗 Host 心跳上报的传输能力摘要。
+ * 接受 `{ transport: { versions, p2p }, channels? }`（Host 现有心跳格式），
+ * 也兼容已扁平化的 `{ versions, p2p, channels? }`；字段非法时返回 undefined 保留上次值。
+ */
+export function sanitizeHostTransportCapability(
+  value: unknown,
+): HostTransportCapabilityView | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const rawTransport =
+    record.transport && typeof record.transport === "object" && !Array.isArray(record.transport)
+      ? (record.transport as Record<string, unknown>)
+      : record;
+  if (!Array.isArray(rawTransport.versions) || typeof rawTransport.p2p !== "boolean") {
+    return undefined;
+  }
+  const versions = [
+    ...new Set(
+      rawTransport.versions
+        .map((item) => (typeof item === "number" ? item : Number(item)))
+        .filter((item) => Number.isInteger(item) && item >= 1 && item <= 100),
+    ),
+  ].slice(0, 16);
+  const rawChannels = Array.isArray(record.channels)
+    ? record.channels
+    : Array.isArray(rawTransport.channels)
+      ? rawTransport.channels
+      : [];
+  const channels = [
+    ...new Set(
+      rawChannels.filter((item): item is string => typeof item === "string" && item.trim().length > 0),
+    ),
+  ].slice(0, 16);
+  return {
+    versions,
+    p2p: rawTransport.p2p,
+    ...(channels.length > 0 ? { channels } : {}),
+  };
 }
 
 export interface HostRecord {

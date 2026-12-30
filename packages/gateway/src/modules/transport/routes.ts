@@ -32,10 +32,16 @@ export interface TransportP2PHostView {
   desktopControlUserId: string;
 }
 
+export type TransportRuntimeFlag = boolean | (() => boolean);
+
+function resolveTransportFlag(flag: TransportRuntimeFlag): boolean {
+  return typeof flag === "function" ? flag() : flag;
+}
+
 export interface TransportP2PRouteContext {
-  /** Feature flags and P2P configuration. */
-  p2pEnabled: boolean;
-  transportV2: boolean;
+  /** Feature flags and P2P configuration (supports getters for the runtime master switch). */
+  p2pEnabled: TransportRuntimeFlag;
+  transportV2: TransportRuntimeFlag;
   p2pTurnOnly: boolean;
   p2pTurnTtlSeconds: number;
   p2pSessionTtlMs: number;
@@ -146,7 +152,7 @@ function signalingHttpError(error: P2PSignalingError): HttpError {
 
 export function createTransportP2PRoutes(ctx: TransportP2PRouteContext): TransportP2PHandler {
   const requireP2P = (): P2PSignalingService => {
-    if (!ctx.p2pEnabled || !ctx.signaling) {
+    if (!resolveTransportFlag(ctx.p2pEnabled) || !ctx.signaling) {
       throw new HttpError(409, "P2P_DISABLED", "P2P 传输未启用");
     }
     return ctx.signaling;
@@ -281,7 +287,7 @@ export function createTransportP2PRoutes(ctx: TransportP2PRouteContext): Transpo
         fallback: {
           transport: "relay-v2",
           available:
-            ctx.transportV2 &&
+            resolveTransportFlag(ctx.transportV2) &&
             (ctx.transportHub.hasV2(hostId) || ctx.tunnel.has(hostId)),
         },
       });

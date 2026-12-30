@@ -139,12 +139,14 @@ test("HostStore SQLite: 注册、视图、主电脑、心跳 Bot 摘要与更新
         null,
       ],
       "https://new.example/",
+      { transport: { versions: [1, 2], p2p: true }, channels: ["http", "sse"] },
     );
     let row = hosts.adminList().find((host) => host.id === "owner-pc")!;
     assert.deepEqual(row.bots, [
       { id: "main", name: "HL", primary: true, group: "ops", phase: "idle" },
     ]);
     assert.equal(row.endpoint, "https://new.example");
+    assert.deepEqual(row.transport, { versions: [1, 2], p2p: true, channels: ["http", "sse"] });
     assert.equal(hosts.hostSelf("owner-pc")?.endpoint, "https://new.example");
 
     // omitted bots and invalid endpoint keep previous values

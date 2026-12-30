@@ -35,6 +35,7 @@ import type {
   HostInviteSummary,
   HostInviteView,
   HostMemberRole,
+  HostTransportCapabilityView,
   User,
 } from "@hl/contracts";
 import { HttpError, isGlobalAdminUser } from "@hl/contracts";
@@ -67,6 +68,7 @@ export interface GatewayHostsAdminHostView {
   lastSeenAt?: number;
   bots: HostBotSummary[];
   members: Array<{ userId: string; name: string; role: HostMemberRole }>;
+  transport?: HostTransportCapabilityView;
 }
 
 export interface GatewayUserBotHostView {
@@ -77,6 +79,7 @@ export interface GatewayUserBotHostView {
   isHome: boolean;
   endpoint?: string;
   bots: HostBotSummary[];
+  transport?: HostTransportCapabilityView;
 }
 
 export interface GatewayHostsStoreView {
@@ -129,7 +132,13 @@ export interface GatewayHostsStoreView {
   ): Promise<GatewayHostView>;
   verifyHostSecret(hostId: string, hostSecret: string): { id: string; ownerUserId: string };
   hostSelf(hostId: string): GatewayHostSelfView | null;
-  heartbeat(hostId: string, hostSecret: string, bots?: unknown, endpoint?: unknown): Promise<void>;
+  heartbeat(
+    hostId: string,
+    hostSecret: string,
+    bots?: unknown,
+    endpoint?: unknown,
+    transport?: unknown,
+  ): Promise<void>;
   memberUserIds(hostId: string): string[];
   botsForUser(userId: string): GatewayUserBotHostView[];
 }
@@ -331,7 +340,11 @@ export function createGatewayHostsRoutes(ctx: GatewayHostsRouteContext): Gateway
       const hostId = ctx.requireString(req.headers["x-host-id"], "x-host-id", 128);
       const secret = ctx.requireString(req.headers["x-host-secret"], "x-host-secret", 256);
       const body: Record<string, unknown> = await ctx.readJson(req).catch(() => ({}));
-      await ctx.hosts.heartbeat(hostId, secret, body.bots, body.endpoint);
+      const transport =
+        body.transport !== undefined || body.channels !== undefined
+          ? { transport: body.transport, channels: body.channels }
+          : undefined;
+      await ctx.hosts.heartbeat(hostId, secret, body.bots, body.endpoint, transport);
       const host = ctx.hosts.hostSelf(hostId);
       ctx.sendJson(res, 200, { ok: true, host: host ? liveHost(host) : host });
       return true;

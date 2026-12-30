@@ -234,9 +234,9 @@ export interface RunningGateway {
   tunnel: HostTunnelHub;
   /** Transport v2 中继与 Host v2 多路复用管理 */
   transportHub?: TransportRelayHub;
-  /** P2P signaling 服务（仅 HL_GATEWAY_P2P_ENABLED=1 时存在） */
+  /** P2P signaling 服务（始终初始化，实际启用由页面总开关/环境变量控制） */
   transportSignaling?: P2PSignalingService;
-  /** Ed25519 ticket 签发服务（仅 P2P 启用时存在） */
+  /** Ed25519 ticket 签发服务（始终初始化，实际启用由页面总开关/环境变量控制） */
   transportTickets?: TransportTicketService;
   transportV2?: boolean;
   p2pEnabled?: boolean;
@@ -352,6 +352,39 @@ function rejectUpgrade(socket: import("node:stream").Duplex, status: number, rea
   socket.destroy();
 }
 
+const TRANSPORT_SETTINGS_FILE = "gateway-transport-settings.json";
+
+interface GatewayTransportSettingsFile {
+  enabled: boolean;
+  updatedAt?: string;
+}
+
+async function loadTransportSettings(dataDir: string): Promise<GatewayTransportSettingsFile | null> {
+  const file = path.join(dataDir, TRANSPORT_SETTINGS_FILE);
+  try {
+    const parsed = JSON.parse(await readFile(file, "utf8")) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof (parsed as { enabled?: unknown }).enabled === "boolean"
+    ) {
+      return { enabled: (parsed as { enabled: boolean }).enabled };
+    }
+  } catch {
+    // 缺失或损坏时按未配置处理，继续使用启动参数/环境变量默认值
+  }
+  return null;
+}
+
+async function saveTransportSettings(dataDir: string, enabled: boolean): Promise<void> {
+  const file = path.join(dataDir, TRANSPORT_SETTINGS_FILE);
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const payload: GatewayTransportSettingsFile = { enabled, updatedAt: new Date().toISOString() };
+  await writeFile(file, JSON.stringify(payload, null, 2), { mode: 0o600 });
+  await chmod(file, 0o600).catch(() => undefined);
+}
+
 async function loadTicketService(dataDir: string): Promise<TransportTicketService> {
   const envValue = process.env.HL_GATEWAY_P2P_TICKET_KEY?.trim();
   if (envValue) {
@@ -424,8 +457,12 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     (config?.auth.adminUsername && config.auth.adminPassword
       ? { username: config.auth.adminUsername, password: config.auth.adminPassword }
       : undefined);
-  const transportV2 = options.transportV2 ?? config?.transport.v2 ?? envFlag("HL_GATEWAY_TRANSPORT_V2", false);
-  const p2pEnabled = options.p2pEnabled ?? config?.p2p.enabled ?? envFlag("HL_GATEWAY_P2P_ENABLED", false);
+  const savedTransportSettings = await loadTransportSettings(dataDir);
+  const fallbackTransportV2 = options.transportV2 ?? config?.transport.v2 ?? envFlag("HL_GATEWAY_TRANSPORT_V2", false);
+  const fallbackP2pEnabled = options.p2pEnabled ?? config?.p2p.enabled ?? envFlag("HL_GATEWAY_P2P_ENABLED", false);
+  // 页面总开关（持久化到 dataDir）优先于环境变量/启动参数：一个开关同时控制 Transport v2 与 P2P。
+  let transportV2 = savedTransportSettings ? savedTransportSettings.enabled : fallbackTransportV2;
+  let p2pEnabled = savedTransportSettings ? savedTransportSettings.enabled : fallbackP2pEnabled;
   const stunUrls =
     options.stunUrls ?? config?.p2p.stunUrls ?? parseEnvUrlList("HL_GATEWAY_STUN_URLS", DEFAULT_GATEWAY_STUN_URLS);
   const turnUrls = options.turnUrls ?? config?.p2p.turnUrls ?? parseEnvUrlList("HL_GATEWAY_TURN_URLS", []);
@@ -708,61 +745,60 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     void expireStaleHosts().catch(() => undefined);
   }, hostHeartbeatSweepMs);
   heartbeatSweep.unref?.();
-  if (p2pEnabled) {
-    transportTickets = await loadTicketService(dataDir);
-    transportSignaling = new P2PSignalingService({
-      tickets: transportTickets,
-      sessionTtlMs: p2pSessionTtlMs,
-      ticketTtlSeconds: p2pTicketTtlSeconds,
-      onHostEvent: (event) => {
-        if (event.type === "p2p.session.created") {
-          hostEvents.publish(event.hostId, {
-            type: "p2p.session",
-            sessionId: event.sessionId,
-            hostId: event.hostId,
-            userId: event.userId,
-            deviceId: event.deviceId,
-            role: event.role,
-            desktopControl: event.desktopControl,
-            scopes: event.scopes,
-            expiresAt: event.expiresAt,
-          });
-        } else if (event.type === "p2p.signal") {
-          hostEvents.publish(event.hostId, {
-            type: "p2p.signal",
-            sessionId: event.sessionId,
-            hostId: event.hostId,
-            userId: event.userId,
-            seq: event.seq,
-            from: event.from,
-            to: event.to,
-            signalType: event.signalType,
-            payload: event.payload,
-            createdAt: event.createdAt,
-          });
-        } else {
-          hostEvents.publish(event.hostId, {
-            type: "p2p.session.state",
-            sessionId: event.sessionId,
-            hostId: event.hostId,
-            userId: event.userId,
-            previousState: event.previousState,
-            state: event.state,
-            ...(event.reason !== undefined ? { reason: event.reason } : {}),
-            at: event.at,
-          });
-        }
-      },
-    });
-    p2pSweepTimer = setInterval(() => {
-      try {
-        transportSignaling?.sweep(Date.now());
-      } catch {
-        // ignore sweep failures
+  // P2P 信令/密钥始终初始化：页面开关可在运行中即时开启，无需重启 Gateway。
+  transportTickets = await loadTicketService(dataDir);
+  transportSignaling = new P2PSignalingService({
+    tickets: transportTickets,
+    sessionTtlMs: p2pSessionTtlMs,
+    ticketTtlSeconds: p2pTicketTtlSeconds,
+    onHostEvent: (event) => {
+      if (event.type === "p2p.session.created") {
+        hostEvents.publish(event.hostId, {
+          type: "p2p.session",
+          sessionId: event.sessionId,
+          hostId: event.hostId,
+          userId: event.userId,
+          deviceId: event.deviceId,
+          role: event.role,
+          desktopControl: event.desktopControl,
+          scopes: event.scopes,
+          expiresAt: event.expiresAt,
+        });
+      } else if (event.type === "p2p.signal") {
+        hostEvents.publish(event.hostId, {
+          type: "p2p.signal",
+          sessionId: event.sessionId,
+          hostId: event.hostId,
+          userId: event.userId,
+          seq: event.seq,
+          from: event.from,
+          to: event.to,
+          signalType: event.signalType,
+          payload: event.payload,
+          createdAt: event.createdAt,
+        });
+      } else {
+        hostEvents.publish(event.hostId, {
+          type: "p2p.session.state",
+          sessionId: event.sessionId,
+          hostId: event.hostId,
+          userId: event.userId,
+          previousState: event.previousState,
+          state: event.state,
+          ...(event.reason !== undefined ? { reason: event.reason } : {}),
+          at: event.at,
+        });
       }
-    }, p2pSweepMs);
-    p2pSweepTimer.unref?.();
-  }
+    },
+  });
+  p2pSweepTimer = setInterval(() => {
+    try {
+      transportSignaling?.sweep(Date.now());
+    } catch {
+      // ignore sweep failures
+    }
+  }, p2pSweepMs);
+  p2pSweepTimer.unref?.();
   const push = new GatewayPushHub(dataDir, {
     ...(options.logger ? { logger: options.logger } : {}),
     ...(database ? { database } : {}),
@@ -1124,7 +1160,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           v2: transportV2,
           p2p: {
             enabled: p2pEnabled,
-            signaling: transportSignaling ? transportSignaling.snapshot() : null,
+            config: {
+              stunServerCount: stunUrls.length,
+              turnServerCount: turnUrls.length,
+              turnConfigured: Boolean(turnUrls.length > 0 && turnSecret),
+              turnOnly: p2pTurnOnly,
+              connectTimeoutMs: p2pConnectTimeoutMs,
+            },
+            signaling: p2pEnabled && transportSignaling ? transportSignaling.snapshot() : null,
           },
           relay: transportHub.stats(),
         },
@@ -1132,14 +1175,47 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     },
     version,
     service: "hl-gateway",
+    transport: {
+      get: () => ({
+        enabled: transportV2 && p2pEnabled,
+        v2: transportV2,
+        p2p: p2pEnabled,
+      }),
+      setEnabled: async (enabled: boolean) => {
+        transportV2 = enabled;
+        p2pEnabled = enabled;
+        await saveTransportSettings(dataDir, enabled);
+        if (!enabled) {
+          if (transportSignaling) {
+            for (const session of transportSignaling.listSessions({ activeOnly: true })) {
+              try {
+                transportSignaling.close(session.sessionId, "transport disabled");
+              } catch {
+                // already terminal
+              }
+            }
+          }
+          for (const hostId of Object.keys(transportHub.stats().hosts)) {
+            transportHub.disconnectHost(hostId, 4001, "transport disabled");
+          }
+        }
+        options.logger?.({ event: "gateway.transport.settings_updated", enabled });
+        return {
+          enabled: transportV2 && p2pEnabled,
+          v2: transportV2,
+          p2p: p2pEnabled,
+        };
+      },
+    },
     recordAudit: (req, input) => recordAudit(req, input),
     assertSameOrigin: (req) => assertSameOrigin(req),
+    readJson: (req) => readJson(req),
     sendJson: (res, status, body, headers) => sendJson(res, status, body, headers),
   };
 
   const handleP2PRequest = createTransportP2PRoutes({
-    p2pEnabled,
-    transportV2,
+    p2pEnabled: () => p2pEnabled,
+    transportV2: () => transportV2,
     p2pTurnOnly,
     p2pTurnTtlSeconds,
     p2pSessionTtlMs,
@@ -1148,8 +1224,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     stunUrls,
     turnUrls,
     ...(turnSecret !== undefined ? { turnSecret } : {}),
-    ...(transportSignaling ? { signaling: transportSignaling } : {}),
-    ...(transportTickets ? { tickets: transportTickets } : {}),
+    signaling: transportSignaling,
+    tickets: transportTickets,
     accounts: { requireUser, requireAdmin },
     hosts,
     hostEvents,
@@ -1681,7 +1757,9 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
       if (onlineIds.has(cookieHost)) selected = cookieHost;
     } else if (homeId && onlineIds.has(homeId)) {
       selected = homeId;
-    } else if (onlineIds.size === 1) {
+    } else if (!globalAdmin && onlineIds.size === 1) {
+      // 普通用户只有一台可见且在线电脑时自动进入；全局 admin 可以看到所有人的电脑，
+      // 绝不能因为“全局只有一台在线主机”就自动进入别人的桌面，必须显式选择。
       selected = [...onlineIds][0]!;
     }
     return {
@@ -1804,9 +1882,25 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           await renewEntrySession(req, res);
           const body = await readJson(req);
           const hostId = requireString(body.hostId, "hostId", 128).trim();
-          const view = hosts.listHosts(user.id).find((entry) => entry.id === hostId);
-          if (!view) throw new HttpError(403, "FORBIDDEN", "无权访问该电脑");
+          const memberView = hosts.listHosts(user.id).find((entry) => entry.id === hostId);
+          const globalAdmin = isGlobalAdminUser(user);
+          const adminView =
+            !memberView && globalAdmin
+              ? hosts.adminList().find((entry) => entry.id === hostId)
+              : undefined;
+          const targetView = memberView ?? adminView;
+          if (!targetView) throw new HttpError(403, "FORBIDDEN", "无权访问该电脑");
           if (!hostOnline(hostId)) throw new HttpError(409, "HOST_OFFLINE", "该电脑不在线，需要电脑登录才能连接");
+          if (adminView) {
+            await recordAudit(req, {
+              action: "host.admin_enter",
+              actorUserId: user.id,
+              actorName: user.name,
+              targetType: "host",
+              targetId: hostId,
+              detail: { name: adminView.name, ownerUserId: adminView.ownerUserId, via: "portal" },
+            });
+          }
           sendJson(res, 200, portalState(user, `hl_entry_host=${encodeURIComponent(hostId)}`), {
             "Set-Cookie": entryHostCookie(req, hostId),
           });
@@ -1985,10 +2079,14 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     hostEvents,
     tunnel,
     transportHub,
-    ...(transportSignaling ? { transportSignaling } : {}),
-    ...(transportTickets ? { transportTickets } : {}),
-    transportV2,
-    p2pEnabled,
+    transportSignaling,
+    transportTickets,
+    get transportV2() {
+      return transportV2;
+    },
+    get p2pEnabled() {
+      return p2pEnabled;
+    },
     push,
     backups,
     ...(entryActualPort !== undefined

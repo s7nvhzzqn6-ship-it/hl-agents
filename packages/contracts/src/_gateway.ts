@@ -27,6 +27,15 @@ export interface HostMemberSummary {
   role: HostMemberRole;
 }
 
+export interface HostTransportCapabilityView {
+  /** Host 支持的传输版本（如 [1, 2]） */
+  versions: number[];
+  /** Host 端 P2P 协调器是否就绪（最终连接仍受客户端与 Gateway 开关影响） */
+  p2p: boolean;
+  /** Host 声明的 Transport v2 通道类型 */
+  channels?: string[];
+}
+
 export interface GatewayHostView {
   id: string;
   ownerUserId: string;
@@ -46,6 +55,8 @@ export interface GatewayHostView {
   members?: HostMemberSummary[];
   /** 最近心跳上报的 Bot 摘要 */
   bots?: HostBotSummary[];
+  /** 最近心跳上报的传输能力摘要（用于管理台展示 P2P / Transport v2 支持情况） */
+  transport?: HostTransportCapabilityView;
 }
 
 export interface HostInviteView {

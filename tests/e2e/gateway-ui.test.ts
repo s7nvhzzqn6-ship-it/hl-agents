@@ -227,6 +227,27 @@ test("Gateway 控制台 UI：主题化工作台、用户/主机/运维/隐私/�
     await page.waitForSelector(".console-shell");
     assert.equal(await page.locator(".nav-item").count(), 7);
     assert.equal((await page.locator(".page h1").innerText()).trim(), "概览");
+    // 概览页传输面板：读取 /api/admin/metrics 并展示 v2/P2P/Relay 状态
+    const overviewTransport = await page.locator('[data-transport-card="overview"]').innerText();
+    assert.match(overviewTransport, /传输与连接/);
+    assert.match(overviewTransport, /Transport v2/);
+    assert.match(overviewTransport, /P2P 直连/);
+    assert.match(overviewTransport, /未启用/);
+    assert.match(overviewTransport, /Relay v2 中继/);
+    // 页面总开关：打开/关闭 Transport v2 + P2P（一个开关，无需环境变量）
+    await page.waitForSelector('[data-action="toggle-transport"]:not([disabled])');
+    assert.equal(await page.locator('[data-action="toggle-transport"]').first().getAttribute("aria-checked"), "false");
+    await page.locator('[data-action="toggle-transport"]').first().click();
+    await page.waitForFunction(() => {
+      const el = (globalThis as any).document.querySelector('[data-action="toggle-transport"]') as any;
+      return el && el.getAttribute("aria-checked") === "true" && !el.disabled;
+    });
+    assert.match(await page.locator('[data-transport-card="overview"]').innerText(), /v2 \+ P2P/);
+    await page.locator('[data-action="toggle-transport"]').first().click();
+    await page.waitForFunction(() => {
+      const el = (globalThis as any).document.querySelector('[data-action="toggle-transport"]') as any;
+      return el && el.getAttribute("aria-checked") === "false" && !el.disabled;
+    });
 
     // 外观切换
     const beforeTheme = await page.evaluate(() => (globalThis as any).document.documentElement.dataset.themeMode);
@@ -273,9 +294,18 @@ test("Gateway 控制台 UI：主题化工作台、用户/主机/运维/隐私/�
     await page.waitForFunction(() => (globalThis as any).document.querySelector(".invite-row")?.textContent?.includes("已撤销"));
     await page.locator(".modal-footer [data-modal-close]").click();
 
-    // 运维：流量面板与手动备份
+    // 运维：流量面板、P2P/Relay 传输面板与手动备份
     await page.click('[data-action="navigate"][data-page="ops"]');
     await page.waitForSelector(".traffic-big");
+    const p2pCard = await page.locator('[data-transport-card="p2p"]').innerText();
+    assert.match(p2pCard, /传输与 P2P/);
+    assert.match(p2pCard, /P2P 未启用/);
+    assert.match(p2pCard, /活跃会话/);
+    assert.match(p2pCard, /STUN/);
+    const relayCard = await page.locator('[data-transport-card="relay"]').innerText();
+    assert.match(relayCard, /Relay v2 中继/);
+    assert.match(relayCard, /连接 Host/);
+    assert.match(relayCard, /活跃通道/);
     const backupsBefore = await page.locator(".backup-row").count();
     await page.click('.page-actions [data-action="create-backup"]');
     await page.waitForFunction(

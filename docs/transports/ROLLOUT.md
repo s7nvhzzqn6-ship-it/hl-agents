@@ -4,7 +4,7 @@
 - 适用范围：`packages/gateway`（2025 管理后台 + 2026 用户入口）、`packages/host`、`packages/client-next` / `packages/client`、`apps/desktop`、`packages/transport`、`scripts/coturn/*`、`scripts/migrate-gateway-storage.mjs`
 - 关联文档：[GATEWAY.md](../GATEWAY.md)、[P2P_AND_CHANNELS.md](./P2P_AND_CHANNELS.md)、[PWA.md](../PWA.md)、[coturn README](../../scripts/coturn/README.md)、[基准测试清单](../../scripts/coturn/benchmark-checklist.md)
 
-> 本文描述**当前代码实际行为**。新能力全部默认关闭：`HL_GATEWAY_STORAGE=json`、`HL_GATEWAY_TRANSPORT_V2=0`、`HL_GATEWAY_P2P_ENABLED=0`、`HL_HOST_TRANSPORT_V2=0`、`HL_HOST_P2P_ENABLED=0`，客户端也需显式开启 localStorage/全局标志。任何时候关闭开关都应能回到 legacy Relay v1。
+> 本文描述**当前代码实际行为**。新能力默认关闭：`HL_GATEWAY_STORAGE=json`、Gateway 传输默认关闭、Host 侧默认开启 v2/P2P 协商；客户端默认优先尝试 v2/P2P 并在失败时回退。**Gateway 日常启用推荐直接用 2025 控制台概览/运维页的「传输开关」**（`GET/PUT /api/admin/transport`，一个开关同时控制 Transport v2 与 P2P 信令，运行时即时生效并持久化到 `<dataDir>/gateway-transport-settings.json`，存在时优先于 `HL_GATEWAY_TRANSPORT_V2` / `HL_GATEWAY_P2P_ENABLED`）；仅高级 STUN/TURN/超时等参数继续使用环境变量。任何时候关闭开关都应能回到 legacy Relay v1。
 
 ---
 
@@ -72,6 +72,13 @@ Transport v2 把逻辑通道分成 6 类，同一连接内多路复用（`channe
 ## 2. Feature Flags 与环境变量
 
 > 重要命名差异：设计文档（`P2P_AND_CHANNELS.md`）和 `scripts/coturn/README.md` 中出现的 `HL_GATEWAY_TRANSPORT_V2_ENABLED` **不是代码读取的变量名**，实际变量是 **`HL_GATEWAY_TRANSPORT_V2`**。同理，设计稿里的 `HL_GATEWAY_TRANSPORT_SIGNING_KEY_FILE`、`HL_HOST_PEER_IMPL` 目前未实现（见 §7）。
+
+### 2.0 页面总开关（推荐，优先于两个布尔开关）
+
+- 接口：`GET /api/admin/transport` 查看状态，`PUT /api/admin/transport` body `{ "enabled": true|false }`（仅管理员，写审计 `admin.transport_update`）
+- 页面：2025 控制台概览「传输与连接」与运维「传输与 P2P」卡片右上角开关；一个开关同时设置 `transport.v2` 与 `p2p.enabled`，保存后立即生效，无需重启 Gateway
+- 持久化：`<dataDir>/gateway-transport-settings.json`（仅 `enabled` 布尔与更新时间；重启后继续生效；存在时覆盖 `HL_GATEWAY_TRANSPORT_V2` / `HL_GATEWAY_P2P_ENABLED`）
+- STUN/TURN/超时/仅 TURN/会话 TTL 等高级参数仍由下面环境变量配置；未配置 TURN 时仍可用默认 STUN 尝试直连，失败回退 Relay
 
 ### 2.1 Gateway 环境变量
 
@@ -369,7 +376,7 @@ pnpm desktop:smoke   # 视本机 Electron 环境需要
 |---|---|---|
 | `GET /api/health` | 无 | 存活探针：`ok`、`version`、`service`、`needsBootstrap`（不检查存储/传输状态） |
 | `GET /api/ready` | 无 | 就绪探针：就绪返回 200，未初始化/关闭中/SQLite `healthCheck` 失败返回 503；响应 `{ok, version, uptimeMs, checks:{storage:"ok"|"error", transport:{v2:boolean}, p2p:boolean}}`。SQLite 模式用于确认 `storage=ok` 与开关是否生效 |
-| `GET /api/admin/metrics` | 管理员 cookie | 运行指标：`memory`、`hosts{total,online}`、`connections{userSse,userSseByUser,hostSse}`、`tunnel`（v1 统计）、`transport:{v2, p2p:{enabled, signaling: {created,connected,failed,fallback,closed,revoked,expired,active,signalsAccepted,signalBytes} \| null}, relay:{connectedHosts,hostConnections,clientConnections,activeChannels,pendingChannels,totalChannels,rejectedChannels,bytesIn,bytesOut,bytesClientToHost,bytesHostToClient,closes,resets,cancels,errors,hosts:{[hostId]:{bridges,localSessions,activeChannels,pendingChannels,bytesIn,bytesOut}}}}`、`auditEntries`、`backups` |
+| `GET /api/admin/metrics` | 管理员 cookie | 运行指标：`memory`、`hosts{total,online}`、`connections{userSse,userSseByUser,hostSse}`、`tunnel`（v1 统计）、`transport:{v2, p2p:{enabled, config:{stunServerCount,turnServerCount,turnConfigured,turnOnly,connectTimeoutMs}, signaling: {created,connected,failed,fallback,closed,revoked,expired,active,signalsAccepted,signalBytes} \| null}, relay:{connectedHosts,hostConnections,clientConnections,activeChannels,pendingChannels,totalChannels,rejectedChannels,bytesIn,bytesOut,bytesClientToHost,bytesHostToClient,closes,resets,cancels,errors,hosts:{[hostId]:{bridges,localSessions,activeChannels,pendingChannels,bytesIn,bytesOut}}}}`、`auditEntries`、`backups`；2025 控制台概览/运维页已接入该响应展示传输状态 |
 | `GET /api/admin/traffic` | 管理员 cookie | 当日入口中转流量（入/出/总字节、日上限、单用户上限状态），用于 Relay 限额监控 |
 | `GET /api/admin/backups`、`POST /api/admin/backup` | 管理员 cookie | JSON 快照列表/手动触发（再次提醒：不含 SQLite 文件） |
 | `GET /api/admin/audit` | 管理员 cookie | 审计日志（含 `action`、`actorUserId`、`targetId` 过滤） |
