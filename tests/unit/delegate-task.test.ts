@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent, UsageCall } from "@hl/ai";
-import { createHarness } from "@hl/harness";
+import { createHarness, type DelegateBackgroundResult } from "@hl/harness";
 import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
 
 class ScriptedProvider implements Provider {
@@ -116,6 +116,78 @@ test("delegate_task: 主模型只看到只读元工具与委派工具，子代�
     // 子代理用量通过回调并入主回合（按执行模型记账）
     assert.ok(usage.length > 0, "worker usage should be reported");
     assert.ok(usage.every((call) => call.model === "flash"), "worker usage uses execution model name");
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("delegate_task: background 立即返回 workerId，完成后回调结果并记账", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        { type: "text", delta: "后台调研完成：Y=2" },
+        { type: "usage", usage: { inputTokens: 12, outputTokens: 6 } },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    let resolveBg!: (result: DelegateBackgroundResult) => void;
+    const backgroundDone = new Promise<DelegateBackgroundResult>((resolve) => {
+      resolveBg = resolve;
+    });
+    const usage: UsageCall[] = [];
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      toolFilter: (tool) => tool.name === DELEGATE_TASK_TOOL_NAME || tool.risk === "read",
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        onBackgroundUsage: (call) => usage.push(call),
+        onBackgroundResult: (result) => {
+          resolveBg(result);
+        },
+        maxContextChars: 60_000,
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const ctx = {
+      turnId: "turn-bg",
+      runId: "run-bg",
+      workspace,
+      signal: new AbortController().signal,
+      log: () => {},
+      budget: { maxSteps: 8, maxToolCalls: 16 },
+      callId: "call-bg",
+    };
+    const startedAt = Date.now();
+    const first = await tool.run(
+      { task: "后台调研 Y", mode: "research", background: true },
+      ctx,
+    );
+    // 立即返回，不等待子代理完成
+    assert.ok(Date.now() - startedAt < 50);
+    assert.equal(first.ok, true);
+    const meta = first.meta?.delegate as {
+      workerId: string;
+      status: string;
+      background?: boolean;
+    };
+    assert.equal(meta.status, "running");
+    assert.equal(meta.background, true);
+    assert.ok(meta.workerId);
+    assert.ok(first.content.includes(meta.workerId));
+    // 子代理未被取消：完成后通过回调交付结果，并按执行模型记账
+    const result = await backgroundDone;
+    assert.equal(result.workerId, meta.workerId);
+    assert.equal(result.status, "done");
+    assert.equal(result.summary, "后台调研完成：Y=2");
+    assert.equal(result.model, "flash");
+    assert.ok(usage.some((call) => call.model === "flash"));
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

@@ -12,6 +12,7 @@ export {
   DELEGATE_WORKER_MAX_TOOL_CALLS,
 } from "./subagent/index.ts";
 export type {
+  DelegateBackgroundResult,
   DelegateMode,
   DelegateTaskModel,
   DelegateTaskToolOptions,

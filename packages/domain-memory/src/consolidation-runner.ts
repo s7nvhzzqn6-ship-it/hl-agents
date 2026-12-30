@@ -149,6 +149,8 @@ interface Ctx {
   modelEntry(name: string): ModelEntry;
   models: ModelEntry[];
   providerFor(entry: ModelEntry): Provider;
+  /** 辅助后台任务（事实抽取/反思等）的执行模型；未配置主从分工时返回 undefined 回退主模型 */
+  auxiliaryModelFor?(primaryName?: string): { entry: ModelEntry; provider: Provider } | undefined;
   toolOutput(botId: string, callId: string): Promise<string | null>;
   refreshKnowledgeSummary(botId: string): Promise<void>;
   refreshRuntimeContext(state: ConversationState): void;
@@ -388,10 +390,11 @@ async function applyRememberItem(
   if (typeof payload.userMessageId !== "string") return false;
   if (typeof payload.observedAt !== "string") return false;
 
-  const entry = ctx.modelEntry(state.profile.model);
+  const auxiliary = ctx.auxiliaryModelFor?.(state.profile.model);
+  const entry = auxiliary?.entry ?? ctx.modelEntry(state.profile.model);
   const active = await ctx.facts.active(state.record.botId);
   const proposals = await extractFactProposals(
-    ctx.providerFor(entry),
+    auxiliary?.provider ?? ctx.providerFor(entry),
     entry.model,
     { userText: payload.userText, activeFacts: active },
     signal,
@@ -652,8 +655,11 @@ async function applyReflectItemInner(
         reason: "model not found, using bot model",
       });
     }
-    const entry = ctx.modelEntry(knownModel ? configuredModel : state.profile.model);
-    const provider = ctx.providerFor(entry);
+    // 显式配置了学习模型就用它；否则主从分工时优先用执行模型（低成本后台任务），
+    // 未配置执行模型时回退 Bot 主模型，保持原行为。
+    const auxiliary = knownModel ? undefined : ctx.auxiliaryModelFor?.(state.profile.model);
+    const entry = auxiliary?.entry ?? ctx.modelEntry(knownModel ? configuredModel : state.profile.model);
+    const provider = auxiliary?.provider ?? ctx.providerFor(entry);
     const recordReflectCall = (call: UsageCall): void => {
       void recordModelUsage(ctx.usage, {
         at: call.at,

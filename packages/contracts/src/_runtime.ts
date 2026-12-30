@@ -68,8 +68,8 @@ export const COMPUTER_TASK_TOOL_NAME = "computer_task";
 /** 通用执行子代理委派工具名：思考模型用它把具体工作交给执行模型 */
 export const DELEGATE_TASK_TOOL_NAME = "delegate_task";
 
-/** 支持委派的执行子代理结果状态 */
-export const DELEGATE_TASK_STATUSES = ["done", "blocked", "budget", "error"] as const;
+/** 支持委派的执行子代理结果状态（running 仅用于后台任务立即返回的占位状态） */
+export const DELEGATE_TASK_STATUSES = ["running", "done", "blocked", "budget", "error"] as const;
 export type DelegateTaskStatus = (typeof DELEGATE_TASK_STATUSES)[number];
 
 /** 计划步数与单步文本上限：工具校验与展示层解析共用，避免两边漂移 */

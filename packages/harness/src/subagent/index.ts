@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Provider, ReasoningEffort } from "@hl/ai";
+import type { Provider, ReasoningEffort, UsageCall } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolContext, ToolResult } from "@hl/agent-core";
 import { DELEGATE_TASK_TOOL_NAME, type DelegateTaskStatus } from "@hl/contracts";
 
@@ -9,6 +9,9 @@ import { DELEGATE_TASK_TOOL_NAME, type DelegateTaskStatus } from "@hl/contracts"
  * 在独立上下文里运行完整工具循环，只把精简结果返回主模型，过程不进入主对话历史。
  * 思路上复用 computer_task 的隔离子代理模式（独立 AgentRuntime、独立预算、用量并账、消息丢弃），
  * 但这里不绑定具体领域，执行读/写/调研任务都可以。
+ *
+ * 支持后台模式（background:true）：立即返回 workerId，子代理完成后通过 onBackgroundResult
+ * 回调交给宿主机重新唤醒对话，主模型不必原地阻塞等待长任务。
  */
 
 export type DelegateMode = "research" | "execute";
@@ -32,6 +35,20 @@ export interface DelegateWorkerParams {
   maxSteps: number;
   maxToolCalls: number;
   maxContextChars: number;
+  /** 后台子代理的用量回调（与前台回调分开，保证主回合结束后仍能真实记账） */
+  onUsage?: (call: UsageCall) => void;
+}
+
+export interface DelegateBackgroundResult {
+  workerId: string;
+  mode: DelegateMode;
+  tier: DelegateTier;
+  model: string;
+  status: Exclude<DelegateTaskStatus, "running">;
+  summary: string;
+  artifacts?: string[];
+  errorCode?: string;
+  errorMessage?: string;
 }
 
 export interface DelegateTaskToolOptions {
@@ -52,6 +69,10 @@ export interface DelegateTaskToolOptions {
   maxToolCalls?: number;
   maxContextChars?: number;
   maxDurationMs?: number;
+  /** 后台子代理完成回调：宿主用它把结果写回对话并决定是否唤醒 Bot */
+  onBackgroundResult?: (result: DelegateBackgroundResult) => void | Promise<void>;
+  /** 后台子代理用量回调：宿主直接记账（主回合可能已经结束） */
+  onBackgroundUsage?: (call: UsageCall) => void;
 }
 
 export const DELEGATE_WORKER_MAX_STEPS = 20;
@@ -74,6 +95,18 @@ interface WorkerSession {
   turns: number;
   turnId: string;
   createdAt: number;
+  running: boolean;
+  background: boolean;
+}
+
+interface WorkerOutcome {
+  status: Exclude<DelegateTaskStatus, "running">;
+  summary: string;
+  steps: number;
+  toolCalls: number;
+  artifacts: string[];
+  errorCode?: string;
+  errorMessage?: string;
 }
 
 function parseMode(raw: unknown): DelegateMode {
@@ -167,9 +200,10 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
   );
   const maxDurationMs = Math.max(30_000, Math.floor(options.maxDurationMs ?? DELEGATE_WORKER_MAX_DURATION_MS));
   const sessions = new Map<string, WorkerSession>();
+
+  // 只读调研并发上限
   let activeResearch = 0;
   const researchWaiters: Array<() => void> = [];
-
   const acquireResearchSlot = async (): Promise<void> => {
     if (activeResearch < DELEGATE_MAX_CONCURRENT_RESEARCH) {
       activeResearch += 1;
@@ -206,15 +240,150 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
   const pruneSessions = (turnId: string): void => {
     const now = Date.now();
     for (const [id, session] of sessions) {
+      if (session.running) continue;
       if (session.turnId !== turnId || now - session.createdAt > DELEGATE_SESSION_TTL_MS) {
         sessions.delete(id);
       }
     }
-    while (sessions.size >= DELEGATE_MAX_SESSIONS) {
-      const oldest = sessions.keys().next().value as string | undefined;
-      if (!oldest) break;
-      sessions.delete(oldest);
+    if (sessions.size <= DELEGATE_MAX_SESSIONS) return;
+    for (const id of [...sessions.keys()]) {
+      if (sessions.size <= DELEGATE_MAX_SESSIONS) break;
+      const session = sessions.get(id);
+      if (session && !session.running) sessions.delete(id);
     }
+  };
+
+  const runSession = async (
+    session: WorkerSession,
+    prompt: string,
+    opts: { parentSignal?: AbortSignal; useResearchSlot: boolean },
+  ): Promise<WorkerOutcome> => {
+    const started = Date.now();
+    const controller = new AbortController();
+    const onParentAbort = (): void => controller.abort();
+    const parentSignal = opts.parentSignal;
+    if (parentSignal) {
+      if (parentSignal.aborted) controller.abort();
+      else parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+    const timer = setTimeout(() => controller.abort(), maxDurationMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+
+    let steps = 0;
+    let toolCalls = 0;
+    let currentStepText = "";
+    let lastText = "";
+    let errorInfo: { code?: string; message: string } | undefined;
+    const artifacts = new Set<string>();
+    const artifactByCall = new Map<string, string>();
+    session.turns += 1;
+    session.createdAt = Date.now();
+
+    const useExecuteSlot = session.mode === "execute";
+    if (useExecuteSlot) await acquireExecuteSlot();
+    if (opts.useResearchSlot) await acquireResearchSlot();
+    try {
+      for await (const event of session.runtime.run(prompt, controller.signal) as AsyncIterable<RunEvent>) {
+        if (event.type === "step") {
+          if (currentStepText.trim()) lastText = currentStepText;
+          currentStepText = "";
+          steps += 1;
+        } else if (event.type === "text") {
+          currentStepText += event.delta;
+        } else if (event.type === "tool_call") {
+          toolCalls += 1;
+          const path = artifactPathOf(event.call.name, event.call.arguments);
+          if (path) artifactByCall.set(event.call.id, path);
+        } else if (event.type === "tool_result") {
+          const path = artifactByCall.get(event.call.id);
+          if (path) {
+            artifactByCall.delete(event.call.id);
+            if (event.result.ok) artifacts.add(path);
+          }
+        } else if (event.type === "done") {
+          if (currentStepText.trim()) lastText = currentStepText;
+          break;
+        } else if (event.type === "error") {
+          if (currentStepText.trim()) lastText = currentStepText;
+          errorInfo = {
+            ...(event.code ? { code: event.code } : {}),
+            message: event.message,
+          };
+          break;
+        }
+      }
+    } catch (error) {
+      if (currentStepText.trim()) lastText = currentStepText;
+      errorInfo = {
+        code: "SUBAGENT_FAILED",
+        message: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      clearTimeout(timer);
+      if (parentSignal) parentSignal.removeEventListener("abort", onParentAbort);
+      if (opts.useResearchSlot) releaseResearchSlot();
+      if (useExecuteSlot) releaseExecuteSlot();
+    }
+
+    const abortedByParent = Boolean(parentSignal?.aborted);
+    const timedOut = controller.signal.aborted && !abortedByParent;
+    const summary = truncateSummary(lastText);
+    const durationMs = Date.now() - started;
+    const artifactsList = [...artifacts];
+    let outcome: WorkerOutcome;
+    if (abortedByParent) {
+      outcome = {
+        status: "error",
+        summary,
+        steps,
+        toolCalls,
+        artifacts: artifactsList,
+        errorCode: "DELEGATE_TASK_ABORTED",
+        errorMessage: "子代理已中止：本轮已取消。",
+      };
+    } else if (timedOut) {
+      outcome = {
+        status: "error",
+        summary,
+        steps,
+        toolCalls,
+        artifacts: artifactsList,
+        errorCode: "DELEGATE_TIMEOUT",
+        errorMessage: `子代理超时（${Math.round(durationMs / 1000)}s）已停止；可缩小任务范围或拆成更小任务重试。`,
+      };
+    } else if (
+      errorInfo?.code === "MAX_STEPS" ||
+      errorInfo?.code === "TOOL_BUDGET" ||
+      errorInfo?.code === "MAX_TOOL_CALLS"
+    ) {
+      outcome = {
+        status: "budget",
+        summary,
+        steps,
+        toolCalls,
+        artifacts: artifactsList,
+        errorCode: errorInfo.code,
+      };
+    } else if (errorInfo) {
+      outcome = {
+        status: "error",
+        summary,
+        steps,
+        toolCalls,
+        artifacts: artifactsList,
+        errorCode: errorInfo.code ?? "SUBAGENT_FAILED",
+        errorMessage: errorInfo.message,
+      };
+    } else {
+      outcome = {
+        status: /^\s*BLOCKED\s*[:：]/i.test(summary) ? "blocked" : "done",
+        summary,
+        steps,
+        toolCalls,
+        artifacts: artifactsList,
+      };
+    }
+    return outcome;
   };
 
   return {
@@ -225,6 +394,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
       "mode=research 表示只读调研（默认，可一次并行派发多个）；mode=execute 表示读写/命令执行（串行，同一时间只允许一个执行任务）；" +
       "tier=strong 可升级用强模型执行（默认 fast 用执行模型）。" +
       "task 必须自包含：写清目标、背景、约束、允许改动的范围、验收标准和期望输出；不要假设子代理知道当前对话。" +
+      "长任务可设 background=true：立即返回 workerId，完成后结果会自动进入对话；期间你可以继续别的工作或先回复用户任务仍在后台执行。" +
       "子代理返回后先核对验收标准；不通过或需补充时用 continueWorker 带具体反馈打回重做；无法推进或预算耗尽时如实告知用户。",
     risk: "read",
     idempotent: false,
@@ -255,6 +425,11 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           type: "string",
           description: "上一次返回的 workerId：继续同一个子代理会话，带上具体反馈或补充要求。",
         },
+        background: {
+          type: "boolean",
+          description:
+            "true 时后台执行并立即返回 workerId；完成后结果会自动进入对话。适合预计耗时较长的任务。",
+        },
         files: {
           type: "array",
           items: { type: "string" },
@@ -269,6 +444,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
       let rawMode: unknown;
       let rawTier: unknown;
       let continueWorker = "";
+      let background = false;
       let files: string[] = [];
       try {
         const input =
@@ -277,6 +453,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
         rawMode = input.mode;
         rawTier = input.tier;
         continueWorker = typeof input.continueWorker === "string" ? input.continueWorker.trim() : "";
+        background = input.background === true;
         files = parseFiles(input.files);
       } catch (error) {
         return failWith("INVALID_ARGS", error instanceof Error ? error.message : String(error));
@@ -297,6 +474,12 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           return failWith(
             "NOT_FOUND",
             `子代理会话 ${continueWorker} 不存在或已过期；请用新的 delegate_task 重新派发任务。`,
+          );
+        }
+        if (session.running) {
+          return failWith(
+            "DELEGATE_RUNNING",
+            `子代理 ${continueWorker} 仍在执行中，请等待后台结果返回或稍后再试。`,
           );
         }
         mode = session.mode;
@@ -333,6 +516,9 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
             maxSteps,
             maxToolCalls,
             maxContextChars,
+            ...(background && options.onBackgroundUsage
+              ? { onUsage: options.onBackgroundUsage }
+              : {}),
           });
         } catch (error) {
           return failWith(
@@ -349,6 +535,8 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           turns: 0,
           turnId: ctx.turnId,
           createdAt: Date.now(),
+          running: false,
+          background,
         };
         sessions.set(workerId, session);
       }
@@ -360,7 +548,6 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           (files.length ? `\n\n相关文件/目录：\n${files.map((file) => `- ${file}`).join("\n")}` : "")
         : task + (files.length ? `\n\n相关文件/目录：\n${files.map((file) => `- ${file}`).join("\n")}` : "");
 
-      const started = Date.now();
       options.logger?.({
         event: "subagent.start",
         ...(options.botId ? { botId: options.botId } : {}),
@@ -370,76 +557,38 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
         tier,
         model: modelLabel,
         continuation: isContinuation,
+        background,
       });
 
-      const controller = new AbortController();
-      const onParentAbort = (): void => controller.abort();
-      if (ctx.signal.aborted) controller.abort();
-      else ctx.signal.addEventListener("abort", onParentAbort, { once: true });
-      const timer = setTimeout(() => controller.abort(), maxDurationMs);
-      (timer as unknown as { unref?: () => void }).unref?.();
+      const metaOf = (
+        outcome: WorkerOutcome | undefined,
+        status: DelegateTaskStatus,
+        extra?: Record<string, unknown>,
+      ): Record<string, unknown> => ({
+        delegate: {
+          workerId,
+          status,
+          mode,
+          tier,
+          model: modelLabel,
+          ...(background ? { background: true } : {}),
+          ...(outcome
+            ? {
+                steps: outcome.steps,
+                toolCalls: outcome.toolCalls,
+                continuations: Math.max(0, session!.turns - 1),
+                ...(outcome.artifacts.length > 0 ? { artifacts: outcome.artifacts } : {}),
+              }
+            : {}),
+          ...(extra ?? {}),
+        },
+      });
 
-      let steps = 0;
-      let toolCalls = 0;
-      let currentStepText = "";
-      let lastText = "";
-      let errorInfo: { code?: string; message: string } | undefined;
-      let timedOut = false;
-      const artifacts = new Set<string>();
-      const artifactByCall = new Map<string, string>();
-      session.turns += 1;
-      session.createdAt = Date.now();
-
-      const runMode = mode;
-      const useExecuteSlot = runMode === "execute";
-      const useResearchSlot = !isContinuation && runMode === "research";
-      if (useExecuteSlot) await acquireExecuteSlot();
-      if (useResearchSlot) await acquireResearchSlot();
-      try {
-        for await (const event of session.runtime.run(prompt, controller.signal) as AsyncIterable<RunEvent>) {
-          if (event.type === "step") {
-            if (currentStepText.trim()) lastText = currentStepText;
-            currentStepText = "";
-            steps += 1;
-          } else if (event.type === "text") {
-            currentStepText += event.delta;
-          } else if (event.type === "tool_call") {
-            toolCalls += 1;
-            const path = artifactPathOf(event.call.name, event.call.arguments);
-            if (path) artifactByCall.set(event.call.id, path);
-          } else if (event.type === "tool_result") {
-            const path = artifactByCall.get(event.call.id);
-            if (path) {
-              artifactByCall.delete(event.call.id);
-              if (event.result.ok) artifacts.add(path);
-            }
-          } else if (event.type === "done") {
-            if (currentStepText.trim()) lastText = currentStepText;
-            break;
-          } else if (event.type === "error") {
-            if (currentStepText.trim()) lastText = currentStepText;
-            if (event.code === "ABORTED" || event.code === "INTERRUPTED") timedOut = !ctx.signal.aborted;
-            errorInfo = {
-              ...(event.code ? { code: event.code } : {}),
-              message: event.message,
-            };
-            break;
-          }
-        }
-      } catch (error) {
-        errorInfo = {
-          code: "SUBAGENT_FAILED",
-          message: error instanceof Error ? error.message : String(error),
-        };
-      } finally {
-        clearTimeout(timer);
-        ctx.signal.removeEventListener("abort", onParentAbort);
-        if (useResearchSlot) releaseResearchSlot();
-        if (useExecuteSlot) releaseExecuteSlot();
-      }
-
-      const durationMs = Date.now() - started;
-      const finishLog = (status: DelegateTaskStatus, extra?: Record<string, unknown>): void => {
+      const finishLog = (
+        outcome: WorkerOutcome | undefined,
+        status: DelegateTaskStatus,
+        durationMs: number,
+      ): void => {
         options.logger?.({
           event: "subagent.finish",
           ...(options.botId ? { botId: options.botId } : {}),
@@ -449,81 +598,102 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           tier,
           model: modelLabel,
           status,
-          steps,
-          toolCalls,
+          background,
+          steps: outcome?.steps ?? 0,
+          toolCalls: outcome?.toolCalls ?? 0,
           durationMs,
-          ...(extra ?? {}),
+          ...(outcome?.errorCode ? { code: outcome.errorCode } : {}),
         });
       };
 
-      const metaOf = (status: DelegateTaskStatus, extra?: Record<string, unknown>): Record<string, unknown> => ({
-        delegate: {
-          workerId,
-          status,
-          mode,
-          tier,
-          model: modelLabel,
-          steps,
-          toolCalls,
-          continuations: Math.max(0, session.turns - 1),
-          ...(artifacts.size > 0 ? { artifacts: [...artifacts] } : {}),
-          ...(extra ?? {}),
-        },
-      });
-
-      if (ctx.signal.aborted) {
-        sessions.delete(workerId);
-        finishLog("error", { code: "DELEGATE_TASK_ABORTED" });
-        return failWith("DELEGATE_TASK_ABORTED", "子代理已中止：本轮已取消。", metaOf("error", { errorCode: "DELEGATE_TASK_ABORTED" }));
-      }
-      if (timedOut) {
-        sessions.delete(workerId);
-        finishLog("error", { code: "DELEGATE_TIMEOUT" });
-        return failWith(
-          "DELEGATE_TIMEOUT",
-          `子代理超时（${Math.round(durationMs / 1000)}s）已停止；可缩小任务范围或拆成更小任务重试。`,
-          metaOf("error", { errorCode: "DELEGATE_TIMEOUT" }),
-        );
-      }
-
-      const summary = truncateSummary(lastText);
-      const budgetCode =
-        errorInfo?.code === "MAX_STEPS" ||
-        errorInfo?.code === "TOOL_BUDGET" ||
-        errorInfo?.code === "MAX_TOOL_CALLS";
-      if (budgetCode) {
-        finishLog("budget", { code: errorInfo?.code });
+      const formatOutcome = (outcome: WorkerOutcome): ToolResult => {
+        const meta = metaOf(outcome, outcome.status);
+        if (outcome.errorCode && outcome.status === "error") {
+          const prefix = outcome.summary ? outcome.summary + "\n\n" : "";
+          const content =
+            outcome.errorCode === "DELEGATE_TASK_ABORTED" ||
+            outcome.errorCode === "DELEGATE_TIMEOUT"
+              ? outcome.errorMessage ?? "子代理执行中止"
+              : `${prefix}子代理执行失败（${outcome.errorCode}）：${outcome.errorMessage ?? "未知错误"}`;
+          return failWith(outcome.errorCode, content, meta);
+        }
+        if (outcome.status === "budget") {
+          const content =
+            (outcome.summary ? outcome.summary + "\n\n" : "") +
+            `（子代理达到预算上限停止：${outcome.steps} 步 / ${outcome.toolCalls} 次工具调用；可缩小任务范围、拆成小任务或续聊继续。）`;
+          return { ok: true, content, meta };
+        }
         const content =
-          (summary ? summary + "\n\n" : "") +
-          `（子代理达到预算上限停止：${steps} 步 / ${toolCalls} 次工具调用；可缩小任务范围、拆成小任务或续聊继续。）`;
+          outcome.summary ||
+          `子代理已完成（${outcome.steps} 步 / ${outcome.toolCalls} 次工具调用），但没有返回文字总结。`;
+        return { ok: true, content, meta };
+      };
+
+      // 后台模式：立即返回，不阻塞主模型；完成后由宿主唤醒对话。
+      if (background) {
+        session.running = true;
+        session.background = true;
+        const useResearchSlot = !isContinuation && mode === "research";
+        const backgroundSession = session;
+        void (async () => {
+          const outcome = await runSession(backgroundSession, prompt, {
+            useResearchSlot,
+          });
+          backgroundSession.running = false;
+          finishLog(outcome, outcome.status, 0);
+          try {
+            await options.onBackgroundResult?.({
+              workerId,
+              mode,
+              tier,
+              model: modelLabel,
+              status: outcome.status,
+              summary: outcome.summary,
+              ...(outcome.artifacts.length > 0 ? { artifacts: outcome.artifacts } : {}),
+              ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+              ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}),
+            });
+          } catch (error) {
+            options.logger?.({
+              event: "subagent.background_deliver_failed",
+              ...(options.botId ? { botId: options.botId } : {}),
+              workerId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        })().catch((error: unknown) => {
+          backgroundSession.running = false;
+          options.logger?.({
+            event: "subagent.background_failed",
+            ...(options.botId ? { botId: options.botId } : {}),
+            workerId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
         return {
           ok: true,
-          content,
-          meta: metaOf("budget", { errorCode: errorInfo?.code }),
+          content:
+            `后台子任务已启动：${workerId}（${mode === "research" ? "只读调研" : "执行"}，模型 ${modelLabel}）。` +
+            "完成后结果会自动进入当前对话并通知你；期间可以先继续别的工作，或先向用户说明任务正在后台执行。",
+          meta: metaOf(undefined, "running"),
         };
       }
-      if (errorInfo) {
-        const code = errorInfo.code ?? "SUBAGENT_FAILED";
-        finishLog("error", { code });
-        const content =
-          (summary ? summary + "\n\n" : "") +
-          `子代理执行失败（${code}）：${errorInfo.message}`;
-        return failWith(
-          code === "MAX_TOOL_CALLS" ? "SUBAGENT_FAILED" : code,
-          content,
-          metaOf("error", { errorCode: code }),
-        );
-      }
 
-      const blocked = /^\s*BLOCKED\s*[:：]/i.test(summary);
-      const status: DelegateTaskStatus = blocked ? "blocked" : "done";
-      finishLog(status);
-      const content = summary || `子代理已完成（${steps} 步 / ${toolCalls} 次工具调用），但没有返回文字总结。`;
-      return {
-        ok: true,
-        content,
-        meta: metaOf(status),
-      };
+      // 前台模式：等待子代理完成并返回摘要。
+      session.running = true;
+      const outcome = await runSession(session, prompt, {
+        parentSignal: ctx.signal,
+        useResearchSlot: !isContinuation && mode === "research",
+      });
+      session.running = false;
+      finishLog(outcome, outcome.status, 0);
+      if (
+        outcome.status === "error" &&
+        (outcome.errorCode === "DELEGATE_TASK_ABORTED" || outcome.errorCode === "DELEGATE_TIMEOUT")
+      ) {
+        sessions.delete(workerId);
+      }
+      return formatOutcome(outcome);
     },
   };
 }

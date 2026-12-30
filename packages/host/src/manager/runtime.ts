@@ -284,6 +284,13 @@ export interface RuntimeCtx {
     context: { purpose: "bash" | "http" | "browser" | "browserUrl" | "mcp"; target: string },
   ): Promise<{ ok: true; value: string } | { ok: false; code: string; message: string }>;
   requestToolApproval(botId: string, name: string, risk: string, input: unknown): Promise<boolean>;
+  /** 后台子任务完成通知：把结果写回 Bot 对话（空闲时唤醒） */
+  deliverSubagentResult?(
+    botId: string,
+    result: import("@hl/harness").DelegateBackgroundResult,
+  ): void | Promise<void>;
+  /** 后台子任务用量记账（主回合可能已结束，不能只依赖当前回合的 external usage 收集器） */
+  recordSubagentUsage?(botId: string, call: import("@hl/ai").UsageCall): void;
   /** 群聊等活跃回合可临时接管本 Bot 的工具审批路由 */
   toolApprovalHandlerFor?(botId: string): ((tool: string, risk: string, input: unknown) => Promise<boolean>) | undefined;
   /** 群聊回合只注入只读知识类协作工具，不含委派/自动化/管理/私有状态写入 */
@@ -1048,6 +1055,20 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
                 ...(authFallbackProvider ? { authFallbackProvider } : {}),
               },
               onUsage: reportExternalUsage,
+              ...(ctx.deliverSubagentResult
+                ? {
+                    onBackgroundResult: (result: import("@hl/harness").DelegateBackgroundResult) => {
+                      void ctx.deliverSubagentResult?.(botId, result);
+                    },
+                  }
+                : {}),
+              ...(ctx.recordSubagentUsage
+                ? {
+                    onBackgroundUsage: (call: import("@hl/ai").UsageCall) => {
+                      ctx.recordSubagentUsage?.(botId, call);
+                    },
+                  }
+                : {}),
               maxContextChars: contextChars,
             },
           }

@@ -1574,6 +1574,64 @@ export class BotManager {
     };
   }
 
+  /** 辅助后台任务（反思、事实抽取等）使用执行模型；未配置分工时回退主模型 */
+  auxiliaryModelFor(primaryName?: string): { entry: ModelEntry; provider: Provider } | undefined {
+    const execution = this.executionModelFor(primaryName);
+    return execution ? { entry: execution.entry, provider: execution.provider } : undefined;
+  }
+
+  /** 后台子任务用量记账：直接入会话账本，不依赖主回合是否仍在执行 */
+  recordSubagentUsage(botId: string, call: import("@hl/ai").UsageCall): void {
+    this.recordUsage({
+      botId,
+      model: call.model ?? this.model,
+      usage: call.usage,
+      source: "turn",
+      ...(typeof call.at === "number" ? { at: call.at } : {}),
+    });
+  }
+
+  /** 后台子任务完成后把结果写回对话；Bot 空闲时发起新回合向用户汇报 */
+  deliverSubagentResult(
+    botId: string,
+    result: import("@hl/harness").DelegateBackgroundResult,
+  ): void {
+    const state = this.states.get(botId);
+    if (!state) return;
+    const modeLabel = result.mode === "research" ? "只读调研" : "执行";
+    const statusLabel =
+      result.status === "done"
+        ? "已完成"
+        : result.status === "blocked"
+          ? "受阻"
+          : result.status === "budget"
+            ? "达到预算上限"
+            : "执行失败";
+    const lines = [
+      `[后台子任务结果] 子任务 ${result.workerId}（${modeLabel}，模型 ${result.model}）${statusLabel}。`,
+      ...(result.errorMessage ? [`原因：${result.errorMessage}`] : []),
+      "结果摘要：",
+      result.summary || "（无文字总结）",
+      ...(result.artifacts?.length ? ["产物：" + result.artifacts.join("、")] : []),
+      "",
+      "这是子代理刚完成的结果，不是用户新指令；请先核对关键结果与验收标准，再用简洁的话向用户汇报；信息不足时可继续派发子任务补充。",
+    ];
+    const logger = this.logger;
+    this.track(
+      this.startTurn(botId, lines.join("\n"), `subagent-${result.workerId}`, {
+        forceNew: true,
+        displayInput: `后台子任务${statusLabel}（${modeLabel}）`,
+      }).catch((error: unknown) => {
+        logger?.({
+          event: "web.subagent.background_deliver_failed",
+          botId,
+          workerId: result.workerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }),
+    );
+  }
+
   /** 快模型解析：显式配置了快模型条目就用它，否则复用主模型（调用时关闭思考） */
   private fastFor(
     primaryName?: string,

@@ -8,6 +8,7 @@ import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
 import {
   buildDelegateSystemPrompt,
   createDelegateTaskTool,
+  type DelegateBackgroundResult,
   type DelegateTaskModel,
   type DelegateWorkerParams,
 } from "../subagent/index.ts";
@@ -169,6 +170,10 @@ export interface HarnessOptions {
     strong: DelegateTaskModel;
     /** 子代理模型调用的用量回调（宿主用来把子代理用量并入当前回合账本） */
     onUsage?: (call: UsageCall) => void;
+    /** 后台子代理完成回调（宿主用来唤醒对话并注入结果） */
+    onBackgroundResult?: (result: DelegateBackgroundResult) => void | Promise<void>;
+    /** 后台子代理用量回调（主回合可能已结束，需要宿主直接记账） */
+    onBackgroundUsage?: (call: UsageCall) => void;
     maxSteps?: number;
     maxToolCalls?: number;
     maxContextChars?: number;
@@ -663,9 +668,10 @@ export function createHarness(options: HarnessOptions): Harness {
       ...workerBase
     } = options;
     const createWorker = (params: DelegateWorkerParams): AgentRuntime => {
+      const workerOnUsage = params.onUsage ?? delegateConfig.onUsage;
       const workerHarness = createHarness({
         ...workerBase,
-        ...(delegateConfig.onUsage ? { onUsage: delegateConfig.onUsage } : {}),
+        ...(workerOnUsage ? { onUsage: workerOnUsage } : {}),
         config: {
           ...workerBase.config,
           model: params.model.model,
@@ -704,6 +710,12 @@ export function createHarness(options: HarnessOptions): Harness {
       ...(delegateConfig.maxToolCalls !== undefined ? { maxToolCalls: delegateConfig.maxToolCalls } : {}),
       ...(delegateConfig.maxContextChars !== undefined ? { maxContextChars: delegateConfig.maxContextChars } : {}),
       ...(delegateConfig.maxDurationMs !== undefined ? { maxDurationMs: delegateConfig.maxDurationMs } : {}),
+      ...(delegateConfig.onBackgroundResult
+        ? { onBackgroundResult: delegateConfig.onBackgroundResult }
+        : {}),
+      ...(delegateConfig.onBackgroundUsage
+        ? { onBackgroundUsage: delegateConfig.onBackgroundUsage }
+        : {}),
     });
     register(delegateTool);
   }
