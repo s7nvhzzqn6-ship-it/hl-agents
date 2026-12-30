@@ -679,6 +679,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Tool {
           content:
             `后台子任务已启动：${workerId}（${mode === "research" ? "只读调研" : "执行"}，模型 ${modelLabel}）。` +
             "完成后结果会自动进入当前对话并通知你；期间可以先继续别的工作，或先向用户说明任务正在后台执行。" +
+            "重要：后台启动不等于任务完成——不要向用户声称任务已完成、测试已通过或结果已确认；只说明已启动、完成后会自动继续汇报。" +
             "注意：这是后台子代理任务，不是 shell job，不要用 job_status/job_wait 查询它（它们的 jobId 格式为 job-...）。",
           meta: metaOf(undefined, "running"),
         };
