@@ -25,6 +25,35 @@ export function botStatusDotClass(bot: BotSummary): string {
   return "bg-emerald-500";
 }
 
+/** 复制文本：优先 Clipboard API，被权限/非安全上下文拒绝时回退 execCommand("copy") */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 继续走回退方案
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-9999px";
+    textarea.style.left = "-9999px";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function CopyButton({
   text,
   label = "复制",
@@ -47,19 +76,15 @@ export function CopyButton({
     <button
       type="button"
       onClick={() => {
-        const clipboard = navigator.clipboard;
-        if (!clipboard) return;
-        void clipboard
-          .writeText(text)
-          .then(() => {
-            setCopied(true);
-            if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-            timerRef.current = window.setTimeout(() => {
-              timerRef.current = null;
-              setCopied(false);
-            }, 1500);
-          })
-          .catch(() => undefined);
+        void copyToClipboard(text).then((ok) => {
+          if (!ok) return;
+          setCopied(true);
+          if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+          timerRef.current = window.setTimeout(() => {
+            timerRef.current = null;
+            setCopied(false);
+          }, 1500);
+        });
       }}
       className={cn(
         "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]",

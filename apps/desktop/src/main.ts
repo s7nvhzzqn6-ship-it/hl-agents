@@ -2382,6 +2382,10 @@ if (elevationResult === "relaunch") {
     };
     const isMediaPermission = (permission: string): boolean =>
       permission === "media" || permission === "display-capture";
+    const isClipboardPermission = (permission: string): boolean =>
+      permission === "clipboard-read" ||
+      permission === "clipboard-sanitized-write" ||
+      permission === "clipboard-write";
     const trustedMediaRequest = (
       webContents: Electron.WebContents | null,
       requestingOrigin: string,
@@ -2394,13 +2398,14 @@ if (elevationResult === "relaunch") {
     };
     session.defaultSession.setPermissionCheckHandler(
       (webContents, permission, requestingOrigin, details) => {
-        if (!isMediaPermission(permission)) return false;
+        // 剪贴板复制（navigator.clipboard.writeText）也需要权限放行，否则按钮点击会被静默拒绝
+        if (!isMediaPermission(permission) && !isClipboardPermission(permission)) return false;
         return trustedMediaRequest(webContents, requestingOrigin, details?.securityOrigin);
       },
     );
     session.defaultSession.setPermissionRequestHandler(
       (webContents, permission, callback, details) => {
-        if (!isMediaPermission(permission)) {
+        if (!isMediaPermission(permission) && !isClipboardPermission(permission)) {
           callback(false);
           return;
         }
