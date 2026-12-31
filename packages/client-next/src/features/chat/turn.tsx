@@ -193,7 +193,7 @@ export const TurnItem = memo(function TurnItem({
                 {matterOpen ? "收起详情" : "查看委托详情"}
                 <ChevronDown
                   size={11}
-                  className={cn("transition-transform duration-200", matterOpen && "rotate-180")}
+                  className={cn("transition-transform duration-300", matterOpen && "rotate-180")}
                 />
               </button>
             ) : null}
@@ -233,7 +233,7 @@ export const TurnItem = memo(function TurnItem({
             <ChevronDown
               size={12}
               className={cn(
-                "shrink-0 transition-transform duration-200",
+                "shrink-0 transition-transform duration-300",
                 forwardedOpen && "rotate-180",
               )}
             />
