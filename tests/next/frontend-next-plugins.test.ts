@@ -139,7 +139,7 @@ test("智能家居编辑模式：添加房间、表单添加设备、改名、�
     return;
   }
   const host = await createTestHost({
-    provider: new FakeProvider([[{ type: "text", delta: "编辑测试", stopReason: "end" }]]),
+    provider: new FakeProvider([[{ type: "text", delta: "编辑测试" }, { type: "done", stopReason: "end" }]]),
     allowBash: false,
     overrides: { maxSteps: 3, maxToolCalls: 3 },
     extraServerOptions: { staticDir },
@@ -225,7 +225,9 @@ test("智能家居编辑模式：添加房间、表单添加设备、改名、�
     await toolbar.getByRole("button", { name: /^撤销/ }).click();
     await createdRow.getByText("宝宝房主灯").waitFor({ timeout: 10_000 });
 
-    const history = await json<{ result: { canUndo: boolean; canRedo: boolean; undoLabel?: string } }>(
+    const history = await json<{
+      result: { canUndo: boolean; canRedo: boolean; undoLabel?: string; redoLabel?: string };
+    }>(
       await fetch(host.baseUrl + "/api/plugins/smart-home/rpc", {
         method: "POST",
         headers,
