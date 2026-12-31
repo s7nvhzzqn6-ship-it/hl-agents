@@ -11,6 +11,7 @@ function runningTurn(): TurnView {
     status: "running",
     startedAt: now,
     user: { id: "u1", role: "user", content: "run task", createdAt: now },
+    assistant: { id: "a1", role: "assistant", content: "", createdAt: now },
     tools: [],
   };
 }
@@ -66,6 +67,18 @@ describe("chat run helpers", () => {
     expect(finished?.state).toBe("done");
     expect(finished?.steps).toHaveLength(2);
     expect(finished?.preview).toBe("测试通过");
+  });
+
+  it("clears previous round process narration when a new step starts", () => {
+    let turn = applyRun(runningTurn(), {
+      type: "text",
+      delta: "第一轮进度旁白：我先检查设备",
+    });
+    expect(turn.assistant?.content).toBe("第一轮进度旁白：我先检查设备");
+    turn = applyRun(turn, { type: "step", index: 2 } as never);
+    expect(turn.assistant?.content).toBe("");
+    turn = applyRun(turn, { type: "text", delta: "## 最终结果\n\n全部通过。" });
+    expect(turn.assistant?.content).toBe("## 最终结果\n\n全部通过。");
   });
 
   it("classifies guardrail/blocked tool errors separately from real failures", () => {
