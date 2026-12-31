@@ -45,8 +45,8 @@ export function normalizeToolSteps(value: unknown): ToolStepView[] | undefined {
     const raw = item as Record<string, unknown>;
     const name = typeof raw.name === "string" ? raw.name.trim() : "";
     if (!name) continue;
-    const summary = typeof raw.summary === "string" ? raw.summary.trim().slice(0, 600) : "";
-    const preview = typeof raw.preview === "string" ? raw.preview.trim().slice(0, 800) : "";
+    const summary = typeof raw.summary === "string" ? raw.summary.trim().slice(0, 2_000) : "";
+    const preview = typeof raw.preview === "string" ? raw.preview.trim().slice(0, 2_400) : "";
     const errorCode = typeof raw.errorCode === "string" ? raw.errorCode.trim().slice(0, 80) : "";
     steps.push({
       name,
@@ -158,7 +158,7 @@ export function summarizeToolArgs(name: string, args: string): string {
   try {
     const parsed = JSON.parse(args) as Record<string, unknown>;
     if (name === "bash" && typeof parsed.command === "string") {
-      return parsed.command.trim().slice(0, 800);
+      return parsed.command.trim().slice(0, 2_000);
     }
     const planSummary = summarizePlanArgs(name, args);
     if (planSummary !== undefined) return planSummary;

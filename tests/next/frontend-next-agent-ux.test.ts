@@ -265,6 +265,13 @@ test("新前端执行过程：子代理步骤与护栏拦截使用警告样式�
               steps: [
                 { name: "bash", state: "done", summary: "npm test", preview: "PASS" },
                 { name: "write", state: "done", summary: "src/a.ts", preview: "ok" },
+                {
+                  name: "bash",
+                  state: "done",
+                  summary:
+                    "cd /root/code/liushai/ceshi && source /root/code/nps-skills/env.sh >/dev/null 2>&1\necho ok",
+                  preview: JSON.stringify({ ok: true, lines: ["a", "b"] }),
+                },
               ],
             },
             {
@@ -311,10 +318,24 @@ test("新前端执行过程：子代理步骤与护栏拦截使用警告样式�
     await section.getByRole("button", { name: /^第 1 轮/ }).click();
     await section.getByRole("button", { name: "展开 子任务 详情" }).click();
     await section.getByText("子代理执行", { exact: true }).waitFor();
-    await section.getByText("子代理步骤 · 2").waitFor();
+    await section.getByText("子代理步骤 · 3").waitFor();
     assert.equal(await page.getByRole("button", { name: "跟随最新" }).count(), 0);
     await section.getByText("npm test").waitFor();
     await section.getByText("PASS").waitFor();
+    // 长输入完整换行展示（不是单行截断），JSON 输出格式化缩进
+    const longInput = section.locator("pre").filter({ hasText: "echo ok" }).first();
+    await longInput.waitFor();
+    assert.match(await longInput.innerText(), /source \/root\/code\/nps-skills\/env\.sh/);
+    const inputStyle = await longInput.evaluate((el) => {
+      const scope = globalThis as unknown as {
+        getComputedStyle: (node: unknown) => { whiteSpace: string; textOverflow: string };
+      };
+      const style = scope.getComputedStyle(el);
+      return { whiteSpace: style.whiteSpace, textOverflow: style.textOverflow };
+    });
+    assert.equal(inputStyle.whiteSpace, "pre-wrap", "输入应以 pre-wrap 自动换行，不截断");
+    assert.equal(inputStyle.textOverflow, "clip", "输入不应使用 ellipsis 截断");
+    await section.getByText(/"ok": true/).waitFor();
     await section.getByRole("button", { name: /^第 2 轮/ }).click();
     await section.getByText("1 次护栏拦截").waitFor();
     await section.getByText("1 拦截", { exact: true }).waitFor();

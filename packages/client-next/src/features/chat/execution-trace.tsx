@@ -101,6 +101,23 @@ function ToolDataTable({ data }: { data: ToolDataView }) {
   );
 }
 
+/** 规范化展示内容：统一换行、去行尾空白；整段是 JSON 时自动缩进格式化。 */
+function formatStepContent(value: string, maxChars = 4_000): string {
+  let text = value.replace(/\r\n?/g, "\n").trim();
+  if (
+    (text.startsWith("{") && text.endsWith("}")) ||
+    (text.startsWith("[") && text.endsWith("]"))
+  ) {
+    try {
+      text = JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      // 不是合法 JSON，保持原文
+    }
+  }
+  text = text.replace(/[ \t]+$/gm, "");
+  return text.length > maxChars ? text.slice(0, maxChars) + "\n…" : text;
+}
+
 function SubagentStepItem({
   step,
   isLast,
@@ -112,8 +129,8 @@ function SubagentStepItem({
   const failed = step.state === "error";
   const label = toolLabel(step.name);
   const known = label !== step.name;
-  const summary = step.summary?.trim() ?? "";
-  const preview = step.preview?.trim() ?? "";
+  const summary = formatStepContent(step.summary?.trim() ?? "");
+  const preview = formatStepContent(step.preview?.trim() ?? "");
   return (
     <div className="flex min-w-0 gap-2">
       <div className="flex w-4 shrink-0 flex-col items-center">
@@ -150,15 +167,10 @@ function SubagentStepItem({
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium text-[var(--text-1)]">{known ? label : step.name}</span>
+          <span className="shrink-0 font-medium text-[var(--text-1)]">{known ? label : step.name}</span>
           {known ? (
             <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1 font-mono text-[9px] leading-4 text-[var(--text-3)]">
               {step.name}
-            </span>
-          ) : null}
-          {summary ? (
-            <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[var(--text-3)]" title={summary}>
-              {summary}
             </span>
           ) : null}
           {running ? (
@@ -170,17 +182,28 @@ function SubagentStepItem({
             <span className="ml-auto shrink-0 text-[10px] text-[var(--danger)]">{step.errorCode}</span>
           ) : null}
         </div>
+        {summary ? (
+          <div className="mt-1.5 min-w-0">
+            <div className="mb-1 text-[9.5px] font-medium tracking-wide text-[var(--text-3)]">输入</div>
+            <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] px-2 py-1.5 font-mono text-[10px] leading-4 text-[var(--text-2)]">
+              {summary}
+            </pre>
+          </div>
+        ) : null}
         {preview ? (
-          <pre
-            className={cn(
-              "thin-scroll mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border px-2 py-1.5 font-mono text-[10px] leading-4",
-              failed
-                ? "border-[color-mix(in_srgb,var(--danger)_18%,var(--hairline))] bg-[color-mix(in_srgb,var(--danger)_4%,var(--surface-2))] text-[var(--text-2)]"
-                : "border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] text-[var(--text-3)]",
-            )}
-          >
-            {preview}
-          </pre>
+          <div className="mt-1.5 min-w-0">
+            <div className="mb-1 text-[9.5px] font-medium tracking-wide text-[var(--text-3)]">输出</div>
+            <pre
+              className={cn(
+                "thin-scroll max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border px-2 py-1.5 font-mono text-[10px] leading-4",
+                failed
+                  ? "border-[color-mix(in_srgb,var(--danger)_18%,var(--hairline))] bg-[color-mix(in_srgb,var(--danger)_4%,var(--surface-2))] text-[var(--text-2)]"
+                  : "border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] text-[var(--text-3)]",
+              )}
+            >
+              {preview}
+            </pre>
+          </div>
         ) : null}
       </div>
     </div>

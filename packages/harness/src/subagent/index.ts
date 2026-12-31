@@ -609,7 +609,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           if (step) {
             step.state = event.result.ok ? "done" : "error";
             const previewText = event.result.content.trim();
-            if (previewText) step.preview = previewText.slice(0, 300);
+            if (previewText) step.preview = previewText.slice(0, 2_000);
             if (event.result.error?.code) step.errorCode = event.result.error.code;
           }
           emitProgress();
