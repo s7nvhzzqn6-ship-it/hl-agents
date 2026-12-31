@@ -1,0 +1,118 @@
+# 自适应主从 Agent 与执行子代理
+
+本文说明「思考模型 / 执行模型」自适应分工、执行子代理（`delegate_task`）、后台任务、技能资产、能力缺口与相关门禁/预算规则。目标是**简单任务主模型直接完成，复杂或高噪声任务交给子代理隔离上下文并提速**。
+
+## 1. 模型分工与配置
+
+- **思考模型**：Bot 自己选择的默认模型，负责理解需求、制定计划、简单任务直接执行、验收结果和最终答复。
+- **执行模型**：全局模型设置里的「执行模型」（底层字段 `fastModel`，模型池条目名）。
+  - 留空：不启用子代理分工，所有工作由默认模型完成。
+  - 已配置且条目存在：注册 `delegate_task`，子任务由执行模型运行。
+  - 推荐选择更快/更便宜的 Flash 类模型；如果执行模型与默认模型相同，只获得上下文隔离和阶段化收益，不会降低模型费用。
+  - 执行模型条目被删除或失效时自动回退单模型行为，并记录 `runtime.execution_model_missing`。
+- 子代理每次运行使用执行模型自己的独立上下文、预算和工具；用量按实际模型记入账本：
+  - 前台子任务用量并入当前回合；
+  - 后台子任务用量通过宿主账本记录。
+
+## 2. 什么时候委派
+
+主模型先判断任务是否值得委派：
+
+- **直接做**：纯问答；读一两个文件；小范围搜索；少量编辑；一两条短命令；快速确认。
+- **委派子代理**：预计产生大量中间输出/噪声（日志、结果分析、大量探索）；长耗时或多用户/多表/多套测试；多文件多步骤改动；多个互不依赖的只读调研可并行。
+- 目标是形成阶段指挥循环：**主模型出方案 → 子代理执行一个可验收阶段并返回 → 主模型看结果思考 → 再决定 continueWorker / 派发下一阶段 / 自己收尾**。
+- 子代理默认一次只做清晰阶段，预算默认 `12` 步 / `32` 次工具调用 / 15 分钟；不够时主模型应 `continueWorker` 或拆分任务，而不是把整个长流程一把塞给子代理。
+
+## 3. `delegate_task` 工具
+
+输入：
+
+| 字段 | 说明 |
+|---|---|
+| `task` | 自包含任务说明：目标、背景、约束、范围、验收标准、期望输出；续聊时写反馈或补充 |
+| `mode` | `research`（默认，只读调研，无 bash/写入，可并行）或 `execute`（读写/命令执行，全局串行） |
+| `tier` | `fast`（默认，执行模型）或 `strong`（升级用思考模型执行） |
+| `background` | `true` 时先返回 `workerId`，结果在本回合内等待并自动注入继续处理 |
+| `continueWorker` | 继续同一 worker 会话（带反馈打回、预算耗尽续跑），同一 worker 最多续聊 3 次 |
+| `files` | 相关文件/目录路径（只传路径，worker 自己读） |
+
+返回 `content` 为摘要/受阻说明，`meta.delegate` 带 `workerId`、`status`（`running/done/blocked/budget/error`）、`mode`、`tier`、`model`、步数与产物路径。
+
+关键规则：
+
+- 子代理不得再派生下级（不注册 `delegate_task`/`bot_delegate`，也不能用 `computer_task`）；`research` 仅注册 `risk === "read"` 的工具。
+- 同一时刻只允许一个 `execute` 子任务；已有执行任务时再次派发会被**良性忽略**并提示等待结果（不排队堆积）。
+- 子任务返回 `blocked / budget / error` 时：
+  - 工具结果附带自动调整指引；
+  - 主模型第一次尝试收尾时运行时会注入「子任务未完成」提示，强制先调整继续（`runtime.delegate_recovery_nudge`）；
+  - `background=true` 的后台结果在本回合内通过 `beforeFinish` 等待并注入，主回合不会提前结束；
+  - 只有确实需要用户授权/决定/外部信息时才允许说明卡点结束。
+- 子代理内触发的审批/门禁会把 `ctx.turnId` 映射为主回合 turnId，避免产生孤立待确认动作。
+- 子代理真实步骤通过 `tool_progress` 事件实时推送到主回合工具卡片的「子代理步骤」区域。
+
+### 直接执行预算
+
+为防止主模型无视委派提示、连续几十轮用 `bash` 自己跑完长任务，运行时对主模型启用直接执行预算（仅当 `delegate_task` 可用）：
+
+- 只统计真实执行类操作（写/改文件、脚本、浏览器操作、非只读 bash 等）；**只读查看/检索不计入**。
+- 满足以下任一条件时不再直接执行，返回 `DELEGATE_REQUIRED` 要求改用 `delegate_task(mode="execute")`：
+  - 直接执行 ≥ 4 次且累计耗时 ≥ 30 秒；
+  - 直接执行 ≥ 6 次（硬上限）。
+- 直接执行 ≥ 3 次，或 ≥ 2 次且累计 ≥ 15 秒时，会通过动态提示建议改用子代理。
+- 成功调用 `delegate_task` 后预算清零，允许做少量核对/收尾。
+
+## 4. 后台命令任务 `job_*`
+
+工具：`job_start`、`job_status`、`job_output`、`job_wait`、`job_stop`、`job_list`。
+
+- `job_start` 立即返回 `jobId`，输出与退出码写入工作区 `.hl/jobs/<jobId>/`（`output.log`、`exit.txt`、`meta.json` 等），适合长构建/测试/扫描/等待类命令。
+- `job_wait` 最长可等待 300 秒，超时返回当前进度；不会自动注入完成通知，需主动查询或等待。
+- 需要非交互命令，命令内 `exit` 只结束子 shell，不会跳过退出码落盘。
+- 支持本机（Git Bash）与 WSL 工作区；remote/节点工作区返回 `BACKGROUND_UNSUPPORTED`。
+- 任务的 `jobId` 形如 `job-...`；`delegate_task` 的 `workerId` 不是 shell job，不能用 `job_status` 查询。
+
+## 5. 技能资产（script / template）
+
+- 自建技能可通过 `skill_author` 的 `assets: [{ name, kind?: "script"|"template", content }]` 携带脚本/模板资产：
+  - 最多 5 个、每个 ≤ 16KB、总计 ≤ 32KB；
+  - 名称 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`，脚本扩展名 `sh/bash/py/js/mjs/cjs/ts/ps1`，模板 `md/txt/json/yaml/yml/template/tpl/csv`。
+- 更新技能：
+  - 传 `assets` 会整体替换资产集合（传 `[]` 清空）；
+  - 省略 `assets` 保留现有资产；
+  - 删除技能会连同资产一起删除，快照/回滚跟随技能目录。
+- `skill_load` 会把资产内容追加在「技能资产（assets）」段落并返回 `meta.assets`。
+- 复用时可在命令开头加 `# skill-asset: <skill>/<name>` 显式绕过脚本门禁（仅对该技能本轮已加载的资产生效）。
+
+## 6. 技能门禁与重复受阻提示
+
+- `SKILL_WRAPPER_PREFERRED`：已加载技能声明了封装命令，命令却用了 `avoid` 里的底层/旧别名写法（如 `adr-en` 而技能要求 `ndclish`）。拒绝信息会列出命中的禁用写法与可用封装命令，并通过 transient 提示持续注入本轮后续请求，避免重复踩坑。
+- `SKILL_SCRIPT_PREFERRED`：已加载技能提供现成命令/脚本时，不允许用临时 python/node heredoc 或一次性驱动脚本重造轮子；确需自写脚本时命令开头加 `# custom: <原因>`。
+- 运行时 friction 检测：同类失败、门禁重复拒绝、相同工具调用重复会注入针对性提示（门禁类提示会明确要求按封装命令重写，而不是去搜索知识）。
+- 门禁失败后请直接按拒绝信息里的封装命令改写命令；反复原样/换壳重试既会被拒绝也浪费轮次。
+
+## 7. 学习闭环：能力缺口（Capability Gaps）
+
+- 深度复盘在发现反复失败、反复门禁拒绝、反复写一次性脚本时，可产出最多 2 条 `capabilityGaps`：`summary`、`missingCapability`、可选 `suggestedSkill`、必须来自轨迹的 `evidence`。
+- 记录到 `<bot>/learning/capability-gaps.json`，按内容去重并累计出现次数。
+- 学习页「能力缺口」卡片展示 open 项，可点击「忽略」调用 `POST /api/bots/:id/learning/capability-gaps/:gapId/dismiss` 标记忽略。
+- 目前能力缺口只记录与展示，自动转成技能草稿/技能资产仍由后续人工或复盘 runbook 流程完成。
+
+## 8. 上下文预算实时刷新
+
+- 运行中每次 `step`、`tool_call`、`tool_result`、`done` 事件后，宿主广播 `context.usage` 事件。
+- 输入框「上下文 xx%」和详情实时刷新，不必等回合结束或手动刷新。
+- 压缩/折叠后下一次事件即反映新的预算占用。
+
+## 9. 常见错误码排查
+
+| 现象 | 原因与处理 |
+|---|---|
+| `DELEGATE_REQUIRED` | 直接执行预算耗尽（≥4 次且累计 ≥30s，或 ≥6 次）；按提示调用 `delegate_task(mode="execute")` 分阶段执行 |
+| `DELEGATE_BUSY` / 重复派发提示 | 已有 execute 子任务运行中；等待结果，不要重复派发 |
+| 子代理返回 `budget` | 本轮子代理步数/工具数达到上限；`continueWorker` 续跑或拆小任务 |
+| 子代理返回 `blocked` | 任务受阻（缺少信息/权限/模式不匹配）；调整后重试，如 `research` 任务含命令时改用 `execute` |
+| `SKILL_WRAPPER_PREFERRED` | 使用了技能禁用写法/旧别名；按提示改用 `ndclish/ndopencli` 等封装命令 |
+| `SKILL_SCRIPT_PREFERRED` | 存在现成技能命令却写临时驱动脚本；改用封装命令/工作区 scripts，或 `# custom: 原因` |
+| 子代理无实时进度 | 展开对应 `delegate_task` 工具卡片查看「子代理步骤」，运行中的步骤会显示脉冲标记 |
+| 复制按钮无反应 | 桌面端需允许剪贴板权限；前端已提供 `execCommand("copy")` 回退 |
+| 标题栏拖不动 | 页面标题容器需显式 `desktop-drag`（`-webkit-app-region: drag`），不能只依赖父级 header |

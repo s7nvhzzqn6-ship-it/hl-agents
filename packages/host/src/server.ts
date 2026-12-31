@@ -4530,6 +4530,20 @@ if (segments[1] === "bots" && segments[2]) {
       });
       return true;
     }
+    if (
+      segments.length === 7 &&
+      segments[4] === "capability-gaps" &&
+      segments[6] === "dismiss" &&
+      method === "POST"
+    ) {
+      sendJson(res, 200, {
+        result: await ctx.manager.dismissLearningCapabilityGap(
+          botId,
+          decodeURIComponent(segments[5]!),
+        ),
+      });
+      return true;
+    }
     throw new HttpError(404, "NOT_FOUND", "not found");
   }
 

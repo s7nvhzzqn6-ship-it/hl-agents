@@ -3846,6 +3846,18 @@ export class BotManager {
     return { retired };
   }
 
+  async dismissLearningCapabilityGap(botId: string, id: string): Promise<{ dismissed: boolean }> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_CAPABILITY_GAP_ID", "invalid capability gap id");
+    }
+    const dismissed = await this.learning.dismissCapabilityGap(botId, id);
+    if (!dismissed) {
+      throw new HttpError(404, "CAPABILITY_GAP_NOT_FOUND", "capability gap not found");
+    }
+    this.logger?.({ event: "web.learning.capability_gap.dismiss", botId, id });
+    return { dismissed: true };
+  }
+
   async updateLearningConfig(botId: string, patch: Partial<LearningConfig>): Promise<LearningConfig> {
     const config = await this.learningConfig.write(botId, patch);
     // 开关变化后立刻丢掉旧的召回缓存，避免下一轮仍注入切换前的经验。

@@ -10,7 +10,8 @@ export type LearningAction =
   | { kind: "retryDead"; id: string }
   | { kind: "deleteDead"; id: string }
   | { kind: "rollbackSoul" }
-  | { kind: "rollbackSkill"; name: string };
+  | { kind: "rollbackSkill"; name: string }
+  | { kind: "dismissGap"; id: string };
 
 export function useLearningQuery(botId: string) {
   return useQuery<LearningView>({
@@ -62,6 +63,8 @@ export function useLearningActionMutation(botId: string) {
           return api.rollbackLearningSoul(botId);
         case "rollbackSkill":
           return api.skillRollback(action.name);
+        case "dismissGap":
+          return api.dismissLearningCapabilityGap(botId, action.id);
       }
     },
     onSuccess: (_result, action) => {
@@ -76,6 +79,7 @@ export function useLearningActionMutation(botId: string) {
       else if (action.kind === "retirePreference") toast.success("偏好已淘汰");
       else if (action.kind === "retryDead") toast.success("已重试死信条目");
       else if (action.kind === "deleteDead") toast.success("已删除死信条目");
+      else if (action.kind === "dismissGap") toast.success("已忽略该能力缺口");
       else toast.success("技能已回滚");
     },
     onError: (error) => {

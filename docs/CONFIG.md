@@ -56,7 +56,7 @@ max_context_chars: 200000        # 默认 200000
   - `outputPerMillion`：输出价（必填）。
   - `peak`（可选）：高峰时段单价档，结构同上。填了之后按调用时间自动选档——北京时间工作日 9:00-12:00、14:00-18:00 为高峰，其余为空闲；法定节假日无法在本地判断，按工作日估算。以 DeepSeek Flash 为例（人民币）：空闲档 `{ inputPerMillion: 1, cacheReadPerMillion: 0.02, outputPerMillion: 4 }`，高峰档 `{ inputPerMillion: 2, cacheReadPerMillion: 0.04, outputPerMillion: 8 }`。
 - `fallbackModel`：备用模型名（须在模型池内）；主模型失败且尚未输出内容时自动降级，空字符串表示不启用。
-- `fastModel`（界面「执行模型」）：模型池条目名。配置后启用思考/执行分工：Bot 的默认模型负责理解、规划、验收和最终答复，`fastModel` 负责通过 `delegate_task` 执行的子任务（调研/读写/命令等）以及需要快速判断的后台调用；留空或条目被删除时回退为单模型行为。子代理拥有独立上下文和工具集，只向主模型返回摘要与产物路径；长任务可后台执行，完成后自动把摘要写回对话并唤醒 Bot 汇报。学习反思、事实抽取等低成本后台请求也优先走该模型。
+- `fastModel`（界面「执行模型」）：模型池条目名。配置后启用思考/执行分工：Bot 的默认模型负责理解、规划、验收和最终答复，`fastModel` 负责通过 `delegate_task` 执行的子任务（调研/读写/命令等）以及需要快速判断的后台调用；留空或条目被删除时回退为单模型行为。子代理拥有独立上下文和工具集，只向主模型返回摘要与产物路径；复杂/长耗时任务可由主模型按阶段委派，后台子任务结果会在同一回合内等待并继续处理，不会提前声称完成。学习反思、事实抽取等低成本后台请求也优先走该模型。自适应委派规则、子代理预算、后台任务、技能资产与门禁排查详见 [AGENT.md](AGENT.md)。
 - `defaultMaxSteps`：默认单轮最多 AI 轮数（每次请求模型算一轮），上限 999。
 - `defaultMaxToolCalls`：默认单轮最多操作步数（顶层工具调用次数），上限 999。
 - `defaultWorkspace` / `defaultWorkspaceEnv` / `defaultWorkspaceConnectionId`：新 Bot 默认工作目录、运行环境（`windows` / `wsl` / `remote`）与远端连接。

@@ -992,6 +992,14 @@ export const api = {
       botPath(botId) + "/learning/preferences/" + encodeURIComponent(id) + "/retire",
       { method: "POST" },
     ),
+  dismissLearningCapabilityGap: (
+    botId: string,
+    id: string,
+  ): Promise<{ result: { dismissed: boolean } }> =>
+    request<{ result: { dismissed: boolean } }>(
+      botPath(botId) + "/learning/capability-gaps/" + encodeURIComponent(id) + "/dismiss",
+      { method: "POST" },
+    ),
   updateLearningConfig: (
     botId: string,
     input: Partial<LearningConfigView>,

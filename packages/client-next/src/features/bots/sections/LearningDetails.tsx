@@ -72,7 +72,15 @@ const IMPROVEMENT_LABEL: Record<string, string> = {
   rolled_back: "已回滚",
 };
 
-export function LearningCapabilityGaps({ items }: { items: CapabilityGapView[] }) {
+export function LearningCapabilityGaps({
+  items,
+  onDismiss,
+  busy = false,
+}: {
+  items: CapabilityGapView[];
+  onDismiss?: (id: string) => void;
+  busy?: boolean;
+}) {
   const open = items.filter((item) => item.status === "open");
   return (
     <SectionCard
@@ -95,6 +103,16 @@ export function LearningCapabilityGaps({ items }: { items: CapabilityGapView[] }
                 </span>
                 {gap.suggestedSkill ? (
                   <Badge tone="info">技能建议 {gap.suggestedSkill}</Badge>
+                ) : null}
+                {onDismiss ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => onDismiss(gap.id)}
+                  >
+                    忽略
+                  </Button>
                 ) : null}
               </div>
               <div className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-5 text-[var(--text-2)]">

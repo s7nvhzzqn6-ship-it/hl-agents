@@ -290,7 +290,11 @@ export function LearningSection({ botId, models }: { botId: string; models: stri
         </CardContent>
       </Card>
 
-      <LearningCapabilityGaps items={view.capabilityGaps ?? []} />
+      <LearningCapabilityGaps
+        items={view.capabilityGaps ?? []}
+        busy={busy}
+        onDismiss={(id) => actionMutation.mutate({ kind: "dismissGap", id })}
+      />
       <LearningImprovements items={view.improvements} />
       <LearningDiagnosis items={view.diagnosis} />
       <LearningRules
