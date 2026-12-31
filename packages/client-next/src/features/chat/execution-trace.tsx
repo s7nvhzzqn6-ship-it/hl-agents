@@ -306,7 +306,11 @@ function SubagentPanel({
           <div className="mt-0.5 flex items-center gap-2 text-[10px] tabular-nums text-[var(--text-3)]">
             <span>{steps.length} 步</span>
             {tool.skill ? <span className="rounded bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1">{tool.skill}</span> : null}
-            {running && seconds !== null && seconds > 0 ? <span>{formatDuration(seconds)}</span> : null}
+            {running ? (
+              <span className="inline-block min-w-[58px] tabular-nums">
+                {seconds !== null && seconds > 0 ? formatDuration(seconds) : ""}
+              </span>
+            ) : null}
           </div>
         </div>
       </div>
@@ -455,9 +459,9 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
               {tool.steps && tool.steps.length > 0 ? (
                 <span className="tabular-nums">{tool.steps.length} 步</span>
               ) : null}
-              {seconds !== null && seconds > 0 ? (
-                <span className="tabular-nums">{formatDuration(seconds)}</span>
-              ) : null}
+              <span className="inline-block w-[52px] text-right tabular-nums">
+                {seconds !== null && seconds > 0 ? formatDuration(seconds) : ""}
+              </span>
             </span>
           ) : failed ? (
             <span className="font-medium text-[var(--danger)]">
@@ -784,7 +788,11 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
       if (!currentKey || lastAutoKeyRef.current === currentKey) return;
       lastAutoKeyRef.current = currentKey;
       wasRunningRef.current = true;
-      setExpandedRounds(new Set([currentKey]));
+      // 运行中保留之前已展开的轮次、只追加当前轮：避免每进入新一轮就整块折叠/展开导致页面上下跳动。
+      setExpandedRounds((current) => {
+        if (current.has(currentKey)) return current;
+        return new Set([...current, currentKey]);
+      });
       return;
     }
     if (wasRunningRef.current) {
@@ -822,17 +830,17 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
           <span className="shrink-0 text-[12px] font-semibold text-[var(--text-1)]">
             执行过程
           </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-3)]">
+          <span className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10.5px] text-[var(--text-3)]">
             {groups.rounds !== undefined ? (
-              <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px tabular-nums">
+              <span className="inline-flex min-w-[42px] shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px tabular-nums">
                 {groups.rounds} 轮
               </span>
             ) : null}
-            <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px tabular-nums">
+            <span className="inline-flex min-w-[66px] shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px tabular-nums">
               {groups.steps} 步操作
             </span>
             {elapsed !== null ? (
-              <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px tabular-nums">
+              <span className="inline-flex min-w-[84px] shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px tabular-nums">
                 用时 {formatDuration(elapsed)}
               </span>
             ) : null}

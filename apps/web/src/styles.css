@@ -91,6 +91,16 @@ select {
   background: transparent;
 }
 
+/* 聊天滚动区：保留滚动条槽位（避免内容增减时出现/消失导致横向抖动），
+   并关闭浏览器滚动锚定（由前端贴底逻辑统一控制，避免两套机制互相拉扯）。 */
+.chat-scroll {
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
+.chat-scroll > * {
+  overflow-anchor: none;
+}
+
 .titlebar {
   -webkit-app-region: drag;
 }
