@@ -1,8 +1,48 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+
+/**
+ * 把 @hl/* 工作区包直接指向 packages/<name>/src，避免 Windows 上 node_modules
+ * 里的拍平副本过期导致测试跑旧代码。子路径导出（如 @hl/client/core）一并映射。
+ */
+function workspaceSourceAliases(): Array<{ find: RegExp; replacement: string }> {
+  const packagesDir = path.join(root, "packages");
+  const aliases: Array<{ find: RegExp; replacement: string }> = [];
+  for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(packagesDir, entry.name);
+    const pkgFile = path.join(dir, "package.json");
+    if (!existsSync(pkgFile)) continue;
+    let pkg: { name?: unknown; exports?: Record<string, unknown> };
+    try {
+      pkg = JSON.parse(readFileSync(pkgFile, "utf8")) as { name?: unknown; exports?: Record<string, unknown> };
+    } catch {
+      continue;
+    }
+    if (typeof pkg.name !== "string" || !pkg.name.startsWith("@hl/")) continue;
+    const exportsField = pkg.exports ?? { ".": "./src/index.ts" };
+    for (const [subpath, target] of Object.entries(exportsField)) {
+      const targetPath =
+        typeof target === "string"
+          ? target
+          : target && typeof target === "object"
+            ? (target as { import?: unknown; types?: unknown }).import ??
+              (target as { types?: unknown }).types
+            : undefined;
+      if (typeof targetPath !== "string") continue;
+      const resolved = path.resolve(dir, targetPath);
+      if (!existsSync(resolved)) continue;
+      const specifier = subpath === "." ? pkg.name : `${pkg.name}/${subpath.replace(/^\.\//, "")}`;
+      const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      aliases.push({ find: new RegExp(`^${escaped}$`), replacement: resolved });
+    }
+  }
+  return aliases;
+}
 
 // Node 测试通过 workspace-ts-loader 把 .ps1/.cs 当文本模块加载；Vitest/Vite 需要显式插件保持同样语义。
 const rawScriptPlugin = {
@@ -42,13 +82,7 @@ const sharedNode = {
 export default defineConfig({
   plugins: sharedPlugins,
   resolve: {
-    alias: [
-      // root package.json 未声明 @hl/transport，但单测直接从源码导入；避免依赖 workspace 链接
-      {
-        find: /^@hl\/transport$/,
-        replacement: fileURLToPath(new URL("./packages/transport/src/index.ts", import.meta.url)),
-      },
-    ],
+    alias: workspaceSourceAliases(),
   },
   test: {
     reporters,
