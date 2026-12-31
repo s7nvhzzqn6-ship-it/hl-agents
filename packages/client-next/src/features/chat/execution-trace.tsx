@@ -131,6 +131,10 @@ function SubagentStepItem({
   const known = label !== step.name;
   const summary = formatStepContent(step.summary?.trim() ?? "");
   const preview = formatStepContent(step.preview?.trim() ?? "");
+  const summaryBrief = summary.replace(/\s+/g, " ").trim();
+  const [open, setOpen] = useState(false);
+  const hasDetail = Boolean(summary || preview || running);
+  const title = known ? label : step.name;
   return (
     <div className="flex min-w-0 gap-2">
       <div className="flex w-4 shrink-0 flex-col items-center">
@@ -158,7 +162,7 @@ function SubagentStepItem({
       </div>
       <div
         className={cn(
-          "mb-1.5 min-w-0 flex-1 rounded-xl border px-2.5 py-1.5 text-[11px] transition-colors",
+          "mb-1.5 min-w-0 flex-1 overflow-hidden rounded-xl border text-[11px] transition-colors",
           running
             ? "border-[color-mix(in_srgb,var(--warning)_32%,var(--hairline))] bg-[color-mix(in_srgb,var(--warning)_5%,var(--surface-1))]"
             : failed
@@ -166,43 +170,75 @@ function SubagentStepItem({
               : "border-[var(--hairline)] bg-[var(--surface-1)]",
         )}
       >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 font-medium text-[var(--text-1)]">{known ? label : step.name}</span>
+        <button
+          type="button"
+          disabled={!hasDetail}
+          aria-expanded={open}
+          aria-label={hasDetail ? `${open ? "收起" : "展开"} ${title} 详情` : undefined}
+          onClick={() => setOpen((value) => !value)}
+          className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-1.5 text-left transition-colors enabled:hover:bg-[color-mix(in_srgb,var(--text-1)_4%,transparent)] disabled:cursor-default"
+        >
+          <span className="shrink-0 font-medium text-[var(--text-1)]">{title}</span>
           {known ? (
             <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1 font-mono text-[9px] leading-4 text-[var(--text-3)]">
               {step.name}
             </span>
           ) : null}
+          {summaryBrief ? (
+            <span
+              className="min-w-0 flex-1 truncate font-mono text-[10px] text-[var(--text-3)]"
+              title={summaryBrief}
+            >
+              {summaryBrief}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1" />
+          )}
           {running ? (
-            <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--warning)]">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--warning)]">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--warning)]" />
               执行中
             </span>
           ) : failed && step.errorCode ? (
-            <span className="ml-auto shrink-0 text-[10px] text-[var(--danger)]">{step.errorCode}</span>
+            <span className="shrink-0 text-[10px] text-[var(--danger)]">{step.errorCode}</span>
           ) : null}
-        </div>
-        {summary ? (
-          <div className="mt-1.5 min-w-0">
-            <div className="mb-1 text-[9.5px] font-medium tracking-wide text-[var(--text-3)]">输入</div>
-            <pre className="thin-scroll max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] px-2 py-1.5 font-mono text-[10px] leading-4 text-[var(--text-2)]">
-              {summary}
-            </pre>
-          </div>
-        ) : null}
-        {preview ? (
-          <div className="mt-1.5 min-w-0">
-            <div className="mb-1 text-[9.5px] font-medium tracking-wide text-[var(--text-3)]">输出</div>
-            <pre
-              className={cn(
-                "thin-scroll max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border px-2 py-1.5 font-mono text-[10px] leading-4",
-                failed
-                  ? "border-[color-mix(in_srgb,var(--danger)_18%,var(--hairline))] bg-[color-mix(in_srgb,var(--danger)_4%,var(--surface-2))] text-[var(--text-2)]"
-                  : "border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] text-[var(--text-3)]",
-              )}
-            >
-              {preview}
-            </pre>
+          {hasDetail ? (
+            <ChevronDown
+              size={11}
+              className={cn("shrink-0 text-[var(--text-3)] transition-transform", open && "rotate-180")}
+            />
+          ) : null}
+        </button>
+        {open ? (
+          <div className="border-t border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-1)]/70 px-2.5 py-2">
+            {summary ? (
+              <div className="min-w-0">
+                <div className="mb-1 text-[9.5px] font-medium tracking-wide text-[var(--text-3)]">输入</div>
+                <pre className="thin-scroll max-h-44 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] px-2 py-1.5 font-mono text-[10px] leading-4 text-[var(--text-2)]">
+                  {summary}
+                </pre>
+              </div>
+            ) : null}
+            {preview ? (
+              <div className={summary ? "mt-2 min-w-0" : "min-w-0"}>
+                <div className="mb-1 text-[9.5px] font-medium tracking-wide text-[var(--text-3)]">输出</div>
+                <pre
+                  className={cn(
+                    "thin-scroll max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg border px-2 py-1.5 font-mono text-[10px] leading-4",
+                    failed
+                      ? "border-[color-mix(in_srgb,var(--danger)_18%,var(--hairline))] bg-[color-mix(in_srgb,var(--danger)_4%,var(--surface-2))] text-[var(--text-2)]"
+                      : "border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] text-[var(--text-3)]",
+                  )}
+                >
+                  {preview}
+                </pre>
+              </div>
+            ) : running ? (
+              <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-3)]">
+                <Spinner size={10} />
+                等待该步骤输出…
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

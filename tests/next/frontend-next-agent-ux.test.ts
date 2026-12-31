@@ -321,8 +321,15 @@ test("新前端执行过程：子代理步骤与护栏拦截使用警告样式�
     await section.getByText("子代理步骤 · 3").waitFor();
     assert.equal(await page.getByRole("button", { name: "跟随最新" }).count(), 0);
     await section.getByText("npm test").waitFor();
+    // 单个执行步骤默认折叠，点击后展开输入/输出；再次点击可收起
+    const bashSteps = section.getByRole("button", { name: /^展开 执行命令 详情$/ });
+    assert.equal(await bashSteps.count(), 2);
+    await bashSteps.nth(0).click();
     await section.getByText("PASS").waitFor();
-    // 长输入完整换行展示（不是单行截断），JSON 输出格式化缩进
+    await section.getByRole("button", { name: "收起 执行命令 详情" }).click();
+    await section.getByText("PASS").waitFor({ state: "detached" });
+    // 展开长命令步骤：输入完整换行展示（不是单行截断），JSON 输出格式化缩进
+    await bashSteps.nth(1).click();
     const longInput = section.locator("pre").filter({ hasText: "echo ok" }).first();
     await longInput.waitFor();
     assert.match(await longInput.innerText(), /source \/root\/code\/nps-skills\/env\.sh/);
