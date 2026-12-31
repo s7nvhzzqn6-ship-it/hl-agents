@@ -6,20 +6,33 @@ import type { RoomSummary, SharedRoomSummary } from "@hl/contracts";
 import { api, gatewayApi, useGatewayEvent, useHostEvent } from "../../core/index.ts";
 import {
   Avatar,
+  EmptyState,
   ErrorState,
   IconButton,
   LoadingState,
   cn,
 } from "../../ui/kit/index.ts";
+import { ResizeHandle, resizablePaneClass, useResizablePane } from "./resizable.tsx";
 
 function formatRoomTime(ts: number | undefined): string {
   if (!ts) return "";
   try {
-    return new Date(ts).toLocaleTimeString("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
+    const now = new Date();
+    const date = new Date(ts);
+    const sameDay =
+      date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() &&
+      date.getDate() === now.getDate();
+    if (sameDay) {
+      return date.toLocaleTimeString("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+    }
+    const diffDays = Math.floor((now.getTime() - date.getTime()) / 86400000);
+    if (diffDays === 1) return "昨天";
+    return date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
   } catch {
     return "";
   }
@@ -60,8 +73,8 @@ function toSharedRoomView(room: SharedRoomSummary): RoomRowView {
 }
 
 /**
- * IM 内的群聊 / 共享群聊目录：与「好友」左侧列表保持一致的观感，
- * 但点击一行直接进入群聊，不再先展示中间详情页。
+ * IM 内的群聊 / 共享群聊：布局与「私聊」一致——左侧可调整宽度的会话列表 + 右侧占位区；
+ * 点击左侧一行直接进入群聊，不再出现中间详情卡片。
  */
 function RoomDirectory({
   mode,
@@ -86,16 +99,34 @@ function RoomDirectory({
   const filtered = useMemo(
     () =>
       rooms.filter((room) =>
-        !keyword ? true : room.name.toLowerCase().includes(keyword),
+        !keyword
+          ? true
+          : room.name.toLowerCase().includes(keyword) ||
+            room.subtitle.toLowerCase().includes(keyword),
       ),
     [rooms, keyword],
   );
+  const { containerRef, paneStyle, handleProps, dragging } = useResizablePane({
+    storageKey: shared ? "hl.connections.sharedRoomsListWidth" : "hl.connections.localRoomsListWidth",
+    defaultWidth: 320,
+    minWidth: 240,
+    maxWidth: 520,
+    minDetailWidth: 360,
+  });
   const Icon = shared ? Globe2 : MessagesSquare;
   const createLabel = shared ? "新建共享群聊" : "新建群聊";
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--surface-1)]">
-      <aside className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-1)]">
+    <div
+      ref={containerRef}
+      style={paneStyle}
+      className="flex min-h-0 flex-1 overflow-hidden max-md:flex-col"
+    >
+      <aside
+        className={cn(
+          resizablePaneClass("flex min-h-0 min-w-0 shrink-0 flex-col bg-[var(--surface-1)]"),
+        )}
+      >
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--hairline)] px-3 py-2.5">
           <div className="relative min-w-0 flex-1">
             <Search
@@ -109,6 +140,10 @@ function RoomDirectory({
                 if (event.key === "Escape") {
                   event.preventDefault();
                   setQuery("");
+                }
+                if (event.key === "Enter" && filtered.length > 0) {
+                  event.preventDefault();
+                  onEnter(filtered[0]!.id);
                 }
               }}
               placeholder={shared ? "搜索共享群聊" : "搜索群聊"}
@@ -128,12 +163,6 @@ function RoomDirectory({
         </div>
 
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto">
-          <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-2">
-            <span className="text-[11px] font-medium text-[var(--text-3)]">
-              {shared ? "共享群聊" : "群聊"} · {rooms.length}
-            </span>
-          </div>
-
           {loading ? (
             <div className="px-4 py-8">
               <LoadingState label={shared ? "正在加载共享群聊…" : "正在加载群聊…"} />
@@ -143,7 +172,7 @@ function RoomDirectory({
               <ErrorState title="加载失败" message={error} onRetry={onRetry} />
             </div>
           ) : rooms.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
+            <div className="flex min-h-full flex-col items-center justify-center gap-2.5 px-5 py-10 text-center">
               <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--text-3)]">
                 <Icon size={18} />
               </div>
@@ -152,53 +181,70 @@ function RoomDirectory({
               </div>
               <p className="text-[11.5px] leading-5 text-[var(--text-3)]">
                 {shared
-                  ? "点击右上角新建共享群聊，邀请其他成员和各自的助理一起参与。"
-                  : "点击右上角新建群聊，让多个助理一起参与讨论。"}
+                  ? "点击右上角 + 新建共享群聊，邀请其他成员和各自的助理一起参与。"
+                  : "点击右上角 + 新建群聊，让多个助理一起参与讨论。"}
               </p>
             </div>
           ) : filtered.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[12px] text-[var(--text-3)]">
-              没有匹配的群聊
+            <div className="px-4 py-10 text-center text-[12px] text-[var(--text-3)]">
+              没有匹配“{query.trim()}”的群聊
             </div>
           ) : (
-            <div className="mx-auto w-full max-w-[560px] pb-3">
+            <div className="flex flex-col">
               {filtered.map((room) => (
                 <button
                   key={room.id}
                   type="button"
-                  title={`进入${shared ? "共享群聊" : "群聊"}`}
+                  aria-label={`进入${shared ? "共享群聊" : "群聊"} ${room.name}`}
                   onClick={() => onEnter(room.id)}
-                  className={cn(
-                    "relative flex w-full items-center gap-2.5 px-3 py-2 text-left transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus)]",
-                  )}
+                  className="group relative flex w-full items-center gap-2.5 px-3 py-2.5 text-left transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus)]"
                 >
                   <div className="relative shrink-0">
-                    <Avatar name={room.name} seed={room.id} size={36} square={shared} />
+                    <Avatar name={room.name} seed={room.id} size={40} square={shared} />
                     {room.unread > 0 ? (
-                      <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--danger)] px-1 text-[9.5px] font-semibold leading-none text-white">
+                      <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--danger)] px-1 text-[9.5px] font-semibold leading-none text-white">
                         {room.unread > 99 ? "99+" : room.unread}
                       </span>
                     ) : null}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-medium text-[var(--text-1)]">
-                      {room.name}
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="truncate text-[13px] font-medium text-[var(--text-1)]">
+                        {room.name}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1 text-[10.5px] tabular-nums text-[var(--text-3)]">
+                        {room.time}
+                      </span>
                     </div>
-                    <div className="truncate text-[11px] text-[var(--text-3)]">
-                      {room.subtitle}
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-3)]">
+                        {room.subtitle}
+                      </div>
                     </div>
                   </div>
-                  {room.time ? (
-                    <span className="shrink-0 self-start pt-0.5 text-[10.5px] tabular-nums text-[var(--text-3)]">
-                      {room.time}
-                    </span>
-                  ) : null}
                 </button>
               ))}
             </div>
           )}
         </div>
       </aside>
+
+      <ResizeHandle handleProps={handleProps} dragging={dragging} />
+
+      <section className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface-2)] max-md:hidden">
+        <header className="flex h-14 shrink-0 items-center gap-2.5 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-3 sm:px-4">
+          <div className="text-[13px] font-semibold text-[var(--text-1)]">
+            {shared ? "共享群聊" : "群聊"}
+          </div>
+        </header>
+        <div className="flex flex-1 items-center justify-center p-4">
+          <EmptyState
+            icon={<Icon size={20} />}
+            title={shared ? "选择一个共享群聊开始聊天" : "选择一个群聊开始聊天"}
+            description="点击左侧群聊即可直接进入会话。"
+          />
+        </div>
+      </section>
     </div>
   );
 }
