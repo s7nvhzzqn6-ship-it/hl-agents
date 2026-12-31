@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import {
   PLUGIN_METHODS,
   PLUGIN_NOTIFICATIONS,
@@ -9,6 +11,13 @@ import {
   type PluginInitializeResult,
   type PluginToolResult,
 } from "./protocol.ts";
+
+/** 缺少 dataDir 时回退到系统临时目录，绝不相对 cwd 写文件污染宿主工作目录 */
+function resolveDataDir(value: unknown, pluginId: string): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (raw) return raw;
+  return path.join(os.tmpdir(), "hl-plugin-data", pluginId || "unknown");
+}
 
 export interface PluginCallContext {
   pluginId: string;
@@ -90,7 +99,13 @@ export function createPluginServer(definition: PluginDefinition, io: PluginIo): 
 
   const ensureContext = (): PluginCallContext => {
     if (!ctx) {
-      ctx = { pluginId: "unknown", dataDir: "", config: {}, emit, log };
+      ctx = {
+        pluginId: "unknown",
+        dataDir: resolveDataDir("", "unknown"),
+        config: {},
+        emit,
+        log,
+      };
     }
     return ctx;
   };
@@ -103,8 +118,8 @@ export function createPluginServer(definition: PluginDefinition, io: PluginIo): 
     }
     if (method === PLUGIN_METHODS.initialize) {
       const input = isRecord(params) ? params : {};
-      const dataDir = typeof input.dataDir === "string" ? input.dataDir : "";
       const pluginId = typeof input.pluginId === "string" ? input.pluginId : "unknown";
+      const dataDir = resolveDataDir(input.dataDir, pluginId);
       const config = isRecord(input.config) ? input.config : {};
       ctx = { pluginId, dataDir, config, emit, log };
       try {
