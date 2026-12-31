@@ -1,6 +1,6 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PluginRegistry, type PluginRecord } from "@hl/domain-bots";
@@ -167,6 +167,62 @@ test("PluginRegistry: 拒绝含路径穿越的插件 id", async () => {
     assert.throws(() => (registry as unknown as { fileFor(id: string): string }).fileFor("../evil"), /invalid plugin id/);
     await assert.rejects(registry.uninstall("../evil"), /invalid plugin id/);
     await assert.rejects(registry.setTrusted("../evil", true), /invalid plugin id/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("PluginRegistry: 全局停用持久化并隐藏工具/提示词，legacy 返回 false", async () => {
+  const dir = await makeDir();
+  try {
+    const executor = async () => ({ ok: true, content: "ok" });
+    const registry = new PluginRegistry({ dataDir: dir }, executor);
+    const builtin: PluginRecord = {
+      manifest: { id: "demo-builtin", version: "1.0.0", description: "builtin", permissions: [{ kind: "tools", names: ["demo_tool"] }] },
+      contribution: {
+        tools: [{ name: "demo_tool", description: "t", inputSchema: { type: "object" }, risk: "read", idempotent: true }],
+        promptSection: "demo builtin prompt",
+      },
+      trusted: true,
+    };
+    registry.registerBuiltin(builtin);
+    await registry.init();
+    assert.equal(registry.visibleFor("bot-a").some((r) => r.manifest.id === "demo-builtin"), true);
+    assert.equal(registry.toolsFor("bot-a").length, 1);
+    assert.match(registry.promptSectionFor("bot-a"), /demo builtin prompt/);
+
+    let changes = 0;
+    registry.onChanged(() => { changes += 1; });
+    assert.equal(await registry.setDisabled("demo-builtin", true), true);
+    assert.ok(changes >= 1);
+    assert.equal(registry.get("demo-builtin")?.disabled, true);
+    assert.equal(registry.visibleFor("bot-a").some((r) => r.manifest.id === "demo-builtin"), false);
+    assert.equal(registry.toolsFor("bot-a").length, 0);
+    assert.equal(registry.promptSectionFor("bot-a"), "");
+
+    const state = JSON.parse(await readFile(path.join(dir, "plugins", "state.json"), "utf8")) as Record<
+      string,
+      { disabled?: boolean }
+    >;
+    assert.equal(state["demo-builtin"]?.disabled, true);
+
+    // 重启后仍保持停用
+    const reloaded = new PluginRegistry({ dataDir: dir }, executor);
+    reloaded.registerBuiltin(builtin);
+    await reloaded.init();
+    assert.equal(reloaded.get("demo-builtin")?.disabled, true);
+    assert.equal(reloaded.visibleFor("bot-a").some((r) => r.manifest.id === "demo-builtin"), false);
+    assert.equal(reloaded.toolsFor("bot-a").length, 0);
+    assert.equal(await reloaded.setDisabled("demo-builtin", false), true);
+    assert.equal(reloaded.visibleFor("bot-a").some((r) => r.manifest.id === "demo-builtin"), true);
+    assert.equal(reloaded.toolsFor("bot-a").length, 1);
+
+    // legacy 不支持全局停用
+    assert.equal((await registry.install(record())).ok, true);
+    assert.equal(await registry.setDisabled("demo-plugin", true), false);
+    assert.equal(registry.get("demo-plugin")?.disabled, undefined);
+    assert.equal(registry.visibleFor("bot-a").some((r) => r.manifest.id === "demo-plugin"), true);
+    assert.equal(await registry.setDisabled("missing-plugin", true), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
