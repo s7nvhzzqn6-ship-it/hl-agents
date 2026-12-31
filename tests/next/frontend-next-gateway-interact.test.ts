@@ -227,7 +227,7 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
     await page.getByRole("button", { name: /接受邀请/ }).waitFor();
     await page.getByRole("button", { name: /请带一个自己的 Bot|带一个/ }).first().waitFor().catch(() => undefined);
 
-    // IM → 共享群聊 → 点击进入共享群聊页 → 发送消息 → 关闭返回 IM
+    // IM → 共享群聊：点击一行直接进入会话，不再展示中间详情页
     await page.getByRole("tab", { name: /共享群聊/ }).click();
     await page.getByRole("button", { name: /共享测试群/ }).first().click();
     await page.waitForURL(/\/rooms\/shared\/sroom-1/, { timeout: 10_000 });
