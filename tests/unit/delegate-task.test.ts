@@ -332,6 +332,106 @@ test("delegate_task: 后台任务未完成前主回合不结束，结果注入�
   }
 });
 
+test("delegate_task: 子任务受阻时主模型第一次想收尾会被强制提示先调整继续", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "call_blocked_1",
+            name: DELEGATE_TASK_TOOL_NAME,
+            arguments: JSON.stringify({ task: "执行被阻塞的步骤", mode: "execute" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "任务先这样，可能未完成。" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", delta: "已调整方案并继续处理，最终完成。" }, { type: "done", stopReason: "end" }],
+    ]);
+    const exec = new ScriptedProvider([
+      [
+        { type: "text", delta: "BLOCKED: 缺少设备访问权限，需要用户授权" },
+        { type: "done", stopReason: "end" },
+      ],
+    ]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+      },
+    });
+    const events = [];
+    for await (const event of harness.runtime.run("执行任务", new AbortController().signal)) {
+      events.push(event);
+    }
+    assert.equal(main.requests.length, 3, "main should be nudged once before ending after blocked subtask");
+    const third = JSON.stringify(main.requests[2]!.messages);
+    assert.ok(third.includes("【子任务未完成】"), "recovery nudge injected into next request");
+    assert.ok(third.includes("BLOCKED"), "original blocked result still visible to main");
+    assert.ok(events.some((event) => event.type === "done"));
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: 子代理内工具门禁归属到主回合 turnId", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "worker_bash_1", name: "bash", arguments: JSON.stringify({ command: "echo gate-ok" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "执行完成" }, { type: "done", stopReason: "end" }],
+    ]);
+    const gateCalls: Array<{ name: string; turnId: string }> = [];
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      toolGate: async ({ tool, ctx }) => {
+        gateCalls.push({ name: tool.name, turnId: ctx.turnId });
+        return null;
+      },
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "跑一条命令", mode: "execute" },
+      {
+        turnId: "main-turn-123",
+        runId: "run-1",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-gate",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    const workerBashGate = gateCalls.find((entry) => entry.name === "bash");
+    assert.ok(workerBashGate, "worker bash should pass through host toolGate");
+    assert.equal(workerBashGate.turnId, "main-turn-123", "worker gate context should map to parent turnId");
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
 test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且不暴露嵌套委派", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
   try {

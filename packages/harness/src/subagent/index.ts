@@ -32,6 +32,8 @@ export interface DelegateWorkerParams {
   model: DelegateTaskModel;
   mode: DelegateMode;
   systemPrompt: string;
+  /** 所属主回合 id：worker 内的工具审批/门禁归属到主回合，避免产生孤立的待确认动作 */
+  parentTurnId: string;
   maxSteps: number;
   maxToolCalls: number;
   maxContextChars: number;
@@ -606,6 +608,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             model,
             mode,
             systemPrompt,
+            parentTurnId: ctx.turnId,
             maxSteps,
             maxToolCalls,
             maxContextChars,

@@ -598,6 +598,9 @@ export class AgentRuntime {
   private directExecMs = 0;
   private lastDirectExecName = "";
   private lastLongExecMs = 0;
+  /** 最近一次执行子代理结果未完成（budget/blocked/error），用于强制主模型先调整再收尾 */
+  private pendingDelegateRecovery: { reason: string } | undefined;
+  private delegateRecoveryNudged = false;
   /** 本批工具结果是否全部为重复熔断结果（用于连续无进展中止） */
   private duplicateResultCallIds = new Set<string>();
   private generation = 0;
@@ -947,6 +950,8 @@ export class AgentRuntime {
     this.directExecMs = 0;
     this.lastDirectExecName = "";
     this.lastLongExecMs = 0;
+    this.pendingDelegateRecovery = undefined;
+    this.delegateRecoveryNudged = false;
     const directRequested = options.mode === "direct";
     let runMaxSteps = Math.max(1, Math.floor(options.maxSteps ?? this.maxSteps));
     let runMaxToolCalls = Math.max(0, Math.floor(options.maxToolCalls ?? this.maxToolCalls));
@@ -1520,6 +1525,13 @@ export class AgentRuntime {
             return;
           }
           if (pendingText && pendingText.trim()) {
+            if (/(达到预算上限|受阻|执行失败)/.test(pendingText)) {
+              this.pendingDelegateRecovery = { reason: "后台子任务未完成" };
+              this.delegateRecoveryNudged = false;
+            } else if (/已完成/.test(pendingText)) {
+              this.pendingDelegateRecovery = undefined;
+              this.delegateRecoveryNudged = false;
+            }
             this.messages.push({
               role: "user",
               content: "后台任务结果（系统注入，不是用户新指令，请继续处理直至给出最终结论）：\n" + pendingText.trim(),
@@ -1527,6 +1539,20 @@ export class AgentRuntime {
             this.logger?.({ event: "runtime.before_finish_pending", chars: pendingText.length });
             continue;
           }
+        }
+        // 子任务未完成（受阻/预算/失败）时，不允许主模型第一次就想直接收尾：强制先调整并继续
+        if (this.pendingDelegateRecovery && !this.delegateRecoveryNudged) {
+          const reason = this.pendingDelegateRecovery.reason;
+          this.delegateRecoveryNudged = true;
+          this.messages.push({
+            role: "user",
+            content:
+              `【子任务未完成】上一个执行子任务未成功（${reason}）。不要现在结束回合，也不要向用户声称任务已完成。` +
+              "请先分析结果并立即调整继续：用 continueWorker 从断点继续、把剩余工作拆小重新派发、切换 mode/升级 tier=\"strong\"，" +
+              "或自己直接完成剩余简单步骤；只有确实需要用户授权/决定/外部信息时才在最终回复中说明卡点。",
+          });
+          this.logger?.({ event: "runtime.delegate_recovery_nudge", reason });
+          continue;
         }
         yield { type: "done", stopReason: finish, ...usagePayload() };
         return;
@@ -1772,6 +1798,8 @@ export class AgentRuntime {
       this.directExecMs = 0;
       this.lastDirectExecName = "";
       this.lastLongExecMs = 0;
+      this.pendingDelegateRecovery = undefined;
+      this.delegateRecoveryNudged = false;
     }
   }
 
@@ -2151,6 +2179,31 @@ export class AgentRuntime {
     const startedAt = Date.now();
     const result = await this.executeToolCore(call, ids, fromModel);
     if (trackFriction) this.recordFriction(call, result);
+    // 跟踪执行子代理结果：未完成时记录状态，准备结束前强制主模型先调整继续；
+    // 新委派成功或主模型自己成功接管剩余步骤后清除。
+    if (fromModel && call.name === "delegate_task") {
+      const delegateMeta = result.meta?.delegate as
+        | { status?: unknown; errorCode?: unknown }
+        | undefined;
+      const status = typeof delegateMeta?.status === "string" ? delegateMeta.status : "";
+      if (status === "budget" || status === "blocked" || status === "error") {
+        this.pendingDelegateRecovery = {
+          reason:
+            typeof delegateMeta?.errorCode === "string" && delegateMeta.errorCode
+              ? delegateMeta.errorCode
+              : status,
+        };
+        this.delegateRecoveryNudged = false;
+      } else if (status === "done" || status === "running") {
+        this.pendingDelegateRecovery = undefined;
+        this.delegateRecoveryNudged = false;
+      }
+    }
+    if (isActionCall && result.ok && this.pendingDelegateRecovery) {
+      // 主模型自己成功执行了实际步骤，视为已接管剩余收尾，不再强制继续委派
+      this.pendingDelegateRecovery = undefined;
+      this.delegateRecoveryNudged = false;
+    }
     // 统计主模型直接执行类操作：次数多或耗时长时，通过 efficiencyHint 引导改用执行子代理
     if (isActionCall) {
       const durationMs = Date.now() - startedAt;

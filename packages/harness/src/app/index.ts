@@ -745,8 +745,28 @@ export function createHarness(options: HarnessOptions): Harness {
     } = options;
     const createWorker = (params: DelegateWorkerParams): AgentRuntime => {
       const workerOnUsage = params.onUsage ?? delegateConfig.onUsage;
+      // 子代理内触发的审批/门禁需要归属到主回合，否则按 worker 内部 turnId 关联不到主 Turn，
+      // 容易生成无法与主回合关联的待确认动作或一次性授权失效。
+      const remapTurnId = <T extends { ctx: { turnId: string } }>(request: T): T => ({
+        ...request,
+        ctx: { ...request.ctx, turnId: params.parentTurnId },
+      });
       const workerHarness = createHarness({
         ...workerBase,
+        ...(workerBase.toolGate
+          ? {
+              toolGate: (
+                request: Parameters<NonNullable<HarnessOptions["toolGate"]>>[0],
+              ) => workerBase.toolGate!(remapTurnId(request)),
+            }
+          : {}),
+        ...(workerBase.approveTool
+          ? {
+              approveTool: (
+                request: Parameters<NonNullable<HarnessOptions["approveTool"]>>[0],
+              ) => workerBase.approveTool!(remapTurnId(request)),
+            }
+          : {}),
         ...(workerOnUsage ? { onUsage: workerOnUsage } : {}),
         config: {
           ...workerBase.config,
