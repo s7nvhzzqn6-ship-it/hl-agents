@@ -40,6 +40,7 @@ import { ConnectorLibrary } from "@hl/domain-bots";
 import { McpServerStore } from "@hl/domain-bots";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
 import { PluginService } from "./plugins/service.ts";
+import type { PluginSupervisorOptions } from "./plugins/supervisor.ts";
 import { builtinPluginDescriptors } from "./plugins/builtin.ts";
 import { extractWorkspaceText } from "@hl/domain-bots";
 import type {
@@ -134,6 +135,8 @@ export interface WebServerOptions {
   logger?: (event: Record<string, unknown>) => void;
   /** 启动时自动拉起已信任启用的 Windows 通知助手 */
   autoStartBridge?: boolean;
+  /** 插件 Supervisor 选项覆盖（测试/桌面端可调空闲停止与租约 TTL） */
+  pluginSupervisorOptions?: Partial<PluginSupervisorOptions>;
 }
 
 export interface RunningWebServer {
@@ -386,6 +389,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
   pluginService = new PluginService({
     dataDir,
     logger: options.logger,
+    supervisorOptions: options.pluginSupervisorOptions,
     legacyExecutor: async ({ pluginId, tool, args }) => {
       // 安全闸门：插件自身必须已信任且无校验错误，才能借用连接器通道执行。
       // 不能只依赖连接器的 trusted —— 否则未信任插件可声明与已信任连接器相同的 id 绕过信任。
@@ -3331,6 +3335,7 @@ async function routeHandler_connector_33(req: http.IncomingMessage, res: http.Se
 if (segments[1] === "plugins") {
   if (!segments[2]) {
     if (method === "GET") {
+      await ctx.manager.pluginRefreshStats?.();
       sendJson(res, 200, { plugins: ctx.manager.pluginView() });
       return true;
     }
@@ -3370,6 +3375,24 @@ if (segments[1] === "plugins") {
   }
   if (segments.length === 4 && segments[3] === "restart" && method === "POST") {
     sendJson(res, 200, { plugins: await ctx.manager.pluginRestart(pluginId) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "stop" && method === "POST") {
+    sendJson(res, 200, { plugins: await ctx.manager.pluginStop(pluginId) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "enabled" && method === "PATCH") {
+    const body = await readJson(req);
+    sendJson(res, 200, {
+      plugins: await ctx.manager.pluginSetGlobalEnabled(pluginId, body.enabled === true),
+    });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "lease" && method === "POST") {
+    const body = await readJson(req);
+    const action = String(body.action ?? "") as "acquire" | "renew" | "release";
+    const leaseId = typeof body.leaseId === "string" ? body.leaseId : undefined;
+    sendJson(res, 200, await ctx.manager.pluginLease(pluginId, action, leaseId));
     return true;
   }
   if (segments[3] === "ui" && segments.length >= 4 && method === "GET") {

@@ -140,8 +140,8 @@ import type {
   VaultProposalView,
   WebMeta,
 } from "@hl/contracts";
-import type { PluginView } from "@hl/contracts";
-export type { PluginView } from "@hl/contracts";
+import type { PluginLeaseResult, PluginView } from "@hl/contracts";
+export type { PluginLeaseResult, PluginView } from "@hl/contracts";
 import { resolveClientTransport } from "./transport-bridge.ts";
 import type { ClientTransportBody } from "./transport-bridge.ts";
 
@@ -1873,6 +1873,27 @@ export const api = {
     request<{ plugins: PluginView[] }>("/api/plugins/" + encodeURIComponent(id) + "/restart", {
       method: "POST",
     }),
+  pluginStop: (id: string): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins/" + encodeURIComponent(id) + "/stop", {
+      method: "POST",
+    }),
+  pluginSetGlobalEnabled: (id: string, enabled: boolean): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins/" + encodeURIComponent(id) + "/enabled", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  pluginLease: (
+    id: string,
+    action: "acquire" | "renew" | "release",
+    leaseId?: string,
+  ): Promise<PluginLeaseResult | { ok: true }> =>
+    request<PluginLeaseResult | { ok: true }>(
+      "/api/plugins/" + encodeURIComponent(id) + "/lease",
+      {
+        method: "POST",
+        body: JSON.stringify({ action, ...(leaseId ? { leaseId } : {}) }),
+      },
+    ),
   pluginLogs: (id: string): Promise<{ logs: string[] }> =>
     request<{ logs: string[] }>("/api/plugins/" + encodeURIComponent(id) + "/logs"),
   mcpList: (): Promise<{ servers: McpServerView[] }> =>

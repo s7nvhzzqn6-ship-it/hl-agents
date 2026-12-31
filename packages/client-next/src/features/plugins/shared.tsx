@@ -1,5 +1,11 @@
 import { Home, Puzzle } from "lucide-react";
-import type { PluginKind, PluginRuntimeStatus, PluginView } from "@hl/contracts";
+import type {
+  PluginKind,
+  PluginLeaseResult,
+  PluginRuntimeStatus,
+  PluginStoppedReason,
+  PluginView,
+} from "@hl/contracts";
 import { api } from "../../core/index.ts";
 import { Badge, type BadgeProps } from "../../ui/kit/index.ts";
 
@@ -18,8 +24,15 @@ export interface PluginApi {
   pluginUninstall(id: string): Promise<PluginListData>;
   pluginSetTrusted(id: string, trusted: boolean): Promise<PluginListData>;
   pluginSetEnabled(id: string, botId: string, enabled: boolean): Promise<PluginListData>;
+  pluginSetGlobalEnabled(id: string, enabled: boolean): Promise<PluginListData>;
   pluginRpc<T = unknown>(id: string, method: string, params?: unknown): Promise<{ ok: true; result: T }>;
   pluginRestart(id: string): Promise<PluginListData>;
+  pluginStop(id: string): Promise<PluginListData>;
+  pluginLease(
+    id: string,
+    action: "acquire" | "renew" | "release",
+    leaseId?: string,
+  ): Promise<PluginLeaseResult | { ok: true }>;
   pluginLogs(id: string): Promise<{ logs: string[] }>;
 }
 
@@ -46,6 +59,22 @@ export const STATUS_META: Record<PluginRuntimeStatus, { label: string; tone: Bad
   failed: { label: "失败", tone: "danger" },
   stopped: { label: "已停止", tone: "neutral" },
 };
+
+export const STOPPED_REASON_LABEL: Record<PluginStoppedReason, string> = {
+  idle: "空闲自动停止",
+  manual: "手动停止",
+};
+
+export function stoppedReasonLabel(reason: PluginStoppedReason | undefined): string | null {
+  if (!reason) return null;
+  return STOPPED_REASON_LABEL[reason] ?? null;
+}
+
+/** 运行内存展示：`45 MB`；未知时返回 null。 */
+export function formatRssMb(rssMb: number | undefined): string | null {
+  if (rssMb === undefined || !Number.isFinite(rssMb)) return null;
+  return `${Math.round(rssMb)} MB`;
+}
 
 /** 插件图标 token → lucide 图标；未知 token 回退到 Puzzle。 */
 export function PluginIcon({ token, size = 16 }: { token?: string; size?: number }) {

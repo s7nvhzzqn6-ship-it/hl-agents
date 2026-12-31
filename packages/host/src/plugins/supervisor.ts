@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import type {
-  PluginEvent,
-  PluginRuntimeStatus,
-  PluginToolResult,
+import {
+  PLUGIN_METHODS,
+  type PluginEvent,
+  type PluginRuntimeStatus,
+  type PluginToolResult,
 } from "@hl/plugin-sdk";
 
 export interface SupervisedPluginSpec {
@@ -38,6 +40,10 @@ export interface PluginSupervisorOptions {
   restartBackoffMs?: number[];
   killGraceMs?: number;
   stableResetMs?: number;
+  /** 空闲自动停止阈值（毫秒；0 关闭），默认 60_000 */
+  idleTimeoutMs?: number;
+  /** UI 会话租约 TTL（毫秒），默认 30_000 */
+  leaseTtlMs?: number;
   config?: Record<string, unknown>;
 }
 
@@ -59,13 +65,12 @@ const MAX_LOG_LINES = 500;
 const MAX_LOG_BYTES = 256 * 1024;
 const MAX_TOOL_TIMEOUT_MS = 120_000;
 const MAX_UI_TIMEOUT_MS = 30_000;
-const SHUTDOWN_WAIT_MS = 3_000;
 
 type KillIntent = "none" | "stop" | "crash" | "failed" | "restart";
 
 interface PendingRequest {
   id: number;
-  kind: "initialize" | "ping" | "tool" | "ui";
+  kind: "initialize" | "ping" | "tool" | "ui" | "shutdown";
   cs: ChildState;
   timer: NodeJS.Timeout | null;
   settled: boolean;
@@ -132,6 +137,11 @@ interface Runtime {
   consecutiveCrashes: number;
   eventTokens: number;
   eventRefillAt: number;
+  leases: Map<string, NodeJS.Timeout>;
+  stoppedReason?: "idle" | "manual";
+  lastActivityAt?: number;
+  idleTimer: NodeJS.Timeout | null;
+  stopPromise: Promise<void> | null;
 }
 
 interface ResolvedOptions {
@@ -153,6 +163,8 @@ interface ResolvedOptions {
   restartBackoffMs: number[];
   killGraceMs: number;
   stableResetMs: number;
+  idleTimeoutMs: number;
+  leaseTtlMs: number;
   config: Record<string, unknown>;
 }
 
@@ -166,6 +178,11 @@ function errorMessage(error: unknown): string {
 
 function positiveNumber(value: unknown, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return fallback;
+  return value;
+}
+
+function nonNegativeNumber(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return fallback;
   return value;
 }
 
@@ -282,6 +299,11 @@ export class PluginSupervisor {
       restartBackoffMs: sanitizeBackoff(options.restartBackoffMs),
       killGraceMs: positiveNumber(options.killGraceMs, 2_000),
       stableResetMs: positiveNumber(options.stableResetMs, 60_000),
+      idleTimeoutMs:
+        options.idleTimeoutMs === undefined
+          ? 60_000
+          : nonNegativeNumber(options.idleTimeoutMs, 60_000),
+      leaseTtlMs: positiveNumber(options.leaseTtlMs, 30_000),
       config: options.config ?? {},
     };
   }
@@ -320,6 +342,11 @@ export class PluginSupervisor {
       consecutiveCrashes: 0,
       eventTokens: Math.max(1, this.options.maxEventRatePerSec),
       eventRefillAt: now,
+      leases: new Map(),
+      stoppedReason: undefined,
+      lastActivityAt: undefined,
+      idleTimer: null,
+      stopPromise: null,
     };
     this.plugins.set(spec.id, runtime);
   }
@@ -327,23 +354,7 @@ export class PluginSupervisor {
   async unregister(id: string): Promise<void> {
     const rt = this.plugins.get(id);
     if (!rt) return;
-    rt.stopping = true;
-    rt.lifecycleToken += 1;
-    this.clearRestartTimer(rt);
-    this.clearStableTimer(rt);
-    const cs = rt.childState;
-    if (cs) {
-      cs.killIntent = "stop";
-      cs.killReason = "unregister";
-      cs.alive = false;
-      this.clearChildTimers(cs);
-      this.rejectAllWork(rt, cs, () =>
-        new PluginSupervisorError("PLUGIN_CRASHED", `插件 ${id} 已注销`, true),
-      );
-      this.killProcess(cs);
-      await this.waitForChildExit(cs, this.options.killGraceMs + 1_000);
-    }
-    this.setStatus(rt, "stopped");
+    await this.stopRuntime(rt, undefined);
     rt.removed = true;
     this.plugins.delete(id);
     this.notifyState(rt);
@@ -361,12 +372,102 @@ export class PluginSupervisor {
     return this.plugins.get(id)?.lastError;
   }
 
+  async stop(id: string, reason: "idle" | "manual"): Promise<void> {
+    const rt = this.plugins.get(id);
+    if (!rt) {
+      throw new PluginSupervisorError("PLUGIN_UNKNOWN", `未知插件：${id}`, false);
+    }
+    if (rt.stopPromise) {
+      await rt.stopPromise;
+      return;
+    }
+    rt.stopPromise = this.stopRuntime(rt, reason).finally(() => {
+      rt.stopPromise = null;
+    });
+    await rt.stopPromise;
+  }
+
+  acquireLease(id: string): { leaseId: string; ttlMs: number } {
+    const rt = this.plugins.get(id);
+    if (!rt) {
+      throw new PluginSupervisorError("PLUGIN_UNKNOWN", `未知插件：${id}`, false);
+    }
+    const leaseId = randomUUID();
+    this.armLeaseTimer(rt, leaseId);
+    this.markActivityStart(rt);
+    return { leaseId, ttlMs: this.options.leaseTtlMs };
+  }
+
+  renewLease(id: string, leaseId: string): boolean {
+    const rt = this.plugins.get(id);
+    if (!rt) return false;
+    const existing = rt.leases.get(leaseId);
+    if (!existing) return false;
+    clearTimeout(existing);
+    rt.leases.delete(leaseId);
+    this.armLeaseTimer(rt, leaseId);
+    this.markActivityStart(rt);
+    return true;
+  }
+
+  releaseLease(id: string, leaseId: string): boolean {
+    const rt = this.plugins.get(id);
+    if (!rt) return false;
+    const timer = rt.leases.get(leaseId);
+    if (!timer) return false;
+    clearTimeout(timer);
+    rt.leases.delete(leaseId);
+    rt.lastActivityAt = Date.now();
+    this.scheduleIdleTimer(rt);
+    return true;
+  }
+
+  leaseCount(id: string): number {
+    return this.plugins.get(id)?.leases.size ?? 0;
+  }
+
+  stats(id: string): {
+    status: PluginRuntimeStatus;
+    error?: string;
+    stoppedReason?: "idle" | "manual";
+    pid?: number;
+    lastActivityAt?: number;
+    idleTimeoutMs: number;
+  } {
+    const rt = this.plugins.get(id);
+    if (!rt) {
+      throw new PluginSupervisorError("PLUGIN_UNKNOWN", `未知插件：${id}`, false);
+    }
+    const cs = rt.childState;
+    const pid =
+      cs &&
+      !cs.gone &&
+      cs.alive &&
+      cs.child.pid !== undefined &&
+      rt.status !== "stopped" &&
+      rt.status !== "failed"
+        ? cs.child.pid
+        : undefined;
+    return {
+      status: rt.status,
+      ...(rt.lastError ? { error: rt.lastError } : {}),
+      ...(rt.stoppedReason ? { stoppedReason: rt.stoppedReason } : {}),
+      ...(pid !== undefined ? { pid } : {}),
+      ...(rt.lastActivityAt !== undefined ? { lastActivityAt: rt.lastActivityAt } : {}),
+      idleTimeoutMs: this.options.idleTimeoutMs,
+    };
+  }
+
   async ensureStarted(id: string): Promise<void> {
     const rt = this.plugins.get(id);
     if (!rt) {
       throw new PluginSupervisorError("PLUGIN_UNKNOWN", `未知插件：${id}`, false);
     }
     await this.ensureStartedRuntime(rt);
+    if (rt.status === "ready") {
+      rt.lastActivityAt = Date.now();
+      this.scheduleIdleTimer(rt);
+    }
   }
 
   async callTool(
@@ -374,18 +475,19 @@ export class PluginSupervisor {
     tool: string,
     args: Record<string, unknown>,
   ): Promise<PluginToolResult> {
+    const rt = this.plugins.get(id);
+    if (!rt) {
+      return this.toolFailure("PLUGIN_UNKNOWN", `未知插件：${id}`, false);
+    }
+    if (rt.spec.allowedTools && !rt.spec.allowedTools.includes(tool)) {
+      return this.toolFailure(
+        "PLUGIN_METHOD_NOT_ALLOWED",
+        `插件 ${id} 未授权工具：${tool}`,
+        false,
+      );
+    }
+    this.markActivityStart(rt);
     try {
-      const rt = this.plugins.get(id);
-      if (!rt) {
-        return this.toolFailure("PLUGIN_UNKNOWN", `未知插件：${id}`, false);
-      }
-      if (rt.spec.allowedTools && !rt.spec.allowedTools.includes(tool)) {
-        return this.toolFailure(
-          "PLUGIN_METHOD_NOT_ALLOWED",
-          `插件 ${id} 未授权工具：${tool}`,
-          false,
-        );
-      }
       const timeoutMs = this.timeoutFor(rt.spec.toolTimeoutMs, this.options.toolTimeoutMs, MAX_TOOL_TIMEOUT_MS);
       let raw: unknown;
       try {
@@ -420,6 +522,8 @@ export class PluginSupervisor {
     } catch (error) {
       const e = this.normalizeError(error);
       return this.toolFailure(e.code, e.message, e.retryable);
+    } finally {
+      this.finishActivity(rt);
     }
   }
 
@@ -435,29 +539,34 @@ export class PluginSupervisor {
         false,
       );
     }
-    if (rt.status === "failed") {
-      throw new PluginSupervisorError(
-        "PLUGIN_UNAVAILABLE",
-        rt.lastError ?? `插件 ${id} 不可用`,
-        true,
-      );
-    }
+    this.markActivityStart(rt);
     try {
-      const timeoutMs = this.timeoutFor(rt.spec.uiTimeoutMs, this.options.uiTimeoutMs, MAX_UI_TIMEOUT_MS);
-      return await this.invoke(rt, "ui", method, params, timeoutMs);
-    } catch (error) {
-      const e = this.normalizeError(error);
-      if ((rt.status as PluginRuntimeStatus) === "failed") {
+      if (rt.status === "failed") {
         throw new PluginSupervisorError(
           "PLUGIN_UNAVAILABLE",
-          rt.lastError ?? e.message,
+          rt.lastError ?? `插件 ${id} 不可用`,
           true,
         );
       }
-      if (e.code === "PLUGIN_RPC_ERROR") {
-        throw new PluginSupervisorError("PLUGIN_UI_ERROR", e.message, false);
+      try {
+        const timeoutMs = this.timeoutFor(rt.spec.uiTimeoutMs, this.options.uiTimeoutMs, MAX_UI_TIMEOUT_MS);
+        return await this.invoke(rt, "ui", method, params, timeoutMs);
+      } catch (error) {
+        const e = this.normalizeError(error);
+        if ((rt.status as PluginRuntimeStatus) === "failed") {
+          throw new PluginSupervisorError(
+            "PLUGIN_UNAVAILABLE",
+            rt.lastError ?? e.message,
+            true,
+          );
+        }
+        if (e.code === "PLUGIN_RPC_ERROR") {
+          throw new PluginSupervisorError("PLUGIN_UI_ERROR", e.message, false);
+        }
+        throw e;
       }
-      throw e;
+    } finally {
+      this.finishActivity(rt);
     }
   }
 
@@ -506,30 +615,160 @@ export class PluginSupervisor {
 
   async shutdownAll(): Promise<void> {
     const runtimes = [...this.plugins.values()];
-    const waits: Promise<void>[] = [];
+    await Promise.allSettled(runtimes.map((rt) => this.stopRuntime(rt, undefined)));
     for (const rt of runtimes) {
-      rt.stopping = true;
-      rt.lifecycleToken += 1;
-      this.clearRestartTimer(rt);
-      this.clearStableTimer(rt);
-      const cs = rt.childState;
-      if (cs) {
-        cs.killIntent = "stop";
-        cs.killReason = "shutdown";
-        cs.alive = false;
-        this.clearChildTimers(cs);
-        this.rejectAllWork(rt, cs, () =>
-          new PluginSupervisorError("PLUGIN_CRASHED", `插件 ${rt.spec.id} 已停止`, true),
-        );
-        this.killProcess(cs);
-        waits.push(cs.exited);
-      }
-    }
-    await this.waitAllWithTimeout(waits, SHUTDOWN_WAIT_MS);
-    for (const rt of runtimes) {
-      this.setStatus(rt, "stopped");
       rt.stopping = false;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 停止 / 租约 / 空闲回收 / 统计
+  // ---------------------------------------------------------------------------
+
+  private async stopRuntime(rt: Runtime, reason: "idle" | "manual" | undefined): Promise<void> {
+    this.clearRestartTimer(rt);
+    this.clearStableTimer(rt);
+    this.clearIdleTimer(rt);
+    this.clearLeases(rt);
+    const cs = rt.childState;
+    const busy =
+      rt.status !== "stopped" ||
+      rt.startInFlight ||
+      rt.startPromise !== null ||
+      cs !== null;
+    if (!busy) {
+      if (reason !== undefined && rt.stoppedReason === undefined) {
+        rt.stoppedReason = reason;
+      }
+      return;
+    }
+    rt.lifecycleToken += 1;
+    rt.stopping = true;
+    if (reason !== undefined) rt.stoppedReason = reason;
+    const oldStart = rt.startPromise;
+    const wasReady =
+      rt.status === "ready" &&
+      cs !== null &&
+      !cs.gone &&
+      this.isChildUsable(rt);
+    if (cs) {
+      this.clearChildTimers(cs);
+      this.rejectAllWork(rt, cs, () =>
+        new PluginSupervisorError("PLUGIN_UNAVAILABLE", "插件正在停止", true),
+      );
+    }
+    try {
+      if (cs && !cs.gone) {
+        let shutdownOk = false;
+        if (wasReady) {
+          const timeoutMs = Math.max(1, Math.min(this.options.killGraceMs, 1500));
+          try {
+            await this.sendRpc(rt, cs, PLUGIN_METHODS.shutdown, {}, timeoutMs, "shutdown");
+            shutdownOk = true;
+          } catch {
+            shutdownOk = false;
+          }
+        }
+        if (!cs.gone) {
+          if (shutdownOk) {
+            await this.waitForChildExit(cs, this.options.killGraceMs);
+          }
+          if (!cs.gone) {
+            this.killProcess(cs);
+            await this.waitForChildExit(cs, this.options.killGraceMs + 1_000);
+          }
+        }
+      }
+      if (oldStart) {
+        try {
+          await oldStart;
+        } catch {
+          // 启动已被停止取消
+        }
+      }
+    } finally {
+      rt.stopping = false;
+      if (!rt.removed) {
+        this.setStatus(rt, "stopped");
+      }
+    }
+  }
+
+  private markActivityStart(rt: Runtime): void {
+    rt.lastActivityAt = Date.now();
+    this.clearIdleTimer(rt);
+  }
+
+  private finishActivity(rt: Runtime): void {
+    rt.lastActivityAt = Date.now();
+    this.scheduleIdleTimer(rt);
+  }
+
+  private hasActiveWork(rt: Runtime): boolean {
+    return (
+      rt.startInFlight ||
+      rt.startPromise !== null ||
+      rt.activeCount > 0 ||
+      rt.queue.length > 0
+    );
+  }
+
+  private scheduleIdleTimer(rt: Runtime): void {
+    this.clearIdleTimer(rt);
+    if (rt.removed || rt.stopping || rt.stopPromise) return;
+    if (this.options.idleTimeoutMs <= 0) return;
+    if (rt.status !== "ready") return;
+    if (rt.leases.size > 0) return;
+    if (this.hasActiveWork(rt)) return;
+    const last = rt.lastActivityAt;
+    if (last === undefined) return;
+    const delay = Math.max(0, last + this.options.idleTimeoutMs - Date.now());
+    const timer = setTimeout(() => {
+      rt.idleTimer = null;
+      if (rt.removed || rt.stopping || rt.stopPromise) return;
+      if (rt.status !== "ready" || !this.isIdle(rt)) {
+        this.scheduleIdleTimer(rt);
+        return;
+      }
+      void this.stop(rt.spec.id, "idle").catch((error) => {
+        this.log(rt, `空闲停止失败：${errorMessage(error)}`);
+      });
+    }, delay);
+    timer.unref?.();
+    rt.idleTimer = timer;
+  }
+
+  private isIdle(rt: Runtime): boolean {
+    if (this.options.idleTimeoutMs <= 0) return false;
+    if (rt.status !== "ready") return false;
+    if (rt.leases.size > 0) return false;
+    if (this.hasActiveWork(rt)) return false;
+    if (rt.lastActivityAt === undefined) return true;
+    return Date.now() - rt.lastActivityAt >= this.options.idleTimeoutMs;
+  }
+
+  private clearIdleTimer(rt: Runtime): void {
+    if (rt.idleTimer) {
+      clearTimeout(rt.idleTimer);
+      rt.idleTimer = null;
+    }
+  }
+
+  private armLeaseTimer(rt: Runtime, leaseId: string): void {
+    const timer = setTimeout(() => {
+      if (!rt.leases.has(leaseId)) return;
+      rt.leases.delete(leaseId);
+      this.scheduleIdleTimer(rt);
+    }, this.options.leaseTtlMs);
+    timer.unref?.();
+    rt.leases.set(leaseId, timer);
+  }
+
+  private clearLeases(rt: Runtime): void {
+    for (const timer of rt.leases.values()) {
+      clearTimeout(timer);
+    }
+    rt.leases.clear();
   }
 
   // ---------------------------------------------------------------------------
@@ -540,6 +779,13 @@ export class PluginSupervisor {
     for (;;) {
       if (rt.removed) {
         throw new PluginSupervisorError("PLUGIN_UNKNOWN", `未知插件：${rt.spec.id}`, false);
+      }
+      if (rt.stopping) {
+        throw new PluginSupervisorError(
+          "PLUGIN_UNAVAILABLE",
+          `插件 ${rt.spec.id} 正在停止`,
+          true,
+        );
       }
       if (rt.status === "failed") {
         throw new PluginSupervisorError(
@@ -577,6 +823,8 @@ export class PluginSupervisor {
       );
     }
     this.clearRestartTimer(rt);
+    this.clearIdleTimer(rt);
+    rt.stoppedReason = undefined;
     this.setStatus(rt, "starting");
     rt.startInFlight = true;
     let promise!: Promise<void>;
@@ -678,9 +926,12 @@ export class PluginSupervisor {
       throw failure;
     }
 
+    rt.stoppedReason = undefined;
+    rt.lastActivityAt = Date.now();
     this.setStatus(rt, "ready");
     this.startHeartbeat(rt, cs);
     this.scheduleStableReset(rt);
+    this.scheduleIdleTimer(rt);
     this.notifyState(rt);
   }
 
@@ -932,7 +1183,7 @@ export class PluginSupervisor {
   }
 
   private protocolViolation(rt: Runtime, cs: ChildState, reason: string): void {
-    if (cs.gone || cs.killIntent !== "none") return;
+    if (cs.gone || cs.killIntent !== "none" || rt.stopping) return;
     this.log(rt, `invalid protocol: ${reason}`);
     this.initiateCrashKill(rt, cs, reason);
   }
@@ -1234,7 +1485,7 @@ export class PluginSupervisor {
         })
         .catch((error: unknown) => {
           cs.heartbeatInFlight = false;
-          if (cs.gone || cs.killIntent !== "none" || rt.childState !== cs) return;
+          if (rt.stopping || cs.gone || cs.killIntent !== "none" || rt.childState !== cs) return;
           const e = this.normalizeError(error);
           this.log(rt, `插件 ${rt.spec.id} 心跳失败（heartbeat）：${e.message}`);
           this.initiateCrashKill(rt, cs, "heartbeat failed");
@@ -1482,22 +1733,6 @@ export class PluginSupervisor {
     });
   }
 
-  private waitAllWithTimeout(promises: Promise<void>[], timeoutMs: number): Promise<void> {
-    if (promises.length === 0) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      let timer: NodeJS.Timeout | undefined;
-      const finish = (): void => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        resolve();
-      };
-      timer = setTimeout(finish, timeoutMs);
-      Promise.allSettled(promises).then(finish, finish);
-    });
-  }
-
   private waitForStateChange(rt: Runtime): Promise<void> {
     return new Promise<void>((resolve) => {
       rt.waiters.add(resolve);
@@ -1515,6 +1750,7 @@ export class PluginSupervisor {
     const changed = rt.status !== status;
     rt.status = status;
     rt.lastError = error;
+    if (status !== "ready") this.clearIdleTimer(rt);
     if (changed) {
       if (this.options.onStatus) {
         try {

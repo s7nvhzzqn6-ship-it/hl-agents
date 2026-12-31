@@ -125,6 +125,13 @@ function handleMessage(message) {
     return;
   }
 
+  if (method === "shutdown") {
+    respond(id, { ok: true });
+    process.stderr.write("shutdown\n");
+    shutdown();
+    return;
+  }
+
   if (method === "initialize") {
     if (envFlag("FIXTURE_INIT_HANG") === "1") return;
     if (envFlag("FIXTURE_BAD_INIT_RPC") === "1") {

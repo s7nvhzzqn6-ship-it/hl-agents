@@ -1,6 +1,14 @@
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { HttpError, type HostEvent, type PluginRuntimeStatus } from "@hl/contracts";
+import { promisify } from "node:util";
+import {
+  HttpError,
+  type HostEvent,
+  type PluginLeaseResult,
+  type PluginRuntimeStatus,
+  type PluginStoppedReason,
+} from "@hl/contracts";
 import {
   PluginRegistry,
   pluginKind,
@@ -55,6 +63,51 @@ function pathInside(root: string, target: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
+const execFileAsync = promisify(execFile);
+const RSS_CACHE_TTL_MS = 5_000;
+
+function kbToMb(raw: string): number | undefined {
+  const kb = Number(raw.replace(/[^\d.]/g, ""));
+  if (!Number.isFinite(kb) || kb < 0) return undefined;
+  return Math.round(kb / 1024);
+}
+
+async function readProcessRssMb(pid: number): Promise<number | undefined> {
+  try {
+    if (process.platform === "linux") {
+      const raw = await readFile(`/proc/${pid}/status`, "utf8");
+      const match = /^VmRSS:\s+(\d+)\s+kB/m.exec(raw);
+      if (!match) return undefined;
+      return kbToMb(match[1]!);
+    }
+    if (process.platform === "darwin") {
+      const { stdout } = await execFileAsync("ps", ["-o", "rss=", "-p", String(pid)], {
+        timeout: 2_000,
+      });
+      return kbToMb(stdout.trim());
+    }
+    if (process.platform === "win32") {
+      const { stdout } = await execFileAsync(
+        "tasklist",
+        ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"],
+        { timeout: 2_000, windowsHide: true },
+      );
+      for (const line of stdout.split(/\r?\n/)) {
+        if (!line.trim() || line.startsWith("INFO:")) continue;
+        const fields = line.match(/"([^"]*)"/g);
+        if (!fields || fields.length < 5) continue;
+        const memory = fields[4]!.replace(/"/g, "").trim();
+        if (!memory.endsWith("K")) continue;
+        return kbToMb(memory);
+      }
+      return undefined;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 宿主插件服务：仓库（声明/状态）+ Supervisor（进程运行时）的装配层 */
 export class PluginService implements PluginFacade {
   private readonly options: PluginServiceOptions;
@@ -64,6 +117,7 @@ export class PluginService implements PluginFacade {
   private readonly builtins = new Map<string, BuiltinPluginDescriptor>();
   private readonly registeredSpecs = new Map<string, SupervisedPluginSpec>();
   private readonly legacyExecutor: PluginExecutor | undefined;
+  private readonly rssCache = new Map<number, { at: number; rssMb?: number }>();
   private syncChain: Promise<void> = Promise.resolve();
   private closed = false;
 
@@ -95,10 +149,50 @@ export class PluginService implements PluginFacade {
     });
   }
 
+  private supervisorStats(pluginId: string): {
+    status: PluginRuntimeStatus;
+    error?: string;
+    stoppedReason?: PluginStoppedReason;
+    pid?: number;
+    lastActivityAt?: number;
+    idleTimeoutMs: number;
+  } | undefined {
+    if (!this.supervisor.has(pluginId)) return undefined;
+    try {
+      return this.supervisor.stats(pluginId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private runtimeFromStats(
+    status: PluginRuntimeStatus,
+    stats?: {
+      status: PluginRuntimeStatus;
+      error?: string;
+      stoppedReason?: PluginStoppedReason;
+      pid?: number;
+      lastActivityAt?: number;
+      idleTimeoutMs: number;
+    },
+    error?: string,
+  ): NonNullable<PluginRecord["runtime"]> {
+    const resolvedError = error ?? stats?.error;
+    return {
+      status,
+      ...(resolvedError ? { error: resolvedError } : {}),
+      ...(stats?.stoppedReason ? { stoppedReason: stats.stoppedReason } : {}),
+      ...(stats?.pid !== undefined ? { pid: stats.pid } : {}),
+      ...(stats?.lastActivityAt !== undefined ? { lastActivityAt: stats.lastActivityAt } : {}),
+      ...(stats?.idleTimeoutMs !== undefined ? { idleTimeoutMs: stats.idleTimeoutMs } : {}),
+    };
+  }
+
   private applyRuntimeStatus(pluginId: string, status: PluginRuntimeStatus, error?: string): void {
     const record = this.registry.get(pluginId);
     if (record) {
-      record.runtime = error ? { status, error } : { status };
+      const stats = this.supervisorStats(pluginId);
+      record.runtime = this.runtimeFromStats(status, stats, error);
     }
     this.options.onHostEvent?.({
       type: "plugin.status",
@@ -120,6 +214,13 @@ export class PluginService implements PluginFacade {
   }> {
     const record = this.registry.get(input.pluginId);
     const kind = record ? pluginKind(record) : "legacy";
+    if (record?.disabled === true) {
+      return {
+        ok: false,
+        content: "插件已停用",
+        error: { code: "PLUGIN_DISABLED", message: "插件已停用", retryable: false },
+      };
+    }
     if (kind === "builtin" || kind === "external") {
       if (!record || !record.trusted || record.error) {
         return {
@@ -245,6 +346,7 @@ export class PluginService implements PluginFacade {
       for (const record of this.registry.list()) {
         const kind = pluginKind(record);
         if (kind !== "builtin" && kind !== "external") continue;
+        if (record.disabled === true) continue;
         if (!record.trusted || record.error) continue;
         const spec = this.buildSupervisorSpec(record);
         if (spec) desired.set(record.manifest.id, spec);
@@ -320,6 +422,118 @@ export class PluginService implements PluginFacade {
     return ok;
   }
 
+  async setDisabled(id: string, disabled: boolean): Promise<boolean> {
+    const record = this.registry.get(id);
+    if (!record) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    const kind = pluginKind(record);
+    if (kind === "legacy") {
+      throw new HttpError(409, "PLUGIN_NOT_V2", "legacy plugin cannot be disabled");
+    }
+    const ok = await this.registry.setDisabled(id, disabled);
+    if (!ok) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    await this.syncSupervisor();
+    return true;
+  }
+
+  async stop(id: string): Promise<void> {
+    const record = this.registry.get(id);
+    if (!record) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    if (record.disabled === true) {
+      throw new HttpError(403, "PLUGIN_DISABLED", "插件已停用");
+    }
+    if (this.supervisor.has(id)) {
+      await this.supervisor.stop(id, "manual");
+      const stats = this.supervisorStats(id);
+      record.runtime = this.runtimeFromStats("stopped", stats);
+      return;
+    }
+    record.runtime = {
+      ...(record.runtime ?? { status: "stopped" }),
+      status: "stopped",
+      stoppedReason: "manual",
+    };
+  }
+
+  async lease(
+    id: string,
+    action: "acquire" | "renew" | "release",
+    leaseId?: string,
+  ): Promise<PluginLeaseResult | { ok: true }> {
+    const record = this.registry.get(id);
+    if (!record) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    const kind = pluginKind(record);
+    if (kind === "legacy") {
+      throw new HttpError(409, "PLUGIN_NOT_V2", "legacy plugin has no lease");
+    }
+    if (record.disabled === true) {
+      throw new HttpError(403, "PLUGIN_DISABLED", "插件已停用");
+    }
+    if (!record.trusted || record.error) {
+      throw new HttpError(403, "PLUGIN_NOT_TRUSTED", "plugin is not trusted");
+    }
+    if (action === "acquire") {
+      if (!this.supervisor.has(id)) await this.syncSupervisor();
+      try {
+        const lease = this.supervisor.acquireLease(id);
+        return { leaseId: lease.leaseId, ttlMs: lease.ttlMs };
+      } catch (error) {
+        if (error instanceof PluginSupervisorError && error.code === "PLUGIN_UNKNOWN") {
+          throw new HttpError(409, "PLUGIN_UNAVAILABLE", "plugin runtime is not registered");
+        }
+        throw error;
+      }
+    }
+    if (action === "renew") {
+      if (typeof leaseId !== "string" || !leaseId) {
+        throw new HttpError(404, "PLUGIN_LEASE_EXPIRED", "插件会话已过期");
+      }
+      const ok = this.supervisor.has(id) ? this.supervisor.renewLease(id, leaseId) : false;
+      if (!ok) throw new HttpError(404, "PLUGIN_LEASE_EXPIRED", "插件会话已过期");
+      return { ok: true };
+    }
+    if (action === "release") {
+      if (typeof leaseId === "string" && leaseId && this.supervisor.has(id)) {
+        this.supervisor.releaseLease(id, leaseId);
+      }
+      return { ok: true };
+    }
+    throw new HttpError(400, "INVALID_LEASE_ACTION", "invalid lease action");
+  }
+
+  private async readRssCached(pid: number): Promise<number | undefined> {
+    const now = Date.now();
+    const cached = this.rssCache.get(pid);
+    if (cached && now - cached.at < RSS_CACHE_TTL_MS) return cached.rssMb;
+    const rssMb = await readProcessRssMb(pid);
+    this.rssCache.set(pid, { at: Date.now(), rssMb });
+    if (this.rssCache.size > 64) {
+      const cutoff = Date.now() - RSS_CACHE_TTL_MS;
+      for (const [key, entry] of this.rssCache) {
+        if (entry.at < cutoff) this.rssCache.delete(key);
+      }
+    }
+    return rssMb;
+  }
+
+  async refreshStats(): Promise<void> {
+    const records = this.registry.list().filter((record) => {
+      const kind = pluginKind(record);
+      return (kind === "builtin" || kind === "external") && this.supervisor.has(record.manifest.id);
+    });
+    await Promise.all(
+      records.map(async (record) => {
+        const stats = this.supervisorStats(record.manifest.id);
+        if (!stats) return;
+        const runtime = this.runtimeFromStats(stats.status, stats);
+        if (stats.pid !== undefined && stats.status !== "stopped" && stats.status !== "failed") {
+          const rssMb = await this.readRssCached(stats.pid);
+          if (rssMb !== undefined) runtime.rssMb = rssMb;
+        }
+        record.runtime = runtime;
+      }),
+    );
+  }
+
   visibleFor(botId: string): PluginRecord[] {
     return this.registry.visibleFor(botId);
   }
@@ -353,6 +567,9 @@ export class PluginService implements PluginFacade {
   async rpc(id: string, method: string, params: unknown): Promise<unknown> {
     const record = this.registry.get(id);
     if (!record) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    if (record.disabled === true) {
+      throw new HttpError(403, "PLUGIN_DISABLED", "插件已停用");
+    }
     if (!record.trusted || record.error) {
       throw new HttpError(403, "PLUGIN_NOT_TRUSTED", "plugin is not trusted");
     }
@@ -366,6 +583,9 @@ export class PluginService implements PluginFacade {
   async restart(id: string): Promise<void> {
     const record = this.registry.get(id);
     if (!record) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    if (record.disabled === true) {
+      throw new HttpError(403, "PLUGIN_DISABLED", "插件已停用");
+    }
     const kind = pluginKind(record);
     if (kind === "legacy") {
       throw new HttpError(409, "PLUGIN_NOT_V2", "legacy plugin cannot be restarted");
@@ -403,6 +623,9 @@ export class PluginService implements PluginFacade {
   ): Promise<{ content: Buffer; contentType: string } | null> {
     const record = this.registry.get(id);
     if (!record) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    if (record.disabled === true) {
+      throw new HttpError(403, "PLUGIN_DISABLED", "插件已停用");
+    }
     if (!record.trusted || record.error) {
       throw new HttpError(403, "PLUGIN_NOT_TRUSTED", "plugin is not trusted");
     }

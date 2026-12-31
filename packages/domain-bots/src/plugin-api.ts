@@ -1,6 +1,6 @@
 import type { PluginRecord } from "./plugin-registry.ts";
 import { HttpError } from "@hl/contracts";
-import type { PluginView } from "@hl/contracts";
+import type { PluginLeaseResult, PluginView } from "@hl/contracts";
 
 interface Ctx {
   plugins: {
@@ -13,6 +13,14 @@ interface Ctx {
     restart?(id: string): Promise<void>;
     logs?(id: string): string[];
     readUiAsset?(id: string, relPath: string): Promise<{ content: Buffer; contentType: string } | null>;
+    setDisabled?(id: string, disabled: boolean): Promise<boolean>;
+    stop?(id: string): Promise<void>;
+    lease?(
+      id: string,
+      action: "acquire" | "renew" | "release",
+      leaseId?: string,
+    ): Promise<{ leaseId?: string; ttlMs?: number; ok?: boolean }>;
+    refreshStats?(): Promise<void>;
   };
 }
 
@@ -31,6 +39,7 @@ function views(ctx: Ctx): PluginView[] {
     ...(record.manifest.icon ? { icon: record.manifest.icon } : {}),
     kind: record.kind ?? "legacy",
     trusted: record.trusted,
+    disabled: record.disabled === true,
     enabledFor: record.enabledFor ?? [],
     tools: record.contribution.tools.map((t) => t.name),
     uiApi: record.uiApi ?? [],
@@ -38,6 +47,15 @@ function views(ctx: Ctx): PluginView[] {
     ...(record.ui ? { ui: record.ui } : {}),
     status: record.runtime?.status ?? "stopped",
     ...(record.runtime?.error ? { runtimeError: record.runtime.error } : {}),
+    ...(record.runtime?.stoppedReason ? { stoppedReason: record.runtime.stoppedReason } : {}),
+    ...(record.runtime?.pid !== undefined ? { pid: record.runtime.pid } : {}),
+    ...(record.runtime?.rssMb !== undefined ? { rssMb: record.runtime.rssMb } : {}),
+    ...(record.runtime?.lastActivityAt !== undefined
+      ? { lastActivityAt: record.runtime.lastActivityAt }
+      : {}),
+    ...(record.runtime?.idleTimeoutMs !== undefined
+      ? { idleTimeoutMs: record.runtime.idleTimeoutMs }
+      : {}),
     ...(record.error ? { error: record.error } : {}),
   }));
 }
@@ -119,6 +137,49 @@ export const pluginApi = {
   ): Promise<{ content: Buffer; contentType: string } | null> {
     return this.plugins.readUiAsset ? await this.plugins.readUiAsset(id, relPath) : null;
   },
+
+  async pluginSetGlobalEnabled(this: Ctx, id: string, enabled: boolean): Promise<PluginView[]> {
+    assertId(id);
+    if (!this.plugins.setDisabled) {
+      throw new HttpError(501, "PLUGIN_DISABLE_UNSUPPORTED", "plugin global enable is not supported");
+    }
+    const ok = await this.plugins.setDisabled(id, !enabled);
+    if (!ok) throw new HttpError(404, "PLUGIN_NOT_FOUND", "plugin not found");
+    return views(this);
+  },
+
+  async pluginStop(this: Ctx, id: string): Promise<PluginView[]> {
+    assertId(id);
+    if (!this.plugins.stop) {
+      throw new HttpError(501, "PLUGIN_STOP_UNSUPPORTED", "plugin stop is not supported");
+    }
+    await this.plugins.stop(id);
+    return views(this);
+  },
+
+  async pluginLease(
+    this: Ctx,
+    id: string,
+    action: "acquire" | "renew" | "release",
+    leaseId?: string,
+  ): Promise<PluginLeaseResult | { ok: true }> {
+    assertId(id);
+    if (!this.plugins.lease) {
+      throw new HttpError(501, "PLUGIN_LEASE_UNSUPPORTED", "plugin lease is not supported");
+    }
+    const result = await this.plugins.lease(id, action, leaseId);
+    if (action === "acquire") {
+      if (typeof result.leaseId !== "string" || typeof result.ttlMs !== "number") {
+        throw new HttpError(500, "PLUGIN_LEASE_INVALID", "invalid lease result");
+      }
+      return { leaseId: result.leaseId, ttlMs: result.ttlMs };
+    }
+    return { ok: true };
+  },
+
+  async pluginRefreshStats(this: Ctx): Promise<void> {
+    await this.plugins.refreshStats?.();
+  },
 };
 
 export interface PluginApi {
@@ -131,4 +192,12 @@ export interface PluginApi {
   pluginRestart(id: string): Promise<PluginView[]>;
   pluginLogs(id: string): string[];
   pluginReadUiAsset(id: string, relPath: string): Promise<{ content: Buffer; contentType: string } | null>;
+  pluginSetGlobalEnabled(id: string, enabled: boolean): Promise<PluginView[]>;
+  pluginStop(id: string): Promise<PluginView[]>;
+  pluginLease(
+    id: string,
+    action: "acquire" | "renew" | "release",
+    leaseId?: string,
+  ): Promise<PluginLeaseResult | { ok: true }>;
+  pluginRefreshStats(): Promise<void>;
 }

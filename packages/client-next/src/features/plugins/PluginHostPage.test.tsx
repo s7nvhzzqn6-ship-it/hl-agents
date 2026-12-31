@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { PluginView } from "@hl/contracts";
@@ -28,6 +28,8 @@ const MOCK_KEYS = [
   "pluginList",
   "pluginSetTrusted",
   "pluginRestart",
+  "pluginStop",
+  "pluginLease",
   "pluginLogs",
   "pluginRpc",
 ] as const;
@@ -50,6 +52,7 @@ function plugin(overrides: Partial<PluginView> & { id: string }): PluginView {
     description: "",
     kind: "builtin",
     trusted: true,
+    disabled: false,
     enabledFor: [],
     tools: [],
     uiApi: [],
@@ -80,9 +83,13 @@ function renderHost(pluginId: string) {
 
 beforeEach(() => {
   savedDescriptors = new Map(MOCK_KEYS.map((key) => [key, Object.getOwnPropertyDescriptor(apiRecord, key)]));
+  mockApi("pluginLease", async (_id: string, action: string) =>
+    action === "release" ? { ok: true } : { leaseId: "lease-1", ttlMs: 30000 },
+  );
 });
 
 afterEach(() => {
+  cleanup();
   for (const key of MOCK_KEYS) {
     const descriptor = savedDescriptors.get(key);
     if (descriptor) Object.defineProperty(apiRecord, key, descriptor);
@@ -192,5 +199,90 @@ describe("PluginHostPage", () => {
     renderHost("missing");
     expect(await screen.findByText("未找到插件")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /返回插件列表/ }).length).toBeGreaterThan(0);
+  });
+
+  it("acquires a plugin lease on mount and releases it on unmount", async () => {
+    const lease = mockApi("pluginLease", async (_id: string, action: string) =>
+      action === "release" ? { ok: true } : { leaseId: "lease-1", ttlMs: 30000 },
+    );
+    mockApi("pluginList", async () => ({
+      plugins: [
+        plugin({
+          id: "smart-home",
+          name: "智能家居",
+          kind: "builtin",
+          ui: { mode: "component" },
+          status: "ready",
+        }),
+      ],
+    }));
+
+    const view = renderHost("smart-home");
+    expect(await screen.findByTestId("smart-home-ui")).toBeInTheDocument();
+    await waitFor(() => expect(lease).toHaveBeenCalledWith("smart-home", "acquire"));
+
+    view.unmount();
+    await waitFor(() => expect(lease).toHaveBeenCalledWith("smart-home", "release", "lease-1"));
+  });
+
+  it("does not acquire a lease for legacy, disabled, or untrusted plugins", async () => {
+    const lease = mockApi("pluginLease", async (_id: string, action: string) =>
+      action === "release" ? { ok: true } : { leaseId: "lease-1", ttlMs: 30000 },
+    );
+    mockApi("pluginList", async () => ({
+      plugins: [
+        plugin({
+          id: "smart-home",
+          name: "智能家居",
+          kind: "builtin",
+          ui: { mode: "component" },
+          disabled: true,
+          status: "stopped",
+        }),
+      ],
+    }));
+
+    renderHost("smart-home");
+    expect(await screen.findByText("插件已停用")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "启动" })).not.toBeInTheDocument();
+    await waitFor(() => expect(lease).not.toHaveBeenCalled());
+  });
+
+  it("shows a stopped card for a manually stopped plugin and starts it", async () => {
+    const running = plugin({
+      id: "smart-home",
+      name: "智能家居",
+      kind: "builtin",
+      icon: "home",
+      ui: { mode: "component" },
+      status: "ready",
+    });
+    let current = [
+      plugin({
+        ...running,
+        status: "stopped",
+        stoppedReason: "manual",
+      }),
+    ];
+    mockApi("pluginList", async () => ({ plugins: current }));
+    const lease = mockApi("pluginLease", async (_id: string, action: string) =>
+      action === "release" ? { ok: true } : { leaseId: "lease-1", ttlMs: 30000 },
+    );
+    const restart = mockApi("pluginRestart", async () => {
+      current = [running];
+      return { plugins: current };
+    });
+
+    renderHost("smart-home");
+    expect(await screen.findByText("插件已停止")).toBeInTheDocument();
+    expect(screen.getByText("插件进程已手动停止，点击启动重新加载。")).toBeInTheDocument();
+    expect(screen.queryByTestId("smart-home-ui")).not.toBeInTheDocument();
+    expect(lease).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(screen.getByTestId("plugin-stopped-card")).getByRole("button", { name: "启动" }),
+    );
+    await waitFor(() => expect(restart).toHaveBeenCalledWith("smart-home"));
+    expect(await screen.findByTestId("smart-home-ui")).toBeInTheDocument();
   });
 });

@@ -129,6 +129,12 @@ export function createPluginServer(definition: PluginDefinition, io: PluginIo): 
       respond(id, { ok: true, ts: Date.now() });
       return;
     }
+    if (method === PLUGIN_METHODS.shutdown) {
+      // 先回复宿主，再触发优雅退出，确保响应先冲刷出去
+      respond(id, { ok: true });
+      setTimeout(() => shutdown(0), 0);
+      return;
+    }
     if (method === PLUGIN_METHODS.initialize) {
       const input = isRecord(params) ? params : {};
       const pluginId = typeof input.pluginId === "string" ? input.pluginId : "unknown";
@@ -223,7 +229,7 @@ export function createPluginServer(definition: PluginDefinition, io: PluginIo): 
     }
   };
 
-  const shutdown = (code = 0): void => {
+  function shutdown(code = 0): void {
     if (closed) return;
     closed = true;
     io.input.off("data", onData);
@@ -235,9 +241,9 @@ export function createPluginServer(definition: PluginDefinition, io: PluginIo): 
       .catch((error) => log("shutdown failed:", error))
       .finally(() => {
         // 给 stdout 一点时间冲刷后再退出
-        setTimeout(finish, 10);
+        setTimeout(finish, 20);
       });
-  };
+  }
 
   io.input.setEncoding?.("utf8");
   io.input.on("data", onData);

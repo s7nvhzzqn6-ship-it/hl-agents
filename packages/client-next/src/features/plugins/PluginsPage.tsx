@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { FileText, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { FileText, Play, Plus, RefreshCw, RotateCw, Square, Trash2 } from "lucide-react";
 import type { PluginView } from "@hl/contracts";
 import { useActiveBot, useHostEvent } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
@@ -20,12 +20,14 @@ import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
 import { PluginLogsModal } from "./PluginLogsModal.tsx";
 import {
   errorMessage,
+  formatRssMb,
   KIND_LABEL,
   PLUGINS_KEY,
   PluginIcon,
   PluginStatusBadge,
   pluginApi,
   pluginDisplayName,
+  stoppedReasonLabel,
   type PluginListData,
 } from "./shared.tsx";
 
@@ -234,6 +236,22 @@ export function PluginsPage() {
               const busy = busyKey !== null;
               const name = pluginDisplayName(plugin);
               const restarting = busyKey === `restart:${plugin.id}`;
+              const isV2 = plugin.kind !== "legacy";
+              const stopReasonHint =
+                !plugin.disabled && plugin.status === "stopped"
+                  ? stoppedReasonLabel(plugin.stoppedReason)
+                  : null;
+              const rssText = formatRssMb(plugin.rssMb);
+              const runningInfo =
+                !plugin.disabled && plugin.status === "ready" && (rssText !== null || plugin.pid !== undefined)
+                  ? {
+                      memory:
+                        rssText !== null
+                          ? `运行中 · ${rssText}`
+                          : `运行中${plugin.pid !== undefined ? ` · PID ${plugin.pid}` : ""}`,
+                      pid: rssText !== null && plugin.pid !== undefined ? `PID ${plugin.pid}` : null,
+                    }
+                  : null;
               return (
                 <Card key={plugin.id} className="p-4" data-testid={`plugin-card-${plugin.id}`}>
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
@@ -249,6 +267,8 @@ export function PluginsPage() {
                           <Badge tone="outline">{KIND_LABEL[plugin.kind] ?? plugin.kind}</Badge>
                           <Badge tone="neutral">v{plugin.version}</Badge>
                           <PluginStatusBadge status={plugin.status} />
+                          {plugin.disabled ? <Badge tone="neutral">已停用</Badge> : null}
+                          {stopReasonHint ? <Badge tone="outline">{stopReasonHint}</Badge> : null}
                           <Badge tone={plugin.trusted ? "success" : "warning"}>
                             {plugin.trusted ? "已信任" : "未信任"}
                           </Badge>
@@ -263,6 +283,12 @@ export function PluginsPage() {
                         </div>
                         {plugin.description ? (
                           <p className="text-[12px] leading-5 text-[var(--text-2)]">{plugin.description}</p>
+                        ) : null}
+                        {runningInfo ? (
+                          <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] leading-4 text-[var(--text-3)]">
+                            <span>{runningInfo.memory}</span>
+                            {runningInfo.pid ? <span>{runningInfo.pid}</span> : null}
+                          </div>
                         ) : null}
                         <div className="flex items-start gap-1.5 text-[11.5px] leading-4 text-[var(--text-3)]">
                           <span className="shrink-0 font-medium">工具</span>
@@ -289,6 +315,25 @@ export function PluginsPage() {
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                      {isV2 ? (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-[var(--text-3)]">
+                            {plugin.disabled ? "插件已停用" : "启用插件"}
+                          </span>
+                          <Switch
+                            checked={!plugin.disabled}
+                            disabled={busy}
+                            aria-label={`${plugin.disabled ? "启用" : "停用"}插件 ${plugin.name}`}
+                            onCheckedChange={(checked) =>
+                              void run(
+                                `global:${plugin.id}`,
+                                () => pluginApi.pluginSetGlobalEnabled(plugin.id, checked),
+                                checked ? `已启用 ${name}` : `已停用 ${name}`,
+                              )
+                            }
+                          />
+                        </div>
+                      ) : null}
                       {botId ? (
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] text-[var(--text-3)]">当前 Bot 启用</span>
@@ -312,10 +357,47 @@ export function PluginsPage() {
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={busy}
+                          disabled={busy || plugin.disabled}
+                          title={plugin.disabled ? "插件已停用" : undefined}
                           onClick={() => void navigate(`/plugins/${encodeURIComponent(plugin.id)}`)}
                         >
                           打开
+                        </Button>
+                      ) : null}
+                      {isV2 && !plugin.disabled && plugin.status === "stopped" ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={<Play size={12} />}
+                          disabled={busy}
+                          loading={busyKey === `restart:${plugin.id}`}
+                          onClick={() =>
+                            void run(
+                              `restart:${plugin.id}`,
+                              () => pluginApi.pluginRestart(plugin.id),
+                              `已启动 ${name}`,
+                            )
+                          }
+                        >
+                          启动
+                        </Button>
+                      ) : null}
+                      {isV2 && !plugin.disabled && (plugin.status === "ready" || plugin.status === "starting" || plugin.status === "restarting") ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={<Square size={12} />}
+                          disabled={busy}
+                          loading={busyKey === `stop:${plugin.id}`}
+                          onClick={() =>
+                            void run(
+                              `stop:${plugin.id}`,
+                              () => pluginApi.pluginStop(plugin.id),
+                              `已停止 ${name}`,
+                            )
+                          }
+                        >
+                          停止
                         </Button>
                       ) : null}
                       {plugin.status === "failed" ? (

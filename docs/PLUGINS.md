@@ -129,6 +129,15 @@ runPlugin(createPlugin());
 - 状态变化通过 `plugin.status` SSE 事件推送：`stopped | starting | ready | restarting | failed`。
 - 宿主关闭时 `shutdownAll()` 清理全部子进程。
 
+### 空闲自动停止与 UI 租约（按需占用资源）
+
+- 插件后端**懒启动**：宿主启动时不创建进程；首次工具调用、UI RPC 或打开插件界面时才拉起。
+- **空闲自动停止**：默认 `idleTimeoutMs = 60_000`（可配置，0 关闭）。没有在途请求、队列为空且没有活跃 UI 租约时，从最后一次用户活动（工具调用 / UI RPC / 租约获取、续期、释放）开始计时；心跳 `ping` 不算活动。到点后向插件发送协议方法 `shutdown`（SDK 先回复 `{ok:true}`，执行 `onShutdown` 后 `exit(0)`），宽限期后仍未退出则强杀。预期停止记为 `stopped`（`stoppedReason: "idle"`），不计入崩溃与熔断；下次调用自动冷启动。
+- **UI 租约**：插件宿主页打开期间 `POST /api/plugins/:id/lease` 获取租约（TTL 30s，每 10s 续期，卸载时释放；标签页崩溃时租约自动过期）。租约只保活、不启动进程；页面关闭后释放租约，60s 后进程自动退出释放内存。
+- **手动停止**：插件中心「停止」→ `POST /api/plugins/:id/stop`，优雅停止并标记 `stoppedReason: "manual"`；插件宿主页显示“插件已停止”与「启动」按钮，不自动重启。`POST /api/plugins/:id/restart` 同时承担启动语义。
+- **全局启用/停用**（v2 内置/外置插件）：`PATCH /api/plugins/:id/enabled` `{ enabled }`；停用后不注入工具与提示词、不可打开 UI、进程停止、`rpc/restart/lease` 返回 403 `PLUGIN_DISABLED`；重新启用后恢复工具与入口，仍为懒启动。
+- **资源可观测**：`PluginView` 提供 `disabled`、`stoppedReason`、`pid`、`rssMb`（宿主按平台 best-effort 读取并缓存 5s）、`lastActivityAt`、`idleTimeoutMs`。
+
 ## 5. 数据与状态
 
 - 每个插件拥有独立数据目录 `<dataDir>/plugin-data/<id>/`（默认 `~/.hl/web/plugin-data/<id>/`），在 `initialize` 前创建，重启后保留；卸载默认保留数据。
@@ -181,7 +190,10 @@ const registry = { "smart-home": lazy(() => import("./smart-home/index.tsx")) };
 | `PATCH /api/plugins/:id/trust` | `{ trusted }`；外置插件未信任时界面与工具都不可用 |
 | `PATCH /api/plugins/:id/enable` | `{ botId, enabled }`；只控制 AI 工具注入，不影响用户打开插件 UI |
 | `POST /api/plugins/:id/rpc` | `{ method, params }` → `{ ok: true, result }`；方法必须在 `uiApi` 中 |
-| `POST /api/plugins/:id/restart` | 手动重试/重启插件进程 |
+| `POST /api/plugins/:id/restart` | 手动重试/启动/重启插件进程 |
+| `POST /api/plugins/:id/stop` | 手动优雅停止插件进程（`stoppedReason: "manual"`） |
+| `PATCH /api/plugins/:id/enabled` | `{ enabled }` 全局启用/停用（v2 插件）；停用后工具/入口/进程全部停止 |
+| `POST /api/plugins/:id/lease` | UI 租约 `{ action: "acquire" \| "renew" \| "release", leaseId? }` |
 | `GET /api/plugins/:id/logs` | `{ logs: string[] }` |
 | `GET /api/plugins/:id/ui/*` | iframe 插件静态资源 |
 

@@ -77,6 +77,7 @@ export const PLUGIN_METHODS = {
   ping: "ping",
   toolCall: "tools/call",
   uiCall: "ui/call",
+  shutdown: "shutdown",
 } as const;
 
 /** 插件 → 宿主的通知方法名 */

@@ -1,7 +1,7 @@
 import { Component, Suspense, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, FileText, RefreshCw, RotateCw, Wrench } from "lucide-react";
+import { ArrowLeft, FileText, Play, RefreshCw, RotateCw, Square, Wrench } from "lucide-react";
 import type { PluginView } from "@hl/contracts";
 import { useHostEvent } from "../../core/index.ts";
 import { Badge, Button, Card, EmptyState, ErrorState, LoadingState } from "../../ui/kit/index.ts";
@@ -18,8 +18,10 @@ import {
   PluginStatusBadge,
   pluginApi,
   pluginDisplayName,
+  stoppedReasonLabel,
   type PluginListData,
 } from "./shared.tsx";
+import { usePluginLease } from "./usePluginLease.ts";
 
 class PluginUiErrorBoundary extends Component<
   { children: ReactNode; onReload: () => void },
@@ -77,6 +79,8 @@ export function PluginHostPage() {
   });
   const plugins = pluginsQuery.data?.plugins ?? [];
   const plugin = plugins.find((item) => item.id === pluginId) ?? null;
+
+  usePluginLease(plugin);
 
   useEffect(() => {
     setBoundaryKey(0);
@@ -160,6 +164,85 @@ export function PluginHostPage() {
   }
 
   function renderPluginBody(current: PluginView): ReactNode {
+    if (current.disabled) {
+      return (
+        <CenteredCard>
+          <div className="space-y-3" data-testid="plugin-disabled-card">
+            <div className="flex items-center gap-2">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] text-[var(--text-2)]">
+                <PluginIcon token={current.icon} size={17} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-[var(--text-1)]">插件已停用</div>
+                <div className="text-[11.5px] text-[var(--text-3)]">
+                  {KIND_LABEL[current.kind] ?? current.kind}插件 · v{current.version}
+                </div>
+              </div>
+            </div>
+            <p className="text-[12px] leading-5 text-[var(--text-2)]">
+              该插件已在全局停用，不会注入工具或启动进程。请前往插件应用中心启用。
+            </p>
+            <div className="flex justify-end">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<ArrowLeft size={13} />}
+                onClick={() => void navigate("/plugins")}
+              >
+                在插件应用中心启用
+              </Button>
+            </div>
+          </div>
+        </CenteredCard>
+      );
+    }
+
+    if (
+      current.kind !== "legacy" &&
+      current.status === "stopped" &&
+      current.stoppedReason === "manual"
+    ) {
+      const starting = busyKey === "start";
+      return (
+        <CenteredCard>
+          <div className="space-y-3" data-testid="plugin-stopped-card">
+            <div className="flex items-center gap-2">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] text-[var(--text-2)]">
+                <PluginIcon token={current.icon} size={17} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-[var(--text-1)]">插件已停止</div>
+                <div className="text-[11.5px] text-[var(--text-3)]">
+                  {KIND_LABEL[current.kind] ?? current.kind}插件 · v{current.version}
+                </div>
+              </div>
+            </div>
+            <p className="text-[12px] leading-5 text-[var(--text-2)]">
+              插件进程已手动停止，点击启动重新加载。
+            </p>
+            <div className="flex justify-end">
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Play size={13} />}
+                disabled={busy}
+                loading={starting}
+                onClick={() => {
+                  void run(
+                    "start",
+                    () => pluginApi.pluginRestart(current.id),
+                    `已启动 ${pluginDisplayName(current)}`,
+                  ).then(() => queryClient.invalidateQueries({ queryKey: PLUGINS_KEY }));
+                }}
+              >
+                启动
+              </Button>
+            </div>
+          </div>
+        </CenteredCard>
+      );
+    }
+
     const needsTrust = current.kind !== "builtin" && !current.trusted;
     if (needsTrust) {
       return (
@@ -329,6 +412,12 @@ export function PluginHostPage() {
           <div className="flex min-w-0 items-center gap-1.5">
             <h1 className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-1)]">{name}</h1>
             {plugin ? <PluginStatusBadge status={plugin.status} /> : null}
+            {plugin?.disabled ? <Badge tone="neutral">已停用</Badge> : null}
+            {plugin && !plugin.disabled && plugin.status === "stopped" && stoppedReasonLabel(plugin.stoppedReason) ? (
+              <Badge tone="outline" title={stoppedReasonLabel(plugin.stoppedReason) ?? undefined}>
+                {stoppedReasonLabel(plugin.stoppedReason)}
+              </Badge>
+            ) : null}
             {plugin && plugin.kind !== "builtin" ? (
               <Badge tone={plugin.trusted ? "success" : "warning"}>
                 {plugin.trusted ? "已信任" : "未信任"}
@@ -343,7 +432,43 @@ export function PluginHostPage() {
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {plugin?.status === "failed" ? (
+          {plugin && !plugin.disabled && plugin.kind !== "legacy" && plugin.status === "stopped" && plugin.stoppedReason === "manual" ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Play size={12} />}
+              disabled={busy}
+              loading={busyKey === "start"}
+              onClick={() => {
+                void run(
+                  "start",
+                  () => pluginApi.pluginRestart(plugin.id),
+                  `已启动 ${pluginDisplayName(plugin)}`,
+                ).then(() => queryClient.invalidateQueries({ queryKey: PLUGINS_KEY }));
+              }}
+            >
+              启动
+            </Button>
+          ) : null}
+          {plugin && !plugin.disabled && plugin.kind !== "legacy" && (plugin.status === "ready" || plugin.status === "starting" || plugin.status === "restarting") ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Square size={12} />}
+              disabled={busy}
+              loading={busyKey === "stop"}
+              onClick={() => {
+                void run(
+                  "stop",
+                  () => pluginApi.pluginStop(plugin.id),
+                  `已停止 ${pluginDisplayName(plugin)}`,
+                ).then(() => queryClient.invalidateQueries({ queryKey: PLUGINS_KEY }));
+              }}
+            >
+              停止
+            </Button>
+          ) : null}
+          {plugin?.status === "failed" && !plugin.disabled ? (
             <>
               <Button
                 variant="secondary"

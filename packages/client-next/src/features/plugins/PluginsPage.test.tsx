@@ -22,7 +22,10 @@ const MOCK_KEYS = [
   "pluginUninstall",
   "pluginSetTrusted",
   "pluginSetEnabled",
+  "pluginSetGlobalEnabled",
   "pluginRestart",
+  "pluginStop",
+  "pluginLease",
   "pluginLogs",
   "pluginRpc",
 ] as const;
@@ -45,6 +48,7 @@ function plugin(overrides: Partial<PluginView> & { id: string }): PluginView {
     description: "",
     kind: "legacy",
     trusted: true,
+    disabled: false,
     enabledFor: [],
     tools: [],
     uiApi: [],
@@ -200,5 +204,119 @@ describe("PluginsPage", () => {
     await waitFor(() => expect(restart).toHaveBeenCalledWith("notes"));
     await waitFor(() => expect(screen.queryByText("失败")).not.toBeInTheDocument());
     expect(screen.getByText("运行中")).toBeInTheDocument();
+  });
+
+  it("toggles global enable for v2 plugins and disables open when globally disabled", async () => {
+    const running = plugin({
+      id: "smart-home",
+      name: "智能家居",
+      kind: "builtin",
+      hasUi: true,
+      ui: { mode: "component" },
+      status: "ready",
+      enabledFor: ["main"],
+    });
+    let current = [running];
+    mockApi("pluginList", async () => ({ plugins: current }));
+    const setGlobal = mockApi(
+      "pluginSetGlobalEnabled",
+      async (_id: string, enabled: boolean) => {
+        current = [
+          {
+            ...running,
+            disabled: !enabled,
+            status: enabled ? ("ready" as const) : ("stopped" as const),
+            stoppedReason: enabled ? undefined : ("manual" as const),
+          },
+        ];
+        return { plugins: current };
+      },
+    );
+
+    renderPage();
+    const card = await screen.findByTestId("plugin-card-smart-home");
+    const openButton = within(card).getByRole("button", { name: "打开" });
+    expect(openButton).not.toBeDisabled();
+
+    fireEvent.click(within(card).getByRole("switch", { name: "停用插件 智能家居" }));
+    await waitFor(() => expect(setGlobal).toHaveBeenCalledWith("smart-home", false));
+
+    const disabledCard = await screen.findByTestId("plugin-card-smart-home");
+    expect(within(disabledCard).getByText("已停用")).toBeInTheDocument();
+    expect(within(disabledCard).getByRole("button", { name: "打开" })).toBeDisabled();
+    expect(within(disabledCard).getByRole("switch", { name: "启用插件 智能家居" })).toBeInTheDocument();
+    expect(within(disabledCard).queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
+    expect(within(disabledCard).queryByRole("button", { name: "启动" })).not.toBeInTheDocument();
+  });
+
+  it("stops a running v2 plugin and starts it again after it is stopped", async () => {
+    const running = plugin({
+      id: "smart-home",
+      name: "智能家居",
+      kind: "builtin",
+      hasUi: true,
+      ui: { mode: "component" },
+      status: "ready",
+      enabledFor: ["main"],
+    });
+    let current = [running];
+    mockApi("pluginList", async () => ({ plugins: current }));
+    const stop = mockApi("pluginStop", async () => {
+      current = [{ ...running, status: "stopped", stoppedReason: "manual" }];
+      return { plugins: current };
+    });
+    const restart = mockApi("pluginRestart", async () => {
+      current = [{ ...running, status: "ready" }];
+      return { plugins: current };
+    });
+
+    renderPage();
+    const card = await screen.findByTestId("plugin-card-smart-home");
+    fireEvent.click(within(card).getByRole("button", { name: "停止" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith("smart-home"));
+
+    const stoppedCard = await screen.findByTestId("plugin-card-smart-home");
+    expect(within(stoppedCard).getByText("已停止")).toBeInTheDocument();
+    expect(within(stoppedCard).getByText("手动停止")).toBeInTheDocument();
+    expect(within(stoppedCard).queryByRole("button", { name: "停止" })).not.toBeInTheDocument();
+    expect(within(stoppedCard).getByRole("button", { name: "打开" })).toBeInTheDocument();
+
+    fireEvent.click(within(stoppedCard).getByRole("button", { name: "启动" }));
+    await waitFor(() => expect(restart).toHaveBeenCalledWith("smart-home"));
+    const restartedCard = await screen.findByTestId("plugin-card-smart-home");
+    expect(within(restartedCard).getByText("运行中")).toBeInTheDocument();
+  });
+
+  it("shows stopped reason hints and runtime memory info for v2 plugins", async () => {
+    mockApi("pluginList", async () => ({
+      plugins: [
+        plugin({
+          id: "smart-home",
+          name: "智能家居",
+          kind: "builtin",
+          hasUi: false,
+          status: "ready",
+          rssMb: 45,
+          pid: 1234,
+        }),
+        plugin({
+          id: "ext-idle",
+          name: "空闲插件",
+          kind: "external",
+          status: "stopped",
+          stoppedReason: "idle",
+        }),
+      ],
+    }));
+
+    renderPage();
+    const runningCard = await screen.findByTestId("plugin-card-smart-home");
+    expect(within(runningCard).getByText("运行中 · 45 MB")).toBeInTheDocument();
+    expect(within(runningCard).getByText("PID 1234")).toBeInTheDocument();
+
+    const idleCard = screen.getByTestId("plugin-card-ext-idle");
+    expect(within(idleCard).getByText("已停止")).toBeInTheDocument();
+    expect(within(idleCard).getByText("空闲自动停止")).toBeInTheDocument();
+    expect(within(idleCard).getByRole("button", { name: "启动" })).toBeInTheDocument();
   });
 });

@@ -9,7 +9,13 @@ import {
   type TrustPolicy,
 } from "@hl/agent-core";
 import type { Tool } from "@hl/agent-core";
-import type { PluginKind, PluginRuntimeStatus, PluginUiMode, PluginUiView } from "@hl/contracts";
+import type {
+  PluginKind,
+  PluginRuntimeStatus,
+  PluginStoppedReason,
+  PluginUiMode,
+  PluginUiView,
+} from "@hl/contracts";
 
 /**
  * 插件仓库（P2）。
@@ -58,8 +64,18 @@ export interface PluginRecord {
   ui?: PluginUiView;
   /** 插件 UI 允许调用的 RPC 方法白名单 */
   uiApi?: string[];
+  /** 全局停用（v2 内置/外置插件）；停用后不贡献工具、不可打开、进程停止 */
+  disabled?: boolean;
   /** 运行时状态（由宿主插件服务更新） */
-  runtime?: { status: PluginRuntimeStatus; error?: string };
+  runtime?: {
+    status: PluginRuntimeStatus;
+    error?: string;
+    stoppedReason?: PluginStoppedReason;
+    pid?: number;
+    rssMb?: number;
+    lastActivityAt?: number;
+    idleTimeoutMs?: number;
+  };
 }
 
 export interface PluginExecutor {
@@ -97,11 +113,20 @@ export interface PluginFacade {
   restart?(id: string): Promise<void>;
   logs?(id: string): string[];
   readUiAsset?(id: string, relPath: string): Promise<{ content: Buffer; contentType: string } | null>;
+  setDisabled?(id: string, disabled: boolean): Promise<boolean>;
+  stop?(id: string): Promise<void>;
+  lease?(
+    id: string,
+    action: "acquire" | "renew" | "release",
+    leaseId?: string,
+  ): Promise<{ leaseId?: string; ttlMs?: number; ok?: boolean }>;
+  refreshStats?(): Promise<void>;
 }
 
 interface PluginStateEntry {
   trusted?: boolean;
   enabledFor?: string[];
+  disabled?: boolean;
 }
 
 type PluginStateMap = Record<string, PluginStateEntry>;
@@ -248,6 +273,7 @@ export class PluginRegistry implements PluginFacade {
       if (Array.isArray(entry.enabledFor) && entry.enabledFor.every((v) => typeof v === "string")) {
         normalized.enabledFor = entry.enabledFor as string[];
       }
+      if (typeof entry.disabled === "boolean") normalized.disabled = entry.disabled;
       state[id] = normalized;
     }
     return state;
@@ -339,6 +365,8 @@ export class PluginRegistry implements PluginFacade {
     };
     if (saved && Array.isArray(saved.enabledFor)) record.enabledFor = [...saved.enabledFor];
     else delete record.enabledFor;
+    if (saved && typeof saved.disabled === "boolean") record.disabled = saved.disabled;
+    else delete record.disabled;
     return record;
   }
 
@@ -445,6 +473,7 @@ export class PluginRegistry implements PluginFacade {
         },
         trusted: saved?.trusted === true,
         ...(saved && Array.isArray(saved.enabledFor) ? { enabledFor: [...saved.enabledFor] } : {}),
+        ...(saved && typeof saved.disabled === "boolean" ? { disabled: saved.disabled } : {}),
         kind: "external",
         ...(uiContribution ? { ui: pluginUiView(uiContribution, "iframe") } : {}),
         ...(Array.isArray(contributes?.uiApi) ? { uiApi: [...(contributes.uiApi as string[])] } : {}),
@@ -588,11 +617,27 @@ export class PluginRegistry implements PluginFacade {
     return true;
   }
 
+  /** 全局启用/停用（仅 v2 内置/外置插件；legacy 返回 false） */
+  async setDisabled(id: string, disabled: boolean): Promise<boolean> {
+    this.fileFor(id); // 校验 id 格式，拒绝路径穿越
+    const record = this.records.get(id);
+    if (!record) return false;
+    const kind = pluginKind(record);
+    if (kind !== "builtin" && kind !== "external") return false;
+    record.disabled = disabled;
+    const entry = (this.state[id] ??= {});
+    entry.disabled = disabled;
+    await this.saveState();
+    this.notify();
+    return true;
+  }
+
   /** 某 Bot 实际可见且可用的插件记录 */
   visibleFor(botId: string): PluginRecord[] {
     const result: PluginRecord[] = [];
     for (const record of this.records.values()) {
       if (record.error) continue;
+      if (record.disabled === true) continue;
       if (record.enabledFor && !record.enabledFor.includes(botId)) continue;
       result.push(record);
     }
