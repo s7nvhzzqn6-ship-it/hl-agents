@@ -1080,3 +1080,57 @@ test("delegate_task + ActionGate：worker 触发待确认 → 用户批准 → �
     await rm(gateDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }
 });
+
+test("delegate_task: writeScopes 同时拦截 bash 内联解释器脚本写范围外文件", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-inline-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "inline_write_outside",
+            name: "bash",
+            arguments: JSON.stringify({
+              command: "python3 -c \"open('outside/dyn.txt','w').write('x')\"",
+            }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "已完成" }, { type: "done", stopReason: "end" }],
+    ]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "只在 src/a 内写", mode: "execute", writeScopes: ["src/a"] },
+      {
+        turnId: "turn-inline-scope",
+        runId: "run-inline-scope",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-inline-scope",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    const secondWorkerRequest = JSON.stringify(exec.requests[1]?.messages);
+    assert.match(secondWorkerRequest, /WRITE_SCOPE_VIOLATION/);
+    assert.match(secondWorkerRequest, /outside\/dyn\.txt/);
+    await assert.rejects(() => access(path.join(workspace, "outside", "dyn.txt")));
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});

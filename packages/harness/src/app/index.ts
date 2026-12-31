@@ -71,6 +71,7 @@ function bashWriteTargets(command: string): string[] {
   const patterns = [
     /(?:^|[\s;|&(])(?:>>?|tee(?:\s+-a)?\s+)\s*(['"]?)([^\s'"|;&)]+)\1/g,
     /(?:^|[\s;|&(])(?:touch|mkdir(?:\s+-p)?|rm(?:\s+-[rf]+)?|cp(?:\s+-[rf]+)?|mv)\s+(?:-[^\s]+\s+)*['"]?([^\s'"|;&)]+)/g,
+    /(?:^|[\s;|&(])(?:sed\s+-i\S*\s+|curl\s+[^|;&]*?-o\s+|wget\s+[^|;&]*?-O\s+|dd\s+[^|;&]*?of=)['"]?([^\s'"|;&)]+)/g,
   ];
   for (const pattern of patterns) {
     for (const match of command.matchAll(pattern)) {
@@ -110,6 +111,32 @@ function workerScopeViolation(
       if (target.includes("://")) continue;
       if (!pathAllowedInScopes(target, scopes, workspace)) {
         return `bash 命令试图写入 ${target}，不在允许的写入范围（${scopes.join("、")}）内`;
+      }
+    }
+    // 内联解释器脚本（python -c / node -e / heredoc）动态写文件：尽可能检查其中的路径字面量，
+    // 无法确认目标时宁可拒绝，避免绕过 writeScopes 写坏并行任务的文件。
+    const inlineInterpreter = /\b(?:python3?|node|deno|bun|ruby|perl|php)\b/i.test(record.command);
+    const writeSignal =
+      /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|write_text|write_bytes|shutil\.(?:copy\w*|move)|os\.(?:remove|unlink|rename|replace)|fs\.(?:unlink|rm|rename|mkdir)|file_put_contents|File\.write)\b|open\s*\([^)]*['"][wax][b+]?['"]/i.test(
+        record.command,
+      );
+    if (inlineInterpreter && writeSignal) {
+      const quoted = [...record.command.matchAll(/(['"`])([^'"`\n]{1,240})\1/g)]
+        .map((match) => match[2] ?? "")
+        .filter(
+          (value) =>
+            value &&
+            !/^https?:\/\//i.test(value) &&
+            !/^[a-z]+$/i.test(value) &&
+            (/[\\/]/.test(value) || /\.[a-z0-9]{1,8}$/i.test(value)),
+        );
+      if (quoted.length === 0) {
+        return `bash 内联解释器脚本包含写文件操作，但无法确认目标在允许的写入范围（${scopes.join("、")}）内`;
+      }
+      for (const target of quoted) {
+        if (!pathAllowedInScopes(target, scopes, workspace)) {
+          return `bash 内联解释器脚本可能写入 ${target}，不在允许的写入范围（${scopes.join("、")}）内`;
+        }
       }
     }
     return undefined;
