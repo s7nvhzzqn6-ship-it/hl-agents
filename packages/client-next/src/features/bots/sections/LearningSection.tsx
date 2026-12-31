@@ -25,6 +25,7 @@ import {
   LearningCapabilityGaps,
   LearningDeadLetters,
   LearningDiagnosis,
+  LearningHelperAssets,
   LearningImprovements,
   LearningPreferences,
   LearningPromotions,
@@ -287,6 +288,43 @@ export function LearningSection({ botId, models }: { botId: string; models: stri
               ))}
             </div>
           </div>
+
+          {view.effect.comparison ? (
+            <div>
+              <div className="mb-2 text-[12px] font-medium text-[var(--text-2)]">
+                召回前后效率对比
+                <span className="font-normal text-[var(--text-3)]">
+                  {" "}
+                  （最近 100 轮轨迹的粗粒度统计，非严格因果）
+                </span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ["有召回/规则注入", view.effect.comparison.withRecall],
+                    ["无召回/规则注入", view.effect.comparison.withoutRecall],
+                  ] as const
+                ).map(([label, stat]) => (
+                  <div
+                    key={label}
+                    className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
+                  >
+                    <div className="text-[11.5px] text-[var(--text-3)]">{label}（{stat.turns} 轮）</div>
+                    {stat.turns === 0 ? (
+                      <div className="mt-1 text-[11.5px] text-[var(--text-3)]">暂无轨迹</div>
+                    ) : (
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11.5px] tabular-nums text-[var(--text-2)]">
+                        <span>平均 {stat.avgSteps} 步</span>
+                        <span>{stat.avgToolCalls} 次工具</span>
+                        <span>{(stat.avgDurationMs / 1000).toFixed(1)} 秒</span>
+                        <span>成功率 {Math.round(stat.successRate * 100)}%</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -295,6 +333,7 @@ export function LearningSection({ botId, models }: { botId: string; models: stri
         busy={busy}
         onDismiss={(id) => actionMutation.mutate({ kind: "dismissGap", id })}
       />
+      <LearningHelperAssets items={view.helperAssets ?? []} />
       <LearningImprovements items={view.improvements} />
       <LearningDiagnosis items={view.diagnosis} />
       <LearningRules

@@ -492,3 +492,69 @@ test("skills: 技能已加载后，普通 python 读文件/解析结果不被脚
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("skills: 已加载技能资产的 # skill-asset 标记可放行临时脚本门禁，未标记仍被拦", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-asset-gate-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-asset-gate-ws-"));
+  try {
+    await mkdir(path.join(root, "device", "assets"), { recursive: true });
+    await writeFile(
+      path.join(root, "device", "SKILL.md"),
+      skillMarkdown("device", ["device"], ["commands:", "  - ndclish"]),
+    );
+    await writeFile(path.join(root, "device", "assets", "run.sh"), "#!/bin/sh\necho asset\n");
+    const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
+    await registry.refresh();
+    const inlineScript = "python3 - <<'PY'\nprint('device')\nPY";
+    const provider = new ScriptedProvider([
+      [{ type: "tool_call", id: "load1", name: "skill_load", input: { name: "device" } }],
+      [
+        {
+          type: "tool_call",
+          id: "asset1",
+          name: "bash",
+          input: { command: `# skill-asset: device/run.sh\n${inlineScript}` },
+        },
+      ],
+      [{ type: "tool_call", id: "plain1", name: "bash", input: { command: inlineScript } }],
+      [{ type: "text", delta: "done" }],
+    ]);
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 8,
+        maxToolCalls: 16,
+        configPath: null,
+      },
+      provider,
+      allowBash: false,
+      skillMenu: registry.menuText(["device"]),
+      skillRegistry: registry,
+      enabledSkills: ["device"],
+      skillTools: createSkillTools(registry, { enabledIds: ["device"] }),
+    });
+    const results: Array<{ id: string; code?: string }> = [];
+    for await (const event of runtime.run("跑设备脚本", new AbortController().signal)) {
+      if (event.type === "tool_result") {
+        results.push({ id: event.call.id, code: event.result.error?.code });
+      }
+    }
+    assert.equal(results.find((item) => item.id === "load1")?.code, undefined);
+    assert.equal(
+      results.find((item) => item.id === "asset1")?.code,
+      "PERMISSION",
+      "asset marker should bypass script guard and reach bash",
+    );
+    assert.equal(
+      results.find((item) => item.id === "plain1")?.code,
+      "SKILL_SCRIPT_PREFERRED",
+      "without asset marker the inline script guard still blocks",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

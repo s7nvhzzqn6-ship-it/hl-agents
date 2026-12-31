@@ -3,7 +3,7 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { createProvider, ProviderError, transcribeAudio } from "@hl/ai";
-import { ensureVideoTestSample } from "@hl/harness";
+import { ensureVideoTestSample, inspectWorkspaceJobs, markWorkspaceJobNotified } from "@hl/harness";
 import { cacheMissOf, cacheReadOf } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort, Usage } from "@hl/ai";
 import { mergeUsage, normalizeUsage } from "@hl/ai";
@@ -469,6 +469,8 @@ export class BotManager {
   private closing = false;
   /** 后台任务（整合、知识库维护等）：close 必须等它们全部结束 */
   private readonly backgroundTasks = new Set<Promise<unknown>>();
+  /** 后台子代理状态文件串行队列（按 botId） */
+  private readonly backgroundWorkerChains = new Map<string, Promise<unknown>>();
   private readonly states = new Map<string, ConversationState>();
   /** conversation.json 保留的完整 Turn 数；更早记录只在 log.jsonl（随 runtime 设置更新） */
   private turnRetentionValue = turnRetention();
@@ -950,6 +952,15 @@ export class BotManager {
     });
     this.startDelegationDeadlineSweep();
     this.startSelfImprovementWorker();
+    this.startBackgroundJobRecovery();
+    this.track(
+      this.recoverBackgroundWorkers().catch((error: unknown) => {
+        this.logger?.({
+          event: "web.subagent.recover_failed",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }),
+    );
   }
 
   /** 首次升级后为已有 Bot 绑定默认自动化（每个 Bot 只补一次，之后尊重用户删除/停用） */
@@ -1674,6 +1685,353 @@ export class BotManager {
         });
       }),
     );
+  }
+
+  /** 后台命令任务完成后把结果写回对话；Bot 空闲时发起新回合继续处理 */
+  deliverBackgroundJobResult(
+    botId: string,
+    info: import("@hl/harness").JobFinishedInfo,
+  ): void {
+    const state = this.states.get(botId);
+    if (!state) return;
+    const statusLabel = info.status === "done" ? "已完成" : info.stopped ? "已停止" : "失败";
+    const output = info.output.trim().slice(-2_000);
+    const lines = [
+      `[后台命令任务结果] 任务 ${info.jobId} ${statusLabel}` +
+        (info.exitCode !== undefined ? `（exit ${info.exitCode}）` : "") +
+        "。",
+      `命令：${info.command.replace(/\s+/g, " ").slice(0, 240)}`,
+      "输出摘要（末尾片段）：",
+      output || "（无输出）",
+      ...(info.truncated ? ["（输出过长，仅展示末尾片段；完整内容在 .hl/jobs/" + info.jobId + "/output.log）"] : []),
+      "",
+      "这是后台命令任务完成通知，不是用户新指令；请核对输出并按原任务继续处理或向用户汇报，不要忽略失败退出码。",
+    ];
+    const logger = this.logger;
+    this.track(
+      this.startTurn(botId, lines.join("\n"), `job-${info.jobId}`, {
+        forceNew: true,
+        displayInput: `后台命令任务${statusLabel}（${info.jobId}）`,
+      }).catch((error: unknown) => {
+        logger?.({
+          event: "web.job.background_deliver_failed",
+          botId,
+          jobId: info.jobId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }),
+    );
+  }
+
+  /**
+   * 宿主重启后恢复后台命令任务通知：扫描各本地/WSL 工作区 `.hl/jobs`，
+   * 对未通知的已完成任务补发结果；仍在运行的任务继续轮询直至结束。
+   * remote 工作区的 job 不在此恢复（连接可能尚未就绪）。
+   */
+  private startBackgroundJobRecovery(): void {
+    for (const state of this.states.values()) {
+      const env = state.profile.workspaceEnv ?? "windows";
+      if (env === "remote") continue;
+      const workspace = runtimeWorkspace(state.profile.workspace, env);
+      this.track(
+        this.watchRecoveredJobs(state.record.botId, workspace).catch((error: unknown) => {
+          this.logger?.({
+            event: "web.job.recover_failed",
+            botId: state.record.botId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      );
+    }
+  }
+
+  private async watchRecoveredJobs(botId: string, workspace: string): Promise<void> {
+    const delivered = new Set<string>();
+    const deadline = Date.now() + 2 * 60 * 60_000;
+    while (!this.closing && Date.now() < deadline) {
+      const jobs = await inspectWorkspaceJobs(workspace).catch(() => []);
+      const now = Date.now();
+      let hasRunning = false;
+      for (const job of jobs) {
+        if (job.notified) continue;
+        if (now - job.createdAt > 24 * 60 * 60_000) continue;
+        if (job.status === "running") {
+          hasRunning = true;
+          continue;
+        }
+        if (delivered.has(job.jobId)) continue;
+        delivered.add(job.jobId);
+        await markWorkspaceJobNotified(workspace, job.jobId);
+        const output = await readFile(
+          path.join(workspace, ".hl", "jobs", job.jobId, "output.log"),
+          "utf8",
+        ).catch(() => "");
+        this.deliverBackgroundJobResult(botId, {
+          jobId: job.jobId,
+          command: job.command,
+          status: job.status,
+          ...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
+          ...(job.stopped ? { stopped: true } : {}),
+          output,
+          truncated: output.length > 4_000,
+          createdAt: job.createdAt,
+          environment: job.environment,
+        });
+      }
+      if (!hasRunning) break;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+  }
+
+  /** 子代理写出的脚本候选：按内容累计次数，重复出现的沉淀为可复用 helper 资产。 */
+  async recordWorkerHelperAsset(
+    botId: string,
+    asset: import("@hl/harness").DelegateHelperAsset,
+  ): Promise<void> {
+    const content = asset.content.trim();
+    if (!content || content.length > 16 * 1024) return;
+    const dir = path.join(this.registry.root, botId, "learning");
+    const file = path.join(dir, "helper-assets.json");
+    type HelperAssetRecord = {
+      id: string;
+      name: string;
+      path: string;
+      content: string;
+      count: number;
+      workers: string[];
+      firstSeenAt: string;
+      lastSeenAt: string;
+    };
+    try {
+      let records: HelperAssetRecord[] = [];
+      try {
+        const raw = JSON.parse(await readFile(file, "utf8")) as { assets?: unknown };
+        if (Array.isArray(raw.assets)) records = raw.assets as HelperAssetRecord[];
+      } catch {
+        records = [];
+      }
+      const hash = createHash("sha256").update(content).digest("hex").slice(0, 12);
+      const name = path.basename(asset.path.replace(/\\/g, "/"));
+      const now = new Date().toISOString();
+      const existing = records.find((item) => item.id === hash);
+      if (existing) {
+        existing.count += 1;
+        existing.lastSeenAt = now;
+        existing.path = asset.path;
+        if (!existing.workers.includes(asset.workerId)) {
+          existing.workers = [...existing.workers.slice(-9), asset.workerId];
+        }
+      } else {
+        records.push({
+          id: hash,
+          name,
+          path: asset.path,
+          content,
+          count: 1,
+          workers: [asset.workerId],
+          firstSeenAt: now,
+          lastSeenAt: now,
+        });
+      }
+      records = records
+        .sort((left, right) => right.lastSeenAt.localeCompare(left.lastSeenAt))
+        .slice(0, 20);
+      await mkdir(dir, { recursive: true });
+      await atomicWrite(file, JSON.stringify({ assets: records }, null, 2));
+      this.logger?.({
+        event: "web.delegate.helper_asset",
+        botId,
+        name,
+        count: existing?.count ?? 1,
+        reusable: (existing?.count ?? 1) >= 2,
+      });
+    } catch (error) {
+      this.logger?.({
+        event: "web.delegate.helper_asset_error",
+        botId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private backgroundWorkerFile(botId: string): string {
+    return path.join(this.registry.root, botId, "learning", "background-workers.json");
+  }
+
+  private mutateBackgroundWorkers(
+    botId: string,
+    mutate: (
+      workers: Array<{
+        workerId: string;
+        mode: string;
+        tier: string;
+        model: string;
+        task: string;
+        status: string;
+        startedAt: string;
+        updatedAt: string;
+      }>,
+    ) => void,
+  ): Promise<void> {
+    const previous = this.backgroundWorkerChains.get(botId) ?? Promise.resolve();
+    const task = previous.then(async () => {
+      const file = this.backgroundWorkerFile(botId);
+      let workers: Array<{
+        workerId: string;
+        mode: string;
+        tier: string;
+        model: string;
+        task: string;
+        status: string;
+        startedAt: string;
+        updatedAt: string;
+      }> = [];
+      try {
+        const raw = JSON.parse(await readFile(file, "utf8")) as { workers?: unknown };
+        if (Array.isArray(raw.workers)) workers = raw.workers as typeof workers;
+      } catch {
+        workers = [];
+      }
+      mutate(workers);
+      await mkdir(path.dirname(file), { recursive: true });
+      await atomicWrite(file, JSON.stringify({ workers: workers.slice(-30) }, null, 2));
+    });
+    this.backgroundWorkerChains.set(botId, task.catch(() => undefined));
+    return task;
+  }
+
+  /** 记录后台子代理启动（宿主重启后据此补偿提示未完成任务）。 */
+  async recordBackgroundWorkerStart(
+    botId: string,
+    record: import("@hl/harness").DelegateBackgroundRecord,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    await this.mutateBackgroundWorkers(botId, (workers) => {
+      const index = workers.findIndex((worker) => worker.workerId === record.workerId);
+      const next = {
+        workerId: record.workerId,
+        mode: record.mode,
+        tier: record.tier,
+        model: record.model,
+        task: record.task,
+        status: "running",
+        startedAt: now,
+        updatedAt: now,
+      };
+      if (index >= 0) workers[index] = next;
+      else workers.push(next);
+    }).catch(() => undefined);
+  }
+
+  /** 更新后台子代理最终状态。 */
+  async recordBackgroundWorkerEnd(
+    botId: string,
+    end: import("@hl/harness").DelegateBackgroundEnd,
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    await this.mutateBackgroundWorkers(botId, (workers) => {
+      const target = workers.find((worker) => worker.workerId === end.workerId);
+      if (target) {
+        target.status = end.status;
+        target.updatedAt = now;
+      }
+    }).catch(() => undefined);
+  }
+
+  /** 宿主重启后：上一次进程遗留的 running 后台子任务无法续跑，注入中断提示让 Bot 检查产物/重试。 */
+  private async recoverBackgroundWorkers(): Promise<void> {
+    for (const state of this.states.values()) {
+      const botId = state.record.botId;
+      const file = this.backgroundWorkerFile(botId);
+      let workers: Array<{
+        workerId: string;
+        mode: string;
+        tier: string;
+        model: string;
+        task: string;
+        status: string;
+        startedAt: string;
+        updatedAt: string;
+      }> = [];
+      try {
+        const raw = JSON.parse(await readFile(file, "utf8")) as { workers?: unknown };
+        if (Array.isArray(raw.workers)) workers = raw.workers as typeof workers;
+      } catch {
+        continue;
+      }
+      const stale = workers.filter((worker) => {
+        if (worker.status !== "running") return false;
+        const at = Date.parse(worker.startedAt);
+        return Number.isFinite(at) && Date.now() - at < 24 * 60 * 60_000;
+      });
+      if (stale.length === 0) continue;
+      await this.mutateBackgroundWorkers(botId, (list) => {
+        for (const worker of list) {
+          if (worker.status === "running") {
+            worker.status = "interrupted";
+            worker.updatedAt = new Date().toISOString();
+          }
+        }
+      }).catch(() => undefined);
+      for (const worker of stale) {
+        const lines = [
+          `[后台子任务中断] 宿主重启前后台子任务 ${worker.workerId}（${worker.mode === "research" ? "只读调研" : "执行"}，模型 ${worker.model}）尚未完成，结果未返回。`,
+          `原任务：${worker.task}`,
+          "请检查工作区已有产物，判断是继续补做、重新派发还是向用户说明中断原因；不要直接声称该任务已完成。",
+        ];
+        const logger = this.logger;
+        this.track(
+          this.startTurn(botId, lines.join("\n"), `subagent-interrupted-${worker.workerId}`, {
+            forceNew: true,
+            displayInput: `后台子任务中断（${worker.workerId}）`,
+          }).catch((error: unknown) => {
+            logger?.({
+              event: "web.subagent.interrupted_notify_failed",
+              botId,
+              workerId: worker.workerId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }),
+        );
+      }
+    }
+  }
+
+  /** 读取已沉淀为可复用（出现 ≥2 次）的子代理脚本资产（含内容，用于附带进技能草稿）。 */
+  async helperAssetsFor(
+    botId: string,
+  ): Promise<Array<{ name: string; path: string; content: string; count: number; chars: number; updatedAt: string }>> {
+    const file = path.join(this.registry.root, botId, "learning", "helper-assets.json");
+    try {
+      const raw = JSON.parse(await readFile(file, "utf8")) as {
+        assets?: Array<{ name?: unknown; path?: unknown; content?: unknown; count?: unknown; lastSeenAt?: unknown }>;
+      };
+      if (!Array.isArray(raw.assets)) return [];
+      return raw.assets
+        .filter(
+          (item) =>
+            typeof item.name === "string" &&
+            typeof item.content === "string" &&
+            typeof item.count === "number" &&
+            item.count >= 2,
+        )
+        .map((item) => ({
+          name: item.name as string,
+          path: typeof item.path === "string" ? item.path : item.name as string,
+          content: item.content as string,
+          count: item.count as number,
+          chars: (item.content as string).length,
+          updatedAt: typeof item.lastSeenAt === "string" ? item.lastSeenAt : "",
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async listReusableHelperAssets(
+    botId: string,
+  ): Promise<Array<{ name: string; path: string; count: number; chars: number; updatedAt: string }>> {
+    return (await this.helperAssetsFor(botId)).map(({ content: _content, ...rest }) => rest);
   }
 
   /** 快模型解析：显式配置了快模型条目就用它，否则复用主模型（调用时关闭思考） */
@@ -3568,7 +3926,7 @@ export class BotManager {
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
     const config = await this.learningConfig.read(botId);
-    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, traces, diagnosis, improvements, capabilityGaps] =
+    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, allTraces, diagnosis, improvements, capabilityGaps, helperAssets] =
       await Promise.all([
         this.learningRules.list(botId).catch(() => []),
         this.learningPreferences.list(botId).catch(() => []),
@@ -3586,11 +3944,41 @@ export class BotManager {
         })),
         this.learning.readStats(botId).catch(() => ({ version: 1 as const, docs: {} })),
         this.knowledge.view(botId).catch(() => null),
-        listTraces(this.learning, botId, 10).catch(() => []),
+        listTraces(this.learning, botId, 100).catch(() => []),
         this.diagnosis.list(botId, 30).catch(() => []),
         this.improvements.list(botId, 40).catch(() => []),
         this.learning.listCapabilityGaps(botId).catch(() => []),
+        this.listReusableHelperAssets(botId).catch(() => []),
       ]);
+    const traces = allTraces.slice(0, 10);
+    const efficiencyOf = (items: typeof allTraces) => {
+      const turns = items.length;
+      if (turns === 0) {
+        return { turns: 0, avgSteps: 0, avgToolCalls: 0, avgDurationMs: 0, successRate: 0 };
+      }
+      const sum = (pick: (trace: (typeof allTraces)[number]) => number): number =>
+        items.reduce((total, trace) => total + pick(trace), 0);
+      return {
+        turns,
+        avgSteps: Math.round((sum((trace) => trace.steps) / turns) * 10) / 10,
+        avgToolCalls: Math.round((sum((trace) => trace.toolCalls) / turns) * 10) / 10,
+        avgDurationMs: Math.round(sum((trace) => trace.durationMs || 0) / turns),
+        successRate:
+          Math.round((items.filter((trace) => trace.status === "done").length / turns) * 100) / 100,
+      };
+    };
+    const withRecallTraces = allTraces.filter(
+      (trace) =>
+        (trace.lessons?.length ?? 0) > 0 ||
+        (trace.rules?.length ?? 0) > 0 ||
+        (trace.preferences?.length ?? 0) > 0,
+    );
+    const withoutRecallTraces = allTraces.filter(
+      (trace) =>
+        (trace.lessons?.length ?? 0) === 0 &&
+        (trace.rules?.length ?? 0) === 0 &&
+        (trace.preferences?.length ?? 0) === 0,
+    );
     const parsed = parseLearnedRules(this.soulCache.get(botId) ?? "");
     // 队列 payload 可能含用户原话；视图只暴露 Turn / 消息 id。
     const safeId = (value: unknown): string =>
@@ -3616,6 +4004,14 @@ export class BotManager {
         recalls: docStats.reduce((sum, entry) => sum + (entry.recalls ?? 0), 0),
         successes: docStats.reduce((sum, entry) => sum + (entry.successes ?? 0), 0),
         failures: docStats.reduce((sum, entry) => sum + (entry.failures ?? 0), 0),
+        ...(allTraces.length > 0
+          ? {
+              comparison: {
+                withRecall: efficiencyOf(withRecallTraces),
+                withoutRecall: efficiencyOf(withoutRecallTraces),
+              },
+            }
+          : {}),
       },
       rules: rules.map((rule) => ({
         id: rule.id,
@@ -3707,6 +4103,7 @@ export class BotManager {
         }),
       diagnosis,
       capabilityGaps,
+      helperAssets,
     };
   }
 

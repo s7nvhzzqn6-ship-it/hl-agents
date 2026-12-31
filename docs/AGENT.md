@@ -30,18 +30,22 @@
 | 字段 | 说明 |
 |---|---|
 | `task` | 自包含任务说明：目标、背景、约束、范围、验收标准、期望输出；续聊时写反馈或补充 |
-| `mode` | `research`（默认，只读调研，无 bash/写入，可并行）或 `execute`（读写/命令执行，全局串行） |
+| `mode` | `research`（默认，只读调研，无 bash/写入，可并行）或 `execute`（读写/命令执行；默认全局串行，声明互不重叠 `writeScopes` 时可并行） |
 | `tier` | `fast`（默认，执行模型）或 `strong`（升级用思考模型执行） |
 | `background` | `true` 时先返回 `workerId`，结果在本回合内等待并自动注入继续处理 |
 | `continueWorker` | 继续同一 worker 会话（带反馈打回、预算耗尽续跑），同一 worker 最多续聊 3 次 |
 | `files` | 相关文件/目录路径（只传路径，worker 自己读） |
+| `writeScopes` | `execute` 可选：相对工作区的写入范围（文件/目录路径，如 `src/a`、`docs/x.md`）；范围不重叠的执行子任务可并行，未声明或重叠时仍串行/良性拦截 |
+| `cancelWorker` | 要单独取消的后台子任务 `workerId`；只取消该子任务，不结束整个回合 |
 
 返回 `content` 为摘要/受阻说明，`meta.delegate` 带 `workerId`、`status`（`running/done/blocked/budget/error`）、`mode`、`tier`、`model`、步数与产物路径。
 
 关键规则：
 
 - 子代理不得再派生下级（不注册 `delegate_task`/`bot_delegate`，也不能用 `computer_task`）；`research` 仅注册 `risk === "read"` 的工具。
-- 同一时刻只允许一个 `execute` 子任务；已有执行任务时再次派发会被**良性忽略**并提示等待结果（不排队堆积）。
+- `execute` 默认全局串行：已有执行任务且写入范围冲突/未声明时，再次派发会被**良性忽略**并提示等待结果（不排队堆积，`meta.delegate.existing=true`）。若两个执行任务分别声明互不重叠的 `writeScopes`，可以并行；父子目录视为重叠。
+- 后台子任务可用 `delegate_task({ cancelWorker: "<workerId>" })` 单独取消，其他任务和当前回合不受影响。
+- 后台子任务的 running 记录持久化在 `<bot>/learning/background-workers.json`；宿主重启后，24 小时内未完成的旧任务会被标记为 interrupted，并注入一条「后台子任务中断」提示让 Bot 检查产物、补做或重试，而不是悄悄丢失。
 - 子任务返回 `blocked / budget / error` 时：
   - 工具结果附带自动调整指引；
   - 主模型第一次尝试收尾时运行时会注入「子任务未完成」提示，强制先调整继续（`runtime.delegate_recovery_nudge`）；
@@ -65,10 +69,12 @@
 
 工具：`job_start`、`job_status`、`job_output`、`job_wait`、`job_stop`、`job_list`。
 
-- `job_start` 立即返回 `jobId`，输出与退出码写入工作区 `.hl/jobs/<jobId>/`（`output.log`、`exit.txt`、`meta.json` 等），适合长构建/测试/扫描/等待类命令。
-- `job_wait` 最长可等待 300 秒，超时返回当前进度；不会自动注入完成通知，需主动查询或等待。
+- `job_start` 立即返回 `jobId`，输出与退出码写入工作区 `.hl/jobs/<jobId>/`（`output.log`、`exit.txt`、`meta.json`、`notified.txt`），适合长构建/测试/扫描/等待类命令。
+- 任务完成后宿主会自动收到 `onJobFinished` 通知并把结果写回 Bot 对话继续处理，无需一直轮询；若模型已经用 `job_wait` / `job_status` 等拿到终态，则不会重复唤醒（通过 `notified.txt` 去重）。
+- 宿主重启后会扫描各本机/WSL 工作区的 `.hl/jobs`：对未通知的已完成任务补发结果，仍在运行的任务继续轮询到结束（24 小时内；remote 工作区不参与恢复扫描）。
+- `job_wait` 最长可等待 300 秒，超时返回当前进度；主动查询与自动通知二选一即可，不会重复打扰。
 - 需要非交互命令，命令内 `exit` 只结束子 shell，不会跳过退出码落盘。
-- 支持本机（Git Bash）与 WSL 工作区；remote/节点工作区返回 `BACKGROUND_UNSUPPORTED`。
+- 支持本机（Git Bash）、WSL、以及 remote/节点工作区（经 SSH 或节点执行器远端后台运行）。
 - 任务的 `jobId` 形如 `job-...`；`delegate_task` 的 `workerId` 不是 shell job，不能用 `job_status` 查询。
 
 ## 5. 技能资产（script / template）
@@ -95,7 +101,9 @@
 - 深度复盘在发现反复失败、反复门禁拒绝、反复写一次性脚本时，可产出最多 2 条 `capabilityGaps`：`summary`、`missingCapability`、可选 `suggestedSkill`、必须来自轨迹的 `evidence`。
 - 记录到 `<bot>/learning/capability-gaps.json`，按内容去重并累计出现次数。
 - 学习页「能力缺口」卡片展示 open 项，可点击「忽略」调用 `POST /api/bots/:id/learning/capability-gaps/:gapId/dismiss` 标记忽略。
-- 目前能力缺口只记录与展示，自动转成技能草稿/技能资产仍由后续人工或复盘 runbook 流程完成。
+- 同一缺口重复出现（`count >= 2`）后，后台会自动以 `suggestedSkill`（或 `learned-gap-<id>`）创建五段式技能草稿并写回 `draftedSkill` 标记；学习页显示「已生成技能草稿 <name>」。
+- 子代理执行模式成功写出的脚本文件（`write` 到 `.sh/.py/.js/.ts/.ps1` 等）会记录到 `<bot>/learning/helper-assets.json`；同一内容出现 ≥2 次后成为可复用 helper 资产，在学习页「可复用脚本资产」展示，并在能力缺口生成技能草稿时按名称/关键词匹配附带为技能 `assets`。
+- 学习页「召回前后效率对比」统计最近 100 轮轨迹中有/无召回（经验/规则/偏好注入）的平均步数、工具调用数、耗时与成功率，用于粗粒度评估学习效果。
 
 ## 8. 上下文预算实时刷新
 
@@ -108,7 +116,7 @@
 | 现象 | 原因与处理 |
 |---|---|
 | `DELEGATE_REQUIRED` | 直接执行预算耗尽（≥4 次且累计 ≥30s，或 ≥6 次）；按提示调用 `delegate_task(mode="execute")` 分阶段执行 |
-| `DELEGATE_BUSY` / 重复派发提示 | 已有 execute 子任务运行中；等待结果，不要重复派发 |
+| `DELEGATE_BUSY` / 重复派发提示 | 已有 execute 子任务运行中且写入范围冲突；等待结果，或给互不重叠的并行任务分别声明 `writeScopes` |
 | 子代理返回 `budget` | 本轮子代理步数/工具数达到上限；`continueWorker` 续跑或拆小任务 |
 | 子代理返回 `blocked` | 任务受阻（缺少信息/权限/模式不匹配）；调整后重试，如 `research` 任务含命令时改用 `execute` |
 | `SKILL_WRAPPER_PREFERRED` | 使用了技能禁用写法/旧别名；按提示改用 `ndclish/ndopencli` 等封装命令 |

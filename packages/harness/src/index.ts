@@ -12,7 +12,10 @@ export {
   DELEGATE_WORKER_MAX_TOOL_CALLS,
 } from "./subagent/index.ts";
 export type {
+  DelegateBackgroundEnd,
+  DelegateBackgroundRecord,
   DelegateBackgroundResult,
+  DelegateHelperAsset,
   DelegateMode,
   DelegateProgressStep,
   DelegateProgressUpdate,
@@ -41,13 +44,17 @@ export type {
 export {
   createBashTool,
   createJobTools,
+  inspectWorkspaceJobs,
+  markWorkspaceJobNotified,
   JOB_LIST_TOOL_NAME,
   JOB_OUTPUT_TOOL_NAME,
   JOB_START_TOOL_NAME,
   JOB_STATUS_TOOL_NAME,
   JOB_STOP_TOOL_NAME,
   JOB_WAIT_TOOL_NAME,
+  type JobFinishedInfo,
   type JobToolsOptions,
+  type WorkspaceJobInfo,
   createRunScriptTool,
   createBrowserRuntime,
   createBrowserTool,

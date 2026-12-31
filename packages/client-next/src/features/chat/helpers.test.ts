@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import type { TurnView } from "@hl/contracts";
+import { applyRun } from "./helpers.ts";
+
+function runningTurn(): TurnView {
+  const now = Date.now();
+  return {
+    id: "turn-1",
+    botId: "main",
+    clientTurnId: "client-1",
+    status: "running",
+    startedAt: now,
+    user: { id: "u1", role: "user", content: "run task", createdAt: now },
+    tools: [],
+  };
+}
+
+describe("chat run helpers", () => {
+  it("applies tool_progress steps to the matching delegate_task card without disturbing other tools", () => {
+    let turn = runningTurn();
+    turn = applyRun(turn, {
+      type: "tool_call",
+      call: {
+        id: "call-delegate",
+        name: "delegate_task",
+        arguments: JSON.stringify({ task: "跑测试", mode: "execute" }),
+      },
+    });
+    turn = applyRun(turn, {
+      type: "tool_call",
+      call: { id: "call-other", name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+    });
+    turn = applyRun(turn, {
+      type: "tool_progress",
+      callId: "call-delegate",
+      name: "delegate_task",
+      content: "后台执行中",
+      steps: [
+        { name: "bash", state: "running", summary: "npm test", preview: "running" },
+        { name: "read", state: "done", summary: "a.txt" },
+      ],
+    });
+    const delegate = turn.tools.find((tool) => tool.callId === "call-delegate");
+    const other = turn.tools.find((tool) => tool.callId === "call-other");
+    expect(delegate?.steps).toHaveLength(2);
+    expect(delegate?.steps?.[0]).toMatchObject({
+      name: "bash",
+      state: "running",
+      summary: "npm test",
+      preview: "running",
+    });
+    expect(delegate?.steps?.[1]).toMatchObject({ name: "read", state: "done" });
+    expect(delegate?.preview).toBe("后台执行中");
+    expect(other?.steps).toBeUndefined();
+    // 最终 tool_result 仍会落 done 状态与预览，已收集的步骤保留
+    turn = applyRun(turn, {
+      type: "tool_result",
+      call: {
+        id: "call-delegate",
+        name: "delegate_task",
+        arguments: JSON.stringify({ task: "跑测试", mode: "execute" }),
+      },
+      result: { ok: true, content: "测试通过" },
+    });
+    const finished = turn.tools.find((tool) => tool.callId === "call-delegate");
+    expect(finished?.state).toBe("done");
+    expect(finished?.steps).toHaveLength(2);
+    expect(finished?.preview).toBe("测试通过");
+  });
+
+  it("ignores malformed tool_progress updates without crashing", () => {
+    let turn = runningTurn();
+    turn = applyRun(turn, {
+      type: "tool_call",
+      call: { id: "call-delegate", name: "delegate_task", arguments: "{}" },
+    });
+    const same = applyRun(turn, {
+      type: "tool_progress",
+      callId: "call-delegate",
+      name: "delegate_task",
+      steps: [{ name: "bash", state: "weird" }, { state: "done" }] as never,
+    });
+    const delegate = same.tools.find((tool) => tool.callId === "call-delegate");
+    expect(delegate?.steps).toHaveLength(1);
+    expect(delegate?.steps?.[0]).toMatchObject({ name: "bash", state: "error" });
+  });
+});

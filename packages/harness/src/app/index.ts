@@ -8,7 +8,10 @@ import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
 import {
   buildDelegateSystemPrompt,
   createDelegateTaskTool,
+  type DelegateBackgroundEnd,
+  type DelegateBackgroundRecord,
   type DelegateBackgroundResult,
+  type DelegateHelperAsset,
   type DelegateProgressUpdate,
   type DelegateTaskModel,
   type DelegateWorkerParams,
@@ -30,6 +33,7 @@ import {
   createWorkspaceSearchTool,
   createWriteTool,
   wslDistro,
+  type JobFinishedInfo,
   type VaultResolver,
   type VideoToolsOptions,
   type WorkspaceEnvironment,
@@ -98,6 +102,8 @@ export interface HarnessOptions {
     command: string,
     options: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
   ) => Promise<import("../remote/index.ts").ExecResult>;
+  /** 后台命令任务完成通知（宿主用来唤醒对话汇报结果） */
+  onJobFinished?: (info: JobFinishedInfo) => void | Promise<void>;
   /** destructive 工具执行前的宿主审批 */
   approveTool?: (request: {
     tool: import("@hl/agent-core").Tool;
@@ -111,6 +117,8 @@ export interface HarnessOptions {
     ctx: import("@hl/agent-core").ToolContext;
   }) => Promise<import("@hl/agent-core").ToolResult | null>;
   logger?: (event: Record<string, unknown>) => void;
+  /** 当前 Bot id（子代理 helper 资产归属等） */
+  botId?: string;
   /** Bot 人格（SOUL.md 内容）；注入 system prompt */
   persona?: string;
   /** Bot 核心记忆（MEMORY.md 内容）+ 文件路径；Bot 通过文件工具自行维护 */
@@ -172,6 +180,9 @@ export interface HarnessOptions {
     strong: DelegateTaskModel;
     /** 子代理模型调用的用量回调（宿主用来把子代理用量并入当前回合账本） */
     onUsage?: (call: UsageCall) => void;
+    /** 后台子代理启动/结束回调（宿主持久化状态，用于重启后补偿提示） */
+    onBackgroundStart?: (record: DelegateBackgroundRecord) => void;
+    onBackgroundEnd?: (end: DelegateBackgroundEnd) => void;
     /** 后台子代理完成回调（宿主用来唤醒对话并注入结果） */
     onBackgroundResult?: (result: DelegateBackgroundResult) => void | Promise<void>;
     /** 后台子代理用量回调（主回合可能已结束，需要宿主直接记账） */
@@ -180,6 +191,8 @@ export interface HarnessOptions {
     awaitInTurn?: boolean;
     /** 子代理实时步骤进度：宿主据此更新当前工具卡片并推送 SSE */
     onProgress?: (update: DelegateProgressUpdate) => void;
+    /** 子代理成功写出脚本文件时的回调（宿主沉淀可复用 helper 资产） */
+    onHelperAsset?: (asset: DelegateHelperAsset) => void;
     maxSteps?: number;
     maxToolCalls?: number;
     maxContextChars?: number;
@@ -569,6 +582,9 @@ export function createHarness(options: HarnessOptions): Harness {
     ...(options.workspaceEnv ? { workspaceEnv: options.workspaceEnv } : {}),
     ...(options.wslDistro ? { wslDistro: options.wslDistro } : {}),
     allowBash: options.allowBash,
+    ...(options.resolveRemote ? { resolveRemote: options.resolveRemote } : {}),
+    ...(options.execRemote ? { execRemote: options.execRemote } : {}),
+    ...(options.onJobFinished ? { onJobFinished: options.onJobFinished } : {}),
   })) {
     register(tool);
   }
@@ -813,7 +829,15 @@ export function createHarness(options: HarnessOptions): Harness {
       ...(delegateConfig.onBackgroundUsage
         ? { onBackgroundUsage: delegateConfig.onBackgroundUsage }
         : {}),
+      ...(delegateConfig.onBackgroundStart
+        ? { onBackgroundStart: delegateConfig.onBackgroundStart }
+        : {}),
+      ...(delegateConfig.onBackgroundEnd
+        ? { onBackgroundEnd: delegateConfig.onBackgroundEnd }
+        : {}),
       ...(delegateConfig.onProgress ? { onProgress: delegateConfig.onProgress } : {}),
+      ...(delegateConfig.onHelperAsset ? { onHelperAsset: delegateConfig.onHelperAsset } : {}),
+      ...(options.botId ? { botId: options.botId } : {}),
     });
     delegateTaskTool = delegateTool;
     register(delegateTool);
@@ -970,7 +994,7 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "- 按阶段指挥子代理，形成“主模型出方案 → 子代理执行一个阶段并返回 → 主模型看结果思考 → 再安排下一步”的循环：每次 delegate_task 只做可独立验收的一个阶段（如清场、跑一个用户/一组表、排查一个失败、收尾），拿到结果后再决定 continueWorker 或派发下一阶段。不要把整个多阶段长流程一次性塞给子代理然后长时间干等；常规阶段用前台调用，只有确实需要并行/后台时才用 background=true。",
       "- 判断是否该委派的硬标准：如果预计要连续执行 3 条以上命令、总耗时超过约 1 分钟，或者属于多用户/多表/多套测试验证、需要反复试错排查，必须先用 delegate_task(mode=\"execute\") 分阶段交给执行子代理，不要自己用 bash 一条条跑完（那样会快速污染上下文并拖慢回合）。只有 1–2 条短命令的简单确认才自己直接执行。",
       "- task 必须自包含：写清目标、背景约束、允许改动的范围、验收标准、期望输出；只给必要事实与文件路径，不要粘贴整段对话历史或大段日志。",
-      "- 独立只读调研用 mode=research（默认，无 bash，不能运行命令），可在同一条回复里并行派发多个；需要运行 shell 命令、改文件或执行设备操作时用 mode=execute（串行）。",
+      "- 独立只读调研用 mode=research（默认，无 bash，不能运行命令），可在同一条回复里并行派发多个；需要运行 shell 命令、改文件或执行设备操作时用 mode=execute（默认全局串行；若多个执行任务写入范围互不重叠，可分别传 writeScopes 并行）。",
       "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行；剩余只是简单收尾时也可以自己直接完成。",
       "- 子代理结果只包含摘要与产物路径；不要把未核对过的子代理说法当成已验证结论，必要时追问或核对产物。",
       "- 使用 delegate_task(background=true) 只是把任务放到后台开始执行，不等于任务完成：本轮不会提前结束，系统会自动等待后台子任务结果并让你继续处理；在结果返回前不要声称任务已完成/测试已通过，应告知用户当前正在执行中。",

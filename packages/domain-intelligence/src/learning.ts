@@ -210,6 +210,8 @@ export interface CapabilityGapRecord {
   lastSeenAt: string;
   count: number;
   status: CapabilityGapStatus;
+  /** 已由该缺口自动创建的自建技能草稿名（避免重复创建） */
+  draftedSkill?: string;
 }
 
 export interface CapabilityGapsFile {
@@ -492,6 +494,9 @@ export class LearningStore {
             lastSeenAt: gap.lastSeenAt,
             count: Math.max(1, Math.floor(gap.count)),
             status: gap.status,
+            ...(typeof gap.draftedSkill === "string" && gap.draftedSkill
+              ? { draftedSkill: gap.draftedSkill }
+              : {}),
           });
         }
         return {
@@ -593,6 +598,26 @@ export class LearningStore {
       if (!gap) return null;
       if (gap.status !== "dismissed") {
         gap.status = "dismissed";
+        file.updatedAt = this.now().toISOString();
+        await atomicWriteJson(this.capabilityGapsPath(botId), file);
+      }
+      return { ...gap };
+    });
+  }
+
+  /** 记录某条能力缺口已自动沉淀出的技能草稿，避免同一缺口反复创建。 */
+  async markCapabilityGapSkillDrafted(
+    botId: string,
+    id: string,
+    skill: string,
+  ): Promise<CapabilityGapRecord | null> {
+    assertSafe(botId, "bot id");
+    return await this.serial(botId, async () => {
+      const file = await this.readCapabilityGaps(botId);
+      const gap = file.gaps.find((item) => item.id === id);
+      if (!gap) return null;
+      if (gap.draftedSkill !== skill) {
+        gap.draftedSkill = skill;
         file.updatedAt = this.now().toISOString();
         await atomicWriteJson(this.capabilityGapsPath(botId), file);
       }

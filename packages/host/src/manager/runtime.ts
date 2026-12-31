@@ -294,6 +294,25 @@ export interface RuntimeCtx {
   ): void | Promise<void>;
   /** 后台子任务用量记账（主回合可能已结束，不能只依赖当前回合的 external usage 收集器） */
   recordSubagentUsage?(botId: string, call: import("@hl/ai").UsageCall): void;
+  /** 后台命令任务完成通知：把结果写回 Bot 对话（空闲时唤醒） */
+  deliverBackgroundJobResult?(
+    botId: string,
+    info: import("@hl/harness").JobFinishedInfo,
+  ): void | Promise<void>;
+  /** 子代理写出的脚本候选：宿主累计并沉淀为可复用 helper 资产 */
+  recordWorkerHelperAsset?(
+    botId: string,
+    asset: import("@hl/harness").DelegateHelperAsset,
+  ): void | Promise<void>;
+  /** 后台子代理启动/结束记录（宿主持久化，用于重启后补偿提示） */
+  recordBackgroundWorkerStart?(
+    botId: string,
+    record: import("@hl/harness").DelegateBackgroundRecord,
+  ): void | Promise<void>;
+  recordBackgroundWorkerEnd?(
+    botId: string,
+    end: import("@hl/harness").DelegateBackgroundEnd,
+  ): void | Promise<void>;
   /** 群聊等活跃回合可临时接管本 Bot 的工具审批路由 */
   toolApprovalHandlerFor?(botId: string): ((tool: string, risk: string, input: unknown) => Promise<boolean>) | undefined;
   /** 群聊回合只注入只读知识类协作工具，不含委派/自动化/管理/私有状态写入 */
@@ -1058,6 +1077,27 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
                     },
                   }
                 : {}),
+              ...(ctx.recordWorkerHelperAsset
+                ? {
+                    onHelperAsset: (asset) => {
+                      void ctx.recordWorkerHelperAsset?.(botId, asset);
+                    },
+                  }
+                : {}),
+              ...(ctx.recordBackgroundWorkerStart
+                ? {
+                    onBackgroundStart: (record) => {
+                      void ctx.recordBackgroundWorkerStart?.(botId, record);
+                    },
+                  }
+                : {}),
+              ...(ctx.recordBackgroundWorkerEnd
+                ? {
+                    onBackgroundEnd: (end) => {
+                      void ctx.recordBackgroundWorkerEnd?.(botId, end);
+                    },
+                  }
+                : {}),
               maxContextChars: contextChars,
             },
           }
@@ -1065,6 +1105,13 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
       allowBash: ctx.allowBash,
       workspaceEnv: actualEnv,
       wslDistro: wslDistro(),
+      ...(ctx.deliverBackgroundJobResult
+        ? {
+            onJobFinished: (info: import("@hl/harness").JobFinishedInfo) => {
+              void ctx.deliverBackgroundJobResult?.(botId, info);
+            },
+          }
+        : {}),
       ...(nodeFs && execRemote
         ? {
             workspaceFs: nodeFs,

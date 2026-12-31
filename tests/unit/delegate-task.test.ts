@@ -137,6 +137,8 @@ test("delegate_task: background 立即返回 workerId，完成后回调结果并
       resolveBg = resolve;
     });
     const usage: UsageCall[] = [];
+    const startedRecords: Array<{ workerId: string; task: string }> = [];
+    const endedRecords: Array<{ workerId: string; status: string }> = [];
     const harness = createHarness({
       config: config(workspace),
       provider: main,
@@ -148,6 +150,8 @@ test("delegate_task: background 立即返回 workerId，完成后回调结果并
         strong: { provider: main, model: "main-model", modelName: "main-model" },
         awaitInTurn: false,
         onBackgroundUsage: (call) => usage.push(call),
+        onBackgroundStart: (record) => startedRecords.push(record),
+        onBackgroundEnd: (end) => endedRecords.push(end),
         onBackgroundResult: (result) => {
           resolveBg(result);
         },
@@ -189,6 +193,10 @@ test("delegate_task: background 立即返回 workerId，完成后回调结果并
     assert.equal(result.summary, "后台调研完成：Y=2");
     assert.equal(result.model, "flash");
     assert.ok(usage.some((call) => call.model === "flash"));
+    assert.equal(startedRecords.length, 1);
+    assert.equal(startedRecords[0]!.task, "后台调研 Y");
+    assert.equal(startedRecords[0]!.workerId, meta.workerId);
+    assert.ok(endedRecords.some((end) => end.workerId === meta.workerId && end.status === "done"));
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
@@ -538,5 +546,260 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
     assert.equal(exec.requests.length, 3, "continuation reuses the same worker runtime");
   } finally {
     await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("delegate_task: execute 声明互不重叠 writeScopes 可并行，重叠范围仍被良性拦截", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    let active = 0;
+    let maxActive = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const workerProvider: Provider = {
+      id: "gated",
+      async *complete(): AsyncIterable<ProviderEvent> {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await gate;
+        active -= 1;
+        yield { type: "text", delta: "done" };
+        yield { type: "done", stopReason: "end" };
+      },
+    };
+    const main = new ScriptedProvider([]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: workerProvider, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const ctx = {
+      turnId: "turn-parallel",
+      runId: "run-parallel",
+      workspace,
+      signal: new AbortController().signal,
+      log: () => {},
+      budget: { maxSteps: 8, maxToolCalls: 16 },
+      callId: "call-parallel",
+    };
+    const first = tool.run(
+      { task: "写 a 目录", mode: "execute", writeScopes: ["src/a"] },
+      ctx,
+    );
+    const overlap = await tool.run(
+      { task: "写 a 子目录", mode: "execute", writeScopes: ["src/a/sub"] },
+      { ...ctx, callId: "call-overlap" },
+    );
+    assert.equal(overlap.ok, true);
+    assert.equal((overlap.meta?.delegate as { existing?: boolean } | undefined)?.existing, true);
+    assert.match(overlap.content, /writeScopes/);
+    const second = tool.run(
+      { task: "写 b 目录", mode: "execute", writeScopes: ["src/b"] },
+      { ...ctx, callId: "call-parallel-2" },
+    );
+    const startedAt = Date.now();
+    while (active < 2 && Date.now() - startedAt < 3_000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(active, 2, "disjoint writeScopes execute workers should run concurrently");
+    assert.equal(maxActive, 2);
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a.ok, true, a.content);
+    assert.equal(b.ok, true, b.content);
+    assert.match(a.content, /done/);
+    assert.match(b.content, /done/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: 可单独取消后台子任务，不触发完成回调也不影响后续任务", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const workerProvider: Provider = {
+      id: "slow-cancel",
+      async *complete(): AsyncIterable<ProviderEvent> {
+        await gate;
+        yield { type: "text", delta: "should not deliver" };
+        yield { type: "done", stopReason: "end" };
+      },
+    };
+    const main = new ScriptedProvider([]);
+    let callbacks = 0;
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: workerProvider, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        awaitInTurn: false,
+        onBackgroundResult: () => {
+          callbacks += 1;
+        },
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const ctx = {
+      turnId: "turn-cancel",
+      runId: "run-cancel",
+      workspace,
+      signal: new AbortController().signal,
+      log: () => {},
+      budget: { maxSteps: 8, maxToolCalls: 16 },
+      callId: "call-cancel",
+    };
+    const started = await tool.run(
+      { task: "长耗时后台任务", mode: "execute", background: true },
+      ctx,
+    );
+    assert.equal(started.ok, true, started.content);
+    const workerId = (started.meta?.delegate as { workerId: string }).workerId;
+    const cancelled = await tool.run({ cancelWorker: workerId }, ctx);
+    assert.equal(cancelled.ok, true, cancelled.content);
+    assert.match(cancelled.content, /已取消/);
+    assert.equal((cancelled.meta?.delegate as { cancelled?: boolean }).cancelled, true);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(callbacks, 0, "cancelled background worker must not deliver result");
+    // 取消后可继续派发新的执行任务
+    const next = await tool.run(
+      { task: "新任务", mode: "execute", writeScopes: ["tmp/new"] },
+      { ...ctx, callId: "call-next" },
+    );
+    assert.equal(next.ok, true, next.content);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: 子代理写出的脚本文件会回调为可复用 helper 资产", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "write_helper_1",
+            name: "write",
+            arguments: JSON.stringify({
+              path: "scripts/helper.sh",
+              content: "#!/bin/sh\necho helper-ok\n",
+            }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "脚本已写好" }, { type: "done", stopReason: "end" }],
+    ]);
+    const assets: Array<{ path: string; content: string; workerId: string }> = [];
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        onHelperAsset: (asset) => assets.push(asset),
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "写一个 helper 脚本", mode: "execute" },
+      {
+        turnId: "turn-helper",
+        runId: "run-helper",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-helper",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0]!.path, "scripts/helper.sh");
+    assert.match(assets[0]!.content, /helper-ok/);
+    assert.ok(assets[0]!.workerId.startsWith("w-"));
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: 子代理内工具门禁拒绝会真实阻断 worker 命令", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "worker_bash_blocked", name: "bash", arguments: JSON.stringify({ command: "echo should-not-run" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "已收到门禁拦截" }, { type: "done", stopReason: "end" }],
+    ]);
+    let gateTurnId = "";
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      toolGate: async ({ tool, ctx }) => {
+        if (tool.name !== "bash") return null;
+        gateTurnId = ctx.turnId;
+        return {
+          ok: false,
+          content: "需要用户确认后才能执行",
+          error: { code: "ACTION_PENDING", message: "pending confirmation", retryable: false },
+        };
+      },
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "跑一条需要确认的命令", mode: "execute" },
+      {
+        turnId: "main-turn-gate",
+        runId: "run-gate",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-gate-block",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    assert.equal(gateTurnId, "main-turn-gate");
+    const secondWorkerRequest = JSON.stringify(exec.requests[1]?.messages);
+    assert.match(secondWorkerRequest, /需要用户确认后才能执行/);
+    assert.match(secondWorkerRequest, /ACTION_PENDING/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }
 });

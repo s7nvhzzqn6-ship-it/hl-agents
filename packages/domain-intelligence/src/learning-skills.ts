@@ -148,6 +148,116 @@ export class SkillPromotionStore {
   }
 }
 
+/**
+ * 由能力缺口自动生成一个最小可用的技能草稿：同一缺口重复出现（≥2 次）后创建，
+ * 五段式正文给出触发条件、检查项与验证方式；若宿主提供了相关 helper 脚本资产则一并附带。
+ * 后续由复盘/人工继续完善，不阻塞主流程。
+ */
+export async function draftSkillFromCapabilityGaps(
+  deps: {
+    botId: string;
+    learning: Pick<LearningStore, "markCapabilityGapSkillDrafted">;
+    author: SkillAuthor;
+    helperAssets?: () => Promise<Array<{ name: string; content: string; path?: string }>>;
+    logger?: (event: Record<string, unknown>) => void;
+  },
+  gaps: ReadonlyArray<{
+    id: string;
+    summary: string;
+    missingCapability: string;
+    suggestedSkill?: string;
+    evidence: string;
+    count: number;
+    draftedSkill?: string;
+    status: string;
+  }>,
+): Promise<string[]> {
+  const created: string[] = [];
+  for (const gap of gaps) {
+    if (gap.status !== "open" || gap.draftedSkill || gap.count < 2) continue;
+    const name = (gap.suggestedSkill ?? "learned-gap-" + gap.id.slice(-6))
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, "-")
+      .replace(/^[^a-z0-9]+/, "")
+      .slice(0, 40);
+    if (!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(name)) continue;
+    const body = [
+      "## 触发条件",
+      gap.summary,
+      "",
+      "## 前置检查",
+      `确认当前任务缺少该能力：${gap.missingCapability}`,
+      "先检查是否已有可复用脚本/命令/技能资产，避免再次临时编写一次性实现。",
+      "",
+      "## 步骤",
+      "1. 根据本次任务确认输入、输出与验收标准。",
+      `2. 按复盘证据补齐缺失能力：${gap.missingCapability}`,
+      "3. 若使用脚本/模板资产，优先复用本技能 assets 中的文件并按其说明执行。",
+      "4. 完成后把可复用命令或脚本更新回本技能，保持短小、可重复执行。",
+      "",
+      "## 验证",
+      "运行最小验证命令，确认退出码为 0 且输出满足任务验收标准；失败时先核对前置检查项。",
+      "",
+      "## 已知坑",
+      `- 复盘证据摘要：${gap.evidence}`,
+      "- 不要忽略工具失败输出；同一失败方案不要原样重复两次。",
+    ].join("\n");
+    let assets: Array<{ name: string; content: string }> | undefined;
+    if (deps.helperAssets) {
+      const available = await deps.helperAssets().catch(() => []);
+      const keywords = [name, ...gap.summary.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/)]
+        .filter((token) => token.length >= 3)
+        .slice(0, 8);
+      const matched = available
+        .filter((asset) => {
+          const haystack = (asset.name + " " + (asset.path ?? "")).toLowerCase();
+          return keywords.some((token) => haystack.includes(token));
+        })
+        .slice(0, 2);
+      if (matched.length > 0) {
+        assets = matched.map((asset) => ({ name: asset.name, content: asset.content }));
+      }
+    }
+    const response = await deps.author({
+      action: "create",
+      name,
+      description: gap.summary.slice(0, 200),
+      triggers: [gap.summary.slice(0, 60), gap.missingCapability.slice(0, 60)].filter(Boolean),
+      body,
+      ...(assets ? { assets } : {}),
+    }).catch((error: unknown) => ({
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      name: undefined,
+    }));
+    if (!response.ok) {
+      // 已有同名技能时视为已沉淀，避免每轮复盘重复尝试
+      if (/already exists|SKILL_CONFLICT/i.test(response.message)) {
+        await deps.learning.markCapabilityGapSkillDrafted(deps.botId, gap.id, name).catch(() => null);
+      }
+      deps.logger?.({
+        event: "web.learning.capability_gap_skill_skipped",
+        botId: deps.botId,
+        gapId: gap.id,
+        skill: name,
+        reason: response.message,
+      });
+      continue;
+    }
+    const finalName = response.name ?? name;
+    await deps.learning.markCapabilityGapSkillDrafted(deps.botId, gap.id, finalName).catch(() => null);
+    created.push(finalName);
+    deps.logger?.({
+      event: "web.learning.capability_gap_skill_drafted",
+      botId: deps.botId,
+      gapId: gap.id,
+      skill: finalName,
+      assets: assets?.length ?? 0,
+    });
+  }
+  return created;
+}
+
 export interface PromoteDeps {
   botId: string;
   knowledge: KnowledgeStore;

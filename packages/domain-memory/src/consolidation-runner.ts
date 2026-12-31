@@ -49,6 +49,7 @@ import {
 } from "@hl/domain-intelligence";
 import { materializeLearnedRules, soulSnapshotDir } from "@hl/domain-intelligence";
 import {
+  draftSkillFromCapabilityGaps,
   promoteRunbookSkills,
   rollbackDegradedSkills,
   syncPromotedSkills,
@@ -156,6 +157,8 @@ interface Ctx {
   refreshRuntimeContext(state: ConversationState): void;
   reloadLearnedContext(botId: string): Promise<void>;
   skillAuthorFor(botId: string): SkillAuthor;
+  /** 可复用的子代理 helper 脚本资产（宿主实现；可选） */
+  helperAssetsFor?(botId: string): Promise<Array<{ name: string; content: string; path?: string }>>;
   hasOwnRunningTurn(state: ConversationState): boolean;
   /** 宿主技能库回滚自建技能（由 skillsApi.skillRollback 提供） */
   skillRollback?(name: string): Promise<unknown>;
@@ -739,13 +742,36 @@ async function applyReflectItemInner(
       usage = mergeUsage(usage, result.usage);
       if (result.capabilityGaps.length > 0) {
         try {
-          await ctx.learning.recordCapabilityGaps(botId, turnId, result.capabilityGaps);
+          const touched = await ctx.learning.recordCapabilityGaps(
+            botId,
+            turnId,
+            result.capabilityGaps,
+          );
           ctx.logger?.({
             event: "web.learning.capability_gaps",
             botId,
             turnId,
             count: result.capabilityGaps.length,
           });
+          if (touched.length > 0) {
+            await draftSkillFromCapabilityGaps(
+              {
+                botId,
+                learning: ctx.learning,
+                author: ctx.skillAuthorFor(botId),
+                ...(ctx.helperAssetsFor ? { helperAssets: () => ctx.helperAssetsFor!(botId) } : {}),
+                ...(ctx.logger ? { logger: ctx.logger } : {}),
+              },
+              touched,
+            ).catch((draftError: unknown) => {
+              ctx.logger?.({
+                event: "web.learning.capability_gap_skill_error",
+                botId,
+                turnId,
+                error: draftError instanceof Error ? draftError.message : String(draftError),
+              });
+            });
+          }
         } catch (error) {
           ctx.logger?.({
             event: "web.learning.capability_gaps_error",

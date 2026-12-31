@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { appendFile, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { analyzeSubagentSteps, LearningStore, listTraces } from "@hl/host";
+import {
+  analyzeSubagentSteps,
+  draftSkillFromCapabilityGaps,
+  LearningStore,
+  listTraces,
+} from "@hl/host";
 import type { TurnView } from "@hl/contracts";
 
 function turn(overrides: Partial<TurnView> = {}): TurnView {
@@ -293,6 +298,75 @@ test("learning store: records, dedupes, lists and dismisses capability gaps", as
     );
     assert.equal(await store.dismissCapabilityGap("main", "missing"), null);
     assert.deepEqual(await store.recordCapabilityGaps("main", "turn-4", []), []);
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("learning: 能力缺口重复出现后自动生成技能草稿并附带匹配的 helper 脚本资产", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-gap-skill-"));
+  try {
+    const store = new LearningStore(root);
+    const draft = {
+      summary: "读取日志反复临时写脚本",
+      missingCapability: "可复用的日志解析脚本",
+      suggestedSkill: "log-parser",
+      evidence: "跑 node 脚本失败",
+    };
+    const first = await store.recordCapabilityGaps("main", "turn-1", [draft]);
+    assert.equal(first[0]?.count, 1);
+    const createdOne = await draftSkillFromCapabilityGaps(
+      {
+        botId: "main",
+        learning: store,
+        author: async () => {
+          throw new Error("should not author when gap count < 2");
+        },
+      },
+      first,
+    );
+    assert.deepEqual(createdOne, []);
+
+    const second = await store.recordCapabilityGaps("main", "turn-2", [draft]);
+    const authored: Array<{ name?: string; body?: string; assets?: Array<{ name: string }> }> = [];
+    const created = await draftSkillFromCapabilityGaps(
+      {
+        botId: "main",
+        learning: store,
+        helperAssets: async () => [
+          { name: "log-parser-helper.sh", path: "scripts/log-parser-helper.sh", content: "#!/bin/sh\necho parse\n" },
+          { name: "unrelated.sh", path: "scripts/unrelated.sh", content: "#!/bin/sh\necho other\n" },
+        ],
+        author: async (input) => {
+          authored.push({
+            name: input.name,
+            body: input.body,
+            ...(input.assets ? { assets: input.assets.map((asset) => ({ name: asset.name })) } : {}),
+          });
+          return { ok: true, message: "ok", name: input.name ?? "" };
+        },
+      },
+      second,
+    );
+    assert.deepEqual(created, ["log-parser"]);
+    assert.equal(authored.length, 1);
+    assert.match(authored[0]!.body ?? "", /## 触发条件/);
+    assert.match(authored[0]!.body ?? "", /## 验证/);
+    assert.deepEqual(authored[0]!.assets, [{ name: "log-parser-helper.sh" }]);
+    const stored = await store.listCapabilityGaps("main");
+    assert.equal(stored[0]?.draftedSkill, "log-parser");
+
+    const again = await draftSkillFromCapabilityGaps(
+      {
+        botId: "main",
+        learning: store,
+        author: async () => {
+          throw new Error("already drafted");
+        },
+      },
+      stored,
+    );
+    assert.deepEqual(again, []);
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

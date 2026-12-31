@@ -5,13 +5,17 @@ export { createEditTool } from "./edit.ts";
 export { createBashTool } from "./bash.ts";
 export {
   createJobTools,
+  inspectWorkspaceJobs,
+  markWorkspaceJobNotified,
   JOB_LIST_TOOL_NAME,
   JOB_OUTPUT_TOOL_NAME,
   JOB_START_TOOL_NAME,
   JOB_STATUS_TOOL_NAME,
   JOB_STOP_TOOL_NAME,
   JOB_WAIT_TOOL_NAME,
+  type JobFinishedInfo,
   type JobToolsOptions,
+  type WorkspaceJobInfo,
 } from "./jobs.ts";
 export { runWslSessionCommand, disposeWslSessions, type WslSessionExecResult } from "./wsl-session.ts";
 export { createRunScriptTool, type RunScriptToolOptions } from "./run-script.ts";

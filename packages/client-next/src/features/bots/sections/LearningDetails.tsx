@@ -4,6 +4,7 @@ import type {
   DiagnosisView,
   LearningAuditView,
   LearningDeadLetterView,
+  LearningHelperAssetView,
   LearningImprovementView,
   LearningPreferenceView,
   LearningPromotionView,
@@ -104,6 +105,9 @@ export function LearningCapabilityGaps({
                 {gap.suggestedSkill ? (
                   <Badge tone="info">技能建议 {gap.suggestedSkill}</Badge>
                 ) : null}
+                {gap.draftedSkill ? (
+                  <Badge tone="success">已生成技能草稿 {gap.draftedSkill}</Badge>
+                ) : null}
                 {onDismiss ? (
                   <Button
                     size="xs"
@@ -121,6 +125,41 @@ export function LearningCapabilityGaps({
               <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-[var(--text-3)]">
                 <span>出现 {gap.count} 次</span>
                 <span>最近 {formatDateTime(gap.lastSeenAt)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </SectionCard>
+  );
+}
+
+export function LearningHelperAssets({ items }: { items: LearningHelperAssetView[] }) {
+  return (
+    <SectionCard
+      title="可复用脚本资产"
+      hint="子代理多次写出的同类脚本会自动沉淀为 helper 资产；可在能力缺口生成技能草稿时附带"
+      count={items.length}
+    >
+      {items.length === 0 ? (
+        <EmptyLine text="暂无可复用脚本。子代理重复写出同一脚本并成功完成后会自动记录。" />
+      ) : (
+        <div className="space-y-1.5">
+          {items.map((asset) => (
+            <div
+              key={asset.name + ":" + asset.path}
+              className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 break-all text-[12px] font-medium text-[var(--text-1)]">
+                  {asset.name}
+                </span>
+                <Badge tone="info">出现 {asset.count} 次</Badge>
+              </div>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-[var(--text-3)]">
+                <span className="break-all">{asset.path}</span>
+                <span>{asset.chars} 字符</span>
+                {asset.updatedAt ? <span>最近 {formatDateTime(asset.updatedAt)}</span> : null}
               </div>
             </div>
           ))}

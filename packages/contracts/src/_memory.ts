@@ -396,6 +396,16 @@ export interface LearningSoulView {
   rules: LearningSoulRuleView[];
 }
 
+/** 一组轨迹的效率统计（用于对比学习召回前后的轮次/工具/耗时/成功率） */
+export interface LearningEfficiencyStatsView {
+  turns: number;
+  avgSteps: number;
+  avgToolCalls: number;
+  avgDurationMs: number;
+  /** 0~1，status=done 的占比 */
+  successRate: number;
+}
+
 export interface LearningEffectView {
   /** 自动文档总数 */
   docs: number;
@@ -404,6 +414,11 @@ export interface LearningEffectView {
   recalls: number;
   successes: number;
   failures: number;
+  /** 有召回（注入经验/规则/偏好）与无召回轨迹的粗粒度效率对比 */
+  comparison?: {
+    withRecall: LearningEfficiencyStatsView;
+    withoutRecall: LearningEfficiencyStatsView;
+  };
 }
 
 export interface LearningTraceView {
@@ -556,6 +571,17 @@ export interface CapabilityGapView {
   lastSeenAt: string;
   count: number;
   status: "open" | "dismissed";
+  /** 已由该缺口自动创建的自建技能草稿名 */
+  draftedSkill?: string;
+}
+
+/** 从子代理脚本中沉淀出的可复用 helper 资产（重复出现 ≥2 次才展示） */
+export interface LearningHelperAssetView {
+  name: string;
+  path: string;
+  count: number;
+  chars: number;
+  updatedAt: string;
 }
 
 export interface LearningView {
@@ -573,6 +599,8 @@ export interface LearningView {
   deadLetters: LearningDeadLetterView[];
   /** 最近的能力缺口；可选以兼容旧视图构造方 */
   capabilityGaps?: CapabilityGapView[];
+  /** 从子代理脚本沉淀出的可复用 helper 资产；可选以兼容旧视图构造方 */
+  helperAssets?: LearningHelperAssetView[];
   /** 最近的 AI 诊断记录，供设置页排查判定与验证状态 */
   diagnosis: DiagnosisView[];
 }
