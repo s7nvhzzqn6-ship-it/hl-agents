@@ -1,22 +1,57 @@
+import { copyFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   SmartHomeAcMode,
+  SmartHomeAddDeviceInput,
+  SmartHomeAddRoomInput,
   SmartHomeDevice,
+  SmartHomeDeviceEditPatch,
   SmartHomeDevicePatch,
   SmartHomeDeviceType,
+  SmartHomeHistorySummary,
   SmartHomeLayout,
+  SmartHomeRoom,
+  SmartHomeRoomPatch,
   SmartHomeState,
+  SmartHomeStateChangedEvent,
 } from "@hl/contracts";
-import { PluginJsonStore, isRecord } from "@hl/plugin-sdk";
-
-export type SmartHomeErrorCode =
-  | "SMART_HOME_INVALID_ARGS"
-  | "SMART_HOME_INVALID_PATCH"
-  | "SMART_HOME_DEVICE_NOT_FOUND";
+import { PluginJsonStore, isRecord, writeJsonFileAtomic } from "@hl/plugin-sdk";
+import { failure, type SmartHomeErrorCode, type SmartHomeFailure } from "./errors.ts";
+import {
+  MAX_HISTORY,
+  applyStructuralOp,
+  createEmptyHistory,
+  createHistoryEntry,
+  loadHistoryFile,
+  summarizeHistory,
+  type SmartHomeHistoryFile,
+} from "./history.ts";
+import { checkLayoutInvariants, round2 } from "./layout.ts";
+import {
+  planAddDevice,
+  planAddRoom,
+  planRemoveDevice,
+  planRemoveRoom,
+  planUpdateDevice,
+  planUpdateRoom,
+  type PlanOutcome,
+  type StructuralPlan,
+} from "./planner.ts";
+import {
+  addDeviceInputSchema,
+  addRoomInputSchema,
+  removeDeviceInputSchema,
+  removeRoomInputSchema,
+  smartHomeStateSchema,
+  updateDevicePatchSchema,
+  updateRoomPatchSchema,
+  undoRedoInputSchema,
+  zodErrorMessage,
+} from "./schemas.ts";
 
 export type SmartHomeApplyResult =
   | { ok: true; device: SmartHomeDevice }
-  | { ok: false; code: SmartHomeErrorCode; message: string };
+  | SmartHomeFailure;
 
 export interface SmartHomeListFilter {
   room?: string;
@@ -24,18 +59,70 @@ export interface SmartHomeListFilter {
   on?: boolean;
 }
 
+export type SmartHomeAddDeviceOutcome =
+  | { ok: true; state: SmartHomeState; device: SmartHomeDevice }
+  | SmartHomeFailure;
+export type SmartHomeUpdateDeviceOutcome =
+  | { ok: true; state: SmartHomeState; device: SmartHomeDevice }
+  | SmartHomeFailure;
+export type SmartHomeRemoveDeviceOutcome =
+  | { ok: true; state: SmartHomeState; deviceId: string }
+  | SmartHomeFailure;
+export type SmartHomeAddRoomOutcome =
+  | { ok: true; state: SmartHomeState; room: SmartHomeRoom }
+  | SmartHomeFailure;
+export type SmartHomeUpdateRoomOutcome =
+  | { ok: true; state: SmartHomeState; room: SmartHomeRoom }
+  | SmartHomeFailure;
+export type SmartHomeRemoveRoomOutcome =
+  | { ok: true; state: SmartHomeState; roomId: string }
+  | SmartHomeFailure;
+export type SmartHomeUndoOutcome =
+  | { ok: true; state: SmartHomeState; undoneLabel: string }
+  | SmartHomeFailure;
+export type SmartHomeRedoOutcome =
+  | { ok: true; state: SmartHomeState; redoneLabel: string }
+  | SmartHomeFailure;
+export type SmartHomeResetOutcome =
+  | { ok: true; state: SmartHomeState }
+  | SmartHomeFailure;
+
 export interface SmartHomeBackend {
   initialize(): Promise<void>;
   getState(): Promise<SmartHomeState>;
+  getHistory(): Promise<SmartHomeHistorySummary>;
   listDevices(filter?: SmartHomeListFilter): Promise<SmartHomeDevice[]>;
   getDevice(id: string): Promise<SmartHomeDevice | undefined>;
   applyPatch(deviceId: string, patch: unknown): Promise<SmartHomeApplyResult>;
+  addDevice(input: SmartHomeAddDeviceInput, expectedRevision?: number): Promise<SmartHomeAddDeviceOutcome>;
+  updateDevice(
+    deviceId: string,
+    patch: SmartHomeDeviceEditPatch,
+    expectedRevision?: number,
+  ): Promise<SmartHomeUpdateDeviceOutcome>;
+  removeDevice(deviceId: string, expectedRevision?: number): Promise<SmartHomeRemoveDeviceOutcome>;
+  addRoom(input: SmartHomeAddRoomInput, expectedRevision?: number): Promise<SmartHomeAddRoomOutcome>;
+  updateRoom(
+    roomId: string,
+    patch: SmartHomeRoomPatch,
+    expectedRevision?: number,
+  ): Promise<SmartHomeUpdateRoomOutcome>;
+  removeRoom(roomId: string, expectedRevision?: number): Promise<SmartHomeRemoveRoomOutcome>;
+  undo(expectedRevision?: number): Promise<SmartHomeUndoOutcome>;
+  redo(expectedRevision?: number): Promise<SmartHomeRedoOutcome>;
+  resetDefault(expectedRevision?: number): Promise<SmartHomeResetOutcome>;
 }
 
 export interface SimulatedBackendOptions {
   dataDir: string;
-  /** 设备变更成功落盘后回调（调用方据此向宿主推送事件） */
+  /** 设备控制变更成功落盘后回调（调用方据此向宿主推送事件） */
   onChange?: (device: SmartHomeDevice) => void;
+  /** 结构变更成功落盘后回调（轻量事件，不含完整 state） */
+  onStateChange?: (state: SmartHomeState, event: SmartHomeStateChangedEvent) => void;
+  /** 历史栈变化后回调 */
+  onHistoryChange?: (summary: SmartHomeHistorySummary) => void;
+  /** 诊断日志（默认写 stderr） */
+  log?: (message: string) => void;
 }
 
 type WorldPosition = [number, number, number];
@@ -48,6 +135,7 @@ export function getDeviceWorldPosition(device: SmartHomeDevice): WorldPosition {
 const DEVICE_TYPES: readonly SmartHomeDeviceType[] = ["light", "plug", "ac", "curtain"];
 const AC_MODES: readonly SmartHomeAcMode[] = ["cool", "heat", "fan", "auto"];
 const MOUNTS = ["ceiling", "wall", "floor"] as const;
+const STATE_SCHEMA_VERSION = 2;
 
 const PATCH_FIELDS_BY_TYPE: Record<SmartHomeDeviceType, readonly string[]> = {
   light: ["on", "brightness", "colorTempK"],
@@ -56,7 +144,10 @@ const PATCH_FIELDS_BY_TYPE: Record<SmartHomeDeviceType, readonly string[]> = {
   curtain: ["on", "position"],
 };
 
-/** 默认户型：12m × 9m，8 个互不重叠的房间（坐标 x 向右、z 向下）。 */
+/**
+ * 默认户型：12m × 9m，8 个互不重叠的房间（坐标 x 向右、z 向下）。
+ * 家具 x/z 为房间内局部坐标（前端按 room.x + f.x / room.z + f.z 渲染）。
+ */
 export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
   width: 12,
   depth: 9,
@@ -86,8 +177,8 @@ export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
       depth: 4.5,
       color: "#FFF3C4",
       furniture: [
-        { kind: "rug", x: 7.5, z: 2.2, width: 2.4, depth: 2.0, height: 0.02 },
-        { kind: "table", x: 7.5, z: 2.2, width: 1.6, depth: 0.9, height: 0.75 },
+        { kind: "rug", x: 1.5, z: 2.2, width: 2.4, depth: 2.0, height: 0.02 },
+        { kind: "table", x: 1.5, z: 2.2, width: 1.6, depth: 0.9, height: 0.75 },
       ],
     },
     {
@@ -99,9 +190,9 @@ export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
       depth: 4.5,
       color: "#E8DDFF",
       furniture: [
-        { kind: "bed", x: 1.75, z: 6.0, width: 1.8, depth: 2.0, height: 0.55 },
-        { kind: "wardrobe", x: 3.05, z: 7.8, width: 0.7, depth: 1.6, height: 2.0 },
-        { kind: "rug", x: 1.2, z: 7.9, width: 1.6, depth: 0.9, height: 0.02 },
+        { kind: "bed", x: 1.75, z: 1.5, width: 1.8, depth: 2.0, height: 0.55 },
+        { kind: "wardrobe", x: 3.05, z: 3.3, width: 0.7, depth: 1.6, height: 2.0 },
+        { kind: "rug", x: 1.2, z: 3.4, width: 1.6, depth: 0.9, height: 0.02 },
       ],
     },
     {
@@ -113,10 +204,10 @@ export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
       depth: 4.5,
       color: "#D9ECFF",
       furniture: [
-        { kind: "bed", x: 4.3, z: 6.0, width: 1.4, depth: 2.0, height: 0.55 },
-        { kind: "wardrobe", x: 6.05, z: 6.2, width: 0.6, depth: 1.4, height: 2.0 },
-        { kind: "desk", x: 5.8, z: 8.3, width: 1.0, depth: 0.5, height: 0.75 },
-        { kind: "rug", x: 4.5, z: 7.9, width: 1.4, depth: 0.8, height: 0.02 },
+        { kind: "bed", x: 0.8, z: 1.5, width: 1.4, depth: 2.0, height: 0.55 },
+        { kind: "wardrobe", x: 2.55, z: 1.7, width: 0.6, depth: 1.4, height: 2.0 },
+        { kind: "desk", x: 2.3, z: 3.8, width: 1.0, depth: 0.5, height: 0.75 },
+        { kind: "rug", x: 1.0, z: 3.4, width: 1.4, depth: 0.8, height: 0.02 },
       ],
     },
     {
@@ -128,9 +219,9 @@ export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
       depth: 4.5,
       color: "#DDF5E3",
       furniture: [
-        { kind: "desk", x: 7.75, z: 5.2, width: 1.4, depth: 0.6, height: 0.75 },
-        { kind: "wardrobe", x: 6.95, z: 7.2, width: 0.5, depth: 1.6, height: 2.0 },
-        { kind: "rug", x: 8.2, z: 7.2, width: 1.2, depth: 1.6, height: 0.02 },
+        { kind: "desk", x: 1.25, z: 0.7, width: 1.4, depth: 0.6, height: 0.75 },
+        { kind: "wardrobe", x: 0.45, z: 2.7, width: 0.5, depth: 1.6, height: 2.0 },
+        { kind: "rug", x: 1.7, z: 2.7, width: 1.2, depth: 1.6, height: 0.02 },
       ],
     },
     {
@@ -142,10 +233,10 @@ export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
       depth: 4.5,
       color: "#FFE0E8",
       furniture: [
-        { kind: "counter", x: 10.5, z: 0.7, width: 2.4, depth: 0.6, height: 0.9 },
-        { kind: "sink", x: 9.8, z: 0.7, width: 0.6, depth: 0.4, height: 0.95 },
-        { kind: "fridge", x: 11.45, z: 2.2, width: 0.7, depth: 0.8, height: 1.8 },
-        { kind: "table", x: 10.0, z: 3.3, width: 1.0, depth: 0.6, height: 0.75 },
+        { kind: "counter", x: 1.5, z: 0.7, width: 2.4, depth: 0.6, height: 0.9 },
+        { kind: "sink", x: 0.8, z: 0.7, width: 0.6, depth: 0.4, height: 0.95 },
+        { kind: "fridge", x: 2.45, z: 2.2, width: 0.7, depth: 0.8, height: 1.8 },
+        { kind: "table", x: 1.0, z: 3.3, width: 1.0, depth: 0.6, height: 0.75 },
       ],
     },
     {
@@ -157,9 +248,9 @@ export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
       depth: 4.5,
       color: "#D9F4F2",
       furniture: [
-        { kind: "toilet", x: 9.45, z: 5.3, width: 0.45, depth: 0.65, height: 0.75 },
-        { kind: "sink", x: 10.15, z: 5.2, width: 0.5, depth: 0.4, height: 0.85 },
-        { kind: "rug", x: 9.75, z: 7.2, width: 0.8, depth: 1.0, height: 0.02 },
+        { kind: "toilet", x: 0.45, z: 0.8, width: 0.45, depth: 0.65, height: 0.75 },
+        { kind: "sink", x: 1.15, z: 0.7, width: 0.5, depth: 0.4, height: 0.85 },
+        { kind: "rug", x: 0.75, z: 2.7, width: 0.8, depth: 1.0, height: 0.02 },
       ],
     },
     {
@@ -171,8 +262,8 @@ export const DEFAULT_SMART_HOME_LAYOUT: SmartHomeLayout = {
       depth: 4.5,
       color: "#EDF2D8",
       furniture: [
-        { kind: "table", x: 11.2, z: 6.2, width: 0.7, depth: 0.7, height: 0.6 },
-        { kind: "wardrobe", x: 11.6, z: 8.2, width: 0.6, depth: 0.9, height: 1.8 },
+        { kind: "table", x: 0.7, z: 1.7, width: 0.7, depth: 0.7, height: 0.6 },
+        { kind: "wardrobe", x: 1.1, z: 3.7, width: 0.6, depth: 0.9, height: 1.8 },
       ],
     },
   ],
@@ -422,7 +513,9 @@ export const DEFAULT_SMART_HOME_DEVICES: SmartHomeDevice[] = [
 
 export function createDefaultSmartHomeState(now = Date.now()): SmartHomeState {
   return {
+    schemaVersion: STATE_SCHEMA_VERSION,
     version: 1,
+    structuralRevision: 0,
     layout: structuredClone(DEFAULT_SMART_HOME_LAYOUT),
     devices: structuredClone(DEFAULT_SMART_HOME_DEVICES),
     updatedAt: now,
@@ -431,94 +524,6 @@ export function createDefaultSmartHomeState(now = Date.now()): SmartHomeState {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
-}
-
-function isPositionTuple(value: unknown): value is WorldPosition {
-  return Array.isArray(value) && value.length === 3 && value.every((coord: unknown) => isFiniteNumber(coord));
-}
-
-function layoutMatchesDefault(layout: unknown): boolean {
-  if (!isRecord(layout)) return false;
-  if (
-    layout.width !== DEFAULT_SMART_HOME_LAYOUT.width ||
-    layout.depth !== DEFAULT_SMART_HOME_LAYOUT.depth ||
-    layout.wallHeight !== DEFAULT_SMART_HOME_LAYOUT.wallHeight
-  ) {
-    return false;
-  }
-  if (!Array.isArray(layout.rooms)) return false;
-  if (layout.rooms.length !== DEFAULT_SMART_HOME_LAYOUT.rooms.length) return false;
-  const storedRooms = new Map<string, Record<string, unknown>>();
-  for (const room of layout.rooms) {
-    if (!isRecord(room) || typeof room.id !== "string") return false;
-    storedRooms.set(room.id, room);
-  }
-  for (const expected of DEFAULT_SMART_HOME_LAYOUT.rooms) {
-    const actual = storedRooms.get(expected.id);
-    if (!actual) return false;
-    if (
-      actual.x !== expected.x ||
-      actual.z !== expected.z ||
-      actual.width !== expected.width ||
-      actual.depth !== expected.depth
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isValidDevice(value: unknown, roomIds: ReadonlySet<string>): value is SmartHomeDevice {
-  if (!isRecord(value)) return false;
-  if (typeof value.id !== "string" || !value.id) return false;
-  if (typeof value.name !== "string" || !value.name) return false;
-  if (typeof value.roomId !== "string" || !roomIds.has(value.roomId)) return false;
-  if (typeof value.type !== "string" || !DEVICE_TYPES.includes(value.type as SmartHomeDeviceType)) return false;
-  if (!isPositionTuple(value.worldPosition)) return false;
-  if (typeof value.mount !== "string" || !MOUNTS.includes(value.mount as (typeof MOUNTS)[number])) return false;
-  if (typeof value.on !== "boolean") return false;
-
-  switch (value.type as SmartHomeDeviceType) {
-    case "light":
-      return (
-        isFiniteNumber(value.brightness) &&
-        value.brightness >= 0 &&
-        value.brightness <= 100 &&
-        isFiniteNumber(value.colorTempK) &&
-        value.colorTempK >= 2700 &&
-        value.colorTempK <= 6500
-      );
-    case "plug":
-      return true;
-    case "ac":
-      return (
-        isFiniteNumber(value.targetTemp) &&
-        value.targetTemp >= 16 &&
-        value.targetTemp <= 30 &&
-        typeof value.mode === "string" &&
-        AC_MODES.includes(value.mode as SmartHomeAcMode)
-      );
-    case "curtain":
-      return isFiniteNumber(value.position) && value.position >= 0 && value.position <= 100;
-    default:
-      return false;
-  }
-}
-
-function isValidStoredState(value: unknown): value is SmartHomeState {
-  if (!isRecord(value)) return false;
-  if (!isFiniteNumber(value.version) || value.version < 0) return false;
-  if (!isFiniteNumber(value.updatedAt)) return false;
-  if (!layoutMatchesDefault(value.layout)) return false;
-  if (!Array.isArray(value.devices) || value.devices.length === 0) return false;
-  const roomIds = new Set(DEFAULT_SMART_HOME_LAYOUT.rooms.map((room) => room.id));
-  const seenIds = new Set<string>();
-  for (const device of value.devices) {
-    if (!isValidDevice(device, roomIds)) return false;
-    if (seenIds.has(device.id)) return false;
-    seenIds.add(device.id);
-  }
-  return true;
 }
 
 type PatchValidation =
@@ -592,23 +597,105 @@ function validatePatch(device: SmartHomeDevice, patch: unknown): PatchValidation
   return { ok: true, patch: normalized };
 }
 
-/** 基于内存状态与 JSON 落盘的模拟智能家居后端。 */
+function formatTimestamp(date = new Date()): string {
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return (
+    `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}` +
+    `-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+  );
+}
+
+/** v1 → v2：家具从世界坐标改为房间内局部坐标；结构化字段补齐。 */
+function migrateStoredState(raw: unknown): { value: unknown } {
+  if (!isRecord(raw)) return { value: raw };
+  const schemaVersion = typeof raw.schemaVersion === "number" ? raw.schemaVersion : 1;
+  if (schemaVersion >= STATE_SCHEMA_VERSION) return { value: raw };
+  const clone = structuredClone(raw) as Record<string, unknown>;
+  clone.schemaVersion = STATE_SCHEMA_VERSION;
+  clone.structuralRevision = 0;
+  const layout = clone.layout;
+  if (isRecord(layout) && Array.isArray(layout.rooms)) {
+    for (const room of layout.rooms) {
+      if (!isRecord(room) || !Array.isArray(room.furniture)) continue;
+      const roomX = typeof room.x === "number" ? room.x : 0;
+      const roomZ = typeof room.z === "number" ? room.z : 0;
+      for (const item of room.furniture) {
+        if (!isRecord(item)) continue;
+        if (typeof item.x === "number") item.x = round2(item.x - roomX);
+        if (typeof item.z === "number") item.z = round2(item.z - roomZ);
+      }
+    }
+  }
+  return { value: clone };
+}
+
+type StateValidation =
+  | { ok: true; state: SmartHomeState }
+  | { ok: false; reason: string };
+
+function validateStoredState(raw: unknown): StateValidation {
+  const parsed = smartHomeStateSchema.safeParse(raw);
+  if (!parsed.success) return { ok: false, reason: zodErrorMessage(parsed.error) };
+  const state = parsed.data as SmartHomeState;
+  const violations = checkLayoutInvariants(state.layout, state.devices);
+  if (violations.length > 0) return { ok: false, reason: violations[0] ?? "布局约束校验失败" };
+  return {
+    ok: true,
+    state: {
+      ...state,
+      schemaVersion: STATE_SCHEMA_VERSION,
+      structuralRevision: state.structuralRevision ?? 0,
+    },
+  };
+}
+
+function normalizeExpectedRevision(
+  value: unknown,
+): { ok: true; revision: number } | SmartHomeFailure {
+  if (value === undefined || value === null) {
+    return failure("SMART_HOME_INVALID_ARGS", "缺少 expectedRevision");
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    return failure("SMART_HOME_INVALID_ARGS", "expectedRevision 必须是非负整数");
+  }
+  return { ok: true, revision: value };
+}
+
+function conflictFailure(currentRevision: number): SmartHomeFailure {
+  return failure("SMART_HOME_VERSION_CONFLICT", `布局已被其它操作修改，请刷新后重试（当前版本 ${currentRevision}）`);
+}
+
+/** 基于 JSON 落盘的模拟智能家居后端（控制 + 结构编辑 + 撤销/重做）。 */
 export class SimulatedBackend implements SmartHomeBackend {
+  private readonly dataDir: string;
+  private readonly stateFile: string;
+  private readonly historyFile: string;
   private readonly store: PluginJsonStore<SmartHomeState>;
   private readonly onChange?: (device: SmartHomeDevice) => void;
+  private readonly onStateChange?: (state: SmartHomeState, event: SmartHomeStateChangedEvent) => void;
+  private readonly onHistoryChange?: (summary: SmartHomeHistorySummary) => void;
+  private readonly log: (message: string) => void;
+  private history: SmartHomeHistoryFile = createEmptyHistory(0);
   private ready: Promise<void> | null = null;
+  private chain: Promise<unknown> = Promise.resolve();
 
   constructor(options: SimulatedBackendOptions) {
+    this.dataDir = options.dataDir;
+    this.stateFile = path.join(options.dataDir, "state.json");
+    this.historyFile = path.join(options.dataDir, "history.json");
     this.onChange = options.onChange;
+    this.onStateChange = options.onStateChange;
+    this.onHistoryChange = options.onHistoryChange;
+    this.log = options.log ?? ((message: string) => console.error(message));
     this.store = new PluginJsonStore<SmartHomeState>(
-      path.join(options.dataDir, "state.json"),
+      this.stateFile,
       () => createDefaultSmartHomeState(),
     );
   }
 
   initialize(): Promise<void> {
     if (!this.ready) {
-      this.ready = this.loadAndNormalize().catch((error: unknown) => {
+      this.ready = this.enqueue(() => this.loadAndNormalize()).catch((error: unknown) => {
         this.ready = null;
         throw error;
       });
@@ -616,11 +703,71 @@ export class SimulatedBackend implements SmartHomeBackend {
     return this.ready;
   }
 
+  private async backupCorrupt(reason: string): Promise<void> {
+    const backupFile = path.join(this.dataDir, `state.corrupt-${formatTimestamp()}.json`);
+    try {
+      await copyFile(this.stateFile, backupFile);
+      this.log(
+        `[smart-home] 状态文件无效（${reason}），已备份到 ${backupFile} 并重置为默认状态`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.log(`[smart-home] 状态文件无效（${reason}），备份失败（${message}），已重置为默认状态`);
+    }
+  }
+
   private async loadAndNormalize(): Promise<void> {
-    const loaded = await this.store.load();
-    const state = isValidStoredState(loaded) ? loaded : createDefaultSmartHomeState();
-    // 初始化时总是落盘一次，保证缺失/损坏/旧版状态被修复为合法默认态。
-    await this.store.save(state);
+    let rawText: string | null = null;
+    try {
+      rawText = await readFile(this.stateFile, "utf8");
+    } catch (error) {
+      const code = isRecord(error) ? error.code : undefined;
+      if (code !== "ENOENT") {
+        const message = error instanceof Error ? error.message : String(error);
+        this.log(`[smart-home] 读取状态文件失败（${message}），将使用默认状态`);
+      }
+    }
+
+    let nextState: SmartHomeState;
+    if (rawText === null) {
+      nextState = createDefaultSmartHomeState();
+    } else {
+      let parsed: unknown;
+      let parseError: string | null = null;
+      try {
+        parsed = JSON.parse(rawText) as unknown;
+      } catch (error) {
+        parseError = error instanceof Error ? error.message : String(error);
+      }
+      if (parseError !== null) {
+        await this.backupCorrupt(`JSON 解析失败：${parseError}`);
+        nextState = createDefaultSmartHomeState();
+      } else {
+        const migrated = migrateStoredState(parsed);
+        const validation = validateStoredState(migrated.value);
+        if (!validation.ok) {
+          await this.backupCorrupt(`状态校验失败：${validation.reason}`);
+          nextState = createDefaultSmartHomeState();
+        } else {
+          nextState = validation.state;
+        }
+      }
+    }
+
+    await this.store.save(nextState);
+    const state = await this.store.load();
+    const structuralRevision = state.structuralRevision ?? 0;
+    this.history = await loadHistoryFile(this.historyFile, structuralRevision);
+    await writeJsonFileAtomic(this.historyFile, this.history);
+  }
+
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(task, task);
+    this.chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private async ensureReady(): Promise<void> {
@@ -633,7 +780,14 @@ export class SimulatedBackend implements SmartHomeBackend {
 
   async getState(): Promise<SmartHomeState> {
     await this.ensureReady();
-    return this.store.load();
+    const state = await this.store.load();
+    return structuredClone(state);
+  }
+
+  async getHistory(): Promise<SmartHomeHistorySummary> {
+    await this.ensureReady();
+    const state = await this.store.load();
+    return summarizeHistory(this.history, state.structuralRevision ?? 0);
   }
 
   async listDevices(filter: SmartHomeListFilter = {}): Promise<SmartHomeDevice[]> {
@@ -666,28 +820,291 @@ export class SimulatedBackend implements SmartHomeBackend {
 
   async applyPatch(deviceId: string, patch: unknown): Promise<SmartHomeApplyResult> {
     await this.ensureReady();
-    const current = await this.store.load();
-    const existing = current.devices.find((device) => device.id === deviceId);
-    if (!existing) {
-      return {
-        ok: false,
-        code: "SMART_HOME_DEVICE_NOT_FOUND",
-        message: `未找到设备「${deviceId}」，请先调用 smart_home_list_devices 查看可用设备`,
-      };
-    }
-    const validation = validatePatch(existing, patch);
-    if (!validation.ok) return validation;
-    const normalized = validation.patch;
+    return this.enqueue(async () => {
+      const current = await this.store.load();
+      const existing = current.devices.find((device) => device.id === deviceId);
+      if (!existing) {
+        return failure(
+          "SMART_HOME_DEVICE_NOT_FOUND",
+          `未找到设备「${deviceId}」，请先调用 smart_home_list_devices 查看可用设备`,
+        );
+      }
+      const validation = validatePatch(existing, patch);
+      if (!validation.ok) return validation;
+      const normalized = validation.patch;
 
-    const updatedState = await this.store.update((draft) => {
-      const target = draft.devices.find((device) => device.id === deviceId);
-      if (!target) return;
-      Object.assign(target, normalized);
-      draft.version += 1;
-      draft.updatedAt = Date.now();
+      const updatedState = await this.store.update((draft) => {
+        const target = draft.devices.find((device) => device.id === deviceId);
+        if (!target) return;
+        Object.assign(target, normalized);
+        draft.version += 1;
+        draft.updatedAt = Date.now();
+      });
+      const updated = updatedState.devices.find((device) => device.id === deviceId) ?? existing;
+      const resultDevice = structuredClone(updated);
+      this.onChange?.(resultDevice);
+      return { ok: true, device: resultDevice };
     });
-    const updated = updatedState.devices.find((device) => device.id === deviceId) ?? existing;
-    this.onChange?.(updated);
-    return { ok: true, device: updated };
+  }
+
+  private async commitStructural<T>(
+    expectedRevisionRaw: unknown,
+    planFactory: (state: SmartHomeState) => PlanOutcome<T>,
+  ): Promise<{ ok: true; state: SmartHomeState; value: T } | SmartHomeFailure> {
+    const revisionCheck = normalizeExpectedRevision(expectedRevisionRaw);
+    if (!revisionCheck.ok) return revisionCheck;
+    const expectedRevision = revisionCheck.revision;
+    await this.ensureReady();
+    return this.enqueue(async () => {
+      const current = await this.store.load();
+      const currentRevision = current.structuralRevision ?? 0;
+      if (expectedRevision !== currentRevision) return conflictFailure(currentRevision);
+      const outcome = planFactory(current);
+      if (!outcome.ok) return outcome;
+      const plan: StructuralPlan<T> = outcome.plan;
+      const applied = applyStructuralOp(current, plan.op);
+      if (!applied.ok) return failure("SMART_HOME_INVALID_PATCH", applied.message);
+
+      const nextRevision = currentRevision + 1;
+      const nextState: SmartHomeState = {
+        ...applied.state,
+        schemaVersion: STATE_SCHEMA_VERSION,
+        structuralRevision: nextRevision,
+        version: current.version + 1,
+        updatedAt: Date.now(),
+      };
+      const entry = createHistoryEntry(plan.op, plan.label);
+      const nextHistory: SmartHomeHistoryFile = {
+        schemaVersion: 1,
+        revision: nextRevision,
+        undo: [...this.history.undo, entry].slice(-MAX_HISTORY),
+        redo: [],
+      };
+      await this.store.save(nextState);
+      await writeJsonFileAtomic(this.historyFile, nextHistory);
+      this.history = nextHistory;
+
+      const event: SmartHomeStateChangedEvent = {
+        structuralRevision: nextRevision,
+        reason: plan.reason,
+        entity: plan.entity,
+      };
+      const summary = summarizeHistory(nextHistory, nextRevision);
+      this.onStateChange?.(structuredClone(nextState), event);
+      this.onHistoryChange?.(summary);
+      return { ok: true, state: structuredClone(nextState), value: structuredClone(plan.value) };
+    });
+  }
+
+  async addDevice(
+    input: SmartHomeAddDeviceInput,
+    expectedRevision?: number,
+  ): Promise<SmartHomeAddDeviceOutcome> {
+    const parsed = addDeviceInputSchema.safeParse(input);
+    if (!parsed.success) return failure("SMART_HOME_INVALID_ARGS", zodErrorMessage(parsed.error));
+    const revisionRaw = expectedRevision !== undefined ? expectedRevision : parsed.data.expectedRevision;
+    const result = await this.commitStructural(revisionRaw, (state) =>
+      planAddDevice(state, {
+        roomId: parsed.data.roomId,
+        type: parsed.data.type,
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+        ...(parsed.data.worldPosition !== undefined
+          ? { worldPosition: parsed.data.worldPosition }
+          : {}),
+      }),
+    );
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, device: result.value };
+  }
+
+  async updateDevice(
+    deviceId: string,
+    patch: SmartHomeDeviceEditPatch,
+    expectedRevision?: number,
+  ): Promise<SmartHomeUpdateDeviceOutcome> {
+    if (typeof deviceId !== "string" || !deviceId.trim()) {
+      return failure("SMART_HOME_INVALID_ARGS", "缺少设备 id");
+    }
+    const parsed = updateDevicePatchSchema.safeParse(patch);
+    if (!parsed.success) return failure("SMART_HOME_INVALID_ARGS", zodErrorMessage(parsed.error));
+    const result = await this.commitStructural(expectedRevision, (state) =>
+      planUpdateDevice(state, deviceId.trim(), parsed.data),
+    );
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, device: result.value };
+  }
+
+  async removeDevice(
+    deviceId: string,
+    expectedRevision?: number,
+  ): Promise<SmartHomeRemoveDeviceOutcome> {
+    const parsed = removeDeviceInputSchema.safeParse({ deviceId, expectedRevision });
+    if (!parsed.success) return failure("SMART_HOME_INVALID_ARGS", zodErrorMessage(parsed.error));
+    const result = await this.commitStructural(expectedRevision, (state) =>
+      planRemoveDevice(state, parsed.data.deviceId),
+    );
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, deviceId: result.value };
+  }
+
+  async addRoom(
+    input: SmartHomeAddRoomInput,
+    expectedRevision?: number,
+  ): Promise<SmartHomeAddRoomOutcome> {
+    const parsed = addRoomInputSchema.safeParse(input);
+    if (!parsed.success) return failure("SMART_HOME_INVALID_ARGS", zodErrorMessage(parsed.error));
+    const revisionRaw = expectedRevision !== undefined ? expectedRevision : parsed.data.expectedRevision;
+    const result = await this.commitStructural(revisionRaw, (state) =>
+      planAddRoom(state, {
+        name: parsed.data.name,
+        x: parsed.data.x,
+        z: parsed.data.z,
+        width: parsed.data.width,
+        depth: parsed.data.depth,
+        ...(parsed.data.color !== undefined ? { color: parsed.data.color } : {}),
+      }),
+    );
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, room: result.value };
+  }
+
+  async updateRoom(
+    roomId: string,
+    patch: SmartHomeRoomPatch,
+    expectedRevision?: number,
+  ): Promise<SmartHomeUpdateRoomOutcome> {
+    if (typeof roomId !== "string" || !roomId.trim()) {
+      return failure("SMART_HOME_INVALID_ARGS", "缺少房间 id");
+    }
+    const parsed = updateRoomPatchSchema.safeParse(patch);
+    if (!parsed.success) return failure("SMART_HOME_INVALID_ARGS", zodErrorMessage(parsed.error));
+    const result = await this.commitStructural(expectedRevision, (state) =>
+      planUpdateRoom(state, roomId.trim(), parsed.data),
+    );
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, room: result.value };
+  }
+
+  async removeRoom(
+    roomId: string,
+    expectedRevision?: number,
+  ): Promise<SmartHomeRemoveRoomOutcome> {
+    const parsed = removeRoomInputSchema.safeParse({ roomId, expectedRevision });
+    if (!parsed.success) return failure("SMART_HOME_INVALID_ARGS", zodErrorMessage(parsed.error));
+    const result = await this.commitStructural(expectedRevision, (state) =>
+      planRemoveRoom(state, parsed.data.roomId),
+    );
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, roomId: result.value };
+  }
+
+  private async performHistoryAction(
+    direction: "undo" | "redo",
+    expectedRevisionRaw: unknown,
+  ): Promise<{ ok: true; state: SmartHomeState; label: string } | SmartHomeFailure> {
+    const revisionCheck = normalizeExpectedRevision(expectedRevisionRaw);
+    if (!revisionCheck.ok) return revisionCheck;
+    const expectedRevision = revisionCheck.revision;
+    await this.ensureReady();
+    return this.enqueue(async () => {
+      const current = await this.store.load();
+      const currentRevision = current.structuralRevision ?? 0;
+      if (expectedRevision !== currentRevision) return conflictFailure(currentRevision);
+      const source = direction === "undo" ? this.history.undo : this.history.redo;
+      if (source.length === 0) {
+        return direction === "undo"
+          ? failure("SMART_HOME_NOTHING_TO_UNDO", "没有可撤销的操作")
+          : failure("SMART_HOME_NOTHING_TO_REDO", "没有可重做的操作");
+      }
+      const entry = source[source.length - 1]!;
+      const op = direction === "undo" ? entry.undo : entry.do;
+      const applied = applyStructuralOp(current, op);
+      if (!applied.ok) {
+        return failure(
+          "SMART_HOME_INVALID_PATCH",
+          `无法${direction === "undo" ? "撤销" : "重做"}操作「${entry.label}」：${applied.message}`,
+        );
+      }
+      const nextRevision = currentRevision + 1;
+      const nextState: SmartHomeState = {
+        ...applied.state,
+        schemaVersion: STATE_SCHEMA_VERSION,
+        structuralRevision: nextRevision,
+        version: current.version + 1,
+        updatedAt: Date.now(),
+      };
+      const nextHistory: SmartHomeHistoryFile =
+        direction === "undo"
+          ? {
+              schemaVersion: 1,
+              revision: nextRevision,
+              undo: this.history.undo.slice(0, -1),
+              redo: [...this.history.redo, entry],
+            }
+          : {
+              schemaVersion: 1,
+              revision: nextRevision,
+              undo: [...this.history.undo, entry].slice(-MAX_HISTORY),
+              redo: this.history.redo.slice(0, -1),
+            };
+      await this.store.save(nextState);
+      await writeJsonFileAtomic(this.historyFile, nextHistory);
+      this.history = nextHistory;
+
+      const event: SmartHomeStateChangedEvent = {
+        structuralRevision: nextRevision,
+        reason: direction,
+      };
+      const summary = summarizeHistory(nextHistory, nextRevision);
+      this.onStateChange?.(structuredClone(nextState), event);
+      this.onHistoryChange?.(summary);
+      return { ok: true, state: structuredClone(nextState), label: entry.label };
+    });
+  }
+
+  async undo(expectedRevision?: number): Promise<SmartHomeUndoOutcome> {
+    const result = await this.performHistoryAction("undo", expectedRevision);
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, undoneLabel: result.label };
+  }
+
+  async redo(expectedRevision?: number): Promise<SmartHomeRedoOutcome> {
+    const result = await this.performHistoryAction("redo", expectedRevision);
+    if (!result.ok) return result;
+    return { ok: true, state: result.state, redoneLabel: result.label };
+  }
+
+  async resetDefault(expectedRevision?: number): Promise<SmartHomeResetOutcome> {
+    const revisionCheck = normalizeExpectedRevision(expectedRevision);
+    if (!revisionCheck.ok) return revisionCheck;
+    const expected = revisionCheck.revision;
+    await this.ensureReady();
+    return this.enqueue(async () => {
+      const current = await this.store.load();
+      const currentRevision = current.structuralRevision ?? 0;
+      if (expected !== currentRevision) return conflictFailure(currentRevision);
+      const nextRevision = currentRevision + 1;
+      const defaults = createDefaultSmartHomeState();
+      const nextState: SmartHomeState = {
+        ...defaults,
+        schemaVersion: STATE_SCHEMA_VERSION,
+        structuralRevision: nextRevision,
+        version: current.version + 1,
+        updatedAt: Date.now(),
+      };
+      const nextHistory = createEmptyHistory(nextRevision);
+      await this.store.save(nextState);
+      await writeJsonFileAtomic(this.historyFile, nextHistory);
+      this.history = nextHistory;
+
+      const event: SmartHomeStateChangedEvent = {
+        structuralRevision: nextRevision,
+        reason: "reset",
+      };
+      const summary = summarizeHistory(nextHistory, nextRevision);
+      this.onStateChange?.(structuredClone(nextState), event);
+      this.onHistoryChange?.(summary);
+      return { ok: true, state: structuredClone(nextState) };
+    });
   }
 }

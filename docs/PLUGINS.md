@@ -199,9 +199,21 @@ const registry = { "smart-home": lazy(() => import("./smart-home/index.tsx")) };
 
 - 后端：`packages/plugin-smart-home/`（独立 Node 进程，`src/server.ts` 为入口）。模拟 8 个房间、约 20 个设备：灯（开关/亮度/色温）、插座、空调（开关/温度/模式）、窗帘（开合度），状态原子写入 `plugin-data/smart-home/state.json`。
 - 工具：`smart_home_list_devices`、`smart_home_get_state`、`smart_home_control`（`risk: write`，幂等）。AI 调用工具改状态 → 插件发 `device.changed` 事件 → 前端 3D 场景实时更新。
-- uiApi：`getState`、`setDevice({ deviceId, patch })`；事件：`device.changed` `{ device }`。
-- 前端：`packages/client-next/src/features/plugins/builtin/smart-home/`，`three` + `@react-three/fiber` + `@react-three/drei` 程序化 3D 户型（懒加载，`three` 独立分包）；WebGL 不可用时降级为列表控制。
+- 前端：`packages/client-next/src/features/plugins/builtin/smart-home/`，`three` + `@react-three/fiber` + `@react-three/drei` 程序化 3D 户型（懒加载，`three` 独立分包）；WebGL 不可用时降级为列表控制（编辑面板/弹窗/撤销重做仍可用）。
 - 数据契约：`packages/contracts/src/smart-home.ts`；manifest：`packages/plugin-smart-home/src/manifest.ts`。
+
+### 3D 编辑与撤销/重做（v1.1）
+
+- **浏览 / 编辑模式**：默认浏览（左键旋转、右键平移、滚轮缩放、双击重置）；进入编辑模式后可拖拽设备（XZ 平面、0.1m 吸附、限制在房间内、跨房间自动更新所属房间）、拖拽房间中心手柄整体平移房间与设备、点击地面选中房间、工具栏「添加设备」（放置模式或表单添加）与「添加房间」弹窗、设备/房间编辑面板（改名、换房间、颜色、X/Z/宽/深、删除）。家具坐标为房间局部偏移，随房间移动。
+- **uiApi**（manifest 同步声明）：
+  - `getState` → `SmartHomeState`；`getHistory` → `{ structuralRevision, canUndo, canRedo, undoLabel?, redoLabel? }`
+  - `setDevice({ deviceId, patch })` → `{ device }`（状态控制，不入撤销历史）
+  - 结构编辑（均需 `expectedRevision`，返回 `{ state, history, ...实体 }`）：`addDevice`、`updateDevice`、`removeDevice`、`addRoom`、`updateRoom`、`removeRoom`
+  - `undo({ expectedRevision })` / `redo({ expectedRevision })` → `{ state, history, undoneLabel? / redoneLabel? }`
+  - `resetDefault({ expectedRevision })` → `{ state, history }`（破坏性重置，清空撤销/重做历史）
+- **事件**：`device.changed { device }`（仅状态控制）；`state.changed { structuralRevision, reason, entity? }`（轻量通知，前端按 revision 合并刷新 `getState`）；`history.changed SmartHomeHistorySummary`。
+- **撤销/重做**：后端命令历史（`history.json`，最多 50 条），只覆盖设备/房间结构编辑；`structuralRevision` 仅结构变更递增，用作 `expectedRevision` 并发令牌；`SMART_HOME_VERSION_CONFLICT`（HTTP 409）触发前端刷新；`state.json` 与 `history.json` revision 不一致时安全丢弃历史。快捷键 `Ctrl/⌘+Z`、`Ctrl/⌘+Shift+Z` / `Ctrl+Y`（编辑模式、焦点不在输入框/弹窗内）。
+- **状态文件**：`state.json` 使用 `schemaVersion: 2`（家具坐标迁移为房间局部偏移）；损坏或校验失败时先备份为 `state.corrupt-<时间戳>.json` 再回退默认。zod 校验入参与状态；领域错误码通过 JSON-RPC `error.data.code` 透传到 Host HTTP 状态码（409 冲突 / 404 不存在 / 400 校验失败）。
 
 ## 10. 安装外置插件示例
 

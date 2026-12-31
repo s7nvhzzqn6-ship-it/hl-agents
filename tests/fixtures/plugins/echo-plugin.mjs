@@ -103,8 +103,10 @@ function respond(id, result) {
   send({ jsonrpc: "2.0", id, result });
 }
 
-function respondError(id, code, message) {
-  send({ jsonrpc: "2.0", id, error: { code, message } });
+function respondError(id, code, message, data) {
+  const error = { code, message };
+  if (data !== undefined) error.data = data;
+  send({ jsonrpc: "2.0", id, error });
 }
 
 function emit(type, payload) {
@@ -237,7 +239,11 @@ function handleMessage(message) {
       return;
     }
     if (uiMethod === "failUi") {
-      respondError(id, -32603, "ui failed");
+      const code =
+        uiParams && typeof uiParams === "object" && typeof uiParams.code === "string"
+          ? uiParams.code
+          : undefined;
+      respondError(id, -32603, "ui failed", code ? { code } : undefined);
       return;
     }
     respondError(id, -32601, `unknown ui method: ${uiMethod}`);

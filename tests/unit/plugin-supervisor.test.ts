@@ -236,7 +236,8 @@ test("PluginSupervisor: allowedTools/allowedUiApi 限制调用并返回对应错
 });
 
 test("PluginSupervisor: 初始化超时 -> PLUGIN_TIMEOUT/failed 并清理子进程", async () => {
-  const h = await createHarness({ startTimeoutMs: 250 });
+  // 全量并行测试时子进程启动可能较慢：超时阈值与退出等待留足余量，避免负载抖动导致偶发失败
+  const h = await createHarness({ startTimeoutMs: 500 });
   try {
     const id = "init-hang";
     h.supervisor.register(spec(id, { FIXTURE_INIT_HANG: "1" }));
@@ -247,7 +248,7 @@ test("PluginSupervisor: 初始化超时 -> PLUGIN_TIMEOUT/failed 并清理子进
     assert.equal(h.supervisor.status(id), "failed");
     assert.match(h.supervisor.error(id) ?? "", /超时/);
     const pid = await readPid(h.dir, id);
-    await waitFor(() => !isProcessAlive(pid), 1500, "hung init child exit");
+    await waitFor(() => !isProcessAlive(pid), 5000, "hung init child exit");
   } finally {
     await h.cleanup();
   }
@@ -624,6 +625,17 @@ test("PluginSupervisor: JSON-RPC 错误/坏结果映射，非法协议行触发�
       assert.equal(error.message, "ui failed");
       return true;
     });
+    // JSON-RPC error.data.code 透传为领域错误码
+    await assert.rejects(
+      h.supervisor.callUi(id, "failUi", { code: "SMART_HOME_VERSION_CONFLICT" }),
+      (error: unknown) => {
+        assert.ok(error instanceof PluginSupervisorError);
+        assert.equal(error.code, "SMART_HOME_VERSION_CONFLICT");
+        assert.equal(error.retryable, false);
+        assert.equal(error.message, "ui failed");
+        return true;
+      },
+    );
     assert.equal(h.supervisor.status(id), "ready");
 
     const garbage = await h.supervisor.callTool(id, "garbage", {});

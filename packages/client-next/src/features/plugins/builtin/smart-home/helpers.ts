@@ -38,17 +38,20 @@ export const AC_MODE_COLOR: Record<SmartHomeAcMode, string> = {
   auto: "#c4a7f5",
 };
 
-/** 房间缺省配色（暖灰 / 莫兰迪色系，深浅主题下都不刺眼）。 */
+/** 房间缺省配色（与后端默认调色板一致）。 */
 export const ROOM_PALETTE: readonly string[] = [
-  "#d8c3a5",
-  "#bccdb4",
-  "#b9cde2",
-  "#e0c5b6",
-  "#cfc4e0",
-  "#d8d0bc",
-  "#b3cfcf",
-  "#e3cdaa",
+  "#FFE8D6",
+  "#E3F2FD",
+  "#F3E5F5",
+  "#DDF5E3",
+  "#FFF3CD",
+  "#D9F4F2",
+  "#FFE0E8",
+  "#EDF2D8",
 ];
+
+/** 结构编辑版本冲突时的统一提示（store 弹 toast，调用方据此避免重复提示）。 */
+export const VERSION_CONFLICT_MESSAGE = "布局已被其它操作修改，已刷新";
 
 export const COLOR_TEMP_MIN = 2700;
 export const COLOR_TEMP_MAX = 6500;
@@ -362,12 +365,16 @@ export function sanitizeState(raw: unknown): SmartHomeState | null {
     seen.add(device.id);
     devices.push(device);
   }
-  return {
+  const next: SmartHomeState = {
     version: num(state.version, 0),
+    structuralRevision: Math.max(0, Math.floor(num(state.structuralRevision, 0))),
     layout,
     devices,
     updatedAt: num(state.updatedAt, 0),
   };
+  const schemaVersion = num(state.schemaVersion, NaN);
+  if (Number.isFinite(schemaVersion)) next.schemaVersion = schemaVersion;
+  return next;
 }
 
 /* ------------------------------ 布局几何 ------------------------------ */
@@ -475,6 +482,100 @@ export function furnitureRotation(rotation: number | undefined): number {
   return rotation;
 }
 
+/* ------------------------------ 编辑几何 ------------------------------ */
+
+export interface RoomRect {
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+}
+
+/** 找到包含指定世界坐标 (x, z) 的房间（边界包含在房间内）。 */
+export function findRoomAt(rooms: readonly SmartHomeRoom[], x: number, z: number): SmartHomeRoom | null {
+  for (const room of rooms) {
+    if (x >= room.x && x <= room.x + room.width && z >= room.z && z <= room.z + room.depth) return room;
+  }
+  return null;
+}
+
+/** 两个房间矩形是否重叠；边缘恰好相接不算重叠。 */
+export function roomsOverlap(a: RoomRect, b: RoomRect, eps = 0.01): boolean {
+  return (
+    a.x < b.x + b.width - eps &&
+    a.x + a.width > b.x + eps &&
+    a.z < b.z + b.depth - eps &&
+    a.z + a.depth > b.z + eps
+  );
+}
+
+/** 将设备世界坐标 (x, z) 收敛到房间内部（保留安全边距）。 */
+export function clampDeviceToRoom(room: SmartHomeRoom, pos: { x: number; z: number }, margin = 0.05): { x: number; z: number } {
+  const minX = room.x + margin;
+  const maxX = room.x + room.width - margin;
+  const minZ = room.z + margin;
+  const maxZ = room.z + room.depth - margin;
+  const x = maxX < minX ? room.x + room.width / 2 : clamp(pos.x, minX, maxX);
+  const z = maxZ < minZ ? room.z + room.depth / 2 : clamp(pos.z, minZ, maxZ);
+  return { x, z };
+}
+
+/** 吸附到网格步长（默认 0.1m），消除浮点尾巴。 */
+export function snap(value: number, step = 0.1): number {
+  if (!Number.isFinite(value) || !Number.isFinite(step) || step <= 0) return value;
+  return Number((Math.round(value / step) * step).toFixed(4));
+}
+
+/** 新增设备按类型的默认高度（米），并限制在墙高以内。 */
+export function defaultDeviceY(type: SmartHomeDeviceType, wallHeight: number): number {
+  const wall = Number.isFinite(wallHeight) && wallHeight > 0 ? wallHeight : 2.8;
+  switch (type) {
+    case "light":
+      return clamp(wall - 0.12, 1.8, wall);
+    case "plug":
+      return clamp(0.35, 0.05, wall);
+    case "ac":
+      return clamp(Math.min(Math.max(wall - 0.45, 1.8), 2.3), 0.05, wall);
+    case "curtain":
+      return clamp(1.5, 0.05, wall);
+  }
+}
+
+/** 在现有户型里为新房间找一个不重叠的位置；找不到时返回右侧扩展位置。 */
+export function suggestRoomPlacement(layout: SmartHomeLayout, width: number, depth: number): { x: number; z: number } {
+  const maxX = layout.width - width;
+  const maxZ = layout.depth - depth;
+  const step = 0.5;
+  if (maxX >= -1e-6 && maxZ >= -1e-6 && width > 0 && depth > 0) {
+    const countX = Math.floor(maxX / step + 1e-6);
+    const countZ = Math.floor(maxZ / step + 1e-6);
+    for (let ix = 0; ix <= countX; ix += 1) {
+      for (let iz = 0; iz <= countZ; iz += 1) {
+        const candidate = { x: snap(ix * step, 0.1), z: snap(iz * step, 0.1), width, depth };
+        if (!layout.rooms.some((room) => roomsOverlap(candidate, room))) return { x: candidate.x, z: candidate.z };
+      }
+    }
+  }
+  return { x: layout.width, z: 0 };
+}
+
+/** 设备拖拽落点：按抓取偏移反推位置、吸附、找房间并收敛到房间内。 */
+export function resolveDeviceDrop(args: {
+  rooms: readonly SmartHomeRoom[];
+  layout: SmartHomeLayout;
+  device: SmartHomeDevice;
+  point: { x: number; z: number };
+  grabOffset?: { x: number; z: number };
+}): { x: number; z: number; roomId: string } | null {
+  const grab = args.grabOffset ?? { x: 0, z: 0 };
+  const rawX = snap(args.point.x - grab.x, 0.1);
+  const rawZ = snap(args.point.z - grab.z, 0.1);
+  const room = findRoomAt(args.rooms, rawX, rawZ);
+  if (!room) return null;
+  const clamped = clampDeviceToRoom(room, { x: rawX, z: rawZ });
+  return { x: clamped.x, z: clamped.z, roomId: room.id };
+}
+
 /* ------------------------------ 相机视角 ------------------------------ */
 
 export interface ViewPose {
@@ -507,6 +608,15 @@ export function computeRoomView(room: SmartHomeRoom): ViewPose {
   return {
     target: [cx, 0.3, cz],
     position: [cx + radius * 0.55, clamp(radius * 1.15 + 1.4, 4.2, 14), cz + radius * 1.05],
+  };
+}
+
+/** 俯视视角：正上方垂直向下看整个户型。 */
+export function computeTopView(layout: SmartHomeLayout): ViewPose {
+  const { w, d } = safeSpan(layout);
+  return {
+    target: [w / 2, 0.35, d / 2],
+    position: [w / 2, Math.max(w, d) * 1.35, d / 2 + 0.01],
   };
 }
 

@@ -202,7 +202,23 @@ describe("smart-home manifest", () => {
       "smart_home_list_devices",
     ]);
     assert.deepEqual(SMART_HOME_MANIFEST.contributes?.uiApi, [...SMART_HOME_UI_API]);
-    assert.deepEqual([...SMART_HOME_UI_API], ["getState", "setDevice"]);
+    assert.deepEqual(
+      [...SMART_HOME_UI_API],
+      [
+        "getState",
+        "getHistory",
+        "setDevice",
+        "addDevice",
+        "updateDevice",
+        "removeDevice",
+        "addRoom",
+        "updateRoom",
+        "removeRoom",
+        "undo",
+        "redo",
+        "resetDefault",
+      ],
+    );
 
     const plugin = createSmartHomePlugin();
     assert.deepEqual(Object.keys(plugin.tools ?? {}).sort(), [...SMART_HOME_TOOL_NAMES].sort());
@@ -252,11 +268,12 @@ describe("smart-home default layout & devices", () => {
       const furniture = room.furniture ?? [];
       assert.ok(furniture.length > 0, `${room.id} 缺少家具`);
       for (const item of furniture) {
+        // 家具 x/z 为房间内局部坐标（0..room.width / 0..room.depth）
         assert.ok(item.width > 0 && item.depth > 0, `${room.id}/${item.kind}`);
-        assert.ok(item.x - item.width / 2 >= room.x - 1e-9, `${room.id}/${item.kind} 越界 x-`);
-        assert.ok(item.x + item.width / 2 <= room.x + room.width + 1e-9, `${room.id}/${item.kind} 越界 x+`);
-        assert.ok(item.z - item.depth / 2 >= room.z - 1e-9, `${room.id}/${item.kind} 越界 z-`);
-        assert.ok(item.z + item.depth / 2 <= room.z + room.depth + 1e-9, `${room.id}/${item.kind} 越界 z+`);
+        assert.ok(item.x - item.width / 2 >= -1e-9, `${room.id}/${item.kind} 越界 x-`);
+        assert.ok(item.x + item.width / 2 <= room.width + 1e-9, `${room.id}/${item.kind} 越界 x+`);
+        assert.ok(item.z - item.depth / 2 >= -1e-9, `${room.id}/${item.kind} 越界 z-`);
+        assert.ok(item.z + item.depth / 2 <= room.depth + 1e-9, `${room.id}/${item.kind} 越界 z+`);
         if (item.height !== undefined) {
           assert.ok(item.height > 0 && item.height <= layout.wallHeight, `${room.id}/${item.kind} 高度异常`);
         }
@@ -567,15 +584,16 @@ describe("SimulatedBackend", () => {
     assert.equal(fromMismatch.version, 1, "户型不一致时应重置为种子状态");
     assert.equal(fromMismatch.devices.length, 22);
 
-    // 设备数组缺失
-    const badShape = { ...createDefaultSmartHomeState(), devices: [] } as unknown;
-    await writeFile(stateFile, JSON.stringify(badShape), "utf8");
-    const badShapeBackend = new SimulatedBackend({ dataDir });
-    await badShapeBackend.initialize();
-    const fromBadShape = await badShapeBackend.getState();
-    assert.equal(fromBadShape.devices.length, 22);
+    // 合法但非默认（空设备）状态应被保留，而不是重置为默认
+    const emptyDevices = { ...createDefaultSmartHomeState(), devices: [], version: 7 } as unknown;
+    await writeFile(stateFile, JSON.stringify(emptyDevices), "utf8");
+    const emptyDevicesBackend = new SimulatedBackend({ dataDir });
+    await emptyDevicesBackend.initialize();
+    const fromEmptyDevices = await emptyDevicesBackend.getState();
+    assert.equal(fromEmptyDevices.devices.length, 0);
+    assert.equal(fromEmptyDevices.version, 7);
     const saved = JSON.parse(await readFile(stateFile, "utf8")) as SmartHomeState;
-    assert.equal(saved.devices.length, 22);
+    assert.equal(saved.devices.length, 0);
     assert.equal(saved.layout.width, 12);
   });
 });

@@ -132,6 +132,131 @@ test("插件应用中心与智能家居 3D 主界面：打开、设备列表、R
   }
 });
 
+test("智能家居编辑模式：添加房间、表单添加设备、改名、删除、撤销/重做与快捷键", async (t) => {
+  const staticDir = path.resolve("apps/web/dist");
+  if (!existsSync(path.join(staticDir, "index.html"))) {
+    t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
+    return;
+  }
+  const host = await createTestHost({
+    provider: new FakeProvider([[{ type: "text", delta: "编辑测试", stopReason: "end" }]]),
+    allowBash: false,
+    overrides: { maxSteps: 3, maxToolCalls: 3 },
+    extraServerOptions: { staticDir },
+  });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const headers = { "Content-Type": "application/json" };
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await page.goto(host.baseUrl + "/plugins/smart-home", { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="smart-home-device-list"]').waitFor({ timeout: 15_000 });
+    const toolbar = page.locator('[data-testid="smart-home-toolbar"]');
+    await toolbar.getByRole("button", { name: "编辑", exact: true }).click();
+
+    // 添加房间（12m×9m 已被占满 → 推荐位置在右侧并自动扩展画布）
+    await toolbar.getByRole("button", { name: "添加房间" }).click();
+    const roomDialog = page.getByRole("dialog");
+    await roomDialog.locator('[data-testid="smart-home-add-room-modal"]').waitFor();
+    await roomDialog.locator("#add-room-name").fill("儿童房");
+    await roomDialog.locator("#add-room-width").fill("3");
+    await roomDialog.locator("#add-room-depth").fill("3");
+    await roomDialog.locator("#add-room-x").fill("12");
+    await roomDialog.locator("#add-room-z").fill("0");
+    await roomDialog.getByRole("button", { name: "添加房间" }).click();
+    await page.getByText("儿童房").first().waitFor({ timeout: 10_000 });
+
+    const stateAfterRoom = await json<{ result: { layout: { width: number; rooms: Array<{ id: string; name: string; x: number }> } } }>(
+      await fetch(host.baseUrl + "/api/plugins/smart-home/rpc", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ method: "getState", params: {} }),
+      }),
+    );
+    const childRoom = stateAfterRoom.result.layout.rooms.find((room) => room.name === "儿童房");
+    assert.ok(childRoom, "new room not persisted");
+    assert.equal(childRoom.x, 12);
+    assert.equal(stateAfterRoom.result.layout.width, 15);
+
+    // 表单添加设备到新房间
+    await toolbar.getByRole("button", { name: "添加设备" }).click();
+    await page.getByRole("menuitem", { name: "表单添加…" }).click();
+    const deviceDialog = page.getByRole("dialog");
+    await deviceDialog.locator('[data-testid="smart-home-add-device-modal"]').waitFor();
+    await deviceDialog.locator("#add-device-room").selectOption(childRoom.id);
+    await deviceDialog.locator("#add-device-type").selectOption("light");
+    await deviceDialog.locator("#add-device-name").fill("儿童房吸顶灯");
+    await deviceDialog.getByRole("button", { name: "添加设备" }).click();
+    const createdRow = page.locator('[data-testid="smart-home-device-room-1.light-1"]');
+    await createdRow.waitFor({ timeout: 10_000 });
+    const newDeviceRow = createdRow;
+
+    // 撤销 / 重做按钮
+    const undoButton = toolbar.getByRole("button", { name: /^撤销/ });
+    const redoButton = toolbar.getByRole("button", { name: /^重做/ });
+    await undoButton.click();
+    await newDeviceRow.waitFor({ state: "detached", timeout: 10_000 });
+    await redoButton.click();
+    await newDeviceRow.waitFor({ timeout: 10_000 });
+
+    // 快捷键 Ctrl+Z / Ctrl+Shift+Z（焦点不在输入框）
+    await page.getByText("智能家居 · 3D 户型").click();
+    await page.keyboard.press("Control+z");
+    await newDeviceRow.waitFor({ state: "detached", timeout: 10_000 });
+    await page.keyboard.press("Control+Shift+z");
+    await newDeviceRow.waitFor({ timeout: 10_000 });
+
+    // 选中设备 → 改名
+    await newDeviceRow.click();
+    const editPanel = page.locator('[data-testid="smart-home-device-edit-panel"]');
+    await editPanel.waitFor({ timeout: 5_000 });
+    await editPanel.locator("#device-edit-name").fill("宝宝房主灯");
+    await editPanel.getByRole("button", { name: "保存" }).click();
+    await createdRow.getByText("宝宝房主灯").waitFor({ timeout: 10_000 });
+
+    // 删除设备（确认）→ 撤销恢复
+    await editPanel.getByRole("button", { name: "删除设备" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "删除设备" }).click();
+    await createdRow.waitFor({ state: "detached", timeout: 10_000 });
+    await toolbar.getByRole("button", { name: /^撤销/ }).click();
+    await createdRow.getByText("宝宝房主灯").waitFor({ timeout: 10_000 });
+
+    const history = await json<{ result: { canUndo: boolean; canRedo: boolean; undoLabel?: string } }>(
+      await fetch(host.baseUrl + "/api/plugins/smart-home/rpc", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ method: "getHistory", params: {} }),
+      }),
+    );
+    assert.equal(history.result.canUndo, true);
+    assert.equal(history.result.canRedo, true);
+    assert.match(history.result.redoLabel ?? "", /删除设备/);
+    assert.ok(history.result.undoLabel, "undoLabel should name the previous edit");
+
+    // 版本冲突错误码透传（409）
+    const conflict = await fetch(host.baseUrl + "/api/plugins/smart-home/rpc", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        method: "addRoom",
+        params: { name: "冲突房间", x: 0, z: 0, width: 1, depth: 1, expectedRevision: 0 },
+      }),
+    });
+    assert.equal(conflict.status, 409);
+    const conflictBody = JSON.parse(await conflict.text()) as { error: { code: string } };
+    assert.equal(conflictBody.error.code, "SMART_HOME_VERSION_CONFLICT");
+
+    assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
+    await context.close();
+  } finally {
+    await browser?.close().catch(() => undefined);
+  }
+});
+
 test("外置目录插件：hello-iframe 扫描、信任、iframe Bridge 握手与 uiApi 调用", async (t) => {
   const staticDir = path.resolve("apps/web/dist");
   if (!existsSync(path.join(staticDir, "index.html"))) {

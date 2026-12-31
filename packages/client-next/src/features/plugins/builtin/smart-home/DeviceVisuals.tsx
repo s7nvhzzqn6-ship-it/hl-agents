@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Html, RoundedBox } from "@react-three/drei";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import type {
   SmartHomeAcDevice,
@@ -35,6 +35,10 @@ export function DeviceObject({
   selected,
   onSelect,
   portalRef,
+  editable = false,
+  dragging = false,
+  onPointerDown,
+  onClick,
 }: {
   device: SmartHomeDevice;
   layout: SmartHomeLayout;
@@ -43,6 +47,10 @@ export function DeviceObject({
   selected: boolean;
   onSelect: (deviceId: string) => void;
   portalRef: RefObject<HTMLElement>;
+  editable?: boolean;
+  dragging?: boolean;
+  onPointerDown?: (event: ThreeEvent<PointerEvent>) => void;
+  onClick?: (event: ThreeEvent<MouseEvent>) => void;
 }) {
   const [hovered, setHovered] = useState(false);
   const position = useMemo(() => resolveDevicePosition(device, room, layout), [device, room, layout]);
@@ -57,13 +65,13 @@ export function DeviceObject({
   }, [device.type, position, room]);
 
   useEffect(() => {
-    if (!hovered) return;
+    if (!hovered && !dragging) return;
     const previous = document.body.style.cursor;
-    document.body.style.cursor = "pointer";
+    document.body.style.cursor = dragging ? "grabbing" : editable ? "grab" : "pointer";
     return () => {
       document.body.style.cursor = previous;
     };
-  }, [hovered]);
+  }, [hovered, editable, dragging]);
 
   const floorOffset = FLOOR_Y - position[1];
   const markerY = device.type === "light" ? 0.32 : device.type === "curtain" ? 0.98 : device.type === "ac" ? 0.42 : 0.4;
@@ -72,7 +80,7 @@ export function DeviceObject({
     <group position={position}>
       <group
         rotation={[0, yaw, 0]}
-        scale={hovered ? 1.07 : 1}
+        scale={dragging ? 1.08 : hovered ? 1.07 : 1}
         onPointerOver={(event) => {
           event.stopPropagation();
           setHovered(true);
@@ -81,10 +89,16 @@ export function DeviceObject({
           event.stopPropagation();
           setHovered(false);
         }}
+        onPointerDown={(event) => {
+          if (!editable) return;
+          event.stopPropagation();
+          onPointerDown?.(event);
+        }}
         onClick={(event) => {
           event.stopPropagation();
           if (event.delta > 4) return;
-          onSelect(device.id);
+          if (onClick) onClick(event);
+          else if (!editable) onSelect(device.id);
         }}
       >
         {device.type === "light" ? <LightVisual device={device} /> : null}

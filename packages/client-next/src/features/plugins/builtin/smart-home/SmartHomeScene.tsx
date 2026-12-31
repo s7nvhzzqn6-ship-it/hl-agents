@@ -1,9 +1,35 @@
-import { useCallback, useEffect, useMemo, useRef, type ComponentRef, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+  type RefObject,
+} from "react";
 import { Canvas, useFrame, useThree, type RootState, type ThreeEvent } from "@react-three/fiber";
 import { Html, OrbitControls, RoundedBox } from "@react-three/drei";
 import * as THREE from "three";
-import type { SmartHomeDevice, SmartHomeLayout, SmartHomeRoom } from "@hl/contracts";
-import { FLOOR_Y, buildWallSegments, computeOverviewView, roomColor, wallCutHeight } from "./helpers.ts";
+import { GripVertical } from "lucide-react";
+import type {
+  SmartHomeDevice,
+  SmartHomeDeviceType,
+  SmartHomeLayout,
+  SmartHomeRoom,
+} from "@hl/contracts";
+import {
+  FLOOR_Y,
+  buildWallSegments,
+  clamp,
+  clampDeviceToRoom,
+  computeOverviewView,
+  findRoomAt,
+  resolveDevicePosition,
+  roomColor,
+  roomsOverlap,
+  snap,
+  wallCutHeight,
+} from "./helpers.ts";
 import { FurnitureLayer } from "./Furniture.tsx";
 import { DeviceObject } from "./DeviceVisuals.tsx";
 
@@ -23,6 +49,13 @@ export interface SmartHomeSceneProps {
   view: SceneViewRequest | null;
   onSelect: (deviceId: string | null) => void;
   onWebglContextLost: () => void;
+  editMode: boolean;
+  placementType: SmartHomeDeviceType | null;
+  busy: boolean;
+  onSelectRoom: (roomId: string | null) => void;
+  onMoveDevice: (deviceId: string, worldPosition: [number, number, number], roomId: string) => void;
+  onMoveRoom: (roomId: string, x: number, z: number) => void;
+  onPlaceDevice: (roomId: string | null, type: SmartHomeDeviceType, x: number, z: number) => void;
 }
 
 interface ScenePalette {
@@ -65,6 +98,29 @@ const SCENE_PALETTES: Record<"light" | "dark", ScenePalette> = {
   },
 };
 
+const raycaster = new THREE.Raycaster();
+
+/** 从屏幕坐标求射线与 y=0 地面平面的交点（无交点返回 null）。 */
+function floorPointFromClient(
+  clientX: number,
+  clientY: number,
+  camera: THREE.Camera,
+  domElement: HTMLElement,
+): THREE.Vector3 | null {
+  const rect = domElement.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const ndc = new THREE.Vector2(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  raycaster.setFromCamera(ndc, camera);
+  const ray = raycaster.ray;
+  if (Math.abs(ray.direction.y) < 1e-6) return null;
+  const t = -ray.origin.y / ray.direction.y;
+  if (!Number.isFinite(t) || t <= 0) return null;
+  return new THREE.Vector3().copy(ray.origin).addScaledVector(ray.direction, t);
+}
+
 /** 3D 场景入口：Canvas + 相机控制器 + 户型 / 家具 / 设备。 */
 export function SmartHomeScene({
   layout,
@@ -75,6 +131,13 @@ export function SmartHomeScene({
   view,
   onSelect,
   onWebglContextLost,
+  editMode,
+  placementType,
+  busy,
+  onSelectRoom,
+  onMoveDevice,
+  onMoveRoom,
+  onPlaceDevice,
 }: SmartHomeSceneProps) {
   const initialCamera = useRef<[number, number, number] | null>(null);
   if (!initialCamera.current) initialCamera.current = computeOverviewView(layout).position;
@@ -107,7 +170,11 @@ export function SmartHomeScene({
   }, []);
 
   return (
-    <div ref={portalRef} className="relative h-full w-full">
+    <div
+      ref={portalRef}
+      className="relative h-full w-full"
+      onContextMenu={(event) => event.preventDefault()}
+    >
       <Canvas
         dpr={[1, 2]}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
@@ -124,10 +191,84 @@ export function SmartHomeScene({
           view={view}
           onSelect={onSelect}
           portalRef={htmlPortalRef}
+          editMode={editMode}
+          placementType={placementType}
+          busy={busy}
+          onSelectRoom={onSelectRoom}
+          onMoveDevice={onMoveDevice}
+          onMoveRoom={onMoveRoom}
+          onPlaceDevice={onPlaceDevice}
         />
       </Canvas>
     </div>
   );
+}
+
+/* ------------------------------ 拖拽会话类型 ------------------------------ */
+
+type DeviceDragSession = {
+  kind: "device";
+  pointerId: number;
+  entityId: string;
+  roomId: string;
+  y: number;
+  startClientX: number;
+  startClientY: number;
+  moved: boolean;
+  grabOffset: { x: number; z: number };
+  original: { x: number; z: number };
+  lastValid: { x: number; z: number; roomId: string };
+  pending: { clientX: number; clientY: number } | null;
+  raf: number | null;
+};
+
+type RoomDragSession = {
+  kind: "room";
+  pointerId: number;
+  entityId: string;
+  startClientX: number;
+  startClientY: number;
+  moved: boolean;
+  startWorld: { x: number; z: number };
+  original: { x: number; z: number };
+  width: number;
+  depth: number;
+  lastValid: { x: number; z: number };
+  pending: { clientX: number; clientY: number } | null;
+  raf: number | null;
+};
+
+type DragSession = DeviceDragSession | RoomDragSession;
+
+interface SceneContentProps {
+  layout: SmartHomeLayout;
+  devices: SmartHomeDevice[];
+  selectedId: string | null;
+  focusedRoomId: string | null;
+  theme: "light" | "dark";
+  view: SceneViewRequest | null;
+  onSelect: (deviceId: string | null) => void;
+  portalRef: RefObject<HTMLElement>;
+  editMode: boolean;
+  placementType: SmartHomeDeviceType | null;
+  busy: boolean;
+  onSelectRoom: (roomId: string | null) => void;
+  onMoveDevice: (deviceId: string, worldPosition: [number, number, number], roomId: string) => void;
+  onMoveRoom: (roomId: string, x: number, z: number) => void;
+  onPlaceDevice: (roomId: string | null, type: SmartHomeDeviceType, x: number, z: number) => void;
+}
+
+interface DevicePreview {
+  id: string;
+  x: number;
+  z: number;
+  roomId: string;
+}
+
+interface RoomPreview {
+  id: string;
+  dx: number;
+  dz: number;
 }
 
 function SceneContents({
@@ -139,18 +280,56 @@ function SceneContents({
   view,
   onSelect,
   portalRef,
-}: {
-  layout: SmartHomeLayout;
-  devices: SmartHomeDevice[];
-  selectedId: string | null;
-  focusedRoomId: string | null;
-  theme: "light" | "dark";
-  view: SceneViewRequest | null;
-  onSelect: (deviceId: string | null) => void;
-  portalRef: RefObject<HTMLElement>;
-}) {
+  editMode,
+  placementType,
+  busy,
+  onSelectRoom,
+  onMoveDevice,
+  onMoveRoom,
+  onPlaceDevice,
+}: SceneContentProps) {
   const palette = SCENE_PALETTES[theme];
-  const roomsById = useMemo(() => new Map(layout.rooms.map((room) => [room.id, room])), [layout.rooms]);
+  const { camera, gl } = useThree();
+
+  const [previewDevice, setPreviewDevice] = useState<DevicePreview | null>(null);
+  const [previewRoom, setPreviewRoom] = useState<RoomPreview | null>(null);
+  const [roomDragInvalid, setRoomDragInvalid] = useState(false);
+  const [dragState, setDragState] = useState<{ kind: "device" | "room"; id: string } | null>(null);
+
+  const previewLayout = useMemo<SmartHomeLayout>(() => {
+    if (!previewRoom) return layout;
+    return {
+      ...layout,
+      rooms: layout.rooms.map((room) =>
+        room.id === previewRoom.id ? { ...room, x: room.x + previewRoom.dx, z: room.z + previewRoom.dz } : room,
+      ),
+    };
+  }, [layout, previewRoom]);
+
+  const previewDevices = useMemo<SmartHomeDevice[]>(() => {
+    if (!previewDevice && !previewRoom) return devices;
+    return devices.map((device) => {
+      if (previewDevice && device.id === previewDevice.id) {
+        const nextPosition: [number, number, number] = [
+          previewDevice.x,
+          device.worldPosition[1],
+          previewDevice.z,
+        ];
+        return { ...device, roomId: previewDevice.roomId, worldPosition: nextPosition };
+      }
+      if (previewRoom && device.roomId === previewRoom.id) {
+        const nextPosition: [number, number, number] = [
+          device.worldPosition[0] + previewRoom.dx,
+          device.worldPosition[1],
+          device.worldPosition[2] + previewRoom.dz,
+        ];
+        return { ...device, worldPosition: nextPosition };
+      }
+      return device;
+    });
+  }, [devices, previewDevice, previewRoom]);
+
+  const roomsById = useMemo(() => new Map(previewLayout.rooms.map((room) => [room.id, room])), [previewLayout.rooms]);
   const overview = useMemo(() => computeOverviewView(layout), [layout]);
   const sunPosition: [number, number, number] = [
     layout.width * 0.7 + 5,
@@ -159,6 +338,264 @@ function SceneContents({
   ];
   const fillPosition: [number, number, number] = [-6, 8, -5];
 
+  /* ---------- 拖拽：全部通过 ref 读取最新数据，窗口监听在拖拽期间挂载 ---------- */
+
+  const latestRef = useRef({
+    layout,
+    devices,
+    camera,
+    gl,
+    editMode,
+    placementType,
+    busy,
+    onSelect,
+    onSelectRoom,
+    onMoveDevice,
+    onMoveRoom,
+  });
+  latestRef.current = {
+    layout,
+    devices,
+    camera,
+    gl,
+    editMode,
+    placementType,
+    busy,
+    onSelect,
+    onSelectRoom,
+    onMoveDevice,
+    onMoveRoom,
+  };
+
+  const dragRef = useRef<DragSession | null>(null);
+  const listenersRef = useRef<{
+    move: (event: PointerEvent) => void;
+    up: (event: PointerEvent) => void;
+    cancel: (event: PointerEvent) => void;
+    key: (event: KeyboardEvent) => void;
+  } | null>(null);
+
+  function detachListeners() {
+    const listeners = listenersRef.current;
+    if (!listeners) return;
+    window.removeEventListener("pointermove", listeners.move, true);
+    window.removeEventListener("pointerup", listeners.up, true);
+    window.removeEventListener("pointercancel", listeners.cancel, true);
+    window.removeEventListener("keydown", listeners.key, true);
+    listenersRef.current = null;
+  }
+
+  function endDrag(cancelled: boolean) {
+    const session = dragRef.current;
+    if (session?.raf != null) {
+      window.cancelAnimationFrame(session.raf);
+      session.raf = null;
+    }
+    detachListeners();
+    dragRef.current = null;
+    setDragState(null);
+    setPreviewDevice(null);
+    setPreviewRoom(null);
+    setRoomDragInvalid(false);
+    if (!session || cancelled) return;
+    const latest = latestRef.current;
+    if (session.kind === "device") {
+      if (session.moved) {
+        const last = session.lastValid;
+        if (
+          last.x !== session.original.x ||
+          last.z !== session.original.z ||
+          last.roomId !== session.roomId
+        ) {
+          latest.onMoveDevice(session.entityId, [last.x, session.y, last.z], last.roomId);
+        }
+      } else {
+        latest.onSelect(session.entityId);
+      }
+    } else if (session.moved) {
+      const last = session.lastValid;
+      if (last.x !== session.original.x || last.z !== session.original.z) {
+        latest.onMoveRoom(session.entityId, last.x, last.z);
+      }
+    } else {
+      latest.onSelectRoom(session.entityId);
+    }
+  }
+
+  function processMove(session: DragSession, clientX: number, clientY: number) {
+    const latest = latestRef.current;
+    const point = floorPointFromClient(clientX, clientY, latest.camera, latest.gl.domElement);
+    if (!point) return;
+    if (session.kind === "device") {
+      const rawX = snap(point.x - session.grabOffset.x, 0.1);
+      const rawZ = snap(point.z - session.grabOffset.z, 0.1);
+      const room = findRoomAt(latest.layout.rooms, rawX, rawZ);
+      if (!room) return;
+      const clamped = clampDeviceToRoom(room, { x: rawX, z: rawZ });
+      session.lastValid = { x: clamped.x, z: clamped.z, roomId: room.id };
+      setPreviewDevice({ id: session.entityId, x: clamped.x, z: clamped.z, roomId: room.id });
+    } else {
+      const dx = snap(point.x - session.startWorld.x, 0.1);
+      const dz = snap(point.z - session.startWorld.z, 0.1);
+      const maxX = Math.max(0, latest.layout.width - session.width);
+      const maxZ = Math.max(0, latest.layout.depth - session.depth);
+      const candX = Number(clamp(session.original.x + dx, 0, maxX).toFixed(4));
+      const candZ = Number(clamp(session.original.z + dz, 0, maxZ).toFixed(4));
+      const currentRoom = latest.layout.rooms.find((room) => room.id === session.entityId);
+      if (!currentRoom) return;
+      const candidate = { ...currentRoom, x: candX, z: candZ };
+      const overlap = latest.layout.rooms.some(
+        (room) => room.id !== session.entityId && roomsOverlap(candidate, room),
+      );
+      if (overlap) {
+        setRoomDragInvalid(true);
+        return;
+      }
+      session.lastValid = { x: candX, z: candZ };
+      setRoomDragInvalid(false);
+      setPreviewRoom({
+        id: session.entityId,
+        dx: candX - session.original.x,
+        dz: candZ - session.original.z,
+      });
+    }
+  }
+
+  function attachSession(session: DragSession) {
+    dragRef.current = session;
+    const move = (event: PointerEvent) => {
+      const active = dragRef.current;
+      if (!active || event.pointerId !== active.pointerId) return;
+      if (event.pointerType !== "mouse" && event.cancelable) event.preventDefault();
+      const distance = Math.hypot(
+        event.clientX - active.startClientX,
+        event.clientY - active.startClientY,
+      );
+      if (!active.moved && distance <= 4) return;
+      active.moved = true;
+      active.pending = { clientX: event.clientX, clientY: event.clientY };
+      if (active.raf !== null) return;
+      active.raf = window.requestAnimationFrame(() => {
+        const current = dragRef.current;
+        if (!current) return;
+        current.raf = null;
+        const pending = current.pending;
+        if (!pending) return;
+        current.pending = null;
+        processMove(current, pending.clientX, pending.clientY);
+      });
+    };
+    const up = (event: PointerEvent) => {
+      const active = dragRef.current;
+      if (!active || event.pointerId !== active.pointerId) return;
+      endDrag(false);
+    };
+    const cancel = (event: PointerEvent) => {
+      const active = dragRef.current;
+      if (!active || event.pointerId !== active.pointerId) return;
+      endDrag(true);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      endDrag(true);
+    };
+    listenersRef.current = { move, up, cancel, key };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", cancel, true);
+    window.addEventListener("keydown", key, true);
+    setDragState({ kind: session.kind, id: session.entityId });
+  }
+
+  useEffect(
+    () => () => {
+      const session = dragRef.current;
+      if (session?.raf != null) window.cancelAnimationFrame(session.raf);
+      detachListeners();
+      dragRef.current = null;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  function handleDevicePointerDown(device: SmartHomeDevice, event: ThreeEvent<PointerEvent>) {
+    const latest = latestRef.current;
+    if (!latest.editMode || latest.placementType || latest.busy) return;
+    const native = event.nativeEvent;
+    if (native.button !== 0) return;
+    event.stopPropagation();
+    const room =
+      latest.layout.rooms.find((item) => item.id === device.roomId) ??
+      findRoomAt(latest.layout.rooms, device.worldPosition[0], device.worldPosition[2]) ??
+      undefined;
+    const resolved = resolveDevicePosition(device, room, latest.layout);
+    const position = { x: resolved[0], z: resolved[2] };
+    const origin =
+      floorPointFromClient(native.clientX, native.clientY, latest.camera, latest.gl.domElement) ?? null;
+    const base = origin ? { x: origin.x, z: origin.z } : position;
+    const target = native.target as Element | null;
+    try {
+      target?.setPointerCapture?.(native.pointerId);
+    } catch {
+      /* 某些环境不支持 pointer capture，忽略 */
+    }
+    attachSession({
+      kind: "device",
+      pointerId: native.pointerId,
+      entityId: device.id,
+      roomId: room?.id ?? device.roomId,
+      y: resolved[1],
+      startClientX: native.clientX,
+      startClientY: native.clientY,
+      moved: false,
+      grabOffset: { x: base.x - position.x, z: base.z - position.z },
+      original: position,
+      lastValid: { x: position.x, z: position.z, roomId: room?.id ?? device.roomId },
+      pending: null,
+      raf: null,
+    });
+  }
+
+  function handleRoomPointerDown(room: SmartHomeRoom, event: ThreeEvent<PointerEvent>) {
+    const latest = latestRef.current;
+    if (!latest.editMode || latest.placementType || latest.busy) return;
+    const native = event.nativeEvent;
+    if (native.button !== 0) return;
+    event.stopPropagation();
+    const startPoint = floorPointFromClient(
+      native.clientX,
+      native.clientY,
+      latest.camera,
+      latest.gl.domElement,
+    );
+    if (!startPoint) return;
+    const fresh = latest.layout.rooms.find((item) => item.id === room.id) ?? room;
+    const target = native.target as Element | null;
+    try {
+      target?.setPointerCapture?.(native.pointerId);
+    } catch {
+      /* 忽略 */
+    }
+    attachSession({
+      kind: "room",
+      pointerId: native.pointerId,
+      entityId: fresh.id,
+      startClientX: native.clientX,
+      startClientY: native.clientY,
+      moved: false,
+      startWorld: { x: startPoint.x, z: startPoint.z },
+      original: { x: fresh.x, z: fresh.z },
+      width: fresh.width,
+      depth: fresh.depth,
+      lastValid: { x: fresh.x, z: fresh.z },
+      pending: null,
+      raf: null,
+    });
+  }
+
   return (
     <>
       <ambientLight intensity={palette.ambient} />
@@ -166,23 +603,33 @@ function SceneContents({
       <directionalLight position={sunPosition} intensity={palette.sun} color="#fff6e8" />
       <directionalLight position={fillPosition} intensity={palette.fill} color="#cfe0ff" />
       <FloorPlan
-        layout={layout}
+        layout={previewLayout}
         palette={palette}
         focusedRoomId={focusedRoomId}
+        editMode={editMode}
+        placementType={placementType}
         onDeselect={() => onSelect(null)}
+        onSelectRoom={onSelectRoom}
+        onPlaceDevice={onPlaceDevice}
+        onRoomPointerDown={handleRoomPointerDown}
+        invalidRoomId={roomDragInvalid ? dragState?.id ?? previewRoom?.id ?? null : null}
+        draggingRoomId={dragState?.kind === "room" ? dragState.id : null}
         portalRef={portalRef}
       />
-      <FurnitureLayer layout={layout} />
-      {devices.map((device) => (
+      <FurnitureLayer layout={previewLayout} />
+      {previewDevices.map((device) => (
         <DeviceObject
           key={device.id}
           device={device}
-          layout={layout}
+          layout={previewLayout}
           room={roomsById.get(device.roomId)}
           accent={palette.accent}
           selected={device.id === selectedId}
           onSelect={onSelect}
           portalRef={portalRef}
+          editable={editMode}
+          dragging={dragState?.kind === "device" && dragState.id === device.id}
+          onPointerDown={editMode ? (event) => handleDevicePointerDown(device, event) : undefined}
         />
       ))}
       <CameraControls
@@ -190,6 +637,7 @@ function SceneContents({
         initialTarget={overview.target}
         initialPosition={overview.position}
         maxDistance={Math.max(layout.width, layout.depth, 8) * 3.2 + 8}
+        controlsEnabled={dragState === null}
       />
     </>
   );
@@ -204,11 +652,13 @@ function CameraControls({
   initialTarget,
   initialPosition,
   maxDistance,
+  controlsEnabled,
 }: {
   view: SceneViewRequest | null;
   initialTarget: [number, number, number];
   initialPosition: [number, number, number];
   maxDistance: number;
+  controlsEnabled: boolean;
 }) {
   const controlsRef = useRef<OrbitControlsHandle>(null);
   const camera = useThree((state) => state.camera);
@@ -227,6 +677,11 @@ function CameraControls({
     camera.position.set(initialPosition[0], initialPosition[1], initialPosition[2]);
     controls.update();
   }, [camera, initialTarget, initialPosition]);
+
+  useEffect(() => {
+    if (!controlsRef.current) return;
+    controlsRef.current.enabled = controlsEnabled;
+  }, [controlsEnabled]);
 
   useEffect(() => {
     if (!view) return;
@@ -257,12 +712,21 @@ function CameraControls({
     <OrbitControls
       ref={controlsRef}
       makeDefault
+      enabled={controlsEnabled}
       enableDamping
       dampingFactor={0.08}
       enablePan
-      minDistance={2.2}
+      screenSpacePanning
+      zoomToCursor
+      minDistance={1.8}
       maxDistance={maxDistance}
-      maxPolarAngle={1.45}
+      minPolarAngle={0.05}
+      maxPolarAngle={1.55}
+      rotateSpeed={0.85}
+      panSpeed={0.9}
+      zoomSpeed={0.9}
+      mouseButtons={{ LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }}
+      touches={{ ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN }}
       onStart={() => {
         animation.current.active = false;
       }}
@@ -276,22 +740,65 @@ function FloorPlan({
   layout,
   palette,
   focusedRoomId,
+  editMode,
+  placementType,
   onDeselect,
+  onSelectRoom,
+  onPlaceDevice,
+  onRoomPointerDown,
+  invalidRoomId,
+  draggingRoomId,
   portalRef,
 }: {
   layout: SmartHomeLayout;
   palette: ScenePalette;
   focusedRoomId: string | null;
+  editMode: boolean;
+  placementType: SmartHomeDeviceType | null;
   onDeselect: () => void;
+  onSelectRoom: (roomId: string | null) => void;
+  onPlaceDevice: (roomId: string | null, type: SmartHomeDeviceType, x: number, z: number) => void;
+  onRoomPointerDown: (room: SmartHomeRoom, event: ThreeEvent<PointerEvent>) => void;
+  invalidRoomId: string | null;
+  draggingRoomId: string | null;
   portalRef: RefObject<HTMLElement>;
 }) {
   const walls = useMemo(() => buildWallSegments(layout), [layout]);
   const wallHeight = wallCutHeight(layout.wallHeight);
   const wallThickness = 0.12;
   const capThickness = 0.035;
-  const handleFloorClick = (event: ThreeEvent<MouseEvent>) => {
+
+  const handleSlabClick = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
     if (event.delta > 4) return;
+    if (placementType) {
+      onPlaceDevice(null, placementType, snap(event.point.x), snap(event.point.z));
+      return;
+    }
+    if (editMode) {
+      onSelectRoom(null);
+      onDeselect();
+      return;
+    }
+    onDeselect();
+  };
+
+  const handleRoomClick = (event: ThreeEvent<MouseEvent>, room: SmartHomeRoom) => {
+    event.stopPropagation();
+    if (event.delta > 4) return;
+    if (placementType) {
+      const target = findRoomAt(layout.rooms, event.point.x, event.point.z) ?? room;
+      const clamped = clampDeviceToRoom(
+        target,
+        { x: snap(event.point.x, 0.1), z: snap(event.point.z, 0.1) },
+      );
+      onPlaceDevice(target.id, placementType, clamped.x, clamped.z);
+      return;
+    }
+    if (editMode) {
+      onSelectRoom(room.id);
+      return;
+    }
     onDeselect();
   };
 
@@ -302,6 +809,7 @@ function FloorPlan({
         radius={0.07}
         smoothness={4}
         position={[layout.width / 2, -0.13, layout.depth / 2]}
+        onClick={handleSlabClick}
       >
         <meshStandardMaterial color={palette.slab} roughness={0.95} metalness={0} />
       </RoundedBox>
@@ -314,14 +822,14 @@ function FloorPlan({
         const cz = room.z + room.depth / 2;
         return (
           <group key={room.id}>
-            <mesh position={[cx, FLOOR_Y - 0.02, cz]} onClick={handleFloorClick}>
+            <mesh position={[cx, FLOOR_Y - 0.02, cz]} onClick={(event) => handleRoomClick(event, room)}>
               <boxGeometry args={[Math.max(room.width - 0.04, 0.05), 0.04, Math.max(room.depth - 0.04, 0.05)]} />
               <meshStandardMaterial color={color} roughness={0.92} metalness={0} transparent={dimmed} opacity={dimmed ? 0.38 : 1} />
             </mesh>
             {focused ? <RoomFocusFrame room={room} color={palette.accent} /> : null}
             <Html
               portal={portalRef}
-              position={[cx, FLOOR_Y + 0.24, cz]}
+              position={[cx, FLOOR_Y + 0.24, editMode ? room.z + 0.3 : cz]}
               center
               pointerEvents="none"
               zIndexRange={[4, 0]}
@@ -331,6 +839,16 @@ function FloorPlan({
                 {room.name}
               </div>
             </Html>
+            {editMode && !placementType ? (
+              <RoomDragHandle
+                room={room}
+                color={palette.accent}
+                invalid={invalidRoomId === room.id}
+                dragging={draggingRoomId === room.id}
+                portalRef={portalRef}
+                onPointerDown={onRoomPointerDown}
+              />
+            ) : null}
           </group>
         );
       })}
@@ -366,6 +884,74 @@ function FloorPlan({
   );
 }
 
+function RoomDragHandle({
+  room,
+  color,
+  invalid,
+  dragging,
+  portalRef,
+  onPointerDown,
+}: {
+  room: SmartHomeRoom;
+  color: string;
+  invalid: boolean;
+  dragging: boolean;
+  portalRef: RefObject<HTMLElement>;
+  onPointerDown: (room: SmartHomeRoom, event: ThreeEvent<PointerEvent>) => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+
+  useEffect(() => {
+    if (!hovered && !dragging) return;
+    const previous = document.body.style.cursor;
+    document.body.style.cursor = dragging ? "grabbing" : "grab";
+    return () => {
+      document.body.style.cursor = previous;
+    };
+  }, [hovered, dragging]);
+
+  const cx = room.x + room.width / 2;
+  const cz = room.z + room.depth / 2;
+  const y = FLOOR_Y + 0.25;
+  const handleColor = invalid ? "#dc2626" : color;
+
+  return (
+    <group position={[cx, y, cz]}>
+      <mesh position={[0, 0.06, 0]}>
+        <cylinderGeometry args={[0.16, 0.19, 0.14, 20]} />
+        <meshStandardMaterial color={handleColor} roughness={0.5} metalness={0.12} />
+      </mesh>
+      <mesh position={[0, 0.135, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.2, 0.25, 24]} />
+        <meshBasicMaterial color={handleColor} transparent opacity={dragging || hovered ? 0.85 : 0.45} side={THREE.DoubleSide} />
+      </mesh>
+      <Html portal={portalRef} position={[0, 0.34, 0]} center pointerEvents="none" zIndexRange={[7, 0]}>
+        <div className="pointer-events-none flex h-5 w-5 select-none items-center justify-center rounded-full border border-[var(--hairline)] bg-[color-mix(in_srgb,var(--surface-1)_90%,transparent)] text-[var(--text-2)] shadow-sm">
+          <GripVertical size={11} />
+        </div>
+      </Html>
+      <mesh
+        position={[0, 0.06, 0]}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          onPointerDown(room, event);
+        }}
+        onPointerOver={(event) => {
+          event.stopPropagation();
+          setHovered(true);
+        }}
+        onPointerOut={(event) => {
+          event.stopPropagation();
+          setHovered(false);
+        }}
+      >
+        <boxGeometry args={[1.2, 0.4, 1.2]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+    </group>
+  );
+}
+
 function RoomFocusFrame({ room, color }: { room: SmartHomeRoom; color: string }) {
   const t = 0.07;
   const y = FLOOR_Y + 0.015;
@@ -388,4 +974,3 @@ function RoomFocusFrame({ room, color }: { room: SmartHomeRoom; color: string })
     </group>
   );
 }
-

@@ -2,31 +2,45 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type {
   PluginRuntimeStatus,
   SmartHomeDevice,
-  SmartHomeDeviceChangedEvent,
   SmartHomeDevicePatch,
-  SmartHomeState,
+  SmartHomeDeviceType,
+  SmartHomeRoomPatch,
 } from "@hl/contracts";
-import { Home, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
+import { Home, RefreshCw, TriangleAlert } from "lucide-react";
 import { Badge, Button, ErrorState, LoadingState } from "../../../../ui/kit/index.ts";
 import { toast } from "../../../../ui/overlays/index.ts";
-import { usePluginBridge, usePluginEvent, usePluginInvoke, usePluginStatus } from "../../bridge.tsx";
+import { usePluginBridge, usePluginStatus } from "../../bridge.tsx";
 import { DeviceControlPanel, DeviceList } from "./DeviceControls.tsx";
+import {
+  AddDeviceModal,
+  AddRoomModal,
+  DeviceEditPanel,
+  RestoreDefaultConfirm,
+  RoomEditPanel,
+  type AddDeviceFormInput,
+  type AddRoomFormInput,
+  type EditActionResult,
+} from "./EditPanels.tsx";
+import {
+  EditHintBar,
+  EditToolbar,
+  PlacementBanner,
+  type EditToolbarProps,
+} from "./EditToolbar.tsx";
 import { SceneErrorBoundary } from "./SceneErrorBoundary.tsx";
 import { SmartHomeScene, type SceneViewRequest } from "./SmartHomeScene.tsx";
 import {
-  applyDevicePatch,
+  DEVICE_TYPE_LABEL,
+  VERSION_CONFLICT_MESSAGE,
   computeOverviewView,
   computeRoomView,
+  computeTopView,
+  defaultDeviceY,
   detectWebGLSupport,
   deviceIsActive,
-  errorMessage,
-  sanitizeDevice,
-  sanitizeState,
-  upsertDevice,
   type ViewPose,
 } from "./helpers.ts";
-
-const EMPTY_DEVICES: SmartHomeDevice[] = [];
+import { useSmartHomeStore } from "./useSmartHomeStore.ts";
 
 type StatusTone = "success" | "info" | "warning" | "danger" | "neutral";
 
@@ -54,6 +68,14 @@ function canvasBackground(theme: "light" | "dark"): string {
     : "radial-gradient(120% 95% at 50% 0%, #ffffff 0%, #f1eee8 55%, #e4dfd5 100%)";
 }
 
+function notifyActionFailure(result: { ok: boolean; message?: string }): void {
+  if (!result.ok && result.message && result.message !== VERSION_CONFLICT_MESSAGE) {
+    toast.error(result.message);
+  }
+}
+
+function noop(): void {}
+
 function StatusBanner({ status }: { status: PluginRuntimeStatus }) {
   const text =
     status === "starting" || status === "restarting"
@@ -73,19 +95,30 @@ function StatusBanner({ status }: { status: PluginRuntimeStatus }) {
 export default function SmartHomePluginUi() {
   const bridge = usePluginBridge();
   const theme: "light" | "dark" = bridge.host.theme === "dark" ? "dark" : "light";
-  const invoke = usePluginInvoke();
-  const invokeRef = useRef(invoke);
-  invokeRef.current = invoke;
   const status = usePluginStatus();
 
-  const [state, setState] = useState<SmartHomeState | null>(null);
-  const stateRef = useRef<SmartHomeState | null>(null);
-  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const {
+    state,
+    devices,
+    history,
+    phase,
+    loadError,
+    structuralBusy,
+    reload,
+    setDevice,
+    addDevice,
+    updateDevice,
+    removeDevice,
+    addRoom,
+    updateRoom,
+    removeRoom,
+    undo,
+    redo,
+    resetDefault,
+  } = useSmartHomeStore();
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [roomFilter, setRoomFilter] = useState<string | null>(null);
-  const roomFilterRef = useRef<string | null>(null);
-  roomFilterRef.current = roomFilter;
   const [controlError, setControlError] = useState<ControlError | null>(null);
   const [view, setView] = useState<SceneViewRequest | null>(null);
   const viewNonceRef = useRef(0);
@@ -94,151 +127,25 @@ export default function SmartHomePluginUi() {
     detectWebGLSupport() ? null : { reason: "unsupported" },
   );
 
-  /* ------------------------------ 数据加载与同步 ------------------------------ */
-
-  type LoadMode = "initial" | "refresh";
-  const loadStateRef = useRef<(mode: LoadMode) => Promise<void>>(async () => {});
-  const loadState = useCallback((mode: LoadMode) => loadStateRef.current(mode), []);
-  const loadInFlightRef = useRef(false);
-  const queuedRefreshRef = useRef(false);
-
-  loadStateRef.current = async (mode) => {
-    if (loadInFlightRef.current) {
-      if (mode === "refresh") queuedRefreshRef.current = true;
-      return;
-    }
-    loadInFlightRef.current = true;
-    if (mode === "initial") {
-      setLoadError(null);
-      if (!stateRef.current) setPhase("loading");
-    }
-    let succeeded = false;
-    try {
-      const raw = await invokeRef.current<SmartHomeState>("getState");
-      const next = sanitizeState(raw);
-      if (!next) throw new Error("插件返回的状态数据格式不正确");
-      stateRef.current = next;
-      setState(next);
-      setPhase("ready");
-      setLoadError(null);
-      succeeded = true;
-    } catch (error) {
-      if (!stateRef.current) {
-        setPhase("error");
-        setLoadError(errorMessage(error));
-      }
-    } finally {
-      loadInFlightRef.current = false;
-      const queued = queuedRefreshRef.current;
-      queuedRefreshRef.current = false;
-      // 成功返回的状态已经足够新，丢弃排队中的刷新；失败则补一次刷新（例如插件刚恢复 ready）
-      if (queued && !succeeded) void loadStateRef.current("refresh");
-    }
-  };
-
-  const startedRef = useRef(false);
-  useEffect(() => {
-    if (startedRef.current) return;
-    startedRef.current = true;
-    void loadState("initial");
-  }, [loadState]);
-
-  // 插件从非 ready 恢复为 ready 时静默重拉一次状态
-  const prevStatusRef = useRef<PluginRuntimeStatus | null>(null);
-  useEffect(() => {
-    const previous = prevStatusRef.current;
-    prevStatusRef.current = status;
-    if (status === "ready" && previous !== null && previous !== "ready") {
-      void loadState("refresh");
-    }
-  }, [status, loadState]);
-
-  // AI 工具调用或其它客户端修改设备后，后端会广播 device.changed
-  usePluginEvent<SmartHomeDeviceChangedEvent>("device.changed", (payload) => {
-    const current = stateRef.current;
-    if (!current) return;
-    const incoming: unknown = payload && typeof payload === "object" ? payload.device : undefined;
-    if (!incoming || typeof incoming !== "object") return;
-    const incomingId = (incoming as { id?: unknown }).id;
-    const existing =
-      typeof incomingId === "string" ? current.devices.find((device) => device.id === incomingId) : undefined;
-    const fallbackRoomId = existing?.roomId ?? current.layout.rooms[0]?.id ?? "";
-    const device = sanitizeDevice(incoming, fallbackRoomId);
-    if (!device) return;
-    const devices = upsertDevice(current.devices, device);
-    if (devices === current.devices) return;
-    const next: SmartHomeState = { ...current, devices };
-    stateRef.current = next;
-    setState(next);
-  });
-
-  const seqRef = useRef<Map<string, number>>(new Map());
-  const setDevice = useCallback(
-    async (deviceId: string, patch: SmartHomeDevicePatch): Promise<string | null> => {
-      const current = stateRef.current;
-      const existing = current?.devices.find((device) => device.id === deviceId);
-      if (!current || !existing) return "设备不存在或状态尚未加载";
-      const seq = (seqRef.current.get(deviceId) ?? 0) + 1;
-      seqRef.current.set(deviceId, seq);
-
-      // 乐观更新
-      const optimistic = applyDevicePatch(existing, patch);
-      const optimisticState: SmartHomeState = {
-        ...current,
-        devices: upsertDevice(current.devices, optimistic),
-      };
-      stateRef.current = optimisticState;
-      setState(optimisticState);
-
-      try {
-        const result = await invokeRef.current<{ device: SmartHomeDevice }>("setDevice", { deviceId, patch });
-        if (seqRef.current.get(deviceId) === seq) {
-          const confirmedRaw: unknown = result && typeof result === "object" ? result.device : undefined;
-          const confirmed = sanitizeDevice(confirmedRaw, existing.roomId);
-          if (confirmed) {
-            const latest = stateRef.current;
-            if (latest) {
-              const devices = upsertDevice(latest.devices, confirmed);
-              if (devices !== latest.devices) {
-                const next: SmartHomeState = { ...latest, devices };
-                stateRef.current = next;
-                setState(next);
-              }
-            }
-          }
-        }
-        return null;
-      } catch (error) {
-        if (seqRef.current.get(deviceId) !== seq) {
-          // 已有更新的请求接管该设备，静默对账即可
-          void loadState("refresh");
-          return null;
-        }
-        const latest = stateRef.current;
-        if (latest) {
-          const devices = upsertDevice(latest.devices, existing);
-          if (devices !== latest.devices) {
-            const next: SmartHomeState = { ...latest, devices };
-            stateRef.current = next;
-            setState(next);
-          }
-        }
-        const message = errorMessage(error);
-        toast.error(`操作失败：${message}`);
-        return message;
-      }
-    },
-    [loadState],
-  );
+  // 编辑模式状态
+  const [editMode, setEditMode] = useState(false);
+  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const [placementType, setPlacementType] = useState<SmartHomeDeviceType | null>(null);
+  const [addingRoomOpen, setAddingRoomOpen] = useState(false);
+  const [addingDeviceOpen, setAddingDeviceOpen] = useState(false);
+  const [restoreDefaultOpen, setRestoreDefaultOpen] = useState(false);
 
   /* ------------------------------ 派生数据与选中清理 ------------------------------ */
 
-  const devices = state?.devices ?? EMPTY_DEVICES;
   const layout = state?.layout ?? null;
 
   const selectedDevice = useMemo(
     () => (selectedId ? devices.find((device) => device.id === selectedId) ?? null : null),
     [devices, selectedId],
+  );
+  const selectedRoom = useMemo(
+    () => (selectedRoomId && layout ? layout.rooms.find((room) => room.id === selectedRoomId) ?? null : null),
+    [layout, selectedRoomId],
   );
   const effectiveRoomFilter = useMemo(() => {
     if (!state || !roomFilter) return null;
@@ -266,12 +173,22 @@ export default function SmartHomePluginUi() {
   }, [state, selectedId]);
 
   useEffect(() => {
+    if (selectedRoomId && state && !state.layout.rooms.some((room) => room.id === selectedRoomId)) {
+      setSelectedRoomId(null);
+    }
+  }, [state, selectedRoomId]);
+
+  useEffect(() => {
     if (roomFilter && state && !state.layout.rooms.some((room) => room.id === roomFilter)) {
       setRoomFilter(null);
     }
   }, [state, roomFilter]);
 
-  /* ------------------------------ 交互回调 ------------------------------ */
+  useEffect(() => {
+    if (placementType && state && state.layout.rooms.length === 0) setPlacementType(null);
+  }, [state, placementType]);
+
+  /* ------------------------------ 相机与选择交互 ------------------------------ */
 
   const pushView = useCallback((pose: ViewPose) => {
     viewNonceRef.current += 1;
@@ -279,63 +196,83 @@ export default function SmartHomePluginUi() {
   }, []);
 
   const handleResetView = useCallback(() => {
-    const current = stateRef.current;
-    if (!current) return;
-    pushView(computeOverviewView(current.layout));
-  }, [pushView]);
+    if (!state) return;
+    pushView(computeOverviewView(state.layout));
+  }, [pushView, state]);
 
-  const handleSelectDevice = useCallback((deviceId: string) => {
+  const handleTopView = useCallback(() => {
+    if (!state) return;
+    pushView(computeTopView(state.layout));
+  }, [pushView, state]);
+
+  const handleSelectDevice = (deviceId: string) => {
     setSelectedId(deviceId);
+    setSelectedRoomId(null);
     setControlError(null);
-    const current = stateRef.current;
-    const device = current?.devices.find((item) => item.id === deviceId);
-    if (device && roomFilterRef.current !== null && device.roomId !== roomFilterRef.current) {
-      setRoomFilter(null);
+    const device = state?.devices.find((item) => item.id === deviceId);
+    if (device) {
+      setRoomFilter((previous) => (previous !== null && device.roomId !== previous ? null : previous));
     }
-  }, []);
+  };
 
-  const handleSceneSelect = useCallback(
-    (deviceId: string | null) => {
-      if (deviceId === null) {
-        setSelectedId(null);
-        setControlError(null);
-      } else {
-        handleSelectDevice(deviceId);
-      }
-    },
-    [handleSelectDevice],
-  );
-
-  const handleSelectRoom = useCallback(
-    (roomId: string | null) => {
-      const current = stateRef.current;
-      if (!current) return;
-      const overview = () => pushView(computeOverviewView(current.layout));
-      if (roomId === null) {
-        setRoomFilter(null);
-        setControlError(null);
-        overview();
-        return;
-      }
-      const room = current.layout.rooms.find((item) => item.id === roomId);
-      if (!room) return;
-      if (roomFilterRef.current === roomId) {
-        setRoomFilter(null);
-        setControlError(null);
-        overview();
-        return;
-      }
-      setRoomFilter(roomId);
+  const handleSceneSelect = (deviceId: string | null) => {
+    if (deviceId === null) {
+      setSelectedId(null);
       setControlError(null);
-      pushView(computeRoomView(room));
-      setSelectedId((id) => {
-        if (!id) return id;
-        const device = current.devices.find((item) => item.id === id);
-        return device && device.roomId === roomId ? id : null;
-      });
-    },
-    [pushView],
-  );
+      if (editMode) setSelectedRoomId(null);
+      return;
+    }
+    handleSelectDevice(deviceId);
+  };
+
+  const handleEditSelectRoom = (roomId: string | null) => {
+    setSelectedRoomId(roomId);
+    if (roomId !== null) {
+      setSelectedId(null);
+      setControlError(null);
+    }
+  };
+
+  const handleSelectRoom = (roomId: string | null) => {
+    if (editMode) {
+      handleEditSelectRoom(roomId);
+      return;
+    }
+    if (!state) return;
+    const overview = () => pushView(computeOverviewView(state.layout));
+    if (roomId === null) {
+      setRoomFilter(null);
+      setControlError(null);
+      overview();
+      return;
+    }
+    const room = state.layout.rooms.find((item) => item.id === roomId);
+    if (!room) return;
+    if (roomFilter === roomId) {
+      setRoomFilter(null);
+      setControlError(null);
+      overview();
+      return;
+    }
+    setRoomFilter(roomId);
+    setControlError(null);
+    pushView(computeRoomView(room));
+    setSelectedId((id) => {
+      if (!id) return id;
+      const device = state.devices.find((item) => item.id === id);
+      return device && device.roomId === roomId ? id : null;
+    });
+  };
+
+  const handleEditModeChange = (next: boolean) => {
+    setEditMode(next);
+    if (!next) {
+      setPlacementType(null);
+      setSelectedRoomId(null);
+    }
+  };
+
+  /* ------------------------------ 设备控制 ------------------------------ */
 
   const handleDeviceChange = useCallback(
     (deviceId: string, patch: SmartHomeDevicePatch) => {
@@ -355,6 +292,213 @@ export default function SmartHomePluginUi() {
     setSelectedId(null);
     setControlError(null);
   }, []);
+
+  /* ------------------------------ 结构编辑动作 ------------------------------ */
+
+  const handlePickDevice = (type: SmartHomeDeviceType) => {
+    if (!state || state.layout.rooms.length === 0) {
+      toast.error("请先添加房间");
+      return;
+    }
+    setPlacementType(type);
+  };
+
+  const handleOpenAddDeviceForm = () => {
+    setPlacementType(null);
+    setAddingDeviceOpen(true);
+  };
+
+  const handlePlaceDevice = (roomId: string | null, type: SmartHomeDeviceType, x: number, z: number) => {
+    if (!state) return;
+    if (!roomId) {
+      toast.error("请点击房间地面放置设备");
+      return;
+    }
+    const room = state.layout.rooms.find((item) => item.id === roomId);
+    if (!room) {
+      toast.error("未找到目标房间");
+      return;
+    }
+    const worldPosition: [number, number, number] = [x, defaultDeviceY(type, state.layout.wallHeight), z];
+    void addDevice({ roomId: room.id, type, worldPosition }).then((result) => {
+      if (result.ok && result.device) {
+        setPlacementType(null);
+        setSelectedId(result.device.id);
+        setSelectedRoomId(null);
+        setControlError(null);
+        toast.success(`已添加${DEVICE_TYPE_LABEL[type]}`);
+      } else {
+        notifyActionFailure(result);
+      }
+    });
+  };
+
+  const handleMoveDevice = (
+    deviceId: string,
+    worldPosition: [number, number, number],
+    roomId: string,
+  ) => {
+    void updateDevice(deviceId, { roomId, worldPosition }).then((result) => {
+      notifyActionFailure(result);
+    });
+  };
+
+  const handleMoveRoom = (roomId: string, x: number, z: number) => {
+    void updateRoom(roomId, { x, z }).then((result) => {
+      notifyActionFailure(result);
+    });
+  };
+
+  const handleAddRoomSubmit = async (input: AddRoomFormInput): Promise<EditActionResult> => {
+    const result = await addRoom(input);
+    if (result.ok && result.room) {
+      setSelectedRoomId(result.room.id);
+      setSelectedId(null);
+      setControlError(null);
+    }
+    return result;
+  };
+
+  const handleAddDeviceSubmit = async (input: AddDeviceFormInput): Promise<EditActionResult> => {
+    const result = await addDevice(input);
+    if (result.ok && result.device) {
+      setSelectedId(result.device.id);
+      setSelectedRoomId(null);
+      setControlError(null);
+      setPlacementType(null);
+    }
+    return result;
+  };
+
+  const handleDeviceRename = async (deviceId: string, name: string): Promise<EditActionResult> => {
+    return updateDevice(deviceId, { name });
+  };
+
+  const handleDeviceChangeRoom = async (
+    device: SmartHomeDevice,
+    roomId: string,
+  ): Promise<EditActionResult> => {
+    if (!state) return { ok: false, message: "状态尚未加载" };
+    const room = state.layout.rooms.find((item) => item.id === roomId);
+    if (!room) return { ok: false, message: "未找到目标房间" };
+    const y = Number.isFinite(device.worldPosition[1])
+      ? device.worldPosition[1]
+      : defaultDeviceY(device.type, state.layout.wallHeight);
+    const worldPosition: [number, number, number] = [
+      room.x + room.width / 2,
+      y,
+      room.z + room.depth / 2,
+    ];
+    return updateDevice(device.id, { roomId, worldPosition });
+  };
+
+  const handleDeviceMove = async (
+    device: SmartHomeDevice,
+    x: number,
+    z: number,
+  ): Promise<EditActionResult> => {
+    if (!state) return { ok: false, message: "状态尚未加载" };
+    const y = Number.isFinite(device.worldPosition[1])
+      ? device.worldPosition[1]
+      : defaultDeviceY(device.type, state.layout.wallHeight);
+    return updateDevice(device.id, { worldPosition: [x, y, z] });
+  };
+
+  const handleDeviceDelete = async (deviceId: string): Promise<EditActionResult> => {
+    const result = await removeDevice(deviceId);
+    if (result.ok) {
+      setSelectedId(null);
+      setControlError(null);
+      toast.success("已删除设备");
+    }
+    return result;
+  };
+
+  const handleRoomApply = async (roomId: string, patch: SmartHomeRoomPatch): Promise<EditActionResult> => {
+    return updateRoom(roomId, patch);
+  };
+
+  const handleRoomDelete = async (roomId: string): Promise<EditActionResult> => {
+    const result = await removeRoom(roomId);
+    if (result.ok) {
+      setSelectedRoomId(null);
+      toast.success("已删除房间");
+    }
+    return result;
+  };
+
+  const handleUndo = useCallback(async () => {
+    notifyActionFailure(await undo());
+  }, [undo]);
+
+  const handleRedo = useCallback(async () => {
+    notifyActionFailure(await redo());
+  }, [redo]);
+
+  const handleResetDefault = async (): Promise<EditActionResult> => {
+    const result = await resetDefault();
+    if (result.ok) {
+      setSelectedId(null);
+      setSelectedRoomId(null);
+      setPlacementType(null);
+      setRoomFilter(null);
+      setControlError(null);
+      toast.success("已恢复默认户型");
+    } else {
+      notifyActionFailure(result);
+    }
+    return result;
+  };
+
+  /* ------------------------------ 键盘快捷键 ------------------------------ */
+
+  useEffect(() => {
+    if (!editMode) return;
+    const handler = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === "z") {
+        if (structuralBusy) return;
+        if (event.shiftKey) {
+          if (!history?.canRedo) return;
+          event.preventDefault();
+          void handleRedo();
+        } else {
+          if (!history?.canUndo) return;
+          event.preventDefault();
+          void handleUndo();
+        }
+        return;
+      }
+      if (mod && key === "y") {
+        if (structuralBusy || !history?.canRedo) return;
+        event.preventDefault();
+        void handleRedo();
+        return;
+      }
+      if (event.key === "Escape") {
+        if (placementType) {
+          event.preventDefault();
+          setPlacementType(null);
+          return;
+        }
+        if (selectedRoomId) {
+          event.preventDefault();
+          setSelectedRoomId(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [editMode, placementType, selectedRoomId, history, structuralBusy, handleUndo, handleRedo]);
+
+  /* ------------------------------ 3D 降级 ------------------------------ */
 
   const handleSceneError = useCallback(() => {
     setFallback({ reason: "error" });
@@ -377,6 +521,77 @@ export default function SmartHomePluginUi() {
 
   const statusMeta = STATUS_META[status];
   const summary = `共 ${devices.length} 台设备 · ${activeCount} 台开启`;
+  const hasRooms = (layout?.rooms.length ?? 0) > 0;
+
+  const toolbarCommon: Omit<EditToolbarProps, "onResetView" | "onTopView" | "placementEnabled"> = {
+    editMode,
+    onEditModeChange: handleEditModeChange,
+    busy: structuralBusy,
+    canUndo: history?.canUndo ?? false,
+    canRedo: history?.canRedo ?? false,
+    undoLabel: history?.undoLabel,
+    redoLabel: history?.redoLabel,
+    onUndo: () => void handleUndo(),
+    onRedo: () => void handleRedo(),
+    onAddRoom: () => setAddingRoomOpen(true),
+    onPickDevice: handlePickDevice,
+    onOpenAddDeviceForm: handleOpenAddDeviceForm,
+    onRestoreDefault: () => setRestoreDefaultOpen(true),
+    hasRooms,
+    placementType,
+  };
+
+  const renderRightPanel = (): ReactNode => {
+    if (editMode && selectedRoom) {
+      const room = selectedRoom;
+      return (
+        <RoomEditPanel
+          room={room}
+          busy={structuralBusy}
+          onApply={(patch) => handleRoomApply(room.id, patch)}
+          onDelete={() => handleRoomDelete(room.id)}
+        />
+      );
+    }
+    if (selectedDevice) {
+      const device = selectedDevice;
+      return (
+        <>
+          {editMode ? (
+            <div className="max-h-[55%] shrink-0 overflow-y-auto border-b border-[var(--hairline)]">
+              <DeviceEditPanel
+                device={device}
+                rooms={layout?.rooms ?? []}
+                busy={structuralBusy}
+                onRename={(name) => handleDeviceRename(device.id, name)}
+                onChangeRoom={(roomId) => handleDeviceChangeRoom(device, roomId)}
+                onMove={(x, z) => handleDeviceMove(device, x, z)}
+                onDelete={() => handleDeviceDelete(device.id)}
+              />
+            </div>
+          ) : null}
+          <DeviceControlPanel
+            device={device}
+            roomName={selectedRoomName}
+            onChange={(patch) => handleDeviceChange(device.id, patch)}
+            onClose={closePanel}
+            error={panelError}
+            className="flex-1"
+          />
+        </>
+      );
+    }
+    return (
+      <DeviceControlPanel
+        device={null}
+        roomName=""
+        onChange={noop}
+        onClose={closePanel}
+        error={null}
+        className="flex-1"
+      />
+    );
+  };
 
   let content: ReactNode;
 
@@ -394,7 +609,7 @@ export default function SmartHomePluginUi() {
           <ErrorState
             title="无法加载智能家居状态"
             message={loadError ?? undefined}
-            onRetry={() => void loadState("initial")}
+            onRetry={() => void reload()}
           />
         </div>
       </div>
@@ -415,6 +630,9 @@ export default function SmartHomePluginUi() {
               {summary}
               {focusedRoomName ? ` · 聚焦 ${focusedRoomName}` : ""}
             </div>
+          </div>
+          <div className="ml-auto">
+            <EditToolbar {...toolbarCommon} placementEnabled={false} />
           </div>
         </div>
         <div
@@ -447,16 +665,7 @@ export default function SmartHomePluginUi() {
             />
           </div>
           <div className="flex max-h-[52%] min-h-0 flex-col overflow-hidden border-t border-[var(--hairline)] md:max-h-none md:w-[340px] md:shrink-0 md:border-l md:border-t-0 lg:w-[360px]">
-            <DeviceControlPanel
-              device={selectedDevice}
-              roomName={selectedRoomName}
-              onChange={(patch) => {
-                if (selectedDevice) handleDeviceChange(selectedDevice.id, patch);
-              }}
-              onClose={closePanel}
-              error={panelError}
-              className="flex-1"
-            />
+            {renderRightPanel()}
           </div>
         </div>
       </div>
@@ -494,11 +703,18 @@ export default function SmartHomePluginUi() {
                 view={view}
                 onSelect={handleSceneSelect}
                 onWebglContextLost={handleWebglContextLost}
+                editMode={editMode}
+                placementType={placementType}
+                busy={structuralBusy}
+                onSelectRoom={handleEditSelectRoom}
+                onMoveDevice={handleMoveDevice}
+                onMoveRoom={handleMoveRoom}
+                onPlaceDevice={handlePlaceDevice}
               />
             </SceneErrorBoundary>
           </div>
 
-          {/* 左上角标题 / 状态 / 重置视角 */}
+          {/* 顶部工具条：标题 / 状态 / 模式与编辑操作 / 相机视角 */}
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col gap-2 p-2.5 sm:p-3">
             <div className="flex flex-wrap items-start gap-2">
               <div className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-xl border border-[var(--hairline)] bg-[color-mix(in_srgb,var(--surface-1)_88%,transparent)] px-2.5 py-1.5 shadow-sm backdrop-blur-sm">
@@ -516,17 +732,12 @@ export default function SmartHomePluginUi() {
                   </div>
                 </div>
               </div>
-              <div className="pointer-events-auto ml-auto flex flex-wrap items-center justify-end gap-1.5">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={<RotateCcw size={12} />}
-                  className="bg-[color-mix(in_srgb,var(--surface-1)_88%,transparent)] backdrop-blur-sm"
-                  title="重置相机到总览视角（也可双击场景）"
-                  onClick={handleResetView}
-                >
-                  重置视角
-                </Button>
+              <div className="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+                <EditToolbar
+                  {...toolbarCommon}
+                  onResetView={handleResetView}
+                  onTopView={handleTopView}
+                />
               </div>
             </div>
             {status !== "ready" ? (
@@ -536,34 +747,58 @@ export default function SmartHomePluginUi() {
             ) : null}
           </div>
 
+          {placementType ? (
+            <PlacementBanner type={placementType} onCancel={() => setPlacementType(null)} />
+          ) : null}
+
           {state.layout.rooms.length === 0 ? (
             <div className="pointer-events-none absolute inset-x-0 bottom-12 z-20 flex justify-center">
               <span className="rounded-full border border-[var(--hairline)] bg-[color-mix(in_srgb,var(--surface-1)_86%,transparent)] px-2.5 py-1 text-[11px] text-[var(--text-3)] shadow-sm backdrop-blur-sm">
-                户型暂无房间数据
+                暂无房间，点击「添加房间」开始布置
               </span>
             </div>
           ) : null}
 
-          <div className="pointer-events-none absolute bottom-2.5 right-3 z-20 hidden items-center rounded-full border border-[var(--hairline)] bg-[color-mix(in_srgb,var(--surface-1)_82%,transparent)] px-2.5 py-1 text-[10.5px] text-[var(--text-3)] shadow-sm backdrop-blur-sm sm:flex">
-            拖拽旋转 · 滚轮缩放 · 右键平移 · 点击设备控制 · 双击重置视角
-          </div>
+          <EditHintBar
+            editMode={editMode}
+            className="absolute bottom-2.5 right-3 z-20"
+          />
         </section>
 
-        {selectedDevice ? (
-          <aside className="order-3 flex max-h-[40vh] min-h-0 flex-col overflow-hidden border-t border-[var(--hairline)] bg-[var(--surface-1)] lg:h-full lg:max-h-none lg:w-[300px] lg:shrink-0 lg:border-l lg:border-t-0 xl:w-[320px]">
-            <DeviceControlPanel
-              device={selectedDevice}
-              roomName={selectedRoomName}
-              onChange={(patch) => handleDeviceChange(selectedDevice.id, patch)}
-              onClose={closePanel}
-              error={panelError}
-              className="flex-1"
-            />
-          </aside>
-        ) : null}
+        <aside className="order-3 flex max-h-[40vh] min-h-0 flex-col overflow-hidden border-t border-[var(--hairline)] bg-[var(--surface-1)] lg:h-full lg:max-h-none lg:w-[300px] lg:shrink-0 lg:border-l lg:border-t-0 xl:w-[320px]">
+          {renderRightPanel()}
+        </aside>
       </div>
     );
   }
+
+  const modals = state ? (
+    <>
+      <AddRoomModal
+        open={addingRoomOpen}
+        onOpenChange={setAddingRoomOpen}
+        layout={state.layout}
+        rooms={state.layout.rooms}
+        busy={structuralBusy}
+        onSubmit={handleAddRoomSubmit}
+      />
+      <AddDeviceModal
+        open={addingDeviceOpen}
+        onOpenChange={setAddingDeviceOpen}
+        rooms={state.layout.rooms}
+        layout={state.layout}
+        defaultRoomId={selectedRoomId ?? selectedDevice?.roomId ?? null}
+        busy={structuralBusy}
+        onSubmit={handleAddDeviceSubmit}
+      />
+      <RestoreDefaultConfirm
+        open={restoreDefaultOpen}
+        busy={structuralBusy}
+        onOpenChange={setRestoreDefaultOpen}
+        onConfirm={handleResetDefault}
+      />
+    </>
+  ) : null;
 
   return (
     <div
@@ -571,6 +806,7 @@ export default function SmartHomePluginUi() {
       data-testid="smart-home-ui"
     >
       {content}
+      {modals}
     </div>
   );
 }

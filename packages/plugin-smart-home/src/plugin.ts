@@ -1,4 +1,19 @@
-import type { SmartHomeDeviceChangedEvent, SmartHomeDeviceType, SmartHomeState } from "@hl/contracts";
+import type { z } from "zod";
+import type {
+  SmartHomeAddDeviceResult,
+  SmartHomeAddRoomResult,
+  SmartHomeDeviceChangedEvent,
+  SmartHomeDeviceEditPatch,
+  SmartHomeDeviceType,
+  SmartHomeHistoryActionResult,
+  SmartHomeRemoveDeviceResult,
+  SmartHomeRemoveRoomResult,
+  SmartHomeRoomPatch,
+  SmartHomeState,
+  SmartHomeStateChangedEvent,
+  SmartHomeUpdateDeviceResult,
+  SmartHomeUpdateRoomResult,
+} from "@hl/contracts";
 import {
   isRecord,
   type PluginCallContext,
@@ -12,6 +27,17 @@ import {
   type SmartHomeBackend,
   type SmartHomeListFilter,
 } from "./backend.ts";
+import { SmartHomeError } from "./errors.ts";
+import {
+  addDeviceInputSchema,
+  addRoomInputSchema,
+  removeDeviceInputSchema,
+  removeRoomInputSchema,
+  updateDevicePatchSchema,
+  updateRoomPatchSchema,
+  undoRedoInputSchema,
+  zodErrorMessage,
+} from "./schemas.ts";
 
 const DEVICE_TYPES: readonly SmartHomeDeviceType[] = ["light", "plug", "ac", "curtain"];
 
@@ -23,9 +49,59 @@ function toolError(code: string, message: string): PluginToolResult {
   };
 }
 
+function requireParamsObject(params: unknown, method: string): Record<string, unknown> {
+  if (!isRecord(params)) {
+    throw new SmartHomeError("SMART_HOME_INVALID_ARGS", `${method} 参数必须是对象`);
+  }
+  return params;
+}
+
+function parseWithSchema<T extends z.ZodType>(
+  schema: T,
+  value: unknown,
+): z.infer<T> {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    throw new SmartHomeError("SMART_HOME_INVALID_ARGS", zodErrorMessage(result.error));
+  }
+  return result.data;
+}
+
+function requireExpectedRevision(value: unknown): number {
+  if (value === undefined || value === null) {
+    throw new SmartHomeError("SMART_HOME_INVALID_ARGS", "缺少 expectedRevision");
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new SmartHomeError("SMART_HOME_INVALID_ARGS", "expectedRevision 必须是非负整数");
+  }
+  return value;
+}
+
+function requireId(value: unknown, field: string, method: string): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new SmartHomeError("SMART_HOME_INVALID_ARGS", `${method} 缺少有效的 ${field}`);
+  }
+  return value.trim();
+}
+
+function assertAllowedKeys(
+  params: Record<string, unknown>,
+  allowed: readonly string[],
+  method: string,
+): void {
+  const extra = Object.keys(params).filter((key) => !allowed.includes(key));
+  if (extra.length > 0) {
+    throw new SmartHomeError(
+      "SMART_HOME_INVALID_ARGS",
+      `${method} 不支持字段：${extra.join("、")}`,
+    );
+  }
+}
+
 /**
  * 创建智能家居插件定义（工具：list_devices / get_state / control；
- * uiApi：getState / setDevice；事件：device.changed）。
+ * uiApi：状态查询 + 设备/房间结构编辑 + 撤销重做；
+ * 事件：device.changed / state.changed / history.changed）。
  */
 export function createSmartHomePlugin(): PluginDefinition {
   let activeCtx: PluginCallContext | null = null;
@@ -35,9 +111,16 @@ export function createSmartHomePlugin(): PluginDefinition {
     activeCtx = ctx;
     return new SimulatedBackend({
       dataDir: ctx.dataDir,
+      log: (message) => ctx.log(message),
       onChange: (device) => {
         const payload: SmartHomeDeviceChangedEvent = { device };
         activeCtx?.emit("device.changed", payload);
+      },
+      onStateChange: (_state, event: SmartHomeStateChangedEvent) => {
+        activeCtx?.emit("state.changed", event);
+      },
+      onHistoryChange: (summary) => {
+        activeCtx?.emit("history.changed", summary);
       },
     });
   };
@@ -158,25 +241,171 @@ export function createSmartHomePlugin(): PluginDefinition {
     };
   };
 
+  // ---------------------------------------------------------------------------
+  // UI handlers
+  // ---------------------------------------------------------------------------
+
   const uiGetState: PluginUiHandler = async (_params, ctx) => {
     const currentBackend = await backendFor(ctx);
     return currentBackend.getState();
   };
 
+  const uiGetHistory: PluginUiHandler = async (_params, ctx) => {
+    const currentBackend = await backendFor(ctx);
+    return currentBackend.getHistory();
+  };
+
   const uiSetDevice: PluginUiHandler = async (params, ctx) => {
     if (!isRecord(params)) {
-      throw new Error("setDevice 参数必须是对象：{ deviceId, patch }");
+      throw new SmartHomeError("SMART_HOME_INVALID_ARGS", "setDevice 参数必须是一个对象：{ deviceId, patch }");
     }
     const rawDeviceId = params.deviceId;
     if (typeof rawDeviceId !== "string" || !rawDeviceId.trim()) {
-      throw new Error("setDevice 缺少有效的 deviceId");
+      throw new SmartHomeError("SMART_HOME_INVALID_ARGS", "setDevice 缺少有效的 deviceId");
     }
     const currentBackend = await backendFor(ctx);
     const result = await currentBackend.applyPatch(rawDeviceId.trim(), params.patch);
     if (!result.ok) {
-      throw new Error(result.message);
+      throw new SmartHomeError(result.code, result.message);
     }
     return { device: result.device };
+  };
+
+  const uiAddDevice: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "addDevice");
+    const input = parseWithSchema(addDeviceInputSchema, raw);
+    const revision = requireExpectedRevision(input.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.addDevice(input, revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeAddDeviceResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      device: result.device,
+    };
+    return response;
+  };
+
+  const uiUpdateDevice: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "updateDevice");
+    assertAllowedKeys(raw, ["deviceId", "patch", "expectedRevision"], "updateDevice");
+    const deviceId = requireId(raw.deviceId, "deviceId", "updateDevice");
+    const patch: SmartHomeDeviceEditPatch = parseWithSchema(updateDevicePatchSchema, raw.patch);
+    const revision = requireExpectedRevision(raw.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.updateDevice(deviceId, patch, revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeUpdateDeviceResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      device: result.device,
+    };
+    return response;
+  };
+
+  const uiRemoveDevice: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "removeDevice");
+    const input = parseWithSchema(removeDeviceInputSchema, raw);
+    const revision = requireExpectedRevision(input.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.removeDevice(input.deviceId, revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeRemoveDeviceResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      deviceId: result.deviceId,
+    };
+    return response;
+  };
+
+  const uiAddRoom: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "addRoom");
+    const input = parseWithSchema(addRoomInputSchema, raw);
+    const revision = requireExpectedRevision(input.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.addRoom(input, revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeAddRoomResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      room: result.room,
+    };
+    return response;
+  };
+
+  const uiUpdateRoom: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "updateRoom");
+    assertAllowedKeys(raw, ["roomId", "patch", "expectedRevision"], "updateRoom");
+    const roomId = requireId(raw.roomId, "roomId", "updateRoom");
+    const patch: SmartHomeRoomPatch = parseWithSchema(updateRoomPatchSchema, raw.patch);
+    const revision = requireExpectedRevision(raw.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.updateRoom(roomId, patch, revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeUpdateRoomResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      room: result.room,
+    };
+    return response;
+  };
+
+  const uiRemoveRoom: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "removeRoom");
+    const input = parseWithSchema(removeRoomInputSchema, raw);
+    const revision = requireExpectedRevision(input.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.removeRoom(input.roomId, revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeRemoveRoomResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      roomId: result.roomId,
+    };
+    return response;
+  };
+
+  const uiUndo: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "undo");
+    const input = parseWithSchema(undoRedoInputSchema, raw);
+    const revision = requireExpectedRevision(input.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.undo(revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeHistoryActionResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      undoneLabel: result.undoneLabel,
+    };
+    return response;
+  };
+
+  const uiRedo: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "redo");
+    const input = parseWithSchema(undoRedoInputSchema, raw);
+    const revision = requireExpectedRevision(input.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.redo(revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    const response: SmartHomeHistoryActionResult = {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+      redoneLabel: result.redoneLabel,
+    };
+    return response;
+  };
+
+  const uiResetDefault: PluginUiHandler = async (params, ctx) => {
+    const raw = requireParamsObject(params, "resetDefault");
+    const input = parseWithSchema(undoRedoInputSchema, raw);
+    const revision = requireExpectedRevision(input.expectedRevision);
+    const currentBackend = await backendFor(ctx);
+    const result = await currentBackend.resetDefault(revision);
+    if (!result.ok) throw new SmartHomeError(result.code, result.message);
+    return {
+      state: result.state,
+      history: await currentBackend.getHistory(),
+    };
   };
 
   return {
@@ -188,7 +417,17 @@ export function createSmartHomePlugin(): PluginDefinition {
     },
     ui: {
       getState: uiGetState,
+      getHistory: uiGetHistory,
       setDevice: uiSetDevice,
+      addDevice: uiAddDevice,
+      updateDevice: uiUpdateDevice,
+      removeDevice: uiRemoveDevice,
+      addRoom: uiAddRoom,
+      updateRoom: uiUpdateRoom,
+      removeRoom: uiRemoveRoom,
+      undo: uiUndo,
+      redo: uiRedo,
+      resetDefault: uiResetDefault,
     },
   };
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { HostEvent, SmartHomeState } from "@hl/contracts";
+import { HttpError, type HostEvent, type SmartHomeState } from "@hl/contracts";
 import type { ToolContext } from "@hl/agent-core";
 import { PluginService } from "../../packages/host/src/plugins/service.ts";
 import { builtinPluginDescriptors } from "../../packages/host/src/plugins/builtin.ts";
@@ -106,6 +106,256 @@ test("smart-home 内置插件：真实子进程工具调用 → 事件 → RPC �
 
     await service.close();
     assert.equal(service.list().find((record) => record.manifest.id === "smart-home")?.runtime?.status, "stopped");
+  } finally {
+    await service.close().catch(() => undefined);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("smart-home 结构编辑 RPC：房间/设备/撤销重做/控制与领域错误码", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-plugin-home-edit-"));
+  const events: HostEvent[] = [];
+  const service = new PluginService({
+    dataDir,
+    externalPluginsDir: path.join(dataDir, "external-plugins"),
+    onHostEvent: (event) => events.push(event),
+    supervisorOptions: {
+      startTimeoutMs: 8_000,
+      heartbeatIntervalMs: 2_000,
+      heartbeatTimeoutMs: 1_000,
+      killGraceMs: 500,
+    },
+  });
+  try {
+    service.registerBuiltins(builtinPluginDescriptors());
+    await service.init();
+
+    const initial = (await service.rpc("smart-home", "getState", undefined)) as SmartHomeState;
+    assert.equal(initial.structuralRevision, 0);
+
+    // addRoom（扩展户型宽度到 14）
+    const addedRoom = (await service.rpc("smart-home", "addRoom", {
+      name: "书房2",
+      x: 12,
+      z: 0,
+      width: 2,
+      depth: 2,
+      expectedRevision: 0,
+    })) as { state: SmartHomeState; history: { structuralRevision: number; canUndo: boolean; undoLabel?: string }; room: { id: string; name: string } };
+    assert.equal(addedRoom.room.id, "room-1");
+    assert.equal(addedRoom.state.layout.width, 14);
+    assert.equal(addedRoom.state.structuralRevision, 1);
+    assert.equal(addedRoom.history.structuralRevision, 1);
+    assert.equal(addedRoom.history.canUndo, true);
+    assert.equal(addedRoom.history.undoLabel, "添加房间「书房2」");
+
+    // addDevice
+    const addedDevice = (await service.rpc("smart-home", "addDevice", {
+      roomId: "room-1",
+      type: "light",
+      expectedRevision: 1,
+    })) as { state: SmartHomeState; history: { undoLabel?: string }; device: { id: string; name: string; worldPosition: number[]; mount: string } };
+    assert.equal(addedDevice.device.id, "room-1.light-1");
+    assert.equal(addedDevice.device.name, "书房2灯");
+    assert.deepEqual(addedDevice.device.worldPosition, [13, 2.55, 1]);
+    assert.equal(addedDevice.device.mount, "ceiling");
+    assert.equal(addedDevice.state.structuralRevision, 2);
+    assert.equal(addedDevice.history.undoLabel, "添加设备「书房2灯」");
+
+    // updateDevice（重命名）
+    const renamed = (await service.rpc("smart-home", "updateDevice", {
+      deviceId: "room-1.light-1",
+      patch: { name: "房间灯" },
+      expectedRevision: 2,
+    })) as { state: SmartHomeState; history: { undoLabel?: string }; device: { name: string } };
+    assert.equal(renamed.device.name, "房间灯");
+    assert.equal(renamed.state.structuralRevision, 3);
+    assert.equal(renamed.history.undoLabel, "重命名设备「书房2灯」");
+
+    // updateRoom（移动房间，设备跟着平移）
+    const movedRoom = (await service.rpc("smart-home", "updateRoom", {
+      roomId: "room-1",
+      patch: { x: 12.5 },
+      expectedRevision: 3,
+    })) as { state: SmartHomeState; history: { undoLabel?: string }; room: { x: number } };
+    assert.equal(movedRoom.room.x, 12.5);
+    assert.equal(movedRoom.state.layout.width, 14.5);
+    assert.deepEqual(
+      movedRoom.state.devices.find((device) => device.id === "room-1.light-1")?.worldPosition,
+      [13.5, 2.55, 1],
+    );
+    assert.equal(movedRoom.state.structuralRevision, 4);
+    assert.equal(movedRoom.history.undoLabel, "移动房间「书房2」");
+
+    // undo ×2
+    const undo1 = (await service.rpc("smart-home", "undo", { expectedRevision: 4 })) as {
+      state: SmartHomeState;
+      history: { canRedo: boolean; redoLabel?: string; canUndo: boolean };
+      undoneLabel: string;
+    };
+    assert.equal(undo1.undoneLabel, "移动房间「书房2」");
+    assert.equal(undo1.state.layout.width, 14);
+    assert.equal(
+      undo1.state.layout.rooms.find((room) => room.id === "room-1")?.x,
+      12,
+    );
+    assert.deepEqual(
+      undo1.state.devices.find((device) => device.id === "room-1.light-1")?.worldPosition,
+      [13, 2.55, 1],
+    );
+    assert.equal(undo1.state.structuralRevision, 5);
+    assert.equal(undo1.history.canRedo, true);
+    assert.equal(undo1.history.redoLabel, "移动房间「书房2」");
+
+    const undo2 = (await service.rpc("smart-home", "undo", { expectedRevision: 5 })) as {
+      state: SmartHomeState;
+      history: { redoLabel?: string };
+      undoneLabel: string;
+    };
+    assert.equal(undo2.undoneLabel, "重命名设备「书房2灯」");
+    assert.equal(
+      undo2.state.devices.find((device) => device.id === "room-1.light-1")?.name,
+      "书房2灯",
+    );
+    assert.equal(undo2.state.structuralRevision, 6);
+    assert.equal(undo2.history.redoLabel, "重命名设备「书房2灯」");
+
+    // redo
+    const redo1 = (await service.rpc("smart-home", "redo", { expectedRevision: 6 })) as {
+      state: SmartHomeState;
+      history: { redoLabel?: string; undoLabel?: string };
+      redoneLabel: string;
+    };
+    assert.equal(redo1.redoneLabel, "重命名设备「书房2灯」");
+    assert.equal(
+      redo1.state.devices.find((device) => device.id === "room-1.light-1")?.name,
+      "房间灯",
+    );
+    assert.equal(redo1.state.structuralRevision, 7);
+    assert.equal(redo1.history.redoLabel, "移动房间「书房2」");
+    assert.equal(redo1.history.undoLabel, "重命名设备「书房2灯」");
+
+    // setDevice 控制：不改 structuralRevision，不清 redo
+    const beforeControlEvents = events.length;
+    const controlled = (await service.rpc("smart-home", "setDevice", {
+      deviceId: "room-1.light-1",
+      patch: { brightness: 40 },
+    })) as { device: { brightness: number } };
+    assert.equal(controlled.device.brightness, 40);
+    const historyAfterControl = (await service.rpc("smart-home", "getHistory", undefined)) as {
+      structuralRevision: number;
+      canRedo: boolean;
+      redoLabel?: string;
+    };
+    assert.equal(historyAfterControl.structuralRevision, 7);
+    assert.equal(historyAfterControl.canRedo, true);
+    assert.equal(historyAfterControl.redoLabel, "移动房间「书房2」");
+
+    // 控制后 undo 仍正确撤销结构操作，且保留控制字段变化
+    const undoAfterControl = (await service.rpc("smart-home", "undo", { expectedRevision: 7 })) as {
+      state: SmartHomeState;
+      undoneLabel: string;
+    };
+    assert.equal(undoAfterControl.undoneLabel, "重命名设备「书房2灯」");
+    const deviceAfterUndo = undoAfterControl.state.devices.find(
+      (device) => device.id === "room-1.light-1",
+    );
+    assert.equal(deviceAfterUndo?.name, "书房2灯");
+    assert.equal(deviceAfterUndo?.type, "light");
+    if (deviceAfterUndo?.type === "light") assert.equal(deviceAfterUndo.brightness, 40);
+
+    // 事件断言：state.changed 为轻量事件、history.changed、device.changed
+    await waitFor(() =>
+      events.some(
+        (event) =>
+          event.type === "plugin.event" &&
+          event.pluginId === "smart-home" &&
+          (event.event.type === "state.changed" ||
+            event.event.type === "history.changed" ||
+            event.event.type === "device.changed"),
+      ),
+    );
+    const pluginEvents = events
+      .filter(
+        (event): event is Extract<HostEvent, { type: "plugin.event" }> =>
+          event.type === "plugin.event" && event.pluginId === "smart-home",
+      )
+      .map((event) => event.event);
+    const stateEvents = pluginEvents.filter((event) => event.type === "state.changed");
+    assert.ok(stateEvents.length >= 6);
+    for (const event of stateEvents) {
+      assert.equal(typeof (event.payload as { structuralRevision?: unknown }).structuralRevision, "number");
+      assert.equal("state" in (event.payload as Record<string, unknown>), false, "state.changed 不应携带完整 state");
+    }
+    assert.ok(
+      stateEvents.some(
+        (event) =>
+          (event.payload as { reason?: string; entity?: { kind?: string; action?: string } }).reason === "addRoom" &&
+          (event.payload as { entity?: { kind?: string; action?: string } }).entity?.kind === "room" &&
+          (event.payload as { entity?: { action?: string } }).entity?.action === "added",
+      ),
+    );
+    const historyEvents = pluginEvents.filter((event) => event.type === "history.changed");
+    assert.ok(historyEvents.length >= 6);
+    assert.ok(
+      events
+        .slice(beforeControlEvents)
+        .some(
+          (event) =>
+            event.type === "plugin.event" &&
+            event.pluginId === "smart-home" &&
+            event.event.type === "device.changed",
+        ),
+    );
+
+    // HttpError 映射：409 冲突
+    await assert.rejects(
+      () =>
+        service.rpc("smart-home", "addRoom", {
+          name: "冲突房间",
+          x: 20,
+          z: 0,
+          width: 2,
+          depth: 2,
+          expectedRevision: 0,
+        }),
+      (error: unknown) =>
+        error instanceof HttpError &&
+        error.status === 409 &&
+        error.code === "SMART_HOME_VERSION_CONFLICT",
+    );
+
+    // HttpError 映射：400 参数校验失败
+    await assert.rejects(
+      () =>
+        service.rpc("smart-home", "addRoom", {
+          name: "",
+          x: 20,
+          z: 0,
+          width: 2,
+          depth: 2,
+          expectedRevision: 8,
+        }),
+      (error: unknown) =>
+        error instanceof HttpError &&
+        error.status === 400 &&
+        error.code === "SMART_HOME_INVALID_ARGS",
+    );
+
+    // HttpError 映射：404 设备不存在
+    await assert.rejects(
+      () =>
+        service.rpc("smart-home", "removeDevice", {
+          deviceId: "ghost.device",
+          expectedRevision: 8,
+        }),
+      (error: unknown) =>
+        error instanceof HttpError &&
+        error.status === 404 &&
+        error.code === "SMART_HOME_DEVICE_NOT_FOUND",
+    );
+
+    await service.close();
   } finally {
     await service.close().catch(() => undefined);
     await rm(dataDir, { recursive: true, force: true });

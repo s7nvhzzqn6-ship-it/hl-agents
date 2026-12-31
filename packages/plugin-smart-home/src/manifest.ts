@@ -8,7 +8,20 @@ export const SMART_HOME_TOOL_NAMES = [
   "smart_home_control",
 ] as const;
 
-export const SMART_HOME_UI_API = ["getState", "setDevice"] as const;
+export const SMART_HOME_UI_API = [
+  "getState",
+  "getHistory",
+  "setDevice",
+  "addDevice",
+  "updateDevice",
+  "removeDevice",
+  "addRoom",
+  "updateRoom",
+  "removeRoom",
+  "undo",
+  "redo",
+  "resetDefault",
+] as const;
 
 const deviceSummaryProps = {
   deviceId: { type: "string", description: "设备 id，例如 living.ceiling；先调用 smart_home_list_devices 获取" },
@@ -24,7 +37,7 @@ export const SMART_HOME_MANIFEST: PluginManifest = {
   schemaVersion: 2,
   id: SMART_HOME_PLUGIN_ID,
   name: "智能家居",
-  version: "1.0.0",
+  version: "1.1.0",
   description: "3D 户型可视化与模拟家居设备控制（灯、插座、空调、窗帘）",
   icon: "home",
   permissions: [{ kind: "tools", names: [...SMART_HOME_TOOL_NAMES] }],

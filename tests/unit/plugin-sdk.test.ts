@@ -88,6 +88,9 @@ test("plugin-sdk: initialize / ping / tools / ui / events / exit", async () => {
       broken: () => {
         throw new Error("ui failed");
       },
+      coded: () => {
+        throw Object.assign(new Error("x"), { code: "SMART_HOME_VERSION_CONFLICT" });
+      },
     },
     onInitialize: (ctx) => {
       initialized = ctx.pluginId + "|" + ctx.dataDir;
@@ -106,7 +109,7 @@ test("plugin-sdk: initialize / ping / tools / ui / events / exit", async () => {
   assert.deepEqual(init.result, {
     protocolVersion: PLUGIN_PROTOCOL_VERSION,
     tools: ["echo", "boom"],
-    uiApi: ["hello", "broken"],
+    uiApi: ["hello", "broken", "coded"],
   });
   assert.equal(initialized, "demo|/tmp/demo");
 
@@ -141,6 +144,15 @@ test("plugin-sdk: initialize / ping / tools / ui / events / exit", async () => {
   const broken = await harness.nextLine();
   assert.equal((broken.error as { code: number }).code, -32603);
   assert.match((broken.error as { message: string }).message, /ui failed/);
+  assert.equal((broken.error as { data?: unknown }).data, undefined);
+
+  // ui handler 抛出带 code 的错误 → error.data.code 透传
+  harness.send({ jsonrpc: "2.0", id: 71, method: "ui/call", params: { method: "coded", params: {} } });
+  const coded = await harness.nextLine();
+  const codedError = coded.error as { code: number; message: string; data?: { code?: string } };
+  assert.equal(codedError.code, -32603);
+  assert.equal(codedError.message, "x");
+  assert.equal(codedError.data?.code, "SMART_HOME_VERSION_CONFLICT");
 
   // 非 JSON 行被忽略，不影响后续请求
   harness.input.write("not json at all\n");
