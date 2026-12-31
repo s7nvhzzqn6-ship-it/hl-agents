@@ -57,7 +57,7 @@ export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
   return (
     <>
       <DesktopWindowChrome />
-      <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] px-4 py-10">
+      <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] px-4 pb-10 pt-[max(40px,env(safe-area-inset-top))]">
         <form
         onSubmit={(event) => void submit(event)}
         className="w-full max-w-sm rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-6 shadow-[var(--shadow-2)]"

@@ -107,6 +107,11 @@ export function ThemeEffect() {
     if (accent === "copper") root.removeAttribute("data-accent");
     else root.setAttribute("data-accent", accent);
   }, [theme, accent]);
+  // 同步浏览器/PWA 顶部状态栏颜色。
+  useEffect(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#141413" : "#f9f8f6");
+  }, [theme]);
   useEffect(() => {
     const root = document.documentElement;
     const factor = fontSize === "lg" ? 1.16 : fontSize === "md" ? 1.08 : 1;

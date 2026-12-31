@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BrowserRouter, useLocation, useNavigate } from "react-router-dom";
 import { ApiError, GatewayEventsProvider, api, initClientTransport, queryClient } from "../core/index.ts";
-import { AppShell } from "../ui/layout/index.ts";
+import { AppShell, useIsMobile } from "../ui/layout/index.ts";
 import { ErrorState, TooltipProvider } from "../ui/kit/index.ts";import { Spinner } from "../ui/kit/Feedback.tsx";
 import { Toaster, toast } from "../ui/overlays/index.ts";
 import { ThemeEffect } from "../ui/theme.tsx";
@@ -47,6 +47,7 @@ function closeWindow(): void {
 
 function AppInner() {
   useMobileViewportKeyboard();
+  const isMobile = useIsMobile();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -100,7 +101,7 @@ function AppInner() {
   };
 
   const toggleSidebar = (): void => {
-    if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
+    if (isMobile) {
       setMobileSidebarOpen((value) => !value);
       return;
     }
@@ -125,7 +126,7 @@ function AppInner() {
     return (
       <>
         <DesktopWindowChrome />
-        <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] p-6">
+        <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] p-6 pt-[max(24px,env(safe-area-inset-top))]">
           <ErrorState
             title="无法连接个人助手"
             message={message}
@@ -173,7 +174,7 @@ function AppInner() {
     closeMobileSidebar: () => setMobileSidebarOpen(false),
     closePage: closeCurrentPage,
     isRootPage,
-    mobileStatus: <TransportStatusBadge />,
+    mobileStatus: <TransportStatusBadge compact />,
     windowControls: hasDesktopWindow ? <WindowControls /> : undefined,
     toggleMaximizeWindow: () => desktopBridge()?.windowControls?.maximize?.(),
   };

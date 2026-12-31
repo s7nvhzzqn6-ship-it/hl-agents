@@ -3,6 +3,17 @@
 @source "../../../packages/client-next/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+@custom-variant mobile (@media (max-width: 767px), (pointer: coarse) and (max-height: 500px));
+
+/* 安全区适配（刘海屏/横屏） */
+.app-shell {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.app-sidebar-drawer {
+  padding-left: env(safe-area-inset-left, 0px);
+}
 
 @font-face {
   font-family: "JetBrains Mono";

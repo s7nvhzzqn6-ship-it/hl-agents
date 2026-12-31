@@ -3,6 +3,7 @@ import { useEffect, type ReactNode } from "react";
 import { ShellContext, type ShellContextValue } from "./ShellContext.tsx";
 import { IconButton } from "../kit/IconButton.tsx";
 import { cn } from "../kit/utils.ts";
+import { useIsMobile } from "./use-mobile.ts";
 
 /** 应用外壳：桌面侧栏 + 移动端抽屉 + 主内容区；由 App 提供侧栏内容。 */
 export function AppShell({
@@ -17,6 +18,12 @@ export function AppShell({
     closeMobileSidebar: () => void;
   };
 }) {
+  const isMobile = useIsMobile();
+  // 退出移动端视口时关闭抽屉，避免抽屉状态滞留。
+  useEffect(() => {
+    if (!isMobile) value.closeMobileSidebar();
+  }, [isMobile, value.closeMobileSidebar]);
+
   useEffect(() => {
     if (!value.mobileSidebarOpen) return;
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -32,13 +39,13 @@ export function AppShell({
   return (
     <ShellContext.Provider value={value}>
       <div className="app-shell flex h-dvh w-full overflow-hidden bg-[var(--canvas)] text-[var(--text-1)]">
-        {!value.sidebarCollapsed ? (
-          <aside className="hidden h-full w-[268px] shrink-0 flex-col border-r border-[var(--hairline)] bg-[var(--sidebar)] md:flex">
+        {!isMobile && !value.sidebarCollapsed ? (
+          <aside className="flex h-full w-[268px] shrink-0 flex-col border-r border-[var(--hairline)] bg-[var(--sidebar)]">
             {sidebar}
           </aside>
         ) : null}
-        {value.mobileSidebarOpen ? (
-          <div className="fixed inset-0 z-[90] md:hidden">
+        {isMobile && value.mobileSidebarOpen ? (
+          <div className="fixed inset-0 z-[90]">
             <button
               type="button"
               aria-label="关闭侧栏遮罩"
@@ -49,7 +56,7 @@ export function AppShell({
               role="dialog"
               aria-modal="true"
               aria-label="侧栏"
-              className="absolute inset-y-0 left-0 flex w-[min(86vw,300px)] flex-col border-r border-[var(--hairline)] bg-[var(--sidebar)] shadow-[var(--shadow-3)]"
+              className="app-sidebar-drawer absolute inset-y-0 left-0 flex w-[min(86vw,300px)] flex-col border-r border-[var(--hairline)] bg-[var(--sidebar)] shadow-[var(--shadow-3)]"
             >
               <div className="flex items-center justify-end px-2 pt-2">
                 <IconButton label="关闭侧栏" size="sm" autoFocus onClick={value.closeMobileSidebar}>

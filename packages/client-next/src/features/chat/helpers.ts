@@ -1,5 +1,6 @@
 import type { AttachmentView, ConversationSnapshot, ServerEvent, TurnView } from "@hl/contracts";
 import { normalizePlan, normalizeToolSteps, summarizeToolArgs } from "@hl/contracts";
+import { isMobileViewport } from "../../ui/layout/use-mobile.ts";
 
 export type RunPayload = Extract<ServerEvent, { type: "run" }>["event"];
 
@@ -296,8 +297,7 @@ export function formatClock(value: number): string {
 }
 
 export function isMobileClient(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(max-width: 768px), (pointer: coarse)").matches;
+  return isMobileViewport();
 }
 
 /** 复用内容未变的 Turn 引用，避免快照刷新导致整页 Markdown 重解析。 */

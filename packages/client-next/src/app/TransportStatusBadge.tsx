@@ -89,7 +89,14 @@ const MODE_META: Record<Mode, { label: string; short: string; dot: string; title
 };
 
 /** 顶部极简连接方式指示：小圆点 + 简短文字，悬停查看当前连接详情。 */
-export function TransportStatusBadge({ className = "" }: { className?: string }) {
+export function TransportStatusBadge({
+  className = "",
+  compact = false,
+}: {
+  className?: string;
+  /** 紧凑模式：只显示状态圆点，用于窄屏头部。 */
+  compact?: boolean;
+}) {
   const [snapshot, setSnapshot] = useState<TransportManagerSnapshot | null>(() =>
     getClientTransportSnapshot(),
   );
@@ -106,6 +113,21 @@ export function TransportStatusBadge({ className = "" }: { className?: string })
     : fallbackCount > 0 && mode === "relay"
       ? `${meta.title}（已回退 ${fallbackCount} 次）`
       : meta.title;
+
+  if (compact) {
+    return (
+      <span
+        className={`inline-flex h-6 w-6 shrink-0 items-center justify-center ${className}`}
+        title={`${meta.label} · ${title}`}
+        data-testid="transport-status-badge"
+        data-transport-mode={mode}
+        role="img"
+        aria-label={`连接方式：${meta.label}。${title}`}
+      >
+        <span className={`block h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
+      </span>
+    );
+  }
 
   return (
     <span
