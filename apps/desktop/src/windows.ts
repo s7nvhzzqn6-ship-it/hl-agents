@@ -24,7 +24,11 @@ function attachGuards(win: BrowserWindow, allowedOrigins: Set<string>): void {
   });
   win.webContents.on("will-navigate", (event, url) => {
     try {
-      if (!allowedOrigins.has(new URL(url).origin)) event.preventDefault();
+      const parsed = new URL(url);
+      // SPA 自身用前端路由；同源 /api/ 请求（例如文件下载链接指向已删除文件）绝不能把整个应用窗口导航成 JSON 错误页
+      if (!allowedOrigins.has(parsed.origin) || parsed.pathname.startsWith("/api/")) {
+        event.preventDefault();
+      }
     } catch {
       event.preventDefault();
     }

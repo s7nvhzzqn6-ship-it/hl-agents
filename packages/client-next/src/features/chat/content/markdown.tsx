@@ -12,6 +12,7 @@ import rehypeHighlight from "rehype-highlight";
 import { Check, Copy } from "lucide-react";
 import { api } from "../../../core/index.ts";
 import { cn } from "../../../ui/kit/index.ts";
+import { ImageLightbox } from "../../../ui/overlays/index.ts";
 import { resolveWorkspaceMedia } from "./artifacts.ts";
 
 function codeBlockText(node: ReactNode): string {
@@ -114,6 +115,7 @@ function InlineMedia({
   kind: "image" | "video";
 }) {
   const [broken, setBroken] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const url = api.workspaceContentUrl(botId, path);
   if (broken) {
     return (
@@ -143,12 +145,29 @@ function InlineMedia({
     );
   }
   return (
-    <img
-      src={url}
-      alt={name}
-      onError={() => setBroken(true)}
-      className="my-2 block max-h-[420px] max-w-full rounded-xl border border-[var(--hairline)] object-contain shadow-sm"
-    />
+    <>
+      <button
+        type="button"
+        onClick={() => setPreviewOpen(true)}
+        title="点击放大查看"
+        aria-label={`放大查看 ${name}`}
+        className="my-2 block max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-[var(--hairline)] text-left shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
+      >
+        <img
+          src={url}
+          alt={name}
+          onError={() => setBroken(true)}
+          className="block max-h-[420px] max-w-full object-contain transition hover:brightness-95"
+        />
+      </button>
+      <ImageLightbox
+        open={previewOpen}
+        src={url}
+        alt={name}
+        caption={name}
+        onClose={() => setPreviewOpen(false)}
+      />
+    </>
   );
 }
 

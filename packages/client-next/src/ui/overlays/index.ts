@@ -1,4 +1,5 @@
 export { Modal, ConfirmDialog } from "./Modal.tsx";
+export { ImageLightbox } from "./ImageLightbox.tsx";
 export { CameraCaptureDialog } from "./CameraCaptureDialog.tsx";
 export {
   describeMediaAccessError,
