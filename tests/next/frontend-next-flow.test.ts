@@ -59,8 +59,11 @@ test("新前端交互基线：对话发送与流式回复、新建本地群聊�
     await page.getByRole("button", { name: "发送消息" }).click();
     await page.getByText("你好，我是新前端测试回复").first().waitFor({ timeout: 20_000 });
 
-    // 侧栏新建本地群聊：至少选择两个 Bot，创建后跳转到群聊页
-    await page.getByRole("button", { name: "新建本地群聊" }).click();
+    // 从 IM → 群聊 新建本地群聊：至少选择两个助理，创建后跳转到群聊页
+    await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "IM", exact: true }).click();
+    await page.waitForURL(/\/connections/, { timeout: 10_000 });
+    await page.getByRole("tab", { name: "群聊", exact: true }).click();
+    await page.getByRole("button", { name: "新建群聊" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("群聊名称").fill("新前端交互测试群");
     await dialog.getByRole("checkbox", { name: "选择 测试助手" }).click();

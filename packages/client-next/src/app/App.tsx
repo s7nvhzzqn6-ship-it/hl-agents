@@ -9,8 +9,6 @@ import { ThemeEffect } from "../ui/theme.tsx";
 import { AppSidebar } from "./Sidebar.tsx";
 import { TransportStatusBadge } from "./TransportStatusBadge.tsx";
 import { AuthScreen } from "./AuthScreen.tsx";
-import { CreateLocalRoomModal } from "./CreateLocalRoomModal.tsx";
-import { CreateSharedRoomModal } from "./CreateSharedRoomModal.tsx";
 import {
   DesktopWindowChrome,
   PwaBridge,
@@ -61,8 +59,6 @@ function AppInner() {
     }
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  const [createLocalRoomOpen, setCreateLocalRoomOpen] = useState(false);
-  const [createSharedRoomOpen, setCreateSharedRoomOpen] = useState(false);
 
   const metaQuery = useQuery({
     queryKey: ["meta"],
@@ -180,8 +176,6 @@ function AppInner() {
           bots={bots}
           gatewayMode={gatewayMode}
           onNavigate={() => setMobileSidebarOpen(false)}
-          onCreateLocalRoom={() => setCreateLocalRoomOpen(true)}
-          onCreateSharedRoom={() => setCreateSharedRoomOpen(true)}
         />
       }
     >
@@ -189,25 +183,6 @@ function AppInner() {
         {gatewayMode ? <PwaInstallBanner /> : null}
         <AppRoutes />
       </div>
-      <CreateLocalRoomModal
-        open={createLocalRoomOpen}
-        bots={bots}
-        onOpenChange={setCreateLocalRoomOpen}
-        onCreated={(roomId) => {
-          void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
-          void navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
-        }}
-      />
-      {gatewayMode ? (
-        <CreateSharedRoomModal
-          open={createSharedRoomOpen}
-          onOpenChange={setCreateSharedRoomOpen}
-          onCreated={(roomId) => {
-            void queryClient.invalidateQueries({ queryKey: ["shared-rooms"] });
-            void navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
-          }}
-        />
-      ) : null}
       <PwaBridge enabled={gatewayMode} />
     </AppShell>
   );

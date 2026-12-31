@@ -83,8 +83,8 @@ export function CapabilitiesPage() {
       header={
         <PageHeader
           icon={<Layers size={16} />}
-          title="能力"
-          subtitle="管理这个助手可以调用的技能、MCP、连接器、插件与模板。"
+          title="技能"
+          subtitle="管理助手可以调用的技能、工具、连接器、插件与模板。"
           actions={
             <>
               <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
@@ -93,8 +93,8 @@ export function CapabilitiesPage() {
                 size="sm"
                 icon={<RefreshCw size={13} />}
                 onClick={refreshAll}
-                aria-label="刷新能力概览"
-                title="刷新能力概览"
+                aria-label="刷新技能概览"
+                title="刷新技能概览"
               >
                 <span className="hidden sm:inline">刷新</span>
               </Button>
@@ -118,7 +118,7 @@ export function CapabilitiesPage() {
               </>
             ) : undefined
           }
-          subtitle="能力库为全局安装；每个 Bot 具体启用哪些工具、技能、MCP 与连接器，在助理设置中调整。"
+          subtitle="技能与工具全局安装；每个助理具体启用哪些工具、技能、MCP 与连接器，在助理设置中调整。"
           action={
             botId ? (
               <Link
@@ -135,8 +135,8 @@ export function CapabilitiesPage() {
           <HubCard
             to={`/skills${querySuffix}`}
             icon={<Wrench size={16} />}
-            title="Skills"
-            description="安装、更新技能库，管理本地扫描目录与 Bot 启用状态。"
+            title="技能库"
+            description="安装、更新技能库，管理本地扫描目录与助理启用状态。"
             meta={hubMeta(skillsQuery.isLoading, skillsQuery.isError, skillMeta)}
           />
           <HubCard
@@ -150,7 +150,7 @@ export function CapabilitiesPage() {
             to={`/connectors${querySuffix}`}
             icon={<Link2 size={16} />}
             title="连接器"
-            description="管理外部服务连接、本地扫描目录、信任状态与 Bot 授权。"
+            description="管理外部服务连接、本地扫描目录、信任状态与助理授权。"
             meta={hubMeta(connectorsQuery.isLoading, connectorsQuery.isError, connectorMeta)}
           />
           <HubCard
@@ -164,7 +164,7 @@ export function CapabilitiesPage() {
             to={`/templates${querySuffix}`}
             icon={<FileText size={16} />}
             title="模板"
-            description="管理 Bot 模板与部署模板，把成熟配置复用到新 Bot。"
+            description="管理助理模板与部署模板，把成熟配置复用到新助理。"
             meta={hubMeta(templateBusy, templateError, templateMeta)}
           />
         </div>

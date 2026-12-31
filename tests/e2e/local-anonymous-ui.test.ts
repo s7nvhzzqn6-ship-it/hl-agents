@@ -45,13 +45,14 @@ test("本地匿名模式 UI：不登录、不显示 Gateway/好友入口，也�
     // 首页加载不探测 Gateway 接口
     assert.deepEqual(gatewayRequests, [], "本地匿名模式首页不应请求 Gateway 接口：" + gatewayRequests.join(", "));
 
-    // 新界面把好友/私聊统一放在「连接」：本地匿名模式显示未配置提示，不要求登录
+    // 新界面把好友/群聊/私聊统一放在「IM」：本地匿名模式默认进群聊，Gateway 分区显示未配置提示、不要求登录
     await page
       .getByRole("navigation", { name: "主导航" })
-      .getByRole("button", { name: "连接", exact: true })
+      .getByRole("button", { name: "IM", exact: true })
       .click();
     await page.waitForURL(/\/connections/, { timeout: 10_000 });
-    await page.getByRole("heading", { name: "好友与私聊", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("heading", { name: "IM", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("tab", { name: "私聊" }).click();
     await page.getByText("尚未连接 Gateway").waitFor({ timeout: 15_000 });
     const pageText = await page.locator("body").innerText();
     assert.match(pageText, /前往 Gateway 账号/);

@@ -36,7 +36,8 @@ test("新前端壳层：路由、统一 PageHeader 按钮、旧深链重定向�
     await page.getByRole("button", { name: "收起侧栏" }).waitFor();
     await page.getByRole("button", { name: "关闭页面" }).waitFor();
     await page.getByRole("navigation", { name: "主导航" }).waitFor({ timeout: 10_000 });
-    await page.getByText("Bots", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("navigation", { name: "主导航" }).getByText("技能", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("navigation", { name: "主导航" }).getByText("IM", { exact: true }).waitFor({ timeout: 10_000 });
 
     // 旧 hash 深链 `#?p=knowledge` 自动重定向到新路由
     await page.goto(host.baseUrl + "/#?p=knowledge", { waitUntil: "domcontentloaded" });

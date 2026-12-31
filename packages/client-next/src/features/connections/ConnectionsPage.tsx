@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { LogIn, Mail, MessageCircle, RefreshCw, Users, WifiOff } from "lucide-react";
+import { Globe2, LogIn, Mail, MessageCircle, MessagesSquare, RefreshCw, Users, WifiOff } from "lucide-react";
 import type {
   DmConversationView,
   FriendContactView,
@@ -23,12 +23,16 @@ import {
 } from "../../ui/kit/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import { toast } from "../../ui/overlays/index.ts";
+import { CreateLocalRoomModal } from "../../app/CreateLocalRoomModal.tsx";
+import { CreateSharedRoomModal } from "../../app/CreateSharedRoomModal.tsx";
 import { DmTab } from "./DmTab.tsx";
 import { FriendsTab } from "./FriendsTab.tsx";
 import { InvitesTab } from "./InvitesTab.tsx";
+import { LocalRoomsTab, SharedRoomsTab } from "./ImRoomsTabs.tsx";
 import { classifyGatewayError, errorMessage, type GatewayStatus } from "./utils.ts";
 
-type ConnectionsTab = "friends" | "dm" | "invites";
+type ConnectionsTab = "friends" | "dm" | "invites" | "rooms" | "shared";
+const CONNECTIONS_TABS: ConnectionsTab[] = ["friends", "dm", "invites", "rooms", "shared"];
 
 function RailBadge({ count }: { count: number }) {
   if (count <= 0) return null;
@@ -41,28 +45,32 @@ function RailBadge({ count }: { count: number }) {
 
 export function ConnectionsPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get("tab");
   const dmParam = searchParams.get("dm");
-  const [tab, setTab] = useState<ConnectionsTab>(() =>
-    tabParam === "invites" ? "invites" : tabParam === "friends" ? "friends" : dmParam ? "dm" : "dm",
-  );
+  const initialTab = (): ConnectionsTab => {
+    if (tabParam && (CONNECTIONS_TABS as string[]).includes(tabParam)) {
+      return tabParam as ConnectionsTab;
+    }
+    return dmParam ? "dm" : "dm";
+  };
+  const [tab, setTab] = useState<ConnectionsTab>(initialTab);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(() => dmParam);
   const [friendProfileTarget, setFriendProfileTarget] = useState<string | null>(null);
   const [autoOpenAdd, setAutoOpenAdd] = useState(false);
+  const [createLocalOpen, setCreateLocalOpen] = useState(false);
+  const [createSharedOpen, setCreateSharedOpen] = useState(false);
 
   useEffect(() => {
-    if (tabParam === "invites") {
-      setTab("invites");
-      setSelectedPeerId(null);
-    } else if (tabParam === "friends") {
-      setTab("friends");
-      setSelectedPeerId(null);
+    if (tabParam && (CONNECTIONS_TABS as string[]).includes(tabParam)) {
+      setTab(tabParam as ConnectionsTab);
+      setSelectedPeerId(dmParam);
     } else if (dmParam) {
       setTab("dm");
       setSelectedPeerId(dmParam);
-    } else {
-      setTab("dm");
+    } else if (!tabParam) {
+      setTab((current) => (current === "rooms" || current === "shared" ? current : "dm"));
       setSelectedPeerId(null);
     }
   }, [tabParam, dmParam]);
@@ -72,10 +80,8 @@ export function ConnectionsPage() {
     setAutoOpenAdd(false);
     setFriendProfileTarget(null);
     const nextParams = new URLSearchParams(searchParams);
-    if (next === "invites") {
-      nextParams.set("tab", "invites");
-    } else if (next === "friends") {
-      nextParams.set("tab", "friends");
+    if (next === "invites" || next === "friends" || next === "rooms" || next === "shared") {
+      nextParams.set("tab", next);
     } else {
       nextParams.delete("tab");
     }
@@ -126,6 +132,20 @@ export function ConnectionsPage() {
   });
   const localModeRef = useRef(metaQuery.data?.gatewayMode === false);
   localModeRef.current = metaQuery.data?.gatewayMode === false;
+  const botsQuery = useQuery({
+    queryKey: ["bots"],
+    queryFn: () => api.bots(),
+    staleTime: 10_000,
+  });
+  const bots = botsQuery.data ?? [];
+
+  // 本地模式默认打开「群聊」，其他 IM 能力仍可在 Tab 里看到 Gateway 配置提示。
+  useEffect(() => {
+    if (tabParam || dmParam) return;
+    if (metaQuery.data?.gatewayMode === false) {
+      setTab((current) => (current === "dm" ? "rooms" : current));
+    }
+  }, [tabParam, dmParam, metaQuery.data?.gatewayMode]);
 
   const refreshConversations = useCallback(async () => {
     if (localModeRef.current) return;
@@ -261,11 +281,11 @@ export function ConnectionsPage() {
 
   const header = (
     <PageHeader
-      title="好友与私聊"
+      title="IM"
       subtitle={
         status === "ready" && user
-          ? `@${user.name} · ${friends.length} 位好友 · ${conversations.length} 个会话`
-          : "Gateway 好友、私聊与共享群聊邀请"
+          ? `@${user.name} · ${friends.length} 位好友 · ${conversations.length} 个私聊`
+          : "私聊、群聊、好友与共享群聊邀请"
       }
       badges={
         status === "ready" ? (
@@ -308,11 +328,11 @@ export function ConnectionsPage() {
     changeTab("friends");
   };
 
-  let content: ReactNode;
+  let gatewayGate: ReactNode = null;
   if (status === "loading") {
-    content = <LoadingState label="正在读取 Gateway 账号…" className="py-16" />;
+    gatewayGate = <LoadingState label="正在读取 Gateway 账号…" className="py-16" />;
   } else if (status === "unconfigured") {
-    content = (
+    gatewayGate = (
       <EmptyState
         fill
         icon={<WifiOff size={20} />}
@@ -334,7 +354,7 @@ export function ConnectionsPage() {
       />
     );
   } else if (status === "signed-out" || !user) {
-    content = (
+    gatewayGate = (
       <EmptyState
         fill
         icon={<LogIn size={20} />}
@@ -353,7 +373,7 @@ export function ConnectionsPage() {
       />
     );
   } else if (status === "error") {
-    content = (
+    gatewayGate = (
       <div className="flex flex-1 items-center justify-center p-4">
         <ErrorState
           title="无法读取 Gateway 数据"
@@ -362,118 +382,175 @@ export function ConnectionsPage() {
         />
       </div>
     );
-  } else {
-    content = (
-      <Tabs
-        value={tab}
-        orientation="vertical"
-        onValueChange={(value) => changeTab(value as ConnectionsTab)}
-        className="flex min-h-0 flex-1 overflow-hidden max-md:flex-col"
-      >
-        <TabsList
-          aria-label="连接分区"
-          className="flex w-[64px] shrink-0 flex-col items-stretch gap-1 rounded-none border-0 border-r border-[var(--hairline)] bg-[var(--sidebar)] p-1.5 max-md:w-full max-md:flex-row max-md:items-center max-md:border-b max-md:border-r-0 max-md:px-2 max-md:py-1.5"
-        >
-          <TabsTrigger
-            value="dm"
-            className="relative flex h-auto w-full flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10.5px] font-medium text-[var(--text-2)] hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] hover:text-[var(--text-1)] data-[state=active]:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] data-[state=active]:text-[var(--accent)] data-[state=active]:shadow-none max-md:flex-row max-md:gap-1.5 max-md:px-2.5 max-md:py-1.5"
-          >
-            <span className="relative inline-flex">
-              <MessageCircle size={18} />
-              <RailBadge count={totalUnread} />
-            </span>
-            <span>私聊</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="friends"
-            className="relative flex h-auto w-full flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10.5px] font-medium text-[var(--text-2)] hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] hover:text-[var(--text-1)] data-[state=active]:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] data-[state=active]:text-[var(--accent)] data-[state=active]:shadow-none max-md:flex-row max-md:gap-1.5 max-md:px-2.5 max-md:py-1.5"
-          >
-            <span className="relative inline-flex">
-              <Users size={18} />
-              <RailBadge count={incoming.length} />
-            </span>
-            <span>好友</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="invites"
-            className="relative flex h-auto w-full flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10.5px] font-medium text-[var(--text-2)] hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] hover:text-[var(--text-1)] data-[state=active]:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] data-[state=active]:text-[var(--accent)] data-[state=active]:shadow-none max-md:flex-row max-md:gap-1.5 max-md:px-2.5 max-md:py-1.5"
-          >
-            <span className="relative inline-flex">
-              <Mail size={18} />
-              <RailBadge count={inviteCount} />
-            </span>
-            <span>邀请中心</span>
-          </TabsTrigger>
-        </TabsList>
-
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {error ? (
-            <div className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-3 py-2 text-[12px] text-[var(--danger)]">
-              <span className="min-w-0 break-words">{error}</span>
-              <Button variant="ghost" size="xs" onClick={() => setError(null)}>
-                关闭
-              </Button>
-            </div>
-          ) : null}
-
-          <TabsContent
-            value="dm"
-            className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
-          >
-            <DmTab
-              self={user}
-              friends={friends}
-              conversations={conversations}
-              selectedPeerId={selectedPeerId}
-              onSelectPeer={selectPeer}
-              eventVersion={dmEventVersion}
-              refreshNonce={refreshNonce}
-              onConversationsChanged={refresh}
-              onConversationRead={markConversationRead}
-              onOpenFriends={() => changeTab("friends")}
-              onOpenAddFriend={openAddFriendFromDm}
-              onViewProfile={(peerId) => {
-                setFriendProfileTarget(peerId);
-                changeTab("friends");
-              }}
-            />
-          </TabsContent>
-
-          <TabsContent
-            value="friends"
-            className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
-          >
-            <FriendsTab
-              friends={friends}
-              groups={friendGroups}
-              incoming={incoming}
-              outgoing={outgoing}
-              blocks={blocks}
-              onRefresh={refresh}
-              onOpenDm={(friend) => {
-                setTab("dm");
-                selectPeer(friend.user.id);
-              }}
-              focusFriendId={friendProfileTarget}
-              autoOpenAdd={autoOpenAdd}
-              onAutoOpenAddHandled={() => setAutoOpenAdd(false)}
-            />
-          </TabsContent>
-
-          <TabsContent
-            value="invites"
-            className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
-          >
-            <InvitesTab refreshNonce={refreshNonce} onPendingChange={setInviteCount} />
-          </TabsContent>
-        </div>
-      </Tabs>
-    );
   }
+  const gatewayReady = status === "ready" && Boolean(user);
+
+  const railTriggerClass =
+    "relative flex h-auto w-full shrink-0 flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[10.5px] font-medium text-[var(--text-2)] hover:bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] hover:text-[var(--text-1)] data-[state=active]:bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] data-[state=active]:text-[var(--accent)] data-[state=active]:shadow-none max-md:w-auto max-md:flex-row max-md:gap-1.5 max-md:px-2.5 max-md:py-1.5";
 
   return (
-    <PageLayout variant="flush" header={header}>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{content}</div>
-    </PageLayout>
+    <>
+      <PageLayout variant="flush" header={header}>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <Tabs
+            value={tab}
+            orientation="vertical"
+            onValueChange={(value) => changeTab(value as ConnectionsTab)}
+            className="flex min-h-0 flex-1 overflow-hidden max-md:flex-col"
+          >
+            <TabsList
+              aria-label="IM 分区"
+              className="thin-scroll flex w-[64px] shrink-0 flex-col items-stretch gap-1 overflow-y-auto rounded-none border-0 border-r border-[var(--hairline)] bg-[var(--sidebar)] p-1.5 max-md:w-full max-md:flex-row max-md:items-center max-md:overflow-x-auto max-md:overflow-y-hidden max-md:border-b max-md:border-r-0 max-md:px-2 max-md:py-1.5"
+            >
+              <TabsTrigger value="dm" className={railTriggerClass}>
+                <span className="relative inline-flex">
+                  <MessageCircle size={18} />
+                  <RailBadge count={totalUnread} />
+                </span>
+                <span>私聊</span>
+              </TabsTrigger>
+              <TabsTrigger value="rooms" className={railTriggerClass}>
+                <span className="relative inline-flex">
+                  <MessagesSquare size={18} />
+                </span>
+                <span>群聊</span>
+              </TabsTrigger>
+              <TabsTrigger value="shared" className={railTriggerClass}>
+                <span className="relative inline-flex">
+                  <Globe2 size={18} />
+                </span>
+                <span>共享群聊</span>
+              </TabsTrigger>
+              <TabsTrigger value="friends" className={railTriggerClass}>
+                <span className="relative inline-flex">
+                  <Users size={18} />
+                  <RailBadge count={incoming.length} />
+                </span>
+                <span>好友</span>
+              </TabsTrigger>
+              <TabsTrigger value="invites" className={railTriggerClass}>
+                <span className="relative inline-flex">
+                  <Mail size={18} />
+                  <RailBadge count={inviteCount} />
+                </span>
+                <span>邀请中心</span>
+              </TabsTrigger>
+            </TabsList>
+
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              {error ? (
+                <div className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-[color-mix(in_srgb,var(--danger)_8%,transparent)] px-3 py-2 text-[12px] text-[var(--danger)]">
+                  <span className="min-w-0 break-words">{error}</span>
+                  <Button variant="ghost" size="xs" onClick={() => setError(null)}>
+                    关闭
+                  </Button>
+                </div>
+              ) : null}
+
+              <TabsContent
+                value="dm"
+                className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
+              >
+                {gatewayReady ? (
+                  <DmTab
+                    self={user!}
+                    friends={friends}
+                    conversations={conversations}
+                    selectedPeerId={selectedPeerId}
+                    onSelectPeer={selectPeer}
+                    eventVersion={dmEventVersion}
+                    refreshNonce={refreshNonce}
+                    onConversationsChanged={refresh}
+                    onConversationRead={markConversationRead}
+                    onOpenFriends={() => changeTab("friends")}
+                    onOpenAddFriend={openAddFriendFromDm}
+                    onViewProfile={(peerId) => {
+                      setFriendProfileTarget(peerId);
+                      changeTab("friends");
+                    }}
+                  />
+                ) : (
+                  gatewayGate
+                )}
+              </TabsContent>
+
+              <TabsContent
+                value="rooms"
+                className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
+              >
+                <LocalRoomsTab onCreate={() => setCreateLocalOpen(true)} />
+              </TabsContent>
+
+              <TabsContent
+                value="shared"
+                className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
+              >
+                {gatewayReady ? (
+                  <SharedRoomsTab onCreate={() => setCreateSharedOpen(true)} />
+                ) : (
+                  gatewayGate
+                )}
+              </TabsContent>
+
+              <TabsContent
+                value="friends"
+                className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
+              >
+                {gatewayReady ? (
+                  <FriendsTab
+                    friends={friends}
+                    groups={friendGroups}
+                    incoming={incoming}
+                    outgoing={outgoing}
+                    blocks={blocks}
+                    onRefresh={refresh}
+                    onOpenDm={(friend) => {
+                      setTab("dm");
+                      selectPeer(friend.user.id);
+                    }}
+                    focusFriendId={friendProfileTarget}
+                    autoOpenAdd={autoOpenAdd}
+                    onAutoOpenAddHandled={() => setAutoOpenAdd(false)}
+                  />
+                ) : (
+                  gatewayGate
+                )}
+              </TabsContent>
+
+              <TabsContent
+                value="invites"
+                className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
+              >
+                {gatewayReady ? (
+                  <InvitesTab refreshNonce={refreshNonce} onPendingChange={setInviteCount} />
+                ) : (
+                  gatewayGate
+                )}
+              </TabsContent>
+            </div>
+          </Tabs>
+        </div>
+      </PageLayout>
+
+      <CreateLocalRoomModal
+        open={createLocalOpen}
+        bots={bots}
+        onOpenChange={setCreateLocalOpen}
+        onCreated={(roomId) => {
+          void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
+          void navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
+        }}
+      />
+      {metaQuery.data?.gatewayMode !== false ? (
+        <CreateSharedRoomModal
+          open={createSharedOpen}
+          onOpenChange={setCreateSharedOpen}
+          onCreated={(roomId) => {
+            void queryClient.invalidateQueries({ queryKey: ["shared-rooms"] });
+            void navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
+          }}
+        />
+      ) : null}
+    </>
   );
 }

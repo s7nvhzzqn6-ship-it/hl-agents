@@ -61,8 +61,8 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     // ── 对话：侧栏点击 Bot、发送消息、分组折叠/搜索 ───────────────────────
     await page.goto(host.baseUrl + "/", { waitUntil: "domcontentloaded" });
     await page.waitForURL(/\/chats/, { timeout: 10_000 });
-    await page.getByRole("button", { name: "打开 Bot 开发助手" }).waitFor({ timeout: 15_000 });
-    await page.getByRole("button", { name: "打开 Bot 开发助手" }).click();
+    await page.getByRole("button", { name: "打开助理 开发助手" }).waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: "打开助理 开发助手" }).click();
     await page.waitForURL(new RegExp("bot=" + dev.id), { timeout: 10_000 });
     await page.getByRole("heading", { name: "开发助手" }).waitFor({ timeout: 15_000 });
     const chatInput = page.getByLabel("输入消息");
@@ -72,16 +72,16 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.getByText("交互回复1").first().waitFor({ timeout: 20_000 });
 
     await page.getByLabel("搜索侧栏").fill("运营");
-    await page.getByRole("button", { name: "打开 Bot 运营助手" }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "打开 Bot 开发助手" }).count(), 0);
+    await page.getByRole("button", { name: "打开助理 运营助手" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "打开助理 开发助手" }).count(), 0);
     await page.getByLabel("搜索侧栏").fill("");
     // 活跃 Bot 所在组不会折叠；其他组可以折叠
     await page.getByRole("button", { name: "开发组" }).click();
-    assert.equal(await page.getByRole("button", { name: "打开 Bot 开发助手" }).count(), 1);
+    assert.equal(await page.getByRole("button", { name: "打开助理 开发助手" }).count(), 1);
     await page.getByRole("button", { name: "运营组" }).click();
-    assert.equal(await page.getByRole("button", { name: "打开 Bot 运营助手" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "打开助理 运营助手" }).count(), 0);
     await page.getByRole("button", { name: "运营组" }).click();
-    await page.getByRole("button", { name: "打开 Bot 运营助手" }).waitFor();
+    await page.getByRole("button", { name: "打开助理 运营助手" }).waitFor();
 
     // ── 今天：切换四个 Tab、打开/关闭新建事项与个人档案 ────────────────────
     await clickNav(page, "今天");
@@ -102,7 +102,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     // ── 我的助理：新建 Bot、打开详情逐 Tab 点击、关闭返回 ─────────────────
     await clickNav(page, "我的助理");
     await page.waitForURL(/\/agents/, { timeout: 10_000 });
-    await page.getByRole("button", { name: "新建 Bot" }).first().click();
+    await page.getByRole("button", { name: "新建助理" }).first().click();
     await page.getByRole("dialog").waitFor();
     await page.locator("#create-bot-name").fill("交互新助理");
     await page.locator("#create-bot-purpose").fill("交互测试");
@@ -119,10 +119,11 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/agents$/, { timeout: 10_000 });
 
-    // ── 连接 / Gateway：未配置状态提示 + 前往 Gateway 账号 + 返回 ──────────
-    await clickNav(page, "连接");
+    // ── IM / Gateway：未配置状态提示 + 前往 Gateway 账号 + 返回 ──────────
+    await clickNav(page, "IM");
     await page.waitForURL(/\/connections/, { timeout: 10_000 });
-    await page.getByRole("heading", { name: "好友与私聊" }).waitFor();
+    await page.getByRole("heading", { name: "IM", level: 1 }).waitFor();
+    await page.getByRole("tab", { name: "私聊" }).click();
     await page.getByRole("button", { name: "前往 Gateway 账号" }).click();
     await page.waitForURL(/\/gateway/, { timeout: 10_000 });
     await page.getByRole("heading", { name: "Gateway 账号", level: 1 }).waitFor();
@@ -130,9 +131,9 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.waitForURL(/\/connections/, { timeout: 10_000 });
 
     // ── 能力分区：点击卡片进入子页、关闭返回 ────────────────────────────
-    await clickNav(page, "能力");
+    await clickNav(page, "技能");
     await page.waitForURL(/\/capabilities/, { timeout: 10_000 });
-    for (const [linkName, pathPart] of [["Skills", "/skills"], ["MCP", "/mcp"], ["连接器", "/connectors"], ["插件", "/plugins"], ["模板", "/templates"]] as const) {
+    for (const [linkName, pathPart] of [["技能库", "/skills"], ["MCP", "/mcp"], ["连接器", "/connectors"], ["插件", "/plugins"], ["模板", "/templates"]] as const) {
       await page.getByRole("link", { name: new RegExp(linkName) }).first().click();
       await page.waitForURL(new RegExp(pathPart), { timeout: 10_000 });
       await page.locator("header").first().waitFor({ timeout: 15_000 });
@@ -141,9 +142,9 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     }
 
     // ── 资源库：点击卡片进入各子页，切换 Tab、打开/关闭弹窗 ──────────────
-    await clickNav(page, "资源库");
+    await clickNav(page, "资料库");
     await page.waitForURL(/\/library/, { timeout: 10_000 });
-    await page.getByRole("heading", { name: "资源库", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("heading", { name: "资料库", level: 1 }).waitFor({ timeout: 15_000 });
     await page.getByRole("button", { name: /知识库/ }).first().click();
     await page.waitForURL(/\/knowledge/, { timeout: 10_000 });
     for (const tab of ["注入索引", "整理建议", "知识文档"]) {
@@ -153,7 +154,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     if ((await page.getByRole("dialog").count()) > 0) await closeDialogByEscape(page);
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/library/, { timeout: 10_000 });
-    await page.getByRole("heading", { name: "资源库", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("heading", { name: "资料库", level: 1 }).waitFor({ timeout: 15_000 });
 
     await page.getByRole("button", { name: /记忆/ }).first().click();
     await page.waitForURL(/\/memory/, { timeout: 10_000 });
@@ -165,7 +166,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await closeDialogByEscape(page);
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/library/, { timeout: 10_000 });
-    await page.getByRole("heading", { name: "资源库", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("heading", { name: "资料库", level: 1 }).waitFor({ timeout: 15_000 });
 
     await page.getByRole("button", { name: /保管库/ }).first().click();
     await page.waitForURL(/\/vault/, { timeout: 10_000 });
@@ -175,7 +176,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await closeDialogByEscape(page);
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/library/, { timeout: 10_000 });
-    await page.getByRole("heading", { name: "资源库", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("heading", { name: "资料库", level: 1 }).waitFor({ timeout: 15_000 });
 
     await page.getByRole("button", { name: /站点与手册/ }).first().click();
     await page.waitForURL(/\/sites/, { timeout: 10_000 });
@@ -183,7 +184,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.getByRole("tab", { name: "站点账号" }).click();
     await page.getByRole("button", { name: "关闭页面" }).click();
     await page.waitForURL(/\/library/, { timeout: 10_000 });
-    await page.getByRole("heading", { name: "资源库", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("heading", { name: "资料库", level: 1 }).waitFor({ timeout: 15_000 });
 
     await page.getByRole("button", { name: /^文档/ }).first().click();
     await page.waitForURL(/\/documents/, { timeout: 10_000 });
@@ -194,7 +195,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.waitForURL(/\/library/, { timeout: 10_000 });
 
     // ── 例行任务：逐子页点击、切换 Tab、打开/关闭新建弹窗 ────────────────
-    await clickNav(page, "例行任务");
+    await clickNav(page, "自动任务");
     await page.waitForURL(/\/routines/, { timeout: 10_000 });
     await page.getByRole("link", { name: /定时任务/ }).first().click();
     await page.waitForURL(/\/scheduled/, { timeout: 10_000 });
@@ -271,8 +272,11 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.keyboard.press("Escape");
     await page.getByRole("tab", { name: "配置" }).click();
 
-    // ── 本地群聊：通过侧栏弹窗创建，进入群聊发送消息并收到 Bot 回复，关闭返回 ─
-    await page.getByRole("button", { name: "新建本地群聊" }).click();
+    // ── 本地群聊：通过 IM → 群聊 弹窗创建，进入群聊发送消息并收到助理回复 ──
+    await clickNav(page, "IM");
+    await page.waitForURL(/\/connections/, { timeout: 10_000 });
+    await page.getByRole("tab", { name: "群聊", exact: true }).click();
+    await page.getByRole("button", { name: "新建群聊" }).click();
     const createDialog = page.getByRole("dialog");
     await createDialog.getByLabel("群聊名称").fill("人机交互测试群");
     await createDialog.getByRole("checkbox", { name: "选择 开发助手" }).click();
@@ -298,7 +302,7 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.getByRole("button", { name: "升级为共享群聊…" }).waitFor({ state: "visible", timeout: 5_000 });
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "关闭页面" }).click();
-    await page.waitForURL(/\/ui-kit/, { timeout: 10_000 });
+    await page.waitForURL(/\/connections/, { timeout: 10_000 });
 
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();

@@ -105,23 +105,23 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
 
     // 侧栏分组：主 Bot 置顶、其他 Bot 按组显示、未分组最后、搜索过滤、折叠持久化
     await page.getByRole("button", { name: "开发组" }).waitFor();
-    await page.getByText("其他 Bot · 5（4 组）").waitFor();
+    await page.getByText("其他助理 · 5（4 组）").waitFor();
     await page.getByText("核心").first().waitFor();
     await page.getByText("开发组").first().waitFor();
     await page.getByText("运营组").first().waitFor();
     await page.getByText("未分组").first().waitFor();
     await page.getByText("2 个").first().waitFor();
     await page.getByLabel("搜索侧栏").fill("开发");
-    await page.getByRole("button", { name: "打开 Bot 开发一号" }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "打开 Bot 运营一号" }).count(), 0);
+    await page.getByRole("button", { name: "打开助理 开发一号" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "打开助理 运营一号" }).count(), 0);
     await page.getByLabel("搜索侧栏").fill("");
     await page.getByRole("button", { name: "开发组" }).click();
-    assert.equal(await page.getByRole("button", { name: "打开 Bot 开发一号" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "打开助理 开发一号" }).count(), 0);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByRole("heading", { name: "UI Kit" }).waitFor({ timeout: 15_000 });
-    assert.equal(await page.getByRole("button", { name: "打开 Bot 开发一号" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "打开助理 开发一号" }).count(), 0);
     await page.getByRole("button", { name: "开发组" }).click();
-    await page.getByRole("button", { name: "打开 Bot 开发一号" }).waitFor();
+    await page.getByRole("button", { name: "打开助理 开发一号" }).waitFor();
 
     // 头部固定 + 无横向溢出：滚动每个页面容器到底部后头部位置不变
     const routes = ["/ui-kit", "/settings", "/today", "/library", "/routines", "/connections", "/chats?bot=" + encodeURIComponent(dev1.id)];
