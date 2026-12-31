@@ -1241,10 +1241,13 @@ export class AgentRuntime {
           ? `【停滞警告】本轮已连续 ${consecutiveExploreCalls} 次只读查看/检索资料，尚未执行任何实际操作或修改。` +
             "资料已经够用：立即停止继续翻文档/列目录/重复读文件，直接用已有信息执行用户任务（运行脚本、下发命令、发报文、写文件），或直接给出结论并说明缺什么。"
           : "";
+      const remainingSteps = Math.max(0, runMaxSteps - step);
       const budgetHint =
         options.softSteps && step >= options.softSteps
-          ? `【步骤预算】已进入第 ${step} 个模型回合（软预算 ${options.softSteps}，硬上限 ${runMaxSteps}）。` +
-            "如果能回答或交付，请立即收尾；确有未完成进展时只做最短必要操作，不要重复探索或重复调用已成功的工具。"
+          ? `【步骤预算】已进入第 ${step} 个模型回合（软预算 ${options.softSteps}，硬上限 ${runMaxSteps}，剩余 ${remainingSteps} 回合）。` +
+            (remainingSteps <= 3
+              ? "只剩少量回合：立即把剩余操作合并到最少命令/一次脚本并给出当前已验证结果、产物路径和未完成项（无法完成就写 BLOCKED/partial 摘要），不要开启新探索、不要重复调用已成功的工具；需要脚本时用 write 落到工作区 scripts/ 再执行。"
+              : "如果能回答或交付，请立即收尾；确有未完成进展时只做最短必要操作，把剩余查询/执行/验证合并批量完成，不要重复探索或重复调用已成功的工具。")
           : "";
       const frictionHint = this.buildFrictionHint();
       const delegateHint =

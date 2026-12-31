@@ -22,8 +22,11 @@ export type {
   DelegateTaskModel,
   DelegateTaskToolOptions,
   DelegateTier,
+  DelegateUsageSummary,
   DelegateWorkerParams,
 } from "./subagent/index.ts";
+export { compactWorkerContextMessages } from "./subagent/context.ts";
+export type { WorkerContextCompaction } from "./subagent/context.ts";
 export { assertMcpUrl, inferMcpReadOnly, McpManager } from "./mcp/index.ts";
 export type {
   McpReconnectOptions,

@@ -127,6 +127,90 @@ test("web: 达到预算 70% 自动生成语义摘要并折叠旧上下文", asyn
   }
 });
 
+test("web: 主模型前缀缓存命中（热缓存）时跳过 70% 软压缩，不改写稳定前缀", async (testContext) => {
+  let chunkChars = 1_000;
+  const provider: Provider = {
+    id: "context-warm-cache",
+    async *complete(request): AsyncIterable<ProviderEvent> {
+      const system = request.messages[0]?.role === "system" ? String(request.messages[0].content) : "";
+      if (system.includes("fact proposals")) {
+        yield { type: "text", delta: '{"facts":[]}' };
+        yield { type: "done", stopReason: "end" };
+        return;
+      }
+      if (system.includes("structured session state")) {
+        yield {
+          type: "text",
+          delta: JSON.stringify({
+            currentTopic: "",
+            openCommitments: [],
+            constraints: [],
+            decisions: [],
+            pendingQuestions: [],
+            corrections: [],
+            nextAction: "",
+          }),
+        };
+        yield { type: "done", stopReason: "end" };
+        return;
+      }
+      if (system.includes("long-term summary")) {
+        yield { type: "text", delta: "SHOULD-NOT-SUMMARIZE" };
+        yield { type: "done", stopReason: "end" };
+        return;
+      }
+      yield { type: "text", delta: "A".repeat(chunkChars) };
+      yield {
+        type: "usage",
+        usage: { inputTokens: 40_000, outputTokens: 500, cacheReadTokens: 38_000, promptCacheMissTokens: 2_000 },
+      };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+  const host = await createTestHost({
+    testContext,
+    provider,
+    overrides: { maxContextChars: 100_000, maxSteps: 8, maxToolCalls: 16 },
+  });
+  try {
+    const readUsage = async () =>
+      (await (
+        await fetch(host.url(BOT + "/conversation"), { headers: host.headers })
+      ).json()) as { contextUsage: { ratio: number; conversationBudget?: number } };
+    let ratio = 0;
+    let index = 0;
+    while (ratio < 0.75 && index < 12) {
+      index += 1;
+      const response = await fetch(host.url(BOT + "/turns"), {
+        method: "POST",
+        headers: host.headers,
+        body: JSON.stringify({ input: "warm turn " + index, clientTurnId: "ct-warm-" + index }),
+      });
+      assert.equal(response.status, 202);
+      await host.waitForTurns(index);
+      const snap = await readUsage();
+      ratio = snap.contextUsage.ratio;
+      if (index === 1 && snap.contextUsage.conversationBudget) {
+        chunkChars = Math.max(1_000, Math.floor(snap.contextUsage.conversationBudget * 0.08));
+      }
+    }
+    assert.ok(ratio > 0.7 && ratio < 1, `上下文应超过软阈值且未到硬上限：${ratio}`);
+    const events = (
+      await readFile(path.join(host.dataDir, "context", "main", "events.jsonl"), "utf8")
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; reason?: string });
+    assert.equal(
+      events.some((event) => event.type === "fold"),
+      false,
+      "热缓存时不应因 70% 软阈值折叠旧上下文",
+    );
+  } finally {
+    await host.dispose().catch(() => undefined);
+  }
+});
+
 test("web: 单条受保护超长消息当轮按预算截断且原文可按 ctx 读回", async (testContext) => {
   const requests: CompletionRequest[] = [];
   const provider: Provider = {

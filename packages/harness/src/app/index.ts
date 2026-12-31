@@ -5,6 +5,7 @@ import type { Provider, UsageCall } from "@hl/ai";
 import type { AppConfig } from "../config/index.ts";
 import { parseComputerActionLine, parseLocalComputerCommand } from "../computer/tools.ts";
 import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
+import { compactWorkerContextMessages } from "../subagent/context.ts";
 import {
   buildDelegateSystemPrompt,
   createDelegateTaskTool,
@@ -515,16 +516,21 @@ export function createHarness(options: HarnessOptions): Harness {
             loadedSkills.add(target.name);
             recordLoadedSkillAssets(target.name, skill.assets);
             const commands = target.commands ?? [];
+            const avoid = (target.avoid ?? []).map((pattern) => pattern.trim()).filter(Boolean);
+            const avoidLine = avoid.length
+              ? `\n禁用写法（命中会被直接拒绝，若任务命令包含请改写为封装命令）：${avoid.slice(0, 8).join("、")}。`
+              : "";
             const origin =
               skill.origin === "managed" ? "已安装" : skill.origin === "local" ? "本地只读" : "内置";
             const hint = commands.length
-              ? `【技能执行约束】已自动加载技能「${target.name}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能确实没覆盖时才自己写脚本（命令开头加 # custom: 原因）。`
-              : `【技能执行约束】已自动加载技能「${target.name}」：按正文流程和其中提供的封装命令/脚本执行；技能确实没覆盖时才自己写脚本。`;
+              ? `【技能执行约束】已自动加载技能「${target.name}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能确实没覆盖时才自己写脚本（命令开头加 # custom: 原因）。${avoidLine}`
+              : `【技能执行约束】已自动加载技能「${target.name}」：按正文流程和其中提供的封装命令/脚本执行；技能确实没覆盖时才自己写脚本。${avoidLine}`;
             const attachment =
               `\n\n${hint}\n\n已自动加载技能正文：${skill.name}（来源：${origin}）\n` +
               (commands.length
                 ? `本技能提供的封装命令/别名：${commands.slice(0, 12).join(" / ")}。\n`
                 : "") +
+              (avoid.length ? `本技能禁用写法：${avoid.slice(0, 8).join("、")}。\n` : "") +
               "---\n" +
               skill.body;
             options.logger?.({ event: "skill.preflight_autoload", skill: target.name });
@@ -558,14 +564,11 @@ export function createHarness(options: HarnessOptions): Harness {
             for (const match of loadedMatches) {
               for (const name of match.commands ?? []) preferred.add(name.toLowerCase());
             }
-            const usesPreferred = [...preferred].some((name) => usesCommand(command, name));
-            const offending = usesPreferred
-              ? undefined
-              : loadedMatches.find(
-                  (match) =>
-                    (match.commands?.length ?? 0) > 0 &&
-                    (match.avoid ?? []).some((pattern) => matchesAvoid(command, pattern)),
-                );
+            const offending = loadedMatches.find(
+              (match) =>
+                (match.commands?.length ?? 0) > 0 &&
+                (match.avoid ?? []).some((pattern) => matchesAvoid(command, pattern)),
+            );
             if (offending) {
               const list = [...preferred].slice(0, 14).join(" / ");
               const matchedAvoid = [...new Set(
@@ -586,6 +589,7 @@ export function createHarness(options: HarnessOptions): Harness {
                 ok: false,
                 content:
                   `SKILL_WRAPPER_PREFERRED: 这条命令命中了已加载技能「${offending.name}」已覆盖的能力，但用了底层/替代写法。\n` +
+                  `技能：${offending.name}\n` +
                   avoidHint +
                   `请优先使用技能提供的封装命令：${list}\n` +
                   `改法：按技能正文用封装命令重做这一步（例如把命令里的禁用写法替换为上面任一封装命令），不要绕过技能用底层调用或其它临时别名；不要原样或换壳重试禁用写法。\n` +
@@ -604,17 +608,29 @@ export function createHarness(options: HarnessOptions): Harness {
           if (usesInlineScript(command)) {
             const loadedWithCommands = gateRegistry
               .menu(options.enabledSkills ?? null)
-              .filter(
-                (item) =>
-                  loadedSkills.has(item.name) &&
-                  (item.commands?.length ?? 0) > 0 &&
-                  skillTouchesCommand(command, item),
-              );
+              .filter((item) => {
+                if (
+                  !loadedSkills.has(item.name) ||
+                  (item.commands?.length ?? 0) === 0 ||
+                  !skillTouchesCommand(command, item)
+                ) {
+                  return false;
+                }
+                const usesApprovedCommand = item.commands.some((name) => usesCommand(command, name));
+                const touchesAvoid = (item.avoid ?? []).some((pattern) =>
+                  matchesAvoid(command, pattern),
+                );
+                // 临时脚本只是在批量调用已加载技能的封装命令（且没有触碰禁用写法）时放行：
+                // 这是合法的批处理执行方式，不应逼模型多绕一轮或改写。
+                if (usesApprovedCommand && !touchesAvoid) return false;
+                return true;
+              });
             if (loadedWithCommands.length > 0) {
               const names = [
                 ...new Set(loadedWithCommands.flatMap((item) => item.commands ?? [])),
               ];
               const list = names.slice(0, 16).join(" / ");
+              const skillNames = loadedWithCommands.map((item) => item.name).join(", ");
               const scriptHintKey = `script:${loadedWithCommands.map((item) => item.name).join("|")}`;
               if (!emittedGuardHints.has(scriptHintKey)) {
                 emittedGuardHints.add(scriptHintKey);
@@ -627,6 +643,7 @@ export function createHarness(options: HarnessOptions): Harness {
                 ok: false,
                 content:
                   `SKILL_SCRIPT_PREFERRED: 已加载技能提供了现成封装命令，不要用临时解释器脚本重造轮子或写一次性驱动脚本。\n` +
+                  `技能：${skillNames}\n` +
                   `已加载技能提供的命令：${list}\n` +
                   `优先做法：用已加载技能或项目工作区 scripts/ 里的现成脚本/命令；无分支步骤合并到同一次 bash；` +
                   `单步执行+判定用技能提供的执行/记录命令。\n` +
@@ -752,9 +769,13 @@ export function createHarness(options: HarnessOptions): Harness {
                   recordLoadedSkillAssets(loaded, resultAssets);
                   const meta = gateRegistry?.menu(options.enabledSkills ?? null).find((item) => item.name === loaded);
                   const commands = meta?.commands ?? [];
+                  const avoid = (meta?.avoid ?? []).map((pattern) => pattern.trim()).filter(Boolean);
+                  const avoidLine = avoid.length
+                    ? ` 禁用写法（命中会被直接拒绝）：${avoid.slice(0, 8).join("、")}。`
+                    : "";
                   const hint = commands.length
-                    ? `【技能执行约束】已加载技能「${loaded}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能只放通用能力，项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确需自写脚本时在命令开头加 # custom: 原因。`
-                    : `【技能执行约束】已加载技能「${loaded}」：按正文流程和其中提供的封装命令/脚本执行；项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确需自写脚本时在命令开头加 # custom: 原因。`;
+                    ? `【技能执行约束】已加载技能「${loaded}」：按正文流程执行，优先使用它提供的封装命令（${commands.slice(0, 12).join(" / ")}）；不要绕开技能重写底层调用或自写驱动脚本。技能只放通用能力，项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确需自写脚本时在命令开头加 # custom: 原因。${avoidLine}`
+                    : `【技能执行约束】已加载技能「${loaded}」：按正文流程和其中提供的封装命令/脚本执行；项目/用例特定逻辑放项目工作区 scripts/ 复用，不要写进技能目录；确需自写脚本时在命令开头加 # custom: 原因。${avoidLine}`;
                   runtimeRef?.appendToolPromptContext(hint);
                 }
               }
@@ -904,6 +925,21 @@ export function createHarness(options: HarnessOptions): Harness {
             }
           : {}),
         ...(workerOnUsage ? { onUsage: workerOnUsage } : {}),
+        // Worker 不继承宿主的上下文压缩钩子，但需要有独立的本地裁剪，避免长任务把
+        // 历史滚到超过 maxContextChars 后无限膨胀；仅在超过预算 70% 时折叠旧输出。
+        refreshContext: async (messages: readonly import("@hl/ai").Message[]) => {
+          const compacted = compactWorkerContextMessages(messages, params.maxContextChars);
+          if (!compacted) return null;
+          options.logger?.({
+            event: "subagent.context_compacted",
+            ...(options.botId ? { botId: options.botId } : {}),
+            parentTurnId: params.parentTurnId,
+            beforeChars: compacted.beforeChars,
+            afterChars: compacted.afterChars,
+            compressedMessages: compacted.compressedMessages,
+          });
+          return { messages: compacted.messages };
+        },
         config: {
           ...workerBase.config,
           model: params.model.model,
@@ -934,6 +970,7 @@ export function createHarness(options: HarnessOptions): Harness {
       execution: delegateConfig.execution,
       strong: delegateConfig.strong,
       createWorker,
+      ...(delegateConfig.onUsage ? { onUsage: delegateConfig.onUsage } : {}),
       awaitInTurn: delegateConfig.awaitInTurn !== false,
       workspace: options.config.workspace,
       ...(options.logger ? { logger: options.logger } : {}),
@@ -1022,10 +1059,14 @@ export function createHarness(options: HarnessOptions): Harness {
             recordLoadedSkillAssets(match.name, skill.assets);
             budget -= skill.body.length;
             const commands = match.commands ?? [];
+            const avoid = (match.avoid ?? []).map((pattern) => pattern.trim()).filter(Boolean);
             runtimeRef?.appendTransientPromptContext(
               `【已预加载技能】「${match.name}」命中本轮任务，直接按以下正文执行；不要先调用 skill_load。` +
                 (commands.length
                   ? `\n优先使用技能提供的封装命令：${commands.slice(0, 12).join(" / ")}。`
+                  : "") +
+                (avoid.length
+                  ? `\n禁用写法（命中会被直接拒绝，需要时改写为上述封装命令）：${avoid.slice(0, 8).join("、")}。`
                   : "") +
                 `\n---\n${skill.body}`,
             );
@@ -1120,10 +1161,11 @@ export function buildSystemPromptSections(options: HarnessOptions): PromptSectio
       "- 以下情况优先用 delegate_task 委派子代理（即使逻辑本身不复杂）：预计产生大量中间输出/噪声的探索、日志或结果分析；单步也要几十秒以上的长耗时/批量命令、多用户设备操作或多套测试验证；多个互不依赖的只读调研可并行；涉及多文件多步骤改动的执行任务。",
       "- 按阶段指挥子代理，形成“主模型出方案 → 子代理执行一个阶段并返回 → 主模型看结果思考 → 再安排下一步”的循环：每次 delegate_task 只做可独立验收的一个阶段（如清场、跑一个用户/一组表、排查一个失败、收尾），拿到结果后再决定 continueWorker 或派发下一阶段。不要把整个多阶段长流程一次性塞给子代理然后长时间干等；常规阶段用前台调用，只有确实需要并行/后台时才用 background=true。",
       "- 判断是否该委派的硬标准：如果预计要连续执行 3 条以上命令、总耗时超过约 1 分钟，或者属于多用户/多表/多套测试验证、需要反复试错排查，必须先用 delegate_task(mode=\"execute\") 分阶段交给执行子代理，不要自己用 bash 一条条跑完（那样会快速污染上下文并拖慢回合）。只有 1–2 条短命令的简单确认才自己直接执行。",
-      "- task 必须自包含：写清目标、背景约束、允许改动的范围、验收标准、期望输出；只给必要事实与文件路径，不要粘贴整段对话历史或大段日志。",
+      "- task 必须自包含：写清目标、背景约束、允许改动的范围、验收标准、期望输出；只给必要事实与文件路径，不要粘贴整段对话历史或大段日志。要求在 task 里写清批量脚本化执行、只回关键计数/PASS/FAIL/产物路径，阶段控制在 6–8 步内，需要脚本时用 write 落到工作区 scripts/ 再跑。",
+      "- 独立初始检查（读环境、清场、列状态、摸底目录）尽量合并成一次并行调用或交给一个子代理，不要让主模型串行逐个试探；同一设备/环境的小补充和收尾优先 continueWorker 复用 worker 会话与缓存。",
       "- 独立只读调研用 mode=research（默认，无 bash，不能运行命令），可在同一条回复里并行派发多个；需要运行 shell 命令、改文件或执行设备操作时用 mode=execute（默认全局串行；若多个执行任务写入范围互不重叠，可分别传 writeScopes 并行）。",
-      "- 子代理返回后先按验收标准核对：不通过或需补充时用 continueWorker 带具体反馈打回重做；任务困难或连续失败可用 tier=strong 升级强模型执行；剩余只是简单收尾时也可以自己直接完成。",
-      "- 子代理结果只包含摘要与产物路径；不要把未核对过的子代理说法当成已验证结论，必要时追问或核对产物。",
+      "- 子代理返回后按验收标准核对摘要中的证据：若已给出明确的通过/失败证据与产物路径且满足验收标准，直接采信并在最终答复中转述，不要重复执行同一条验证命令或重新读取大日志（节省耗时与 token）；只有证据不足、结果自相矛盾或验收失败时才用 continueWorker 带具体反馈打回重做。任务困难或连续失败可用 tier=strong 升级强模型执行；剩余只是简单收尾时可以自己直接完成。",
+      "- 子代理结果只包含摘要与产物路径；对没有给出证据的结论不要编造已验证，必要时追问一次即可，避免反复核对。",
       "- 使用 delegate_task(background=true) 只是把任务放到后台开始执行，不等于任务完成：本轮不会提前结束，系统会自动等待后台子任务结果并让你继续处理；在结果返回前不要声称任务已完成/测试已通过，应告知用户当前正在执行中。",
       "- 已有后台子任务在运行时，不要重复调用 delegate_task 尝试再派发，也不要用 job_* 工具查询它（它们不是 shell job）；你可以继续做其他简单步骤，或直接简短回复用户“正在执行中”，本回合会自动等待结果。",
       "- 子任务返回“受阻/达到预算上限/执行失败”时任务仍未完成，禁止声称完成；必须自动调整并继续执行：先分析原因，再用 continueWorker 从断点继续、把剩余工作拆成更小任务重新派发、切换 mode/升级 tier=\"strong\"、换方案，或自己直接接管剩余简单步骤，直到真正完成。同一方案连续失败两次就换策略；只有确认多次尝试仍无法推进、需要用户授权/决定/外部信息时，才向用户说明卡点和所需协助，不能第一次子任务失败就停下。",

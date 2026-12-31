@@ -450,6 +450,9 @@ const pendingRuntimeRebuilds = new WeakMap<ConversationState, RuntimeOptions>();
 
 function installRuntime(ctx: RuntimeCtx, state: ConversationState, options: RuntimeOptions): void {
   const messages = state.record.messages;
+  // 重建 runtime 往往伴随模型/工具/schema 变化：旧前缀缓存不再保证可用，允许下次软压缩。
+  state.contextCacheWarm = false;
+  state.contextCacheModel = undefined;
   state.runtime = createRuntime(ctx, options);
   ctx.runtimeFingerprints.set(state.record.botId, runtimeFingerprint(ctx, options));
   state.runtime.restoreMessages(messages);
@@ -984,6 +987,18 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
           description: "生成图片（image_generate）",
           tools: ["image_generate"],
           keywords: ["生成图片", "画图", "配图", "插图", "画一张", "image_generate"],
+        });
+      }
+      // 视频工具 schema 较大且低频：默认延迟加载，输入命中视频关键词或显式 tool_load 后再出现。
+      const videoNames = ["video_probe", "video_frames", "video_open", "video_transcribe"].filter(
+        (name) => allowedTool(name),
+      );
+      if (videoNames.length > 0) {
+        deferredToolGroups.push({
+          id: "video",
+          description: "视频探测/抽帧/转码/音频转写（需要处理本地视频或视频附件时加载）",
+          tools: videoNames,
+          keywords: ["视频", "video", "录屏", "抽帧", "视频帧", "mp4"],
         });
       }
       deferredToolGroups.push({
