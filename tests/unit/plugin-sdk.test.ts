@@ -165,3 +165,39 @@ test("plugin-sdk: initialize / ping / tools / ui / events / exit", async () => {
   const code = await harness.exited;
   assert.equal(code, 0);
 });
+
+test("plugin-sdk: shutdown 请求先响应再优雅退出，onShutdown 只调用一次", async () => {
+  let shutdownCount = 0;
+  let shutdownPluginId = "";
+  const harness = createHarness({
+    onShutdown: (ctx) => {
+      shutdownCount += 1;
+      shutdownPluginId = ctx.pluginId;
+    },
+  });
+
+  harness.send({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: 1, pluginId: "demo-shutdown", dataDir: "/tmp/demo-shutdown", config: {} },
+  });
+  const init = await harness.nextLine();
+  assert.equal(init.id, 1);
+
+  harness.send({ jsonrpc: "2.0", id: 2, method: "shutdown" });
+  const response = await harness.nextLine();
+  assert.equal(response.id, 2);
+  assert.deepEqual(response.result, { ok: true });
+
+  const code = await harness.exited;
+  assert.equal(code, 0);
+  assert.equal(shutdownCount, 1);
+  assert.equal(shutdownPluginId, "demo-shutdown");
+
+  // stdin 关闭 / 再次 close 不应重复触发 onShutdown
+  harness.input.end();
+  harness.close();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(shutdownCount, 1);
+});

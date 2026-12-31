@@ -674,3 +674,237 @@ test("PluginSupervisor: 运行中 manual restart 重启子进程", async () => {
     await h.cleanup();
   }
 });
+
+test("PluginSupervisor: 空闲超时自动停止，不累计崩溃次数，可再次冷启动", async () => {
+  const statuses: PluginRuntimeStatus[] = [];
+  const h = await createHarness({
+    idleTimeoutMs: 180,
+    maxCrashes: 2,
+    crashWindowMs: 10_000,
+    onStatus: (_id, status) => {
+      statuses.push(status);
+    },
+  });
+  try {
+    const id = "idle-auto";
+    h.supervisor.register(spec(id));
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      await h.supervisor.ensureStarted(id);
+      assert.equal(h.supervisor.status(id), "ready");
+      const pid = await readPid(h.dir, id);
+      await waitFor(() => h.supervisor.status(id) === "stopped", 4000, `idle stop cycle ${cycle}`);
+      const stats = h.supervisor.stats(id);
+      assert.equal(stats.status, "stopped");
+      assert.equal(stats.stoppedReason, "idle");
+      assert.equal(stats.pid, undefined);
+      await waitFor(() => !isProcessAlive(pid), 2000, `idle child exit cycle ${cycle}`);
+    }
+    assert.equal(h.supervisor.status(id), "stopped");
+    assert.ok(!statuses.includes("failed"), "idle stop should not count as crash");
+
+    await h.supervisor.ensureStarted(id);
+    assert.equal(h.supervisor.status(id), "ready");
+    assert.equal(h.supervisor.stats(id).stoppedReason, undefined);
+    const echoed = await h.supervisor.callTool(id, "echo", { text: "cold" });
+    assert.equal(echoed.ok, true);
+    assert.equal(echoed.content, "echo:cold");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("PluginSupervisor: 工具调用活动会重置空闲计时", async () => {
+  const h = await createHarness({ idleTimeoutMs: 400 });
+  try {
+    const id = "idle-activity";
+    h.supervisor.register(spec(id));
+    await h.supervisor.ensureStarted(id);
+    await sleep(220);
+    const echoed = await h.supervisor.callTool(id, "echo", { text: "keep" });
+    assert.equal(echoed.ok, true);
+    await sleep(220);
+    assert.equal(h.supervisor.status(id), "ready", "activity should reset idle deadline");
+    await waitFor(() => h.supervisor.status(id) === "stopped", 4000, "idle stop after last activity");
+    assert.equal(h.supervisor.stats(id).stoppedReason, "idle");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("PluginSupervisor: 租约阻止空闲停止，续约延长，释放后按空闲超时停止", async () => {
+  const h = await createHarness({ idleTimeoutMs: 200, leaseTtlMs: 5_000 });
+  try {
+    const id = "lease";
+    h.supervisor.register(spec(id));
+    await h.supervisor.ensureStarted(id);
+    const lease = h.supervisor.acquireLease(id);
+    assert.equal(typeof lease.leaseId, "string");
+    assert.equal(lease.ttlMs, 5_000);
+    assert.equal(h.supervisor.leaseCount(id), 1);
+
+    await sleep(350);
+    assert.equal(h.supervisor.status(id), "ready", "lease should block idle stop");
+
+    assert.equal(h.supervisor.renewLease(id, lease.leaseId), true);
+    assert.equal(h.supervisor.renewLease(id, "missing-lease"), false);
+    await sleep(120);
+    assert.equal(h.supervisor.status(id), "ready");
+
+    assert.equal(h.supervisor.releaseLease(id, lease.leaseId), true);
+    assert.equal(h.supervisor.releaseLease(id, lease.leaseId), false);
+    assert.equal(h.supervisor.leaseCount(id), 0);
+    await waitFor(() => h.supervisor.status(id) === "stopped", 4000, "idle stop after release");
+    assert.equal(h.supervisor.stats(id).stoppedReason, "idle");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("PluginSupervisor: 租约 TTL 过期自动释放并触发空闲停止", async () => {
+  const h = await createHarness({ idleTimeoutMs: 200, leaseTtlMs: 120 });
+  try {
+    const id = "lease-ttl";
+    h.supervisor.register(spec(id));
+    await h.supervisor.ensureStarted(id);
+    h.supervisor.acquireLease(id);
+    await sleep(60);
+    assert.equal(h.supervisor.status(id), "ready");
+    assert.equal(h.supervisor.leaseCount(id), 1);
+    await waitFor(() => h.supervisor.status(id) === "stopped", 4000, "idle stop after lease expiry");
+    assert.equal(h.supervisor.leaseCount(id), 0);
+    assert.equal(h.supervisor.stats(id).stoppedReason, "idle");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("PluginSupervisor: 手动停止走优雅 shutdown，不自动重启", async () => {
+  const statuses: PluginRuntimeStatus[] = [];
+  const h = await createHarness({
+    idleTimeoutMs: 0,
+    restartBackoffMs: [30, 30, 30],
+    onStatus: (_id, status) => {
+      statuses.push(status);
+    },
+  });
+  try {
+    const id = "manual-stop";
+    h.supervisor.register(spec(id));
+    await h.supervisor.ensureStarted(id);
+    const pid = await readPid(h.dir, id);
+    const startingBefore = statuses.filter((status) => status === "starting").length;
+
+    await h.supervisor.stop(id, "manual");
+    assert.equal(h.supervisor.status(id), "stopped");
+    const stats = h.supervisor.stats(id);
+    assert.equal(stats.status, "stopped");
+    assert.equal(stats.stoppedReason, "manual");
+    assert.equal(stats.pid, undefined);
+    assert.ok(
+      h.supervisor.getLogs(id).some((line) => line.includes("shutdown")),
+      "graceful shutdown should run plugin onShutdown",
+    );
+    await waitFor(() => !isProcessAlive(pid), 1500, "stopped child exit");
+
+    await sleep(250);
+    assert.equal(h.supervisor.status(id), "stopped");
+    assert.equal(statuses.filter((status) => status === "starting").length, startingBefore);
+
+    // 再次停止是幂等的，保留已有停止原因
+    await h.supervisor.stop(id, "manual");
+    assert.equal(h.supervisor.stats(id).stoppedReason, "manual");
+
+    // 冷启动清除停止原因
+    const echoed = await h.supervisor.callTool(id, "echo", { text: "again" });
+    assert.equal(echoed.ok, true);
+    assert.equal(echoed.content, "echo:again");
+    assert.equal(h.supervisor.stats(id).stoppedReason, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("PluginSupervisor: 停止时拒绝挂起调用（PLUGIN_UNAVAILABLE）", async () => {
+  const h = await createHarness({ toolTimeoutMs: 5_000, idleTimeoutMs: 0 });
+  try {
+    const id = "stop-pending";
+    h.supervisor.register(spec(id));
+    await h.supervisor.ensureStarted(id);
+    const pending = h.supervisor.callTool(id, "slow", { ms: 2_000 });
+    await sleep(50);
+    await h.supervisor.stop(id, "manual");
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.code, "PLUGIN_UNAVAILABLE");
+    assert.match(result.error?.message ?? "", /插件正在停止/);
+    assert.equal(h.supervisor.status(id), "stopped");
+    assert.equal(h.supervisor.stats(id).stoppedReason, "manual");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("PluginSupervisor: 心跳 ping 不阻止空闲自动停止", async () => {
+  const h = await createHarness({
+    idleTimeoutMs: 200,
+    heartbeatIntervalMs: 30,
+    heartbeatTimeoutMs: 150,
+  });
+  try {
+    const id = "idle-heartbeat";
+    h.supervisor.register(spec(id));
+    await h.supervisor.ensureStarted(id);
+    await waitFor(() => h.supervisor.status(id) === "stopped", 4000, "idle stop despite heartbeat");
+    assert.equal(h.supervisor.stats(id).stoppedReason, "idle");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("PluginSupervisor: stats 字段与未知插件错误", async () => {
+  const h = await createHarness({ idleTimeoutMs: 5_000 });
+  try {
+    assert.throws(() => h.supervisor.stats("ghost"), hasCode("PLUGIN_UNKNOWN"));
+    await assert.rejects(h.supervisor.stop("ghost", "manual"), hasCode("PLUGIN_UNKNOWN"));
+    assert.throws(() => h.supervisor.acquireLease("ghost"), hasCode("PLUGIN_UNKNOWN"));
+
+    const id = "stats";
+    h.supervisor.register(spec(id));
+    const initial = h.supervisor.stats(id);
+    assert.equal(initial.status, "stopped");
+    assert.equal(initial.idleTimeoutMs, 5_000);
+    assert.equal(initial.pid, undefined);
+    assert.equal(initial.stoppedReason, undefined);
+
+    await h.supervisor.ensureStarted(id);
+    const ready = h.supervisor.stats(id);
+    assert.equal(ready.status, "ready");
+    assert.equal(typeof ready.pid, "number");
+    assert.equal(typeof ready.lastActivityAt, "number");
+    assert.equal(ready.idleTimeoutMs, 5_000);
+    assert.equal(ready.stoppedReason, undefined);
+    assert.equal(ready.error, undefined);
+    const beforeActivity = ready.lastActivityAt!;
+    await sleep(15);
+    const echoed = await h.supervisor.callTool(id, "echo", { text: "stats" });
+    assert.equal(echoed.ok, true);
+    const afterActivity = h.supervisor.stats(id);
+    assert.ok((afterActivity.lastActivityAt ?? 0) >= beforeActivity);
+
+    await h.supervisor.stop(id, "manual");
+    const stopped = h.supervisor.stats(id);
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.stoppedReason, "manual");
+    assert.equal(stopped.pid, undefined);
+
+    const bad = "stats-bad";
+    h.supervisor.register(spec(bad, { FIXTURE_BAD_INIT_RPC: "1" }));
+    await assert.rejects(h.supervisor.ensureStarted(bad), hasCode("PLUGIN_BAD_RESPONSE"));
+    const failed = h.supervisor.stats(bad);
+    assert.equal(failed.status, "failed");
+    assert.match(failed.error ?? "", /初始化失败/);
+    assert.equal(failed.pid, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
