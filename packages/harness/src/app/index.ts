@@ -39,6 +39,89 @@ import {
   type WorkspaceEnvironment,
 } from "../tools/index.ts";
 
+function normalizeScopePath(raw: string, workspace: string): string | null {
+  let value = raw.trim().replace(/\\/g, "/");
+  if (!value) return null;
+  const ws = workspace.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const lower = value.toLowerCase();
+  if (ws && (lower === ws || lower.startsWith(ws + "/"))) {
+    value = value.slice(ws.length).replace(/^\/+/, "");
+  } else if (/^[a-z]:\//i.test(value) || value.startsWith("/")) {
+    return null;
+  }
+  value = value.replace(/^\.\//, "").replace(/^\/+/, "");
+  const parts: string[] = [];
+  for (const part of value.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") return null;
+    parts.push(part.toLowerCase());
+  }
+  return parts.join("/");
+}
+
+function pathAllowedInScopes(rawPath: unknown, scopes: readonly string[], workspace: string): boolean {
+  if (typeof rawPath !== "string" || !rawPath.trim()) return false;
+  const normalized = normalizeScopePath(rawPath, workspace);
+  if (!normalized) return false;
+  return scopes.some((scope) => normalized === scope || normalized.startsWith(scope + "/"));
+}
+
+function bashWriteTargets(command: string): string[] {
+  const targets: string[] = [];
+  const patterns = [
+    /(?:^|[\s;|&(])(?:>>?|tee(?:\s+-a)?\s+)\s*(['"]?)([^\s'"|;&)]+)\1/g,
+    /(?:^|[\s;|&(])(?:touch|mkdir(?:\s+-p)?|rm(?:\s+-[rf]+)?|cp(?:\s+-[rf]+)?|mv)\s+(?:-[^\s]+\s+)*['"]?([^\s'"|;&)]+)/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of command.matchAll(pattern)) {
+      const value = match[2] ?? match[1] ?? "";
+      if (
+        value &&
+        value !== "/dev/null" &&
+        !value.startsWith("&") &&
+        !value.startsWith("$") &&
+        value !== "-"
+      ) {
+        targets.push(value);
+      }
+    }
+  }
+  return targets;
+}
+
+function workerScopeViolation(
+  toolName: string,
+  input: unknown,
+  scopes: readonly string[],
+  workspace: string,
+): string | undefined {
+  if (scopes.length === 0) return undefined;
+  const record =
+    input && typeof input === "object" && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : {};
+  if (toolName === "write" || toolName === "edit") {
+    return pathAllowedInScopes(record.path, scopes, workspace)
+      ? undefined
+      : `工具 ${toolName} 的目标 ${String(record.path ?? "")} 不在允许的写入范围（${scopes.join("、")}）内`;
+  }
+  if (toolName === "bash" && typeof record.command === "string") {
+    for (const target of bashWriteTargets(record.command)) {
+      if (target.includes("://")) continue;
+      if (!pathAllowedInScopes(target, scopes, workspace)) {
+        return `bash 命令试图写入 ${target}，不在允许的写入范围（${scopes.join("、")}）内`;
+      }
+    }
+    return undefined;
+  }
+  if (toolName === "run_script" && typeof record.cwd === "string" && record.cwd.trim()) {
+    return pathAllowedInScopes(record.cwd, scopes, workspace)
+      ? undefined
+      : `run_script 的 cwd ${record.cwd} 不在允许的写入范围（${scopes.join("、")}）内`;
+  }
+  return undefined;
+}
+
 /** 延迟加载的工具组：工具默认不进 schema，按需 tool_load(组名) 或按关键词自动加载 */
 export interface DeferredToolGroup {
   id: string;
@@ -225,6 +308,8 @@ export interface Harness {
   runtime: AgentRuntime;
   registry: ToolRegistry;
   systemPrompt: string;
+  /** 单独取消该 Bot 当前运行中的后台子任务（宿主 UI/API 使用） */
+  cancelDelegateWorker?: (workerId: string) => boolean;
 }
 
 export function createHarness(options: HarnessOptions): Harness {
@@ -769,13 +854,30 @@ export function createHarness(options: HarnessOptions): Harness {
       });
       const workerHarness = createHarness({
         ...workerBase,
-        ...(workerBase.toolGate
-          ? {
-              toolGate: (
-                request: Parameters<NonNullable<HarnessOptions["toolGate"]>>[0],
-              ) => workerBase.toolGate!(remapTurnId(request)),
+        toolGate: async (
+          request: Parameters<NonNullable<HarnessOptions["toolGate"]>>[0],
+        ) => {
+          if (params.mode === "execute" && params.writeScopes.length > 0) {
+            const violation = workerScopeViolation(
+              request.tool.name,
+              request.input,
+              params.writeScopes,
+              options.config.workspace,
+            );
+            if (violation) {
+              return {
+                ok: false,
+                content: `WRITE_SCOPE_VIOLATION: ${violation}。请只修改声明范围内的文件；如确实需要更大范围，请主助手调整 writeScopes 或重新派发。`,
+                error: {
+                  code: "WRITE_SCOPE_VIOLATION",
+                  message: violation,
+                  retryable: false,
+                },
+              };
             }
-          : {}),
+          }
+          return workerBase.toolGate ? workerBase.toolGate(remapTurnId(request)) : null;
+        },
         ...(workerBase.approveTool
           ? {
               approveTool: (
@@ -931,7 +1033,14 @@ export function createHarness(options: HarnessOptions): Harness {
   runtime.setSessionState(options.sessionState);
   runtime.setPersistentFacts(options.facts);
 
-  return { runtime, registry, systemPrompt };
+  return {
+    runtime,
+    registry,
+    systemPrompt,
+    ...(delegateTaskTool
+      ? { cancelDelegateWorker: (workerId: string) => delegateTaskTool!.cancelWorker(workerId) }
+      : {}),
+  };
 }
 
 interface PromptSection {

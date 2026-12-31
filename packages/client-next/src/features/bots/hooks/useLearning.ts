@@ -11,7 +11,18 @@ export type LearningAction =
   | { kind: "deleteDead"; id: string }
   | { kind: "rollbackSoul" }
   | { kind: "rollbackSkill"; name: string }
-  | { kind: "dismissGap"; id: string };
+  | { kind: "dismissGap"; id: string }
+  | {
+      kind: "saveDraft";
+      id: string;
+      input: { name?: string; description?: string; triggers?: string[]; body?: string };
+    }
+  | {
+      kind: "approveDraft";
+      id: string;
+      input: { name?: string; description?: string; triggers?: string[]; body?: string };
+    }
+  | { kind: "dismissDraft"; id: string };
 
 export function useLearningQuery(botId: string) {
   return useQuery<LearningView>({
@@ -65,6 +76,12 @@ export function useLearningActionMutation(botId: string) {
           return api.skillRollback(action.name);
         case "dismissGap":
           return api.dismissLearningCapabilityGap(botId, action.id);
+        case "saveDraft":
+          return api.updateLearningSkillDraft(botId, action.id, action.input);
+        case "approveDraft":
+          return api.approveLearningSkillDraft(botId, action.id, action.input);
+        case "dismissDraft":
+          return api.dismissLearningSkillDraft(botId, action.id);
       }
     },
     onSuccess: (_result, action) => {
@@ -80,6 +97,9 @@ export function useLearningActionMutation(botId: string) {
       else if (action.kind === "retryDead") toast.success("已重试死信条目");
       else if (action.kind === "deleteDead") toast.success("已删除死信条目");
       else if (action.kind === "dismissGap") toast.success("已忽略该能力缺口");
+      else if (action.kind === "saveDraft") toast.success("已保存技能草稿");
+      else if (action.kind === "approveDraft") toast.success("已发布技能草稿");
+      else if (action.kind === "dismissDraft") toast.success("已忽略技能草稿");
       else toast.success("技能已回滚");
     },
     onError: (error) => {

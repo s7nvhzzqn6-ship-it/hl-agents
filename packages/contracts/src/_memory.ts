@@ -402,8 +402,20 @@ export interface LearningEfficiencyStatsView {
   avgSteps: number;
   avgToolCalls: number;
   avgDurationMs: number;
+  /** 平均 token 用量（输入+输出）；旧轨迹未记录时为 0 */
+  avgTokens: number;
+  /** 平均估算费用（未配置单价或旧轨迹为 0） */
+  avgCost: number;
   /** 0~1，status=done 的占比 */
   successRate: number;
+}
+
+export interface LearningEfficiencyGroupView {
+  kind: "rule" | "preference" | "skill";
+  id: string;
+  turns: number;
+  with: LearningEfficiencyStatsView;
+  without: LearningEfficiencyStatsView;
 }
 
 export interface LearningEffectView {
@@ -418,6 +430,8 @@ export interface LearningEffectView {
   comparison?: {
     withRecall: LearningEfficiencyStatsView;
     withoutRecall: LearningEfficiencyStatsView;
+    /** 按规则/偏好/技能分组的横向对比（有该注入 vs 无该注入） */
+    groups?: LearningEfficiencyGroupView[];
   };
 }
 
@@ -584,6 +598,27 @@ export interface LearningHelperAssetView {
   updatedAt: string;
 }
 
+/** 能力缺口生成的技能草稿（发布前可编辑/忽略） */
+export interface LearningSkillDraftAssetView {
+  name: string;
+  kind?: "script" | "template";
+  content: string;
+}
+
+export interface LearningSkillDraftView {
+  id: string;
+  gapId: string;
+  name: string;
+  description: string;
+  triggers: string[];
+  body: string;
+  assets?: LearningSkillDraftAssetView[];
+  status: "pending" | "approved" | "dismissed";
+  createdAt: string;
+  updatedAt: string;
+  skill?: string;
+}
+
 export interface LearningView {
   config: LearningConfigView;
   budget: LearningBudgetView;
@@ -601,6 +636,8 @@ export interface LearningView {
   capabilityGaps?: CapabilityGapView[];
   /** 从子代理脚本沉淀出的可复用 helper 资产；可选以兼容旧视图构造方 */
   helperAssets?: LearningHelperAssetView[];
+  /** 能力缺口生成的待确认技能草稿；可选以兼容旧视图构造方 */
+  skillDrafts?: LearningSkillDraftView[];
   /** 最近的 AI 诊断记录，供设置页排查判定与验证状态 */
   diagnosis: DiagnosisView[];
 }

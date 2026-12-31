@@ -98,6 +98,10 @@ export interface TurnTrace {
   delegated?: boolean;
   /** 本轮注入的偏好/禁忌 id；用于效果统计 */
   preferences?: string[];
+  /** 本轮 token 用量与估算费用（用于按规则/技能维度的成本对比） */
+  inputTokens?: number;
+  outputTokens?: number;
+  cost?: number | null;
 }
 
 export interface TurnTraceOptions {
@@ -218,6 +222,45 @@ export interface CapabilityGapsFile {
   version: 1;
   gaps: CapabilityGapRecord[];
   updatedAt: string;
+}
+
+export type SkillDraftStatus = "pending" | "approved" | "dismissed";
+
+export interface SkillDraftAssetRecord {
+  name: string;
+  kind?: "script" | "template";
+  content: string;
+}
+
+/** 能力缺口自动生成的技能草稿：需用户在学习页确认/编辑后才发布为自建技能。 */
+export interface SkillDraftRecord {
+  id: string;
+  gapId: string;
+  name: string;
+  description: string;
+  triggers: string[];
+  body: string;
+  assets?: SkillDraftAssetRecord[];
+  status: SkillDraftStatus;
+  createdAt: string;
+  updatedAt: string;
+  /** 发布后的实际技能名（approved 时） */
+  skill?: string;
+}
+
+export interface SkillDraftsFile {
+  version: 1;
+  drafts: SkillDraftRecord[];
+  updatedAt: string;
+}
+
+export interface SkillDraftInput {
+  gapId: string;
+  name: string;
+  description: string;
+  triggers: string[];
+  body: string;
+  assets?: SkillDraftAssetRecord[];
 }
 
 const MAX_FIXTURES = 40;
@@ -456,6 +499,173 @@ export class LearningStore {
 
   capabilityGapsPath(botId: string): string {
     return path.join(this.learningDir(botId), "capability-gaps.json");
+  }
+
+  skillDraftsPath(botId: string): string {
+    return path.join(this.learningDir(botId), "skill-drafts.json");
+  }
+
+  private async readSkillDrafts(botId: string): Promise<SkillDraftsFile> {
+    try {
+      const raw = JSON.parse(await readFile(this.skillDraftsPath(botId), "utf8")) as Partial<SkillDraftsFile>;
+      if (raw && raw.version === 1 && Array.isArray(raw.drafts)) {
+        const drafts: SkillDraftRecord[] = [];
+        for (const item of raw.drafts) {
+          if (!item || typeof item !== "object") continue;
+          const draft = item as Partial<SkillDraftRecord>;
+          if (
+            typeof draft.id !== "string" ||
+            typeof draft.gapId !== "string" ||
+            typeof draft.name !== "string" ||
+            typeof draft.description !== "string" ||
+            typeof draft.body !== "string" ||
+            (draft.status !== "pending" && draft.status !== "approved" && draft.status !== "dismissed")
+          ) {
+            continue;
+          }
+          drafts.push({
+            id: draft.id,
+            gapId: draft.gapId,
+            name: draft.name,
+            description: draft.description,
+            triggers: Array.isArray(draft.triggers)
+              ? draft.triggers.filter((trigger): trigger is string => typeof trigger === "string")
+              : [],
+            body: draft.body,
+            ...(Array.isArray(draft.assets)
+              ? {
+                  assets: draft.assets
+                    .filter(
+                      (asset): asset is SkillDraftAssetRecord =>
+                        Boolean(asset) &&
+                        typeof asset === "object" &&
+                        typeof asset.name === "string" &&
+                        typeof asset.content === "string",
+                    )
+                    .map((asset) => ({
+                      name: asset.name,
+                      ...(asset.kind === "script" || asset.kind === "template"
+                        ? { kind: asset.kind }
+                        : {}),
+                      content: asset.content,
+                    })),
+                }
+              : {}),
+            status: draft.status,
+            createdAt:
+              typeof draft.createdAt === "string" ? draft.createdAt : this.now().toISOString(),
+            updatedAt:
+              typeof draft.updatedAt === "string" ? draft.updatedAt : this.now().toISOString(),
+            ...(typeof draft.skill === "string" && draft.skill ? { skill: draft.skill } : {}),
+          });
+        }
+        return {
+          version: 1,
+          drafts,
+          updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : this.now().toISOString(),
+        };
+      }
+    } catch {
+      // 首次或损坏：从空集合开始
+    }
+    return { version: 1, drafts: [], updatedAt: this.now().toISOString() };
+  }
+
+  async listSkillDrafts(botId: string, limit = 30): Promise<SkillDraftRecord[]> {
+    const file = await this.readSkillDrafts(botId);
+    return [...file.drafts]
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      .slice(0, Math.max(0, Math.floor(limit)))
+      .map((draft) => ({
+        ...draft,
+        triggers: [...draft.triggers],
+        ...(draft.assets ? { assets: draft.assets.map((asset) => ({ ...asset })) } : {}),
+      }));
+  }
+
+  /** 为某个能力缺口创建待确认技能草稿；同一缺口已有草稿时直接返回已有记录。 */
+  async upsertSkillDraft(botId: string, input: SkillDraftInput): Promise<SkillDraftRecord> {
+    assertSafe(botId, "bot id");
+    return await this.serial(botId, async () => {
+      const file = await this.readSkillDrafts(botId);
+      const existing = file.drafts.find(
+        (draft) => draft.gapId === input.gapId && draft.status !== "dismissed",
+      );
+      if (existing) return { ...existing };
+      const at = this.now().toISOString();
+      const draft: SkillDraftRecord = {
+        id: "draft-" + createHash("sha256").update(input.gapId + "\0" + input.name + "\0" + at).digest("hex").slice(0, 12),
+        gapId: input.gapId,
+        name: input.name,
+        description: safeClip(input.description, 200),
+        triggers: input.triggers.slice(0, 6).map((trigger) => safeClip(trigger, 80)),
+        body: safeClip(input.body, 8_000),
+        ...(input.assets && input.assets.length > 0
+          ? {
+              assets: input.assets.slice(0, 5).map((asset) => ({
+                name: safeClip(asset.name, 64),
+                ...(asset.kind ? { kind: asset.kind } : {}),
+                content: safeClip(asset.content, 16 * 1024),
+              })),
+            }
+          : {}),
+        status: "pending",
+        createdAt: at,
+        updatedAt: at,
+      };
+      file.drafts = [draft, ...file.drafts].slice(0, 50);
+      file.updatedAt = at;
+      await atomicWriteJson(this.skillDraftsPath(botId), file);
+      return { ...draft };
+    });
+  }
+
+  /** 修订待确认草稿（只允许修改 pending 状态）。 */
+  async updateSkillDraft(
+    botId: string,
+    id: string,
+    patch: Partial<Pick<SkillDraftInput, "name" | "description" | "triggers" | "body" | "assets">>,
+  ): Promise<SkillDraftRecord | null> {
+    assertSafe(botId, "bot id");
+    return await this.serial(botId, async () => {
+      const file = await this.readSkillDrafts(botId);
+      const draft = file.drafts.find((item) => item.id === id);
+      if (!draft || draft.status !== "pending") return null;
+      if (patch.name !== undefined) draft.name = safeClip(patch.name.trim(), 64);
+      if (patch.description !== undefined) draft.description = safeClip(patch.description.trim(), 200);
+      if (patch.triggers !== undefined) {
+        draft.triggers = patch.triggers
+          .filter((trigger) => typeof trigger === "string" && trigger.trim())
+          .slice(0, 6)
+          .map((trigger) => safeClip(trigger.trim(), 80));
+      }
+      if (patch.body !== undefined) draft.body = safeClip(patch.body, 8_000);
+      if (patch.assets !== undefined) draft.assets = patch.assets.slice(0, 5);
+      draft.updatedAt = this.now().toISOString();
+      file.updatedAt = draft.updatedAt;
+      await atomicWriteJson(this.skillDraftsPath(botId), file);
+      return { ...draft };
+    });
+  }
+
+  async setSkillDraftStatus(
+    botId: string,
+    id: string,
+    status: SkillDraftStatus,
+    skill?: string,
+  ): Promise<SkillDraftRecord | null> {
+    assertSafe(botId, "bot id");
+    return await this.serial(botId, async () => {
+      const file = await this.readSkillDrafts(botId);
+      const draft = file.drafts.find((item) => item.id === id);
+      if (!draft) return null;
+      draft.status = status;
+      if (skill) draft.skill = skill;
+      draft.updatedAt = this.now().toISOString();
+      file.updatedAt = draft.updatedAt;
+      await atomicWriteJson(this.skillDraftsPath(botId), file);
+      return { ...draft };
+    });
   }
 
   private async readCapabilityGaps(botId: string): Promise<CapabilityGapsFile> {
@@ -740,6 +950,13 @@ export class LearningStore {
       startedAt: turn.startedAt,
       endedAt: turn.endedAt,
       durationMs: turn.endedAt ? Math.max(0, turn.endedAt - turn.startedAt) : 0,
+      ...(turn.usage
+        ? {
+            inputTokens: Math.max(0, turn.usage.inputTokens ?? 0),
+            outputTokens: Math.max(0, turn.usage.outputTokens ?? 0),
+          }
+        : {}),
+      ...(typeof turn.cost === "number" ? { cost: turn.cost } : {}),
       steps: turn.steps ?? 0,
       toolCalls: turn.tools.length,
       toolErrors,

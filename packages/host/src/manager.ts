@@ -3,7 +3,7 @@ import os from "node:os";
 import { watch, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { createProvider, ProviderError, transcribeAudio } from "@hl/ai";
-import { ensureVideoTestSample, inspectWorkspaceJobs, markWorkspaceJobNotified } from "@hl/harness";
+import { ensureVideoTestSample, inspectWorkspaceJobs, markWorkspaceJobNotified, stopWorkspaceJob } from "@hl/harness";
 import { cacheMissOf, cacheReadOf } from "@hl/ai";
 import type { Message, Provider, ReasoningEffort, Usage } from "@hl/ai";
 import { mergeUsage, normalizeUsage } from "@hl/ai";
@@ -471,6 +471,8 @@ export class BotManager {
   private readonly backgroundTasks = new Set<Promise<unknown>>();
   /** 后台子代理状态文件串行队列（按 botId） */
   private readonly backgroundWorkerChains = new Map<string, Promise<unknown>>();
+  /** 当前 runtime 的后台子任务取消入口（按 botId） */
+  private readonly delegateCancels = new Map<string, (workerId: string) => boolean>();
   private readonly states = new Map<string, ConversationState>();
   /** conversation.json 保留的完整 Turn 数；更早记录只在 log.jsonl（随 runtime 设置更新） */
   private turnRetentionValue = turnRetention();
@@ -1731,7 +1733,18 @@ export class BotManager {
   private startBackgroundJobRecovery(): void {
     for (const state of this.states.values()) {
       const env = state.profile.workspaceEnv ?? "windows";
-      if (env === "remote") continue;
+      if (env === "remote") {
+        this.track(
+          this.watchRecoveredRemoteJobs(state).catch((error: unknown) => {
+            this.logger?.({
+              event: "web.job.recover_failed",
+              botId: state.record.botId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }),
+        );
+        continue;
+      }
       const workspace = runtimeWorkspace(state.profile.workspace, env);
       this.track(
         this.watchRecoveredJobs(state.record.botId, workspace).catch((error: unknown) => {
@@ -1742,6 +1755,48 @@ export class BotManager {
           });
         }),
       );
+    }
+  }
+
+  private async watchRecoveredRemoteJobs(state: ConversationState): Promise<void> {
+    const run = await this.remoteJobRunner(state);
+    if (!run) return;
+    const quote = (value: string): string => "'" + value.replace(/'/g, "'\\''") + "'";
+    const delivered = new Set<string>();
+    const deadline = Date.now() + 2 * 60 * 60_000;
+    while (!this.closing && Date.now() < deadline) {
+      const jobs = await this.inspectRemoteJobs(run).catch(() => []);
+      const now = Date.now();
+      let hasRunning = false;
+      for (const job of jobs) {
+        if (job.notified) continue;
+        if (now - job.createdAt > 24 * 60 * 60_000) continue;
+        if (job.status === "running") {
+          hasRunning = true;
+          continue;
+        }
+        if (delivered.has(job.jobId)) continue;
+        delivered.add(job.jobId);
+        await run(`touch ${quote(`.hl/jobs/${job.jobId}/notified.txt`)}`, 5_000).catch(() => undefined);
+        const output = await run(
+          `tail -c 8000 ${quote(`.hl/jobs/${job.jobId}/output.log`)} 2>/dev/null || true`,
+          6_000,
+        ).catch(() => null);
+        const text = output?.stdout ?? "";
+        this.deliverBackgroundJobResult(state.record.botId, {
+          jobId: job.jobId,
+          command: job.command,
+          status: job.status,
+          ...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
+          ...(job.stopped ? { stopped: true } : {}),
+          output: text,
+          truncated: text.length > 4_000,
+          createdAt: job.createdAt,
+          environment: "remote",
+        });
+      }
+      if (!hasRunning) break;
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
   }
 
@@ -1938,7 +1993,236 @@ export class BotManager {
     }).catch(() => undefined);
   }
 
-  /** 宿主重启后：上一次进程遗留的 running 后台子任务无法续跑，注入中断提示让 Bot 检查产物/重试。 */
+  registerDelegateCancel(botId: string, cancel: (workerId: string) => boolean): void {
+    this.delegateCancels.set(botId, cancel);
+  }
+
+  private async readBackgroundWorkers(botId: string): Promise<Array<{
+    workerId: string;
+    mode: string;
+    tier: string;
+    model: string;
+    task: string;
+    status: string;
+    startedAt: string;
+    updatedAt: string;
+  }>> {
+    try {
+      const raw = JSON.parse(await readFile(this.backgroundWorkerFile(botId), "utf8")) as {
+        workers?: unknown;
+      };
+      return Array.isArray(raw.workers)
+        ? (raw.workers as Array<{
+            workerId: string;
+            mode: string;
+            tier: string;
+            model: string;
+            task: string;
+            status: string;
+            startedAt: string;
+            updatedAt: string;
+          }>)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async remoteJobRunner(
+    state: ConversationState,
+  ): Promise<
+    | ((
+        command: string,
+        timeoutMs?: number,
+      ) => Promise<{ code: number | null; stdout: string; stderr: string; timedOut?: boolean }>)
+    | null
+  > {
+    const env = state.profile.workspaceEnv ?? "windows";
+    if (env !== "remote") return null;
+    const runtime = await this.workspaceRuntime(state.record.botId).catch(() => null);
+    if (!runtime) return null;
+    if (runtime.nodeExec) {
+      return async (command, timeoutMs = 8_000) =>
+        await runtime.nodeExec!(command, state.profile.workspace, timeoutMs);
+    }
+    if (runtime.remote) {
+      const { getRemoteConnections } = await import("@hl/harness");
+      return async (command, timeoutMs = 8_000) =>
+        await getRemoteConnections().exec(runtime.remote!, command, {
+          cwd: state.profile.workspace,
+          timeoutMs,
+        });
+    }
+    return null;
+  }
+
+  private async inspectRemoteJobs(
+    run: (command: string, timeoutMs?: number) => Promise<{
+      code: number | null;
+      stdout: string;
+      stderr: string;
+      timedOut?: boolean;
+    }>,
+  ): Promise<Array<{
+    jobId: string;
+    command: string;
+    status: "running" | "done" | "failed";
+    exitCode?: number;
+    stopped?: boolean;
+    notified: boolean;
+    createdAt: number;
+    environment: string;
+  }>> {
+    const quote = (value: string): string => "'" + value.replace(/'/g, "'\\''") + "'";
+    const listed = await run("ls -1 .hl/jobs 2>/dev/null || true", 6_000);
+    const ids = listed.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => /^job-[a-z0-9-]{6,64}$/.test(line))
+      .slice(-30);
+    const out: Array<{
+      jobId: string;
+      command: string;
+      status: "running" | "done" | "failed";
+      exitCode?: number;
+      stopped?: boolean;
+      notified: boolean;
+      createdAt: number;
+      environment: string;
+    }> = [];
+    for (const jobId of ids) {
+      const base = `.hl/jobs/${jobId}`;
+      const script = [
+        `printf 'META:'; base64 < ${quote(base + "/meta.json")} 2>/dev/null | tr -d '\\n'; printf '\\n'`,
+        `printf 'EXIT:'; cat ${quote(base + "/exit.txt")} 2>/dev/null || true`,
+        `printf 'STOPPED:'; test -f ${quote(base + "/stopped.txt")} && echo 1 || echo 0`,
+        `printf 'NOTIFIED:'; test -f ${quote(base + "/notified.txt")} && echo 1 || echo 0`,
+      ].join("; ");
+      const result = await run(script, 8_000);
+      if (result.code !== 0 && !result.stdout.includes("META:")) continue;
+      const field = (name: string): string => {
+        const match = new RegExp(`${name}:([^\\n]*)`).exec(result.stdout);
+        return match?.[1]?.trim() ?? "";
+      };
+      const metaRaw = field("META");
+      if (!metaRaw) continue;
+      let meta: { jobId?: string; command?: string; createdAt?: number; environment?: string };
+      try {
+        meta = JSON.parse(Buffer.from(metaRaw, "base64").toString("utf8"));
+      } catch {
+        continue;
+      }
+      const exitRaw = field("EXIT").trim();
+      const exitCode = exitRaw ? Number.parseInt(exitRaw, 10) : undefined;
+      const stopped = field("STOPPED") === "1";
+      const notified = field("NOTIFIED") === "1";
+      const status: "running" | "done" | "failed" =
+        exitCode === undefined ? (stopped ? "failed" : "running") : exitCode === 0 ? "done" : "failed";
+      out.push({
+        jobId,
+        command: typeof meta.command === "string" ? meta.command : "",
+        status,
+        ...(exitCode !== undefined && Number.isFinite(exitCode) ? { exitCode } : {}),
+        ...(stopped ? { stopped: true } : {}),
+        notified,
+        createdAt: typeof meta.createdAt === "number" ? meta.createdAt : Date.now(),
+        environment: "remote",
+      });
+    }
+    return out;
+  }
+
+  /** 统一后台任务面板：工作区命令任务 + 后台子代理（含已结束记录）。 */
+  async backgroundTasksView(
+    botId: string,
+  ): Promise<import("@hl/contracts").BackgroundTasksView> {
+    const state = this.states.get(botId);
+    if (!state) throw new HttpError(404, "NOT_FOUND", "bot not found");
+    const env = state.profile.workspaceEnv ?? "windows";
+    let jobs: import("@hl/contracts").BackgroundJobView[] = [];
+    if (env === "remote") {
+      const run = await this.remoteJobRunner(state).catch(() => null);
+      if (run) {
+        jobs = (await this.inspectRemoteJobs(run).catch(() => [])).slice(-20);
+      }
+    } else {
+      const workspace = runtimeWorkspace(state.profile.workspace, env);
+      jobs = (await inspectWorkspaceJobs(workspace).catch(() => []))
+        .slice(-20)
+        .map((job) => ({
+          jobId: job.jobId,
+          command: job.command,
+          status: job.status,
+          ...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
+          ...(job.stopped ? { stopped: true } : {}),
+          notified: job.notified,
+          createdAt: job.createdAt,
+          environment: job.environment,
+        }));
+    }
+    const workers = (await this.readBackgroundWorkers(botId)).slice(-20).map((worker) => ({
+      workerId: worker.workerId,
+      mode: worker.mode,
+      tier: worker.tier,
+      model: worker.model,
+      task: worker.task,
+      status: worker.status,
+      startedAt: worker.startedAt,
+      updatedAt: worker.updatedAt,
+    }));
+    return { jobs, workers };
+  }
+
+  /** 从 UI/API 取消一个后台命令任务。 */
+  async cancelBackgroundJob(
+    botId: string,
+    jobId: string,
+  ): Promise<{ stopped: boolean; status?: string; exitCode?: number }> {
+    if (!/^job-[a-z0-9-]{6,64}$/.test(jobId)) {
+      throw new HttpError(400, "INVALID_JOB_ID", "invalid job id");
+    }
+    const state = this.states.get(botId);
+    if (!state) throw new HttpError(404, "NOT_FOUND", "bot not found");
+    const env = state.profile.workspaceEnv ?? "windows";
+    if (env === "remote") {
+      throw new HttpError(400, "BACKGROUND_UNSUPPORTED", "remote workspace background job cancel requires remote channel");
+    }
+    const workspace = runtimeWorkspace(state.profile.workspace, env);
+    try {
+      const result = await stopWorkspaceJob(workspace, jobId, { environment: env });
+      this.logger?.({ event: "web.job.cancel", botId, jobId, stopped: result.stopped });
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("不存在")) throw new HttpError(404, "JOB_NOT_FOUND", "background job not found");
+      throw new HttpError(400, "JOB_CANCEL_FAILED", message);
+    }
+  }
+
+  /** 从 UI/API 单独取消一个后台子代理。 */
+  async cancelBackgroundWorker(
+    botId: string,
+    workerId: string,
+  ): Promise<{ cancelled: boolean }> {
+    if (!/^w-[a-z0-9-]{4,64}$/.test(workerId)) {
+      throw new HttpError(400, "INVALID_WORKER_ID", "invalid worker id");
+    }
+    const workers = await this.readBackgroundWorkers(botId);
+    const target = workers.find((worker) => worker.workerId === workerId);
+    if (!target && !this.delegateCancels.has(botId)) {
+      throw new HttpError(404, "WORKER_NOT_FOUND", "background worker not found");
+    }
+    const cancel = this.delegateCancels.get(botId);
+    const cancelled = cancel?.(workerId) ?? false;
+    if (!cancelled && target && target.status !== "running") {
+      return { cancelled: false };
+    }
+    await this.recordBackgroundWorkerEnd(botId, { workerId, status: "interrupted" });
+    this.logger?.({ event: "web.subagent.cancel_from_ui", botId, workerId, cancelled });
+    return { cancelled };
+  }
+
+  /** 宿主重启后：上一次进程遗留的 running 后台子任务无法续跑，自动发起恢复回合让 Bot 重新执行。 */
   private async recoverBackgroundWorkers(): Promise<void> {
     for (const state of this.states.values()) {
       const botId = state.record.botId;
@@ -1975,15 +2259,15 @@ export class BotManager {
       }).catch(() => undefined);
       for (const worker of stale) {
         const lines = [
-          `[后台子任务中断] 宿主重启前后台子任务 ${worker.workerId}（${worker.mode === "research" ? "只读调研" : "执行"}，模型 ${worker.model}）尚未完成，结果未返回。`,
-          `原任务：${worker.task}`,
-          "请检查工作区已有产物，判断是继续补做、重新派发还是向用户说明中断原因；不要直接声称该任务已完成。",
+          `[自动恢复：后台子任务中断] 宿主重启前后台子任务 ${worker.workerId}（${worker.mode === "research" ? "只读调研" : "执行"}，模型 ${worker.model}）尚未完成，结果未返回。`,
+          `原任务：\n${worker.task}`,
+          "请先检查工作区已有产物避免重复劳动，然后直接重新派发子代理或自行继续完成原任务；完成后向用户汇报。不要直接声称该任务已完成。",
         ];
         const logger = this.logger;
         this.track(
           this.startTurn(botId, lines.join("\n"), `subagent-interrupted-${worker.workerId}`, {
             forceNew: true,
-            displayInput: `后台子任务中断（${worker.workerId}）`,
+            displayInput: `自动恢复中断的后台子任务（${worker.workerId}）`,
           }).catch((error: unknown) => {
             logger?.({
               event: "web.subagent.interrupted_notify_failed",
@@ -3926,7 +4210,7 @@ export class BotManager {
   /** 学习状态：试用规则、技能升级、SOUL、审计和死信；只读，供排查和回滚。 */
   async learningView(botId: string): Promise<LearningView> {
     const config = await this.learningConfig.read(botId);
-    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, allTraces, diagnosis, improvements, capabilityGaps, helperAssets] =
+    const [rules, preferences, skillOutcomes, promotions, snapshots, audit, queue, budget, stats, knowledgeView, allTraces, diagnosis, improvements, capabilityGaps, helperAssets, skillDrafts] =
       await Promise.all([
         this.learningRules.list(botId).catch(() => []),
         this.learningPreferences.list(botId).catch(() => []),
@@ -3949,12 +4233,21 @@ export class BotManager {
         this.improvements.list(botId, 40).catch(() => []),
         this.learning.listCapabilityGaps(botId).catch(() => []),
         this.listReusableHelperAssets(botId).catch(() => []),
+        this.learning.listSkillDrafts(botId).catch(() => []),
       ]);
     const traces = allTraces.slice(0, 10);
     const efficiencyOf = (items: typeof allTraces) => {
       const turns = items.length;
       if (turns === 0) {
-        return { turns: 0, avgSteps: 0, avgToolCalls: 0, avgDurationMs: 0, successRate: 0 };
+        return {
+          turns: 0,
+          avgSteps: 0,
+          avgToolCalls: 0,
+          avgDurationMs: 0,
+          avgTokens: 0,
+          avgCost: 0,
+          successRate: 0,
+        };
       }
       const sum = (pick: (trace: (typeof allTraces)[number]) => number): number =>
         items.reduce((total, trace) => total + pick(trace), 0);
@@ -3963,10 +4256,60 @@ export class BotManager {
         avgSteps: Math.round((sum((trace) => trace.steps) / turns) * 10) / 10,
         avgToolCalls: Math.round((sum((trace) => trace.toolCalls) / turns) * 10) / 10,
         avgDurationMs: Math.round(sum((trace) => trace.durationMs || 0) / turns),
+        avgTokens: Math.round(
+          sum((trace) => (trace.inputTokens ?? 0) + (trace.outputTokens ?? 0)) / turns,
+        ),
+        avgCost:
+          Math.round((sum((trace) => trace.cost ?? 0) / turns) * 1_000_000) / 1_000_000,
         successRate:
           Math.round((items.filter((trace) => trace.status === "done").length / turns) * 100) / 100,
       };
     };
+    type EfficiencyTrace = (typeof allTraces)[number];
+    const groupSpecs: Array<{
+      kind: "rule" | "preference" | "skill";
+      id: string;
+      match: (trace: EfficiencyTrace) => boolean;
+    }> = [];
+    const ruleIds = [...new Set(allTraces.flatMap((trace) => trace.rules ?? []))].slice(0, 5);
+    const preferenceIds = [...new Set(allTraces.flatMap((trace) => trace.preferences ?? []))].slice(0, 5);
+    const skillIds = [
+      ...new Set(
+        allTraces.flatMap((trace) =>
+          (trace.tools ?? []).map((tool) => tool.skill).filter((skill): skill is string => Boolean(skill)),
+        ),
+      ),
+    ].slice(0, 5);
+    for (const id of ruleIds) {
+      groupSpecs.push({ kind: "rule", id, match: (trace) => (trace.rules ?? []).includes(id) });
+    }
+    for (const id of preferenceIds) {
+      groupSpecs.push({
+        kind: "preference",
+        id,
+        match: (trace) => (trace.preferences ?? []).includes(id),
+      });
+    }
+    for (const id of skillIds) {
+      groupSpecs.push({
+        kind: "skill",
+        id,
+        match: (trace) => (trace.tools ?? []).some((tool) => tool.skill === id),
+      });
+    }
+    const efficiencyGroups = groupSpecs
+      .map((group) => {
+        const withTraces = allTraces.filter(group.match);
+        const withoutTraces = allTraces.filter((trace) => !group.match(trace));
+        return {
+          kind: group.kind,
+          id: group.id,
+          turns: withTraces.length,
+          with: efficiencyOf(withTraces),
+          without: efficiencyOf(withoutTraces),
+        };
+      })
+      .filter((group) => group.turns > 0);
     const withRecallTraces = allTraces.filter(
       (trace) =>
         (trace.lessons?.length ?? 0) > 0 ||
@@ -4009,6 +4352,7 @@ export class BotManager {
               comparison: {
                 withRecall: efficiencyOf(withRecallTraces),
                 withoutRecall: efficiencyOf(withoutRecallTraces),
+                groups: efficiencyGroups,
               },
             }
           : {}),
@@ -4104,6 +4448,7 @@ export class BotManager {
       diagnosis,
       capabilityGaps,
       helperAssets,
+      skillDrafts,
     };
   }
 
@@ -4253,6 +4598,82 @@ export class BotManager {
     }
     this.logger?.({ event: "web.learning.capability_gap.dismiss", botId, id });
     return { dismissed: true };
+  }
+
+  /** 修订待确认的技能草稿（不改状态）。 */
+  async updateLearningSkillDraft(
+    botId: string,
+    id: string,
+    patch: Partial<Pick<import("@hl/domain-intelligence").SkillDraftInput, "name" | "description" | "triggers" | "body" | "assets">>,
+  ): Promise<import("@hl/domain-intelligence").SkillDraftRecord> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_SKILL_DRAFT_ID", "invalid skill draft id");
+    }
+    const updated = await this.learning.updateSkillDraft(botId, id, patch);
+    if (!updated) {
+      throw new HttpError(404, "SKILL_DRAFT_NOT_FOUND", "skill draft not found or not editable");
+    }
+    return updated;
+  }
+
+  /** 发布技能草稿：用户确认/编辑后调用自建技能写入，并把草稿与能力缺口标记为已处理。 */
+  async approveLearningSkillDraft(
+    botId: string,
+    id: string,
+    patch: Partial<Pick<import("@hl/domain-intelligence").SkillDraftInput, "name" | "description" | "triggers" | "body" | "assets">> = {},
+  ): Promise<{ draft: import("@hl/domain-intelligence").SkillDraftRecord; skill: string }> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_SKILL_DRAFT_ID", "invalid skill draft id");
+    }
+    const drafts = await this.learning.listSkillDrafts(botId, 100);
+    const existing = drafts.find((draft) => draft.id === id);
+    if (!existing) throw new HttpError(404, "SKILL_DRAFT_NOT_FOUND", "skill draft not found");
+    if (existing.status !== "pending") {
+      throw new HttpError(400, "SKILL_DRAFT_NOT_PENDING", "skill draft is not pending");
+    }
+    if (Object.keys(patch).length > 0) {
+      const updated = await this.learning.updateSkillDraft(botId, id, patch);
+      if (updated) Object.assign(existing, updated);
+    }
+    const response = await this.skillAuthorFor(botId)({
+      action: "create",
+      name: existing.name,
+      description: existing.description,
+      triggers: existing.triggers,
+      body: existing.body,
+      ...(existing.assets && existing.assets.length > 0 ? { assets: existing.assets } : {}),
+    });
+    if (!response.ok) {
+      throw new HttpError(400, "SKILL_DRAFT_APPROVE_FAILED", response.message);
+    }
+    const skill = response.name ?? existing.name;
+    const draft = await this.learning.setSkillDraftStatus(botId, id, "approved", skill);
+    await this.learning.markCapabilityGapSkillDrafted(botId, existing.gapId, skill).catch(() => null);
+    await this.learning
+      .audit(botId, {
+        turnId: "learning-skill-draft",
+        action: "skill.promote",
+        target: existing.gapId,
+        title: skill,
+        reason: "user approved capability gap skill draft",
+      })
+      .catch(() => undefined);
+    this.logger?.({ event: "web.learning.skill_draft.approved", botId, id, skill });
+    if (!draft) throw new HttpError(404, "SKILL_DRAFT_NOT_FOUND", "skill draft not found");
+    return { draft, skill };
+  }
+
+  async dismissLearningSkillDraft(
+    botId: string,
+    id: string,
+  ): Promise<import("@hl/domain-intelligence").SkillDraftRecord> {
+    if (!/^[A-Za-z0-9._:-]+$/.test(id)) {
+      throw new HttpError(400, "INVALID_SKILL_DRAFT_ID", "invalid skill draft id");
+    }
+    const draft = await this.learning.setSkillDraftStatus(botId, id, "dismissed");
+    if (!draft) throw new HttpError(404, "SKILL_DRAFT_NOT_FOUND", "skill draft not found");
+    this.logger?.({ event: "web.learning.skill_draft.dismissed", botId, id });
+    return draft;
   }
 
   async updateLearningConfig(botId: string, patch: Partial<LearningConfig>): Promise<LearningConfig> {
@@ -5486,12 +5907,12 @@ export class BotManager {
     signal?: AbortSignal,
   ): Promise<{ text: string; model: string }> {
     const state = await this.ensureState(botId);
-    const entry = this.modelEntry(state.profile.model);
-    const provider = this.providerFor(entry, botId);
+    // 共享群 safe 档是纯文本无工具辅助生成，优先走执行模型（未配置分工时回退主模型）
+    const target = this.fastFor(state.profile.model, botId);
     let text = "";
     let usage: Usage | undefined;
-    for await (const event of provider.complete({
-      model: entry.model,
+    for await (const event of target.provider.complete({
+      model: target.model,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt },
@@ -5502,8 +5923,8 @@ export class BotManager {
       if (event.type === "text") text += event.delta;
       if (event.type === "usage") usage = mergeUsage(usage, event.usage) ?? event.usage;
     }
-    if (usage) this.recordRoomUsage(botId, entry.name, usage);
-    return { text, model: entry.name };
+    if (usage) this.recordRoomUsage(botId, target.name, usage);
+    return { text, model: target.name };
   }
 
   /** 房间回合用的模型调用记账（不带 botId 私聊上下文），按实际调用模型入账。 */

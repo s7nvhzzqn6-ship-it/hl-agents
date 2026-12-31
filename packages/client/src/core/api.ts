@@ -1,5 +1,6 @@
 import type {
   AttachmentView,
+  BackgroundTasksView,
   ActionDecision,
   ActionGateMode,
   ActionRequestView,
@@ -54,6 +55,7 @@ import type {
   KnowledgeSuggestionView,
   KnowledgeView,
   LearningConfigView,
+  LearningSkillDraftView,
   LearningTraceDetailView,
   LearningView,
   HomeInfo,
@@ -957,6 +959,24 @@ export const api = {
     }),
   learning: (botId: string): Promise<LearningView> =>
     request<LearningView>(botPath(botId) + "/learning"),
+  backgroundTasks: (botId: string): Promise<BackgroundTasksView> =>
+    request<BackgroundTasksView>(botPath(botId) + "/background"),
+  cancelBackgroundJob: (
+    botId: string,
+    jobId: string,
+  ): Promise<{ result: { stopped: boolean; status?: string; exitCode?: number } }> =>
+    request<{ result: { stopped: boolean; status?: string; exitCode?: number } }>(
+      botPath(botId) + "/background/jobs/" + encodeURIComponent(jobId) + "/cancel",
+      { method: "POST" },
+    ),
+  cancelBackgroundWorker: (
+    botId: string,
+    workerId: string,
+  ): Promise<{ result: { cancelled: boolean } }> =>
+    request<{ result: { cancelled: boolean } }>(
+      botPath(botId) + "/background/workers/" + encodeURIComponent(workerId) + "/cancel",
+      { method: "POST" },
+    ),
   learningTrace: (
     botId: string,
     turnId: string,
@@ -998,6 +1018,32 @@ export const api = {
   ): Promise<{ result: { dismissed: boolean } }> =>
     request<{ result: { dismissed: boolean } }>(
       botPath(botId) + "/learning/capability-gaps/" + encodeURIComponent(id) + "/dismiss",
+      { method: "POST" },
+    ),
+  updateLearningSkillDraft: (
+    botId: string,
+    id: string,
+    input: { name?: string; description?: string; triggers?: string[]; body?: string },
+  ): Promise<{ result: LearningSkillDraftView }> =>
+    request<{ result: LearningSkillDraftView }>(
+      botPath(botId) + "/learning/skill-drafts/" + encodeURIComponent(id),
+      { method: "PATCH", body: JSON.stringify(input), headers: { "content-type": "application/json" } },
+    ),
+  approveLearningSkillDraft: (
+    botId: string,
+    id: string,
+    input: { name?: string; description?: string; triggers?: string[]; body?: string },
+  ): Promise<{ result: { draft: LearningSkillDraftView; skill: string } }> =>
+    request<{ result: { draft: LearningSkillDraftView; skill: string } }>(
+      botPath(botId) + "/learning/skill-drafts/" + encodeURIComponent(id) + "/approve",
+      { method: "POST", body: JSON.stringify(input), headers: { "content-type": "application/json" } },
+    ),
+  dismissLearningSkillDraft: (
+    botId: string,
+    id: string,
+  ): Promise<{ result: LearningSkillDraftView }> =>
+    request<{ result: LearningSkillDraftView }>(
+      botPath(botId) + "/learning/skill-drafts/" + encodeURIComponent(id) + "/dismiss",
       { method: "POST" },
     ),
   updateLearningConfig: (

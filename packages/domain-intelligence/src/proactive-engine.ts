@@ -52,6 +52,8 @@ interface EngineCtx {
   modelEntry(name: string): ModelEntry;
   models: ModelEntry[];
   providerFor(entry: ModelEntry): Provider;
+  /** 未显式配置主动思考模型时优先使用全局执行模型（辅助任务模型路由） */
+  auxiliaryModelFor?(primaryName?: string): { entry: ModelEntry; provider: Provider } | undefined;
   logger?: (event: Record<string, unknown>) => void;
   isClosing(): boolean;
   hasOwnRunningTurn(state: ConversationState): boolean;
@@ -337,10 +339,14 @@ export async function thinkProactively(
     at: 0,
   };
   if (signals.length === 0) return empty;
-  // 外环思考可用独立模型（配置里指定）；空名回退到全局默认，便于用便宜模型跑后台审核。
+  // 外环思考可用独立模型（配置里指定）；空名优先使用全局执行模型，再回退全局默认。
   const config = await ctx.proactive.readConfig(state.record.botId).catch(() => null);
-  const entry = ctx.modelEntry(config?.model ?? "");
-  const provider = ctx.providerFor(entry);
+  const configuredModel = (config?.model ?? "").trim();
+  const auxiliary = configuredModel ? undefined : ctx.auxiliaryModelFor?.(state.profile.model);
+  const entry = configuredModel
+    ? ctx.modelEntry(configuredModel)
+    : auxiliary?.entry ?? ctx.modelEntry("");
+  const provider = auxiliary?.provider ?? ctx.providerFor(entry);
   let text = "";
   let usage: Usage | undefined;
   const callAt = Date.now();

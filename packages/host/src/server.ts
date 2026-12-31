@@ -4461,6 +4461,36 @@ if (segments[1] === "bots" && segments[2]) {
     throw new HttpError(404, "NOT_FOUND", "not found");
   }
 
+  if (segments[3] === "background") {
+    if (segments.length === 4 && method === "GET") {
+      sendJson(res, 200, await ctx.manager.backgroundTasksView(botId));
+      return true;
+    }
+    if (
+      segments.length === 7 &&
+      segments[4] === "jobs" &&
+      segments[6] === "cancel" &&
+      method === "POST"
+    ) {
+      sendJson(res, 200, {
+        result: await ctx.manager.cancelBackgroundJob(botId, decodeURIComponent(segments[5]!)),
+      });
+      return true;
+    }
+    if (
+      segments.length === 7 &&
+      segments[4] === "workers" &&
+      segments[6] === "cancel" &&
+      method === "POST"
+    ) {
+      sendJson(res, 200, {
+        result: await ctx.manager.cancelBackgroundWorker(botId, decodeURIComponent(segments[5]!)),
+      });
+      return true;
+    }
+    throw new HttpError(404, "NOT_FOUND", "not found");
+  }
+
   if (segments[3] === "learning") {
     // 自学习状态（只读）+ 开关 + SOUL 回滚；对话里不展示学习过程。
     if (segments.length === 4 && method === "GET") {
@@ -4538,6 +4568,59 @@ if (segments[1] === "bots" && segments[2]) {
     ) {
       sendJson(res, 200, {
         result: await ctx.manager.dismissLearningCapabilityGap(
+          botId,
+          decodeURIComponent(segments[5]!),
+        ),
+      });
+      return true;
+    }
+    const skillDraftPatch = (body: Record<string, unknown>) => ({
+      ...(typeof body.name === "string" ? { name: body.name } : {}),
+      ...(typeof body.description === "string" ? { description: body.description } : {}),
+      ...(Array.isArray(body.triggers)
+        ? { triggers: body.triggers.filter((item): item is string => typeof item === "string") }
+        : {}),
+      ...(typeof body.body === "string" ? { body: body.body } : {}),
+    });
+    if (
+      segments.length === 6 &&
+      segments[4] === "skill-drafts" &&
+      method === "PATCH"
+    ) {
+      const body = await readJson(req);
+      sendJson(res, 200, {
+        result: await ctx.manager.updateLearningSkillDraft(
+          botId,
+          decodeURIComponent(segments[5]!),
+          skillDraftPatch(body),
+        ),
+      });
+      return true;
+    }
+    if (
+      segments.length === 7 &&
+      segments[4] === "skill-drafts" &&
+      segments[6] === "approve" &&
+      method === "POST"
+    ) {
+      const body = (await readJson(req)) as Record<string, unknown>;
+      sendJson(res, 200, {
+        result: await ctx.manager.approveLearningSkillDraft(
+          botId,
+          decodeURIComponent(segments[5]!),
+          skillDraftPatch(body ?? {}),
+        ),
+      });
+      return true;
+    }
+    if (
+      segments.length === 7 &&
+      segments[4] === "skill-drafts" &&
+      segments[6] === "dismiss" &&
+      method === "POST"
+    ) {
+      sendJson(res, 200, {
+        result: await ctx.manager.dismissLearningSkillDraft(
           botId,
           decodeURIComponent(segments[5]!),
         ),

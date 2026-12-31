@@ -758,7 +758,6 @@ async function applyReflectItemInner(
               {
                 botId,
                 learning: ctx.learning,
-                author: ctx.skillAuthorFor(botId),
                 ...(ctx.helperAssetsFor ? { helperAssets: () => ctx.helperAssetsFor!(botId) } : {}),
                 ...(ctx.logger ? { logger: ctx.logger } : {}),
               },

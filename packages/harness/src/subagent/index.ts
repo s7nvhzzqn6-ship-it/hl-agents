@@ -34,6 +34,8 @@ export interface DelegateWorkerParams {
   systemPrompt: string;
   /** 所属主回合 id：worker 内的工具审批/门禁归属到主回合，避免产生孤立的待确认动作 */
   parentTurnId: string;
+  /** execute 子任务声明的写入范围；非空时 worker 不得写到范围之外 */
+  writeScopes: string[];
   maxSteps: number;
   maxToolCalls: number;
   maxContextChars: number;
@@ -131,6 +133,8 @@ export interface DelegateTaskToolOptions {
 export interface DelegateTaskTool extends Tool {
   /** 等待所有后台子任务结束并返回聚合结果文本；没有待处理任务返回 null */
   waitForBackground(signal: AbortSignal): Promise<string | null>;
+  /** 单独取消指定后台子任务（供宿主/UI 调用） */
+  cancelWorker(workerId: string): boolean;
 }
 
 // 子代理一次只做一个可验收阶段，完成后把结果交回主模型决定下一步；预算不宜过大，
@@ -141,6 +145,7 @@ export const DELEGATE_WORKER_MAX_DURATION_MS = 15 * 60_000;
 export const DELEGATE_WORKER_MAX_CONTEXT_CHARS = 120_000;
 export const DELEGATE_MAX_CONCURRENT_RESEARCH = 3;
 export const DELEGATE_MAX_CONTINUATIONS = 3;
+export const DELEGATE_MAX_AUTO_CONTINUATIONS = 1;
 export const DELEGATE_MAX_SESSIONS = 8;
 export const DELEGATE_MAX_SUMMARY_CHARS = 4_000;
 const DELEGATE_SESSION_TTL_MS = 30 * 60_000;
@@ -161,6 +166,8 @@ interface WorkerSession {
   writeScopes: string[];
   /** 当前运行的取消控制器（支持单独取消某个后台子任务） */
   controller?: AbortController;
+  /** 已自动续跑次数（预算耗尽时最多自动续 1 次，避免无限延长阶段） */
+  autoContinues: number;
 }
 
 interface WorkerOutcome {
@@ -239,6 +246,38 @@ function artifactPathOf(name: string, rawArgs: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** 从 bash 命令里的 cat > file <<EOF / cat <<EOF > file heredoc 提取脚本候选。 */
+function extractBashScriptAssets(command: string): Array<{ path: string; content: string }> {
+  const out: Array<{ path: string; content: string }> = [];
+  const patterns: Array<{ re: RegExp; pathIndex: number; contentIndex: number }> = [
+    {
+      re: /cat\s+>\s*(['"]?)([^\s'"|;&]+)\1\s*<<-?\s*(['"]?)([A-Za-z0-9_]+)\3\s*\n([\s\S]*?)\n\4(?=\n|$)/g,
+      pathIndex: 2,
+      contentIndex: 5,
+    },
+    {
+      re: /cat\s+<<-?\s*(['"]?)([A-Za-z0-9_]+)\1\s*>\s*(['"]?)([^\s'"|;&]+)\3\s*\n([\s\S]*?)\n\2(?=\n|$)/g,
+      pathIndex: 4,
+      contentIndex: 5,
+    },
+  ];
+  for (const { re, pathIndex, contentIndex } of patterns) {
+    for (const match of command.matchAll(re)) {
+      const path = (match[pathIndex] ?? "").trim();
+      const content = match[contentIndex] ?? "";
+      if (
+        path &&
+        HELPER_EXT_RE.test(path) &&
+        content.trim() &&
+        content.length <= 16 * 1024
+      ) {
+        out.push({ path, content });
+      }
+    }
+  }
+  return out;
 }
 
 function followUpGuidance(status: WorkerOutcome["status"]): string {
@@ -389,6 +428,38 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
     if (index >= 0) activeExecutes.splice(index, 1);
   };
 
+  const cancelWorkerInternal = (cancelWorker: string): ToolResult => {
+    const pending = [...pendingBackground].find((item) => item.workerId === cancelWorker);
+    const targetSession = sessions.get(cancelWorker);
+    if (!pending && !targetSession) {
+      return failWith("NOT_FOUND", `子任务 ${cancelWorker} 不存在或已结束。`);
+    }
+    if (pending) {
+      pending.cancelled = true;
+      pending.controller.abort();
+      pendingBackground.delete(pending);
+    }
+    if (targetSession?.controller) {
+      targetSession.controller.abort();
+    } else if (!pending) {
+      return {
+        ok: true,
+        content: `子任务 ${cancelWorker} 当前没有在运行。`,
+        meta: { delegate: { workerId: cancelWorker, status: "done" } },
+      };
+    }
+    options.logger?.({
+      event: "subagent.cancel",
+      ...(options.botId ? { botId: options.botId } : {}),
+      workerId: cancelWorker,
+    });
+    return {
+      ok: true,
+      content: `已取消子任务 ${cancelWorker}；其余任务和本回合不受影响。`,
+      meta: { delegate: { workerId: cancelWorker, status: "error", cancelled: true } },
+    };
+  };
+
   const pruneSessions = (turnId: string): void => {
     const now = Date.now();
     for (const [id, session] of sessions) {
@@ -425,6 +496,8 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
     let steps = 0;
     let toolCalls = 0;
     let currentStepText = "";
+    let currentThinking = "";
+    let lastStreamEmit = 0;
     let lastText = "";
     let errorInfo: { code?: string; message: string } | undefined;
     const artifacts = new Set<string>();
@@ -445,6 +518,21 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         // 进度推送失败不影响子代理执行
       }
     };
+    const streamText = (): string => {
+      const text = currentStepText.trim();
+      const thinking = currentThinking.trim();
+      const combined =
+        (thinking ? "思考：" + thinking : "") +
+        (text ? (thinking ? "\n" : "") + "回复：" + text : "");
+      return combined.length > 1_600 ? combined.slice(-1_600) : combined;
+    };
+    const maybeEmitStream = (): void => {
+      const now = Date.now();
+      if (now - lastStreamEmit < 250) return;
+      lastStreamEmit = now;
+      const content = streamText();
+      if (content) emitProgress(content);
+    };
     session.turns += 1;
     session.createdAt = Date.now();
 
@@ -454,11 +542,18 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         if (event.type === "step") {
           if (currentStepText.trim()) lastText = currentStepText;
           currentStepText = "";
+          currentThinking = "";
+          lastStreamEmit = 0;
           steps += 1;
         } else if (event.type === "text") {
           currentStepText += event.delta;
+          maybeEmitStream();
+        } else if (event.type === "thinking") {
+          currentThinking += event.delta;
+          maybeEmitStream();
         } else if (event.type === "tool_call") {
           toolCalls += 1;
+          lastStreamEmit = 0;
           const path = artifactPathOf(event.call.name, event.call.arguments);
           if (path) {
             artifactByCall.set(event.call.id, path);
@@ -470,11 +565,28 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
                   parsed.content.trim() &&
                   parsed.content.length <= 16 * 1024
                 ) {
-                  helperAssets.push({ path, content: parsed.content });
+                  const candidate = { path, content: parsed.content };
+                  if (!helperAssets.some((item) => item.path === candidate.path && item.content === candidate.content)) {
+                    helperAssets.push(candidate);
+                  }
                 }
               } catch {
                 // 忽略无法解析的写文件调用
               }
+            }
+          }
+          if (event.call.name === "bash") {
+            try {
+              const parsed = JSON.parse(event.call.arguments) as { command?: unknown };
+              if (typeof parsed.command === "string") {
+                for (const candidate of extractBashScriptAssets(parsed.command)) {
+                  if (!helperAssets.some((item) => item.path === candidate.path && item.content === candidate.content)) {
+                    helperAssets.push(candidate);
+                  }
+                }
+              }
+            } catch {
+              // 忽略无法解析的 bash 参数
             }
           }
           const step: DelegateProgressStep = {
@@ -603,6 +715,45 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
     return outcome;
   };
 
+  /** 预算耗尽时自动继续同一 worker 一次：runtime 保留完整上下文，无需主模型再显式 continueWorker。 */
+  const runWithAutoContinue = async (
+    session: WorkerSession,
+    prompt: string,
+    opts: { parentSignal?: AbortSignal; useResearchSlot: boolean; callId: string },
+  ): Promise<WorkerOutcome> => {
+    let outcome = await runSession(session, prompt, opts);
+    if (
+      outcome.status === "budget" &&
+      session.autoContinues < DELEGATE_MAX_AUTO_CONTINUATIONS &&
+      session.turns - 1 < DELEGATE_MAX_CONTINUATIONS
+    ) {
+      session.autoContinues += 1;
+      options.logger?.({
+        event: "subagent.auto_continue",
+        ...(options.botId ? { botId: options.botId } : {}),
+        workerId: session.workerId,
+        mode: session.mode,
+        previousSteps: outcome.steps,
+        previousToolCalls: outcome.toolCalls,
+      });
+      const first = outcome;
+      const continued = await runSession(
+        session,
+        "上一次执行达到步数/工具调用预算上限，但任务尚未完成。请从当前进度继续完成剩余部分：" +
+          "先复核已完成的操作与当前状态，不要重复已完成步骤，必要时改用更高效的方式，最后给出完整、可核对的摘要。",
+        opts,
+      );
+      outcome = {
+        ...continued,
+        steps: first.steps + continued.steps,
+        toolCalls: first.toolCalls + continued.toolCalls,
+        artifacts: [...new Set([...first.artifacts, ...continued.artifacts])],
+        summary: continued.summary || first.summary,
+      };
+    }
+    return outcome;
+  };
+
   return {
     name: DELEGATE_TASK_TOOL_NAME,
     description:
@@ -610,7 +761,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
       "简单且低噪声、几秒内能自己做完的问答/读少量文件/短命令直接自己做，不要委派；需要大量探索、日志/结果分析、多步骤改动、长耗时批量命令或多套测试时用本工具。" +
       "mode=research 表示只读调研（默认，可一次并行派发多个；只有 read/搜索工具，没有 bash，不能运行 ls/cat/ps/脚本等命令）；" +
       "任务需要运行 shell 命令、查看目录/进程或修改文件时必须用 mode=execute；" +
-      "execute 默认全局串行，若多个执行任务写入范围互不重叠，可分别声明 writeScopes（相对工作区的文件/目录路径）实现并行；" +
+      "execute 默认全局串行，若多个执行任务写入范围互不重叠，可分别声明 writeScopes（相对工作区的文件/目录路径）实现并行，worker 的写入会被硬限制在声明范围内；" +
       "tier=strong 可升级用强模型执行（默认 fast 用执行模型）。" +
       "取消某个后台子任务可传 cancelWorker=<workerId>。" +
       "task 必须自包含：写清目标、背景、约束、允许改动的范围、验收标准和期望输出；不要假设子代理知道当前对话。" +
@@ -690,33 +841,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         return failWith("INVALID_ARGS", error instanceof Error ? error.message : String(error));
       }
       if (cancelWorker) {
-        const pending = [...pendingBackground].find((item) => item.workerId === cancelWorker);
-        const targetSession = sessions.get(cancelWorker);
-        if (!pending && !targetSession) {
-          return failWith("NOT_FOUND", `子任务 ${cancelWorker} 不存在或已结束。`);
-        }
-        if (pending) {
-          pending.cancelled = true;
-          pending.controller.abort();
-          pendingBackground.delete(pending);
-          options.onBackgroundEnd?.({ workerId: cancelWorker, status: "interrupted" });
-        }
-        if (targetSession?.controller) {
-          targetSession.controller.abort();
-        } else if (!pending) {
-          return { ok: true, content: `子任务 ${cancelWorker} 当前没有在运行。`, meta: { delegate: { workerId: cancelWorker, status: "done" } } };
-        }
-        options.logger?.({
-          event: "subagent.cancel",
-          ...(options.botId ? { botId: options.botId } : {}),
-          parentTurnId: ctx.turnId,
-          workerId: cancelWorker,
-        });
-        return {
-          ok: true,
-          content: `已取消子任务 ${cancelWorker}；其余任务和本回合不受影响。`,
-          meta: { delegate: { workerId: cancelWorker, status: "error", cancelled: true } },
-        };
+        return cancelWorkerInternal(cancelWorker);
       }
       if (!task) return failWith("INVALID_ARGS", "task must be a non-empty string");
       if (task.length > DELEGATE_MAX_TASK_CHARS) {
@@ -774,6 +899,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             mode,
             systemPrompt,
             parentTurnId: ctx.turnId,
+            writeScopes: mode === "execute" ? [...writeScopes] : [],
             maxSteps,
             maxToolCalls,
             maxContextChars,
@@ -799,6 +925,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           running: false,
           background,
           writeScopes,
+          autoContinues: 0,
         };
         sessions.set(workerId, session);
       }
@@ -933,6 +1060,16 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           // 持久化失败不阻断后台任务
         }
         let backgroundStatus: DelegateBackgroundEnd["status"] = "error";
+        let backgroundEnded = false;
+        const notifyBackgroundEnd = (status: DelegateBackgroundEnd["status"]): void => {
+          if (backgroundEnded) return;
+          backgroundEnded = true;
+          try {
+            options.onBackgroundEnd?.({ workerId, status });
+          } catch {
+            // ignore
+          }
+        };
         const statusText = (status: WorkerOutcome["status"]): string =>
           status === "done"
             ? "已完成"
@@ -943,7 +1080,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
                 : "执行失败";
         pending.done = (async () => {
           try {
-            const outcome = await runSession(backgroundSession, prompt, {
+            const outcome = await runWithAutoContinue(backgroundSession, prompt, {
               parentSignal: bgController.signal,
               useResearchSlot,
               callId: ctx.callId,
@@ -952,9 +1089,11 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             backgroundStatus = outcome.status;
             finishLog(outcome, outcome.status, 0);
             if (pending.cancelled) {
+              notifyBackgroundEnd("interrupted");
               pending.resultText = `[后台子任务结果] 子任务 ${workerId} 已被取消。`;
               return;
             }
+            notifyBackgroundEnd(outcome.status);
             const lines = [
               `[后台子任务结果] 子任务 ${workerId}（${mode === "research" ? "只读调研" : "执行"}，模型 ${modelLabel}）${statusText(outcome.status)}` +
                 (outcome.errorCode ? `（${outcome.errorCode}）` : "") +
@@ -992,6 +1131,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             }
           } catch (error) {
             backgroundSession.running = false;
+            notifyBackgroundEnd(pending.cancelled ? "interrupted" : "error");
             pending.resultText =
               `[后台子任务结果] 子任务 ${workerId} 执行失败：` +
               (error instanceof Error ? error.message : String(error));
@@ -1005,13 +1145,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           } finally {
             ctx.signal.removeEventListener("abort", onMainAbort);
             if (mode === "execute") releaseExecute(workerId);
-            if (!pending.cancelled) {
-              try {
-                options.onBackgroundEnd?.({ workerId, status: backgroundStatus });
-              } catch {
-                // ignore
-              }
-            }
+            notifyBackgroundEnd(backgroundStatus);
           }
         })();
         pendingBackground.add(pending);
@@ -1032,7 +1166,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
       session.running = true;
       let outcome: WorkerOutcome;
       try {
-        outcome = await runSession(session, prompt, {
+        outcome = await runWithAutoContinue(session, prompt, {
           parentSignal: ctx.signal,
           useResearchSlot: !isContinuation && mode === "research",
           callId: ctx.callId,
@@ -1049,6 +1183,9 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         sessions.delete(workerId);
       }
       return formatOutcome(outcome);
+    },
+    cancelWorker(workerId: string): boolean {
+      return cancelWorkerInternal(workerId).ok;
     },
     async waitForBackground(signal: AbortSignal): Promise<string | null> {
       if (pendingBackground.size === 0) return null;

@@ -46,6 +46,7 @@ export {
   createJobTools,
   inspectWorkspaceJobs,
   markWorkspaceJobNotified,
+  stopWorkspaceJob,
   JOB_LIST_TOOL_NAME,
   JOB_OUTPUT_TOOL_NAME,
   JOB_START_TOOL_NAME,

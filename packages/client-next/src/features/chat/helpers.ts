@@ -8,6 +8,22 @@ export type PendingAttachment = AttachmentView & {
   previewUrl?: string;
 };
 
+/** 护栏/门禁类拦截错误：是可引导的模型误操作，不是执行故障，UI 用警告而非红色错误展示。 */
+const GUARDRAIL_ERROR_CODES = new Set([
+  "DELEGATE_REQUIRED",
+  "DELEGATE_BUSY",
+  "DELEGATE_CONTINUATION_LIMIT",
+  "SKILL_WRAPPER_PREFERRED",
+  "SKILL_SCRIPT_PREFERRED",
+  "SKILL_PREFLIGHT_REQUIRED",
+  "WRITE_SCOPE_VIOLATION",
+  "BACKGROUND_UNSUPPORTED",
+]);
+
+export function isGuardrailErrorCode(code: string | undefined): boolean {
+  return Boolean(code && GUARDRAIL_ERROR_CODES.has(code));
+}
+
 export const MAX_ATTACHMENTS = 8;
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 export const INPUT_HISTORY_LIMIT = 100;

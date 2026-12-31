@@ -12,6 +12,7 @@ import {
   type ExecutionRoundGroup,
 } from "../../core/legacy/index.ts";
 import { Badge, Spinner, cn } from "../../ui/kit/index.ts";
+import { isGuardrailErrorCode } from "./helpers.ts";
 
 function formatDuration(seconds: number): string {
   if (seconds < 60) return `${seconds} 秒`;
@@ -103,7 +104,8 @@ function ToolDataTable({ data }: { data: ToolDataView }) {
 /** 单步工具调用：轮次内单行摘要，点击展开参数、输出与子代理步骤。 */
 function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
   const running = tool.state === "running";
-  const failed = tool.state === "error";
+  const guardrail = tool.state === "error" && isGuardrailErrorCode(tool.errorCode);
+  const failed = tool.state === "error" && !guardrail;
   const seconds = useStepSeconds(running);
   const summary = tool.summary?.trim() ?? "";
   const preview = tool.preview?.trim() ?? "";
@@ -112,10 +114,17 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
   const hasDetail = Boolean(summary || preview || tool.data || (tool.steps && tool.steps.length > 0));
   const [open, setOpen] = useState(false);
   const [userToggled, setUserToggled] = useState(false);
+  const stepsRef = useRef<HTMLDivElement | null>(null);
   // 子代理刚开始执行出步骤时自动展开，让用户能看到实时进度（用户手动收起后不再抢回）
   useEffect(() => {
     if (running && (tool.steps?.length ?? 0) > 0 && !userToggled) setOpen(true);
   }, [running, tool.steps?.length, userToggled]);
+  // 子代理运行中自动跟随最新步骤，避免长步骤列表停在顶部看不到新进度
+  useEffect(() => {
+    if (running && open && stepsRef.current) {
+      stepsRef.current.scrollTop = stepsRef.current.scrollHeight;
+    }
+  }, [running, open, tool.steps?.length]);
   const expanded = hasDetail && open;
   const argsLabel =
     tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_")
@@ -147,6 +156,8 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
             <Spinner size={11} />
           ) : failed ? (
             <AlertCircle size={12} className="text-[var(--danger)]" />
+          ) : guardrail ? (
+            <AlertCircle size={12} className="text-[var(--warning)]" />
           ) : (
             <Check size={12} className="text-[var(--success)]" />
           )}
@@ -189,6 +200,10 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
             <span className="font-medium text-[var(--danger)]">
               {tool.errorCode ? toolErrorLabel(tool.errorCode) : "失败"}
             </span>
+          ) : guardrail ? (
+            <span className="font-medium text-[var(--warning)]">
+              {tool.errorCode ? toolErrorLabel(tool.errorCode) : "已拦截"}
+            </span>
           ) : tool.steps && tool.steps.length > 0 ? (
             <span>子代理 {tool.steps.length} 步</span>
           ) : null}
@@ -217,17 +232,23 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
               <div
                 className={cn(
                   "text-[10px] font-medium uppercase tracking-wide",
-                  failed ? "text-[var(--danger)]" : "text-[var(--text-3)]",
+                  failed
+                    ? "text-[var(--danger)]"
+                    : guardrail
+                      ? "text-[var(--warning)]"
+                      : "text-[var(--text-3)]",
                 )}
               >
-                {failed ? "错误输出" : "输出"}
+                {failed ? "错误输出" : guardrail ? "拦截说明与改法" : "输出"}
               </div>
               <pre
                 className={cn(
                   "thin-scroll mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-md border px-2 py-1.5 font-mono text-[10.5px] leading-4 text-[var(--text-2)]",
                   failed
                     ? "border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-[color-mix(in_srgb,var(--danger)_7%,var(--surface-1))]"
-                    : "border-[var(--hairline)] bg-[var(--surface-1)]",
+                    : guardrail
+                      ? "border-[color-mix(in_srgb,var(--warning)_25%,transparent)] bg-[color-mix(in_srgb,var(--warning)_7%,var(--surface-1))]"
+                      : "border-[var(--hairline)] bg-[var(--surface-1)]",
                 )}
               >
                 {preview}
@@ -240,7 +261,7 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
               <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-3)]">
                 子代理步骤 · {tool.steps.length}
               </div>
-              <div className="mt-1 flex flex-col gap-1">
+              <div ref={stepsRef} className="thin-scroll mt-1 flex max-h-56 flex-col gap-1 overflow-y-auto">
                 {tool.steps.map((step, stepIndex) => (
                   <div
                     key={stepIndex}

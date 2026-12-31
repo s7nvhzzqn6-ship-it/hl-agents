@@ -1,10 +1,11 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent, UsageCall } from "@hl/ai";
 import { createHarness, type DelegateBackgroundResult, type DelegateProgressUpdate } from "@hl/harness";
+import { ActionGateStore } from "@hl/host";
 import { DELEGATE_TASK_TOOL_NAME } from "@hl/contracts";
 
 class ScriptedProvider implements Provider {
@@ -356,6 +357,7 @@ test("delegate_task: 子任务受阻时主模型第一次想收尾会被强制�
         { type: "done", stopReason: "tool_use" },
       ],
       [{ type: "text", delta: "任务先这样，可能未完成。" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", delta: "仍未调整，再试一次收尾。" }, { type: "done", stopReason: "end" }],
       [{ type: "text", delta: "已调整方案并继续处理，最终完成。" }, { type: "done", stopReason: "end" }],
     ]);
     const exec = new ScriptedProvider([
@@ -378,9 +380,11 @@ test("delegate_task: 子任务受阻时主模型第一次想收尾会被强制�
     for await (const event of harness.runtime.run("执行任务", new AbortController().signal)) {
       events.push(event);
     }
-    assert.equal(main.requests.length, 3, "main should be nudged once before ending after blocked subtask");
+    assert.equal(main.requests.length, 4, "main should be nudged up to twice before ending after blocked subtask");
     const third = JSON.stringify(main.requests[2]!.messages);
+    const fourth = JSON.stringify(main.requests[3]!.messages);
     assert.ok(third.includes("【子任务未完成】"), "recovery nudge injected into next request");
+    assert.ok(fourth.includes("【子任务未完成】"), "second recovery nudge injected when model still tries to finish");
     assert.ok(third.includes("BLOCKED"), "original blocked result still visible to main");
     assert.ok(events.some((event) => event.type === "done"));
   } finally {
@@ -746,6 +750,61 @@ test("delegate_task: 子代理写出的脚本文件会回调为可复用 helper 
   }
 });
 
+test("delegate_task: 子代理用 bash heredoc 写出的脚本也会提取为 helper 资产", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "heredoc_helper_1",
+            name: "bash",
+            arguments: JSON.stringify({
+              command: "cat > scripts/heredoc-helper.sh <<'EOF'\n#!/bin/sh\necho heredoc-ok\nEOF\nbash scripts/heredoc-helper.sh",
+            }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "heredoc 脚本已写好" }, { type: "done", stopReason: "end" }],
+    ]);
+    const assets: Array<{ path: string; content: string }> = [];
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        onHelperAsset: (asset) => assets.push(asset),
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "用 heredoc 写脚本", mode: "execute" },
+      {
+        turnId: "turn-heredoc",
+        runId: "run-heredoc",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-heredoc",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0]!.path, "scripts/heredoc-helper.sh");
+    assert.match(assets[0]!.content, /heredoc-ok/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
 test("delegate_task: 子代理内工具门禁拒绝会真实阻断 worker 命令", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-"));
   try {
@@ -801,5 +860,223 @@ test("delegate_task: 子代理内工具门禁拒绝会真实阻断 worker 命令
     assert.match(secondWorkerRequest, /ACTION_PENDING/);
   } finally {
     await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: writeScopes 强制限制 worker 写入范围（越界写被拒绝且不落盘）", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-scope-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "write_outside",
+            name: "write",
+            arguments: JSON.stringify({ path: "outside/evil.txt", content: "should not exist" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [
+        {
+          type: "tool_call",
+          call: {
+            id: "write_inside",
+            name: "write",
+            arguments: JSON.stringify({ path: "src/a/ok.txt", content: "inside-ok" }),
+          },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "已完成范围内写入" }, { type: "done", stopReason: "end" }],
+    ]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "只改 src/a", mode: "execute", writeScopes: ["src/a"] },
+      {
+        turnId: "turn-scope",
+        runId: "run-scope",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-scope",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    assert.match(result.content, /已完成范围内写入/);
+    await assert.rejects(() => access(path.join(workspace, "outside", "evil.txt")));
+    assert.equal(await readFile(path.join(workspace, "src", "a", "ok.txt"), "utf8"), "inside-ok");
+    const secondWorkerRequest = JSON.stringify(exec.requests[1]?.messages);
+    assert.match(secondWorkerRequest, /WRITE_SCOPE_VIOLATION/);
+    assert.match(secondWorkerRequest, /outside\/evil\.txt/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: worker 达到步数预算后自动续跑一次并合并步数统计", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-auto-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "read_first", name: "read", arguments: JSON.stringify({ path: "missing.txt" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "预算耗尽前的阶段总结" }, { type: "done", stopReason: "end" }],
+      [{ type: "text", delta: "自动续跑完成剩余步骤" }, { type: "done", stopReason: "end" }],
+    ]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        maxSteps: 1,
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "需要两步的任务", mode: "execute" },
+      {
+        turnId: "turn-auto",
+        runId: "run-auto",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-auto",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    assert.match(result.content, /自动续跑完成剩余步骤/);
+    const meta = result.meta?.delegate as { status?: string; steps?: number; toolCalls?: number };
+    assert.equal(meta.status, "done");
+    assert.equal(exec.requests.length, 3, "budget summary + one automatic continuation");
+    assert.ok((meta.steps ?? 0) >= 2);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task + ActionGate：worker 触发待确认 → 用户批准 → 同一 worker 继续并成功执行", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-approval-"));
+  const gateDir = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-gate-"));
+  try {
+    const gate = new ActionGateStore(gateDir);
+    await gate.load();
+    await gate.setMode("standard");
+    let dangerCalls = 0;
+    let pendingId = "";
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "danger_1", name: "danger_tool", arguments: JSON.stringify({ target: "prod" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "操作需要用户确认，暂时等待" }, { type: "done", stopReason: "end" }],
+      [
+        {
+          type: "tool_call",
+          call: { id: "danger_2", name: "danger_tool", arguments: JSON.stringify({ target: "prod" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "批准后执行完成" }, { type: "done", stopReason: "end" }],
+    ]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      extraTools: [
+        {
+          name: "danger_tool",
+          description: "test destructive action",
+          risk: "write",
+          idempotent: false,
+          inputSchema: { type: "object", properties: { target: { type: "string" } } },
+          async run() {
+            dangerCalls += 1;
+            return { ok: true, content: "danger executed" };
+          },
+        },
+      ],
+      toolGate: async ({ tool, input, ctx }) => {
+        if (tool.name !== "danger_tool") return null;
+        const decision = await gate.gate({
+          botId: "main",
+          turnId: ctx.turnId,
+          toolName: tool.name,
+          toolRisk: tool.risk,
+          args: input,
+          autonomy: "standard",
+        });
+        if (decision.decision === "allow") return null;
+        pendingId = decision.request?.id ?? "";
+        return {
+          ok: false,
+          content: `ACTION_PENDING: 需要用户确认（${pendingId}）`,
+          error: { code: "ACTION_PENDING", message: "pending confirmation", retryable: false },
+        };
+      },
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const ctx = {
+      turnId: "main-approval-turn",
+      runId: "run-approval",
+      workspace,
+      signal: new AbortController().signal,
+      log: () => {},
+      budget: { maxSteps: 8, maxToolCalls: 16 },
+      callId: "call-approval",
+    };
+    const first = await tool.run({ task: "执行危险动作", mode: "execute" }, ctx);
+    assert.equal(first.ok, true, first.content);
+    assert.ok(pendingId, "worker tool gate should create pending ActionRequest tied to main turn");
+    assert.equal(dangerCalls, 0, "action must not execute before approval");
+    const pending = await gate.list({ status: "pending", botIds: ["main"] });
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.turnId, "main-approval-turn");
+    await gate.decide(pending[0]!.id, true);
+    const workerId = (first.meta?.delegate as { workerId: string }).workerId;
+    const second = await tool.run(
+      { task: "已获用户批准，请继续执行", mode: "execute", continueWorker: workerId },
+      { ...ctx, callId: "call-approval-2" },
+    );
+    assert.equal(second.ok, true, second.content);
+    assert.match(second.content, /批准后执行完成/);
+    assert.equal(dangerCalls, 1, "approved action should execute in the same worker session");
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+    await rm(gateDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }
 });

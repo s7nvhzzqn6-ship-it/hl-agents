@@ -114,6 +114,8 @@ interface Ctx {
   proposalView(record: FactProposalRecord): FactProposalView;
   modelEntry(name: string): ModelEntry;
   providerFor(entry: ModelEntry): Provider;
+  /** 未显式配置整理模型时优先使用全局执行模型（辅助任务模型路由） */
+  auxiliaryModelFor?(primaryName?: string): { entry: ModelEntry; provider: Provider } | undefined;
 }
 
 const tidyRunning = new Set<string>();
@@ -1465,12 +1467,16 @@ export const memoryApi = {
         this.categories.list(botId),
       ]);
       const profile = (state as StateRef & { profile?: { model?: string } }).profile;
-      const modelName = file.config.model.trim() || profile?.model || "";
-      const entry = this.modelEntry(modelName);
+      const configuredModel = file.config.model.trim();
+      const auxiliary = configuredModel ? undefined : this.auxiliaryModelFor?.(profile?.model);
+      const entry = configuredModel
+        ? this.modelEntry(configuredModel)
+        : auxiliary?.entry ?? this.modelEntry(profile?.model ?? "");
+      const provider = auxiliary?.provider ?? this.providerFor(entry);
       let text = "";
       let usage: Usage | undefined;
       const callAt = Date.now();
-      for await (const event of this.providerFor(entry).complete({
+      for await (const event of provider.complete({
         model: entry.model,
         messages: buildTidyMessages({
           pending,

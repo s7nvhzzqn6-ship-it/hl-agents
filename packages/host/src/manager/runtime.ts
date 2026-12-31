@@ -313,6 +313,8 @@ export interface RuntimeCtx {
     botId: string,
     end: import("@hl/harness").DelegateBackgroundEnd,
   ): void | Promise<void>;
+  /** 注册当前 runtime 的后台子任务取消入口（按 Bot） */
+  registerDelegateCancel?(botId: string, cancel: (workerId: string) => boolean): void;
   /** 群聊等活跃回合可临时接管本 Bot 的工具审批路由 */
   toolApprovalHandlerFor?(botId: string): ((tool: string, risk: string, input: unknown) => Promise<boolean>) | undefined;
   /** 群聊回合只注入只读知识类协作工具，不含委派/自动化/管理/私有状态写入 */
@@ -1291,6 +1293,9 @@ export function createRuntime(ctx: RuntimeCtx, options: RuntimeOptions): AgentRu
     );
     const systemPrompt = ctx.promptCache.get(promptKey, () => buildSystemPrompt(harnessOptions));
     const harness = createHarness({ ...harnessOptions, systemPromptOverride: systemPrompt });
+    if (!roomMode && harness.cancelDelegateWorker) {
+      ctx.registerDelegateCancel?.(botId, harness.cancelDelegateWorker);
+    }
     mainRuntime = harness.runtime;
     harness.runtime.setModel(entry.model);
     harness.runtime.setReasoningEffort(reasoningEffort);

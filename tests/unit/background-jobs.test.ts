@@ -1,5 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +12,7 @@ import {
   JOB_LIST_TOOL_NAME,
   JOB_WAIT_TOOL_NAME,
   markWorkspaceJobNotified,
+  resolveWindowsBash,
   type JobFinishedInfo,
 } from "@hl/harness";
 
@@ -182,4 +185,82 @@ test("job_*：remote/节点工作区通过远端执行器启动并读取状态",
   assert.equal(state.ok, true, state.content);
   assert.ok(state.content.includes("已完成"), state.content);
   assert.ok(state.content.includes("remote-job-ok"), state.content);
+});
+
+test("job_*：remote 路径经真实远端 shell（Git Bash 模拟远端）在远端工作区后台执行并读取输出", async () => {
+  const bashPath = resolveWindowsBash();
+  if (!bashPath) return;
+  const workspaceHost = await mkdtemp(path.join(os.tmpdir(), "hl-remote-jobs-"));
+  const posixWorkspace =
+    "/" + workspaceHost[0]!.toLowerCase() + workspaceHost.slice(2).replace(/\\/g, "/");
+  const runRemoteShell = (command: string, timeoutMs = 15_000): Promise<{
+    code: number | null;
+    stdout: string;
+    stderr: string;
+    timedOut: boolean;
+  }> =>
+    new Promise((resolve) => {
+      const child = spawn(
+        bashPath,
+        ["--noprofile", "--norc", "-c", `cd '${posixWorkspace}' && ${command}`],
+        { windowsHide: true },
+      );
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, timeoutMs);
+      timer.unref?.();
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr, timedOut });
+      });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        resolve({ code: 1, stdout, stderr: stderr + error.message, timedOut });
+      });
+    });
+  const execRemote = async (
+    command: string,
+    opts: { cwd?: string; timeoutMs?: number },
+  ) => await runRemoteShell(command, (opts.timeoutMs ?? 15_000) + 5_000);
+  try {
+    const tools = createJobTools({
+      workspace: posixWorkspace,
+      workspaceEnv: "remote",
+      allowBash: true,
+      execRemote,
+    });
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    const start = byName.get("job_start");
+    const wait = byName.get("job_wait");
+    assert.ok(start && wait);
+    const ctx = {
+      turnId: "turn-remote-bash",
+      runId: "run-remote-bash",
+      workspace: posixWorkspace,
+      signal: new AbortController().signal,
+      log: () => {},
+      budget: { maxSteps: 6, maxToolCalls: 12 },
+      callId: "call-remote-bash",
+    };
+    const started = await start.run({ command: "echo remote-bash-start; sleep 1; echo remote-bash-done" }, ctx);
+    assert.equal(started.ok, true, started.content);
+    const jobId = (started.meta as { jobId?: string } | undefined)?.jobId;
+    assert.ok(jobId);
+    const waited = await wait.run({ jobId, timeout_ms: 15_000 }, ctx);
+    assert.equal(waited.ok, true, waited.content);
+    assert.equal((waited.meta as { exitCode?: number } | undefined)?.exitCode, 0);
+    assert.ok(waited.content.includes("remote-bash-done"), waited.content);
+  } finally {
+    await rm(workspaceHost, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
 });

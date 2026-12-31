@@ -67,6 +67,35 @@ export interface ToolView {
 }
 
 
+/** 后台命令任务视图（统一后台任务面板使用） */
+export interface BackgroundJobView {
+  jobId: string;
+  command: string;
+  status: "running" | "done" | "failed";
+  exitCode?: number;
+  stopped?: boolean;
+  notified: boolean;
+  createdAt: number;
+  environment: string;
+}
+
+/** 后台执行子代理视图（来自持久化的 running/终态记录） */
+export interface BackgroundWorkerView {
+  workerId: string;
+  mode: string;
+  tier: string;
+  model: string;
+  task: string;
+  status: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface BackgroundTasksView {
+  jobs: BackgroundJobView[];
+  workers: BackgroundWorkerView[];
+}
+
 /** 从工具 meta 解析子代理步骤快照；结构不合法时返回 undefined */
 export interface TurnFileView {
   name: string;

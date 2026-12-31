@@ -5,6 +5,7 @@ import type {
   LearningAuditView,
   LearningDeadLetterView,
   LearningHelperAssetView,
+  LearningSkillDraftView,
   LearningImprovementView,
   LearningPreferenceView,
   LearningPromotionView,
@@ -14,7 +15,7 @@ import type {
   LearningTraceDetailView,
   LearningTraceView,
 } from "@hl/contracts";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from "../../../ui/kit/index.ts";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "../../../ui/kit/index.ts";
 import { ConfirmDialog } from "../../../ui/overlays/index.ts";
 import { formatDateTime } from "../helpers/botHelpers.ts";
 import { errorLabel } from "../helpers/toolLabels.ts";
@@ -131,6 +132,146 @@ export function LearningCapabilityGaps({
         </div>
       )}
     </SectionCard>
+  );
+}
+
+export function LearningSkillDrafts({
+  items,
+  busy = false,
+  onSave,
+  onApprove,
+  onDismiss,
+}: {
+  items: LearningSkillDraftView[];
+  busy?: boolean;
+  onSave: (
+    id: string,
+    input: { name: string; description: string; triggers: string[]; body: string },
+  ) => void;
+  onApprove: (
+    id: string,
+    input: { name: string; description: string; triggers: string[]; body: string },
+  ) => void;
+  onDismiss: (id: string) => void;
+}) {
+  const pending = items.filter((item) => item.status === "pending");
+  const recentResolved = items
+    .filter((item) => item.status !== "pending")
+    .slice(0, 3);
+  return (
+    <SectionCard
+      title="技能草稿"
+      hint="能力缺口重复出现后自动生成；可编辑正文后发布为自建技能，或忽略"
+      count={pending.length}
+    >
+      {pending.length === 0 && recentResolved.length === 0 ? (
+        <EmptyLine text="暂无技能草稿。能力缺口重复出现会自动生成待确认草稿。" />
+      ) : (
+        <div className="space-y-2">
+          {pending.map((draft) => (
+            <SkillDraftEditor
+              key={draft.id}
+              draft={draft}
+              busy={busy}
+              onSave={onSave}
+              onApprove={onApprove}
+              onDismiss={onDismiss}
+            />
+          ))}
+          {recentResolved.length > 0 ? (
+            <div className="text-[11px] text-[var(--text-3)]">
+              最近处理：
+              {recentResolved
+                .map(
+                  (draft) =>
+                    `${draft.name}（${draft.status === "approved" ? "已发布" + (draft.skill ? " → " + draft.skill : "") : "已忽略"}）`,
+                )
+                .join("；")}
+            </div>
+          ) : null}
+        </div>
+      )}
+    </SectionCard>
+  );
+}
+
+function SkillDraftEditor({
+  draft,
+  busy,
+  onSave,
+  onApprove,
+  onDismiss,
+}: {
+  draft: LearningSkillDraftView;
+  busy: boolean;
+  onSave: (id: string, input: { name: string; description: string; triggers: string[]; body: string }) => void;
+  onApprove: (id: string, input: { name: string; description: string; triggers: string[]; body: string }) => void;
+  onDismiss: (id: string) => void;
+}) {
+  const [name, setName] = useState(draft.name);
+  const [description, setDescription] = useState(draft.description);
+  const [triggers, setTriggers] = useState(draft.triggers.join("、"));
+  const [body, setBody] = useState(draft.body);
+  const input = () => ({
+    name: name.trim(),
+    description: description.trim(),
+    triggers: triggers
+      .split(/[、,，\n]/)
+      .map((item) => item.trim())
+      .filter(Boolean),
+    body,
+  });
+  return (
+    <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone="warning">待确认草稿</Badge>
+        {draft.assets && draft.assets.length > 0 ? (
+          <Badge tone="info">附带 {draft.assets.length} 个资产</Badge>
+        ) : null}
+      </div>
+      <div className="mt-2 grid gap-2">
+        <Input
+          aria-label="技能名"
+          value={name}
+          disabled={busy}
+          onChange={(event) => setName(event.target.value)}
+          placeholder="技能名（小写英文/数字/点/下划线/连字符）"
+        />
+        <Input
+          aria-label="技能描述"
+          value={description}
+          disabled={busy}
+          onChange={(event) => setDescription(event.target.value)}
+          placeholder="技能描述"
+        />
+        <Input
+          aria-label="触发条件"
+          value={triggers}
+          disabled={busy}
+          onChange={(event) => setTriggers(event.target.value)}
+          placeholder="触发条件（用顿号或逗号分隔）"
+        />
+        <textarea
+          aria-label="技能正文"
+          value={body}
+          disabled={busy}
+          onChange={(event) => setBody(event.target.value)}
+          rows={9}
+          className="w-full resize-y rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-1.5 font-mono text-[11.5px] leading-5 text-[var(--text-1)] outline-none focus:border-[var(--accent)] disabled:opacity-50"
+        />
+        <div className="flex flex-wrap gap-2">
+          <Button size="xs" variant="ghost" disabled={busy} onClick={() => onSave(draft.id, input())}>
+            保存修改
+          </Button>
+          <Button size="xs" disabled={busy} onClick={() => onApprove(draft.id, input())}>
+            发布技能
+          </Button>
+          <Button size="xs" variant="ghost" disabled={busy} onClick={() => onDismiss(draft.id)}>
+            忽略
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }
 

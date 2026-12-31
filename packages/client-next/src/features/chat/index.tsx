@@ -48,6 +48,7 @@ import {
   botStatusDotClass,
   botStatusText,
 } from "./components.tsx";
+import { BackgroundTasksPanel } from "./background-tasks.tsx";
 import { ChatComposer } from "./composer.tsx";
 import type { ArtifactRef } from "./content/artifacts.ts";
 import { errorMessage, isDelegationShadowTurn, isSystemInputTurn } from "./helpers.ts";
@@ -433,6 +434,7 @@ function ChatSession({
               </div>
               <div className="composer-dock shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-4">
                 <div className="w-full space-y-2.5">
+                  <BackgroundTasksPanel botId={bot.id} />
                   {approvals.length > 0 ? (
                     <div className="thin-scroll max-h-[38dvh] space-y-2 overflow-y-auto sm:max-h-64">
                       {approvals.map((approval) => (

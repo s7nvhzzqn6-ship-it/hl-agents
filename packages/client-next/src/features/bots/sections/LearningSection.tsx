@@ -27,6 +27,7 @@ import {
   LearningDiagnosis,
   LearningHelperAssets,
   LearningImprovements,
+  LearningSkillDrafts,
   LearningPreferences,
   LearningPromotions,
   LearningRules,
@@ -317,12 +318,39 @@ export function LearningSection({ botId, models }: { botId: string; models: stri
                         <span>平均 {stat.avgSteps} 步</span>
                         <span>{stat.avgToolCalls} 次工具</span>
                         <span>{(stat.avgDurationMs / 1000).toFixed(1)} 秒</span>
+                        <span>{stat.avgTokens} tokens</span>
+                        {stat.avgCost > 0 ? <span>费用 {stat.avgCost.toFixed(4)}</span> : null}
                         <span>成功率 {Math.round(stat.successRate * 100)}%</span>
                       </div>
                     )}
                   </div>
                 ))}
               </div>
+              {view.effect.comparison.groups && view.effect.comparison.groups.length > 0 ? (
+                <div className="mt-2 space-y-1">
+                  {view.effect.comparison.groups.slice(0, 8).map((group) => (
+                    <div
+                      key={group.kind + ":" + group.id}
+                      className="flex flex-wrap items-center gap-x-3 gap-y-0.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[11px] tabular-nums text-[var(--text-2)]"
+                    >
+                      <span className="font-medium text-[var(--text-1)]">
+                        {group.kind === "rule" ? "规则" : group.kind === "preference" ? "偏好" : "技能"} {group.id}
+                      </span>
+                      <span>使用 {group.with.turns} 轮</span>
+                      <span>
+                        {group.with.avgSteps} 步 / {group.with.avgToolCalls} 工具 /{" "}
+                        {(group.with.avgDurationMs / 1000).toFixed(1)}s / {group.with.avgTokens} tokens / 成功率{" "}
+                        {Math.round(group.with.successRate * 100)}%
+                      </span>
+                      <span className="text-[var(--text-3)]">
+                        未使用 {group.without.turns} 轮：{group.without.avgSteps} 步 /{" "}
+                        {group.without.avgTokens} tokens / 成功率{" "}
+                        {Math.round(group.without.successRate * 100)}%
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </CardContent>
@@ -332,6 +360,13 @@ export function LearningSection({ botId, models }: { botId: string; models: stri
         items={view.capabilityGaps ?? []}
         busy={busy}
         onDismiss={(id) => actionMutation.mutate({ kind: "dismissGap", id })}
+      />
+      <LearningSkillDrafts
+        items={view.skillDrafts ?? []}
+        busy={busy}
+        onSave={(id, input) => actionMutation.mutate({ kind: "saveDraft", id, input })}
+        onApprove={(id, input) => actionMutation.mutate({ kind: "approveDraft", id, input })}
+        onDismiss={(id) => actionMutation.mutate({ kind: "dismissDraft", id })}
       />
       <LearningHelperAssets items={view.helperAssets ?? []} />
       <LearningImprovements items={view.improvements} />

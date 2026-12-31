@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TurnView } from "@hl/contracts";
-import { applyRun } from "./helpers.ts";
+import { applyRun, isGuardrailErrorCode } from "./helpers.ts";
 
 function runningTurn(): TurnView {
   const now = Date.now();
@@ -66,6 +66,15 @@ describe("chat run helpers", () => {
     expect(finished?.state).toBe("done");
     expect(finished?.steps).toHaveLength(2);
     expect(finished?.preview).toBe("测试通过");
+  });
+
+  it("classifies guardrail/blocked tool errors separately from real failures", () => {
+    expect(isGuardrailErrorCode("DELEGATE_REQUIRED")).toBe(true);
+    expect(isGuardrailErrorCode("SKILL_WRAPPER_PREFERRED")).toBe(true);
+    expect(isGuardrailErrorCode("WRITE_SCOPE_VIOLATION")).toBe(true);
+    expect(isGuardrailErrorCode("WRITE_SCOPE_VIOLATION")).toBe(true);
+    expect(isGuardrailErrorCode("EXIT_1")).toBe(false);
+    expect(isGuardrailErrorCode(undefined)).toBe(false);
   });
 
   it("ignores malformed tool_progress updates without crashing", () => {

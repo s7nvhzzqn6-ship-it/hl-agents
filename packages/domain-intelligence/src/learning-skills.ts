@@ -149,15 +149,14 @@ export class SkillPromotionStore {
 }
 
 /**
- * 由能力缺口自动生成一个最小可用的技能草稿：同一缺口重复出现（≥2 次）后创建，
+ * 由能力缺口自动生成待确认的技能草稿（不直接发布为技能）：同一缺口重复出现（≥2 次）后创建，
  * 五段式正文给出触发条件、检查项与验证方式；若宿主提供了相关 helper 脚本资产则一并附带。
- * 后续由复盘/人工继续完善，不阻塞主流程。
+ * 草稿写入 <bot>/learning/skill-drafts.json，由用户在学习页确认/编辑后发布。
  */
 export async function draftSkillFromCapabilityGaps(
   deps: {
     botId: string;
-    learning: Pick<LearningStore, "markCapabilityGapSkillDrafted">;
-    author: SkillAuthor;
+    learning: Pick<LearningStore, "listSkillDrafts" | "upsertSkillDraft">;
     helperAssets?: () => Promise<Array<{ name: string; content: string; path?: string }>>;
     logger?: (event: Record<string, unknown>) => void;
   },
@@ -173,8 +172,12 @@ export async function draftSkillFromCapabilityGaps(
   }>,
 ): Promise<string[]> {
   const created: string[] = [];
+  const existingDrafts = await deps.learning.listSkillDrafts(deps.botId, 100).catch(() => []);
   for (const gap of gaps) {
     if (gap.status !== "open" || gap.draftedSkill || gap.count < 2) continue;
+    if (existingDrafts.some((draft) => draft.gapId === gap.id && draft.status !== "dismissed")) {
+      continue;
+    }
     const name = (gap.suggestedSkill ?? "learned-gap-" + gap.id.slice(-6))
       .toLowerCase()
       .replace(/[^a-z0-9._-]/g, "-")
@@ -205,53 +208,43 @@ export async function draftSkillFromCapabilityGaps(
     let assets: Array<{ name: string; content: string }> | undefined;
     if (deps.helperAssets) {
       const available = await deps.helperAssets().catch(() => []);
-      const keywords = [name, ...gap.summary.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/)]
-        .filter((token) => token.length >= 3)
-        .slice(0, 8);
+      const rawTokens = [name, gap.summary, gap.missingCapability]
+        .join(" ")
+        .toLowerCase()
+        .split(/[^a-z0-9\u4e00-\u9fff]+/)
+        .filter((token) => token.length >= 2)
+        .slice(0, 12);
+      const keywords = [...new Set([name, ...rawTokens])];
       const matched = available
         .filter((asset) => {
-          const haystack = (asset.name + " " + (asset.path ?? "")).toLowerCase();
+          const haystack = (asset.name + " " + (asset.path ?? "") + " " + asset.content).toLowerCase();
           return keywords.some((token) => haystack.includes(token));
         })
         .slice(0, 2);
-      if (matched.length > 0) {
-        assets = matched.map((asset) => ({ name: asset.name, content: asset.content }));
-      }
+      const clean = matched
+        .map((asset) => {
+          const base = asset.name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[^A-Za-z0-9]+/, "");
+          if (!base || !/\.[A-Za-z0-9]+$/.test(base)) return null;
+          return { name: base.slice(0, 64), content: asset.content };
+        })
+        .filter((asset): asset is { name: string; content: string } => asset !== null);
+      if (clean.length > 0) assets = clean;
     }
-    const response = await deps.author({
-      action: "create",
+    const draft = await deps.learning.upsertSkillDraft(deps.botId, {
+      gapId: gap.id,
       name,
       description: gap.summary.slice(0, 200),
       triggers: [gap.summary.slice(0, 60), gap.missingCapability.slice(0, 60)].filter(Boolean),
       body,
       ...(assets ? { assets } : {}),
-    }).catch((error: unknown) => ({
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-      name: undefined,
-    }));
-    if (!response.ok) {
-      // 已有同名技能时视为已沉淀，避免每轮复盘重复尝试
-      if (/already exists|SKILL_CONFLICT/i.test(response.message)) {
-        await deps.learning.markCapabilityGapSkillDrafted(deps.botId, gap.id, name).catch(() => null);
-      }
-      deps.logger?.({
-        event: "web.learning.capability_gap_skill_skipped",
-        botId: deps.botId,
-        gapId: gap.id,
-        skill: name,
-        reason: response.message,
-      });
-      continue;
-    }
-    const finalName = response.name ?? name;
-    await deps.learning.markCapabilityGapSkillDrafted(deps.botId, gap.id, finalName).catch(() => null);
-    created.push(finalName);
+    });
+    created.push(draft.name);
     deps.logger?.({
       event: "web.learning.capability_gap_skill_drafted",
       botId: deps.botId,
       gapId: gap.id,
-      skill: finalName,
+      draftId: draft.id,
+      skill: draft.name,
       assets: assets?.length ?? 0,
     });
   }

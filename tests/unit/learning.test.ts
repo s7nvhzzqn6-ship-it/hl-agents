@@ -303,7 +303,7 @@ test("learning store: records, dedupes, lists and dismisses capability gaps", as
   }
 });
 
-test("learning: 能力缺口重复出现后自动生成技能草稿并附带匹配的 helper 脚本资产", async () => {
+test("learning: 能力缺口重复出现后生成待确认技能草稿（不直接发布）并附带匹配 helper 资产", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-gap-skill-"));
   try {
     const store = new LearningStore(root);
@@ -316,19 +316,13 @@ test("learning: 能力缺口重复出现后自动生成技能草稿并附带匹�
     const first = await store.recordCapabilityGaps("main", "turn-1", [draft]);
     assert.equal(first[0]?.count, 1);
     const createdOne = await draftSkillFromCapabilityGaps(
-      {
-        botId: "main",
-        learning: store,
-        author: async () => {
-          throw new Error("should not author when gap count < 2");
-        },
-      },
+      { botId: "main", learning: store },
       first,
     );
     assert.deepEqual(createdOne, []);
+    assert.equal((await store.listSkillDrafts("main")).length, 0);
 
     const second = await store.recordCapabilityGaps("main", "turn-2", [draft]);
-    const authored: Array<{ name?: string; body?: string; assets?: Array<{ name: string }> }> = [];
     const created = await draftSkillFromCapabilityGaps(
       {
         botId: "main",
@@ -337,36 +331,33 @@ test("learning: 能力缺口重复出现后自动生成技能草稿并附带匹�
           { name: "log-parser-helper.sh", path: "scripts/log-parser-helper.sh", content: "#!/bin/sh\necho parse\n" },
           { name: "unrelated.sh", path: "scripts/unrelated.sh", content: "#!/bin/sh\necho other\n" },
         ],
-        author: async (input) => {
-          authored.push({
-            name: input.name,
-            body: input.body,
-            ...(input.assets ? { assets: input.assets.map((asset) => ({ name: asset.name })) } : {}),
-          });
-          return { ok: true, message: "ok", name: input.name ?? "" };
-        },
       },
       second,
     );
     assert.deepEqual(created, ["log-parser"]);
-    assert.equal(authored.length, 1);
-    assert.match(authored[0]!.body ?? "", /## 触发条件/);
-    assert.match(authored[0]!.body ?? "", /## 验证/);
-    assert.deepEqual(authored[0]!.assets, [{ name: "log-parser-helper.sh" }]);
+    const drafts = await store.listSkillDrafts("main");
+    assert.equal(drafts.length, 1);
+    assert.equal(drafts[0]?.status, "pending");
+    assert.equal(drafts[0]?.name, "log-parser");
+    assert.match(drafts[0]?.body ?? "", /## 触发条件/);
+    assert.match(drafts[0]?.body ?? "", /## 验证/);
+    assert.deepEqual(drafts[0]?.assets?.map((asset) => asset.name), ["log-parser-helper.sh"]);
+    // 草稿未发布前，能力缺口不标记 draftedSkill
     const stored = await store.listCapabilityGaps("main");
-    assert.equal(stored[0]?.draftedSkill, "log-parser");
+    assert.equal(stored[0]?.draftedSkill, undefined);
 
+    const updated = await store.updateSkillDraft("main", drafts[0]!.id, {
+      body: (drafts[0]?.body ?? "") + "\n补充说明",
+    });
+    assert.match(updated?.body ?? "", /补充说明/);
     const again = await draftSkillFromCapabilityGaps(
-      {
-        botId: "main",
-        learning: store,
-        author: async () => {
-          throw new Error("already drafted");
-        },
-      },
-      stored,
+      { botId: "main", learning: store },
+      await store.listCapabilityGaps("main"),
     );
-    assert.deepEqual(again, []);
+    assert.deepEqual(again, [], "pending draft should prevent duplicate drafts");
+    const approved = await store.setSkillDraftStatus("main", drafts[0]!.id, "approved", "log-parser");
+    assert.equal(approved?.status, "approved");
+    assert.equal(approved?.skill, "log-parser");
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

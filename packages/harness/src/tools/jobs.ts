@@ -256,6 +256,64 @@ export async function inspectWorkspaceJobs(workspace: string): Promise<Workspace
   return out.sort((left, right) => left.createdAt - right.createdAt);
 }
 
+/** 从宿主机侧停止工作区里的后台命令任务（供 HTTP API/UI 取消使用）。 */
+export async function stopWorkspaceJob(
+  workspace: string,
+  jobId: string,
+  options: { environment?: WorkspaceEnvironment; wslDistro?: string } = {},
+): Promise<{ stopped: boolean; status?: string; exitCode?: number }> {
+  if (!JOB_ID_RE.test(jobId)) throw new Error("invalid jobId");
+  const dir = path.join(workspace, JOBS_REL_DIR, jobId);
+  const meta = await readMeta(dir);
+  if (!meta) throw new Error(`后台任务不存在：${jobId}`);
+  const exitCode = await readExitCode(dir);
+  if (exitCode !== undefined) {
+    return {
+      stopped: false,
+      status: exitCode === 0 ? "done" : "failed",
+      exitCode,
+    };
+  }
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "stopped.txt"), new Date().toISOString(), "utf8");
+  const pidRaw = await readFile(path.join(dir, meta.pidFile), "utf8").catch(() => "");
+  const pid = Number.parseInt(pidRaw.trim(), 10);
+  const environment = options.environment ?? meta.environment;
+  const distro = options.wslDistro ?? wslDistro();
+  if (environment === "wsl") {
+    if (Number.isFinite(pid) && pid > 0) {
+      spawn("wsl.exe", ["-d", distro, "--exec", "kill", "-TERM", String(pid)], {
+        stdio: "ignore",
+        windowsHide: true,
+      }).unref();
+      setTimeout(() => {
+        spawn("wsl.exe", ["-d", distro, "--exec", "kill", "-KILL", String(pid)], {
+          stdio: "ignore",
+          windowsHide: true,
+        }).unref();
+      }, 2000).unref?.();
+    }
+  } else if (meta.launcherPid) {
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/pid", String(meta.launcherPid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      }).unref();
+    } else {
+      try {
+        process.kill(-meta.launcherPid, "SIGTERM");
+      } catch {
+        try {
+          process.kill(meta.launcherPid, "SIGTERM");
+        } catch {
+          // 进程可能已退出
+        }
+      }
+    }
+  }
+  return { stopped: true, status: "stopping" };
+}
+
 /** 标记遗留任务已经通知过（避免重启后重复唤醒对话）。 */
 export async function markWorkspaceJobNotified(workspace: string, jobId: string): Promise<void> {
   if (!JOB_ID_RE.test(jobId)) return;
