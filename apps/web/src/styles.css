@@ -142,7 +142,10 @@ select {
   contain-intrinsic-size: auto 48px;
 }
 
-/* Markdown 基础排版 */
+/* Markdown 排版：段落、列表、标题、引用、表格清晰分层，避免长回复挤成一坨 */
+.markdown {
+  line-height: 1.72;
+}
 .markdown > :first-child {
   margin-top: 0;
 }
@@ -150,55 +153,121 @@ select {
   margin-bottom: 0;
 }
 .markdown p {
-  margin: 0.4em 0;
+  margin: 0.7em 0;
+}
+.markdown p:empty {
+  display: none;
 }
 .markdown h1,
 .markdown h2,
 .markdown h3,
 .markdown h4 {
-  margin: 0.8em 0 0.4em;
+  margin: 1.15em 0 0.55em;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
+  color: var(--text-1);
+}
+.markdown h1:first-child,
+.markdown h2:first-child,
+.markdown h3:first-child,
+.markdown h4:first-child {
+  margin-top: 0;
 }
 .markdown h1 {
-  font-size: 1.3em;
+  font-size: 1.28em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--hairline);
 }
 .markdown h2 {
-  font-size: 1.18em;
+  font-size: 1.16em;
+  padding-bottom: 0.28em;
+  border-bottom: 1px solid var(--hairline);
 }
 .markdown h3 {
-  font-size: 1.08em;
+  font-size: 1.06em;
+  padding-left: 0.55em;
+  border-left: 3px solid var(--accent);
+  line-height: 1.3;
+}
+.markdown h4 {
+  font-size: 1em;
+  color: var(--text-2);
 }
 .markdown ul,
 .markdown ol {
-  margin: 0.4em 0;
-  padding-left: 1.4em;
+  margin: 0.65em 0;
+  padding-left: 1.45em;
   list-style: revert;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32em;
+}
+.markdown li {
+  margin: 0;
+  padding-left: 0.15em;
+}
+.markdown li::marker {
+  color: var(--text-3);
+  font-weight: 500;
+}
+.markdown li > p {
+  margin: 0.25em 0;
+}
+.markdown li > p:first-child {
+  margin-top: 0;
+}
+.markdown li > p:last-child {
+  margin-bottom: 0;
+}
+.markdown li > ul,
+.markdown li > ol {
+  margin: 0.3em 0 0.15em;
+  gap: 0.2em;
+}
+.markdown li > ul > li::marker {
+  color: var(--text-3);
 }
 .markdown blockquote {
-  margin: 0.5em 0;
-  border-left: 3px solid var(--hairline-strong);
-  padding-left: 0.75em;
+  margin: 0.8em 0;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 55%, var(--hairline));
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface-2));
+  padding: 0.55em 0.85em;
   color: var(--text-2);
 }
+.markdown blockquote > :first-child {
+  margin-top: 0;
+}
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
+.markdown strong {
+  font-weight: 600;
+  color: var(--text-1);
+}
 .markdown code {
-  border-radius: 4px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--text-1) 8%, transparent);
   background: var(--surface-2);
-  padding: 0.1em 0.35em;
+  padding: 0.08em 0.38em;
   font-family: var(--font-mono);
-  font-size: 0.9em;
+  font-size: 0.88em;
 }
 .markdown pre {
-  margin: 0.5em 0;
+  margin: 0.65em 0;
   overflow-x: auto;
   border-radius: var(--radius-md);
   border: 1px solid var(--hairline);
   background: var(--surface-2);
   padding: 0.75em 0.9em;
+  line-height: 1.55;
 }
 .markdown pre code {
+  border: none;
+  border-radius: 0;
   background: transparent;
   padding: 0;
+  font-size: revert;
 }
 .markdown a {
   color: var(--link);
@@ -207,24 +276,52 @@ select {
 }
 .markdown table {
   width: 100%;
-  border-collapse: collapse;
-  margin: 0.5em 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0.7em 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  overflow: hidden;
   font-size: 0.92em;
+  line-height: 1.55;
 }
 .markdown th,
 .markdown td {
-  border: 1px solid var(--hairline);
-  padding: 0.35em 0.55em;
+  border: none;
+  border-bottom: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline);
+  padding: 0.45em 0.65em;
   text-align: left;
+  vertical-align: top;
+}
+.markdown th {
+  background: var(--surface-2);
+  font-weight: 600;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.markdown th:last-child,
+.markdown td:last-child {
+  border-right: none;
+}
+.markdown tbody tr:last-child td {
+  border-bottom: none;
+}
+.markdown tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--text-1) 2.5%, transparent);
 }
 .markdown img {
   max-width: 100%;
   border-radius: var(--radius-md);
 }
 .markdown hr {
-  margin: 0.8em 0;
+  margin: 1em 0;
   border: none;
   border-top: 1px solid var(--hairline);
+}
+.markdown input[type="checkbox"] {
+  margin-right: 0.35em;
+  vertical-align: middle;
 }
 
 /* iOS 软键盘弹起：壳层锁定到 visualViewport，输入区底部收紧 */

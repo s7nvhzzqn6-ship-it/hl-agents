@@ -253,7 +253,22 @@ test("新前端执行过程：子代理步骤与护栏拦截使用警告样式�
           endedAt: now,
           steps: 2,
           user: { id: "u1", role: "user", content: "跑测试并检查护栏", createdAt: now - 12_000 },
-          assistant: { id: "a1", role: "assistant", content: "已改用子代理继续。", createdAt: now },
+          assistant: {
+            id: "a1",
+            role: "assistant",
+            content: [
+              "## 执行结果",
+              "",
+              "设备已恢复，**07 测试例** 全部通过。",
+              "",
+              "- **结果文件**：`liuliangshaixuan/results/007.md`",
+              "- **流程**：步骤 1 清场 PASS，56/56 通过。",
+              "- **收尾**：7 张表已删除干净。",
+              "",
+              "> 结论：全部 PASS。",
+            ].join("\n"),
+            createdAt: now,
+          },
           tools: [
             {
               callId: "call-delegate",
@@ -312,6 +327,37 @@ test("新前端执行过程：子代理步骤与护栏拦截使用警告样式�
     );
     await page.goto(host.baseUrl + "/chats?bot=main", { waitUntil: "domcontentloaded" });
     await page.getByLabel("输入消息").waitFor({ timeout: 15_000 });
+    // 执行结果 Markdown 排版：标题分隔线、列表间距、引用块清晰
+    const markdown = page.locator(".markdown").first();
+    await markdown.getByRole("heading", { name: "执行结果" }).waitFor();
+    await markdown.getByText("结果文件").waitFor();
+    await markdown.getByText("结论：全部 PASS。").waitFor();
+    const mdStyles = await markdown.evaluate((root) => {
+      const scope = globalThis as unknown as {
+        getComputedStyle: (node: unknown) => {
+          borderBottomStyle: string;
+          display: string;
+          rowGap: string;
+          marginTop: string;
+        };
+      };
+      const heading = root.querySelector("h2");
+      const list = root.querySelector("ul");
+      const blockquote = root.querySelector("blockquote");
+      const headingStyle = heading ? scope.getComputedStyle(heading) : null;
+      const listStyle = list ? scope.getComputedStyle(list) : null;
+      const quoteStyle = blockquote ? scope.getComputedStyle(blockquote) : null;
+      return {
+        headingBorder: headingStyle?.borderBottomStyle ?? "",
+        listDisplay: listStyle?.display ?? "",
+        listGap: Number.parseFloat(listStyle?.rowGap ?? "0") || 0,
+        quoteMargin: Number.parseFloat(quoteStyle?.marginTop ?? "0") || 0,
+      };
+    });
+    assert.equal(mdStyles.headingBorder, "solid");
+    assert.equal(mdStyles.listDisplay, "flex");
+    assert.ok(mdStyles.listGap > 0, "列表项应有行间距");
+    assert.ok(mdStyles.quoteMargin > 0, "引用块应有上下间距");
     const section = page.locator('section[aria-label="执行过程"]');
     await section.waitFor({ timeout: 15_000 });
     await section.locator("> button").click();
