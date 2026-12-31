@@ -11,6 +11,10 @@ export interface WorkspaceDiffViewerProps {
   modified: string;
   /** true renders a single unified view instead of two side-by-side editors. */
   inline?: boolean;
+  /** 折叠大段未修改内容，只保留改动附近几行 */
+  collapseUnchanged?: boolean;
+  /** 长行自动换行 */
+  wrap?: boolean;
   className?: string;
 }
 
@@ -18,6 +22,10 @@ const readOnlyExtensions: Extension = [
   EditorState.readOnly.of(true),
   EditorView.editable.of(false),
 ];
+
+const diffPhrases = EditorState.phrases.of({
+  "$ unchanged lines": "$ 行未修改（点击展开）",
+});
 
 function contentAttributes(label: string): Extension {
   return EditorView.contentAttributes.of({
@@ -82,6 +90,8 @@ export function WorkspaceDiffViewer({
   original,
   modified,
   inline = false,
+  collapseUnchanged = false,
+  wrap = false,
   className,
 }: WorkspaceDiffViewerProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -105,7 +115,9 @@ export function WorkspaceDiffViewer({
             getWorkspaceEditorTheme(),
             diffTheme,
             readOnlyExtensions,
+            diffPhrases,
             contentAttributes(`统一差异视图：${path}`),
+            ...(wrap ? [EditorView.lineWrapping] : []),
             unifiedMergeView({
               original,
               highlightChanges: true,
@@ -113,6 +125,9 @@ export function WorkspaceDiffViewer({
               mergeControls: false,
               allowInlineDiffs: true,
               syntaxHighlightDeletions: true,
+              ...(collapseUnchanged
+                ? { collapseUnchanged: { margin: 2, minSize: 2 } }
+                : {}),
             }),
             language.of([]),
           ],
@@ -135,7 +150,9 @@ export function WorkspaceDiffViewer({
             theme,
             diffTheme,
             readOnlyExtensions,
+            diffPhrases,
             contentAttributes(`修改前：${path}`),
+            ...(wrap ? [EditorView.lineWrapping] : []),
             languageA.of([]),
           ],
         },
@@ -146,12 +163,17 @@ export function WorkspaceDiffViewer({
             theme,
             diffTheme,
             readOnlyExtensions,
+            diffPhrases,
             contentAttributes(`修改后：${path}`),
+            ...(wrap ? [EditorView.lineWrapping] : []),
             languageB.of([]),
           ],
         },
         gutter: true,
         highlightChanges: true,
+        ...(collapseUnchanged
+          ? { collapseUnchanged: { margin: 2, minSize: 2 } }
+          : {}),
       });
       applyLanguage = (extension) => {
         merge.a.dispatch({ effects: languageA.reconfigure(extension) });
@@ -180,7 +202,7 @@ export function WorkspaceDiffViewer({
       destroy();
       host.replaceChildren();
     };
-  }, [inline, modified, original, path]);
+  }, [inline, modified, original, path, collapseUnchanged, wrap]);
 
   return (
     <div

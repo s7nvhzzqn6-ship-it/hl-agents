@@ -837,6 +837,11 @@ html.keyboard-open .composer-dock {
   background: var(--surface-2);
   font-family: var(--font-ui);
   font-size: 11px;
+  cursor: pointer;
+}
+.hl-diff-viewer .cm-collapsedLines:hover {
+  color: var(--text-1);
+  background: var(--surface-3);
 }
 /* 主区域差异视图：占满右侧剩余高度，而不是固定高度嵌入窄侧栏 */
 .hl-diff-viewer.hl-diff-viewer-fill {

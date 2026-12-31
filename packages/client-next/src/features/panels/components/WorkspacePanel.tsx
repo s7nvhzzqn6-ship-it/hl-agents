@@ -15,7 +15,7 @@ import { Badge, Button, ErrorState, IconButton, LoadingState } from "../../../ui
 import { ConfirmDialog } from "../../../ui/overlays/index.ts";
 import { useWorkspaceTree } from "../hooks/use-workspace.ts";
 import { baseName, errorMessage, formatBytes } from "../types.ts";
-import { GitChangesPanel } from "./GitChangesPanel.tsx";
+import { GitChangesPanel, GitDiffPane } from "./GitChangesPanel.tsx";
 import { WorkspaceFileViewer, type ViewerFile } from "./WorkspaceFileViewer.tsx";
 
 const TEXT_UPLOAD_EXT = new Set([
@@ -162,6 +162,7 @@ export function WorkspacePanel({
 }) {
   const controller = useWorkspaceTree(botId);
   const [sidebarTab, setSidebarTab] = useState<"files" | "git">("files");
+  const [activeDiffPath, setActiveDiffPath] = useState<string | null>(null);
   const [activeFile, setActiveFile] = useState<ViewerFile | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -202,11 +203,25 @@ export function WorkspacePanel({
     setPendingFile(null);
     setUploadError(null);
     setSidebarTab("files");
+    setActiveDiffPath(null);
     handleDirtyChange(false);
   }, [botId]);
 
-  const changesCount = controller.git?.available ? controller.git.changes.length : 0;
+  const gitChanges = controller.git?.available ? controller.git.changes : [];
+  const changesCount = gitChanges.length;
   const searchMode = controller.query.trim().length > 0;
+
+  // Git 改动页右侧始终展示选中的改动；选中项失效时自动回落到第一项，不额外存一份状态
+  const selectedDiffPath =
+    sidebarTab === "git"
+      ? activeDiffPath && gitChanges.some((change) => change.path === activeDiffPath)
+        ? activeDiffPath
+        : gitChanges[0]?.path ?? null
+      : null;
+  const activeChange = selectedDiffPath
+    ? gitChanges.find((change) => change.path === selectedDiffPath) ?? null
+    : null;
+  const showDiff = selectedDiffPath !== null && activeChange !== null;
 
   async function handleUpload(file: File | undefined): Promise<void> {
     if (!file) return;
@@ -229,12 +244,16 @@ export function WorkspacePanel({
 
   function openEntry(entry: WorkspaceEntryView | { path: string; name: string; size?: number }): void {
     if (!botId) return;
-    if (activeFile?.path === entry.path) return;
+    if (activeFile?.path === entry.path) {
+      setActiveDiffPath(null);
+      return;
+    }
     const file: ViewerFile = { path: entry.path, name: baseName(entry.path), size: entry.size };
     if (dirty || dirtyRef.current) {
       setPendingFile(file);
       return;
     }
+    setActiveDiffPath(null);
     api.prefetchWorkspaceText(botId, entry.path);
     setActiveFile(file);
   }
@@ -354,11 +373,12 @@ export function WorkspacePanel({
         <div className="thin-scroll min-h-0 flex-1 overflow-y-auto py-1">
           {sidebarTab === "git" ? (
             <GitChangesPanel
-              botId={botId}
               git={controller.git}
               gitError={controller.gitError}
               loading={controller.gitLoading}
               onRefresh={controller.refreshGit}
+              selectedPath={selectedDiffPath}
+              onSelect={setActiveDiffPath}
             />
           ) : searchMode ? (
             <div>
@@ -407,15 +427,27 @@ export function WorkspacePanel({
       </div>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <WorkspaceFileViewer
-          botId={botId}
-          file={activeFile}
-          onSaved={() => {
-            controller.refreshGit();
-            onSaved?.();
-          }}
-          onDirtyChange={handleDirtyChange}
-        />
+        <div className={showDiff ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col"}>
+          <WorkspaceFileViewer
+            botId={botId}
+            file={activeFile}
+            onSaved={() => {
+              controller.refreshGit();
+              onSaved?.();
+            }}
+            onDirtyChange={handleDirtyChange}
+          />
+        </div>
+        {showDiff && selectedDiffPath && activeChange ? (
+          <GitDiffPane
+            key={`${botId}:${selectedDiffPath}`}
+            botId={botId}
+            path={selectedDiffPath}
+            mark={activeChange.mark}
+            added={activeChange.added}
+            removed={activeChange.removed}
+          />
+        ) : null}
       </div>
 
       <ConfirmDialog
