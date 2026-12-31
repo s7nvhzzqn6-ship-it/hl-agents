@@ -164,6 +164,79 @@ test("learning: guard rejection repeated twice sets friction signal", async () =
     );
     assert.ok(trace);
     assert.ok(trace.signals.includes("friction"));
+    assert.equal(trace.skillGuardRejections, 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("learning: repeated skill guard rejections generate a pending skill improvement draft", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-skill-friction-"));
+  try {
+    const store = new LearningStore(root);
+    const guardPreview =
+      "SKILL_WRAPPER_PREFERRED: 这条命令命中了已加载技能「device」已覆盖的能力，但用了底层/替代写法。\n" +
+      "技能：device\n" +
+      "检测到禁用写法：adr。\n" +
+      "请优先使用技能提供的封装命令：ndclish / ndopencli";
+    for (let index = 1; index <= 2; index += 1) {
+      const trace = await store.recordTurn("main", {
+        ...turnWithTools([
+          { callId: `c${index}`, name: "bash", state: "error", errorCode: "SKILL_WRAPPER_PREFERRED", preview: guardPreview },
+        ]),
+        id: `turn-skill-guard-${index}`,
+      });
+      assert.ok(trace);
+      assert.deepEqual(trace.skillGuardFriction, [
+        { skill: "device", code: "SKILL_WRAPPER_PREFERRED", count: 1 },
+      ]);
+    }
+    const drafts = await store.listSkillDrafts("main");
+    assert.equal(drafts.length, 1);
+    assert.equal(drafts[0]!.kind, "improve");
+    assert.equal(drafts[0]!.targetSkill, "device");
+    assert.equal(drafts[0]!.name, "device-improve");
+    assert.match(drafts[0]!.description, /门禁误拦/);
+    assert.match(drafts[0]!.body, /## 触发条件/);
+    assert.match(drafts[0]!.body, /adr/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("learning: worker subagent guard rejections are counted for post-task skill reflection", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-learning-friction-"));
+  try {
+    const store = new LearningStore(root);
+    const trace = await store.recordTurn(
+      "main",
+      turnWithTools([
+        {
+          callId: "d1",
+          name: "delegate_task",
+          state: "done",
+          steps: [
+            {
+              name: "bash",
+              state: "error",
+              errorCode: "SKILL_WRAPPER_PREFERRED",
+              preview: "SKILL_WRAPPER_PREFERRED\n技能：device\n检测到禁用写法：adr",
+            },
+            {
+              name: "bash",
+              state: "error",
+              errorCode: "SKILL_SCRIPT_PREFERRED",
+              preview: "SKILL_SCRIPT_PREFERRED\n技能：device",
+            },
+            { name: "bash", state: "done" },
+          ],
+        },
+      ]),
+    );
+    assert.ok(trace);
+    assert.equal(trace.skillGuardRejections, 2);
+    assert.ok(trace.signals.includes("friction"));
+    assert.equal(shouldReflect(trace), true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

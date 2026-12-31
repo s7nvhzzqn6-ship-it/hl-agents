@@ -322,6 +322,16 @@ async function buildDigest(
       "；插话 " +
       trace.steerCount,
     "客观信号：" + (trace.signals.join(", ") || "无"),
+    ...(trace.skillGuardRejections
+      ? [
+          `技能门禁拒绝：${trace.skillGuardRejections} 次（SKILL_WRAPPER_PREFERRED/SKILL_SCRIPT_PREFERRED）` +
+            (trace.skillGuardFriction?.length
+              ? `；明细：${trace.skillGuardFriction
+                  .map((item) => `${item.skill}(${item.code})×${item.count}`)
+                  .join("、")}`
+              : ""),
+        ]
+      : []),
     "客观验证：" + verificationDigest(trace.verification),
     "",
     "用户纠正原文：" + ((trace.corrections ?? []).join(" / ") || "（无）"),
@@ -379,7 +389,7 @@ const SYSTEM_PROMPT = [
   "5. preferences 只在「用户纠正原文/纠正后的完整要求」或本轮被重跑时输出，最多 1 条；用自然语言写可复用的偏好或禁忌，不写命令/路径；没有纠正输出 []。",
   "6. 每条 lessons/rules/preferences 都必须带 evidence：从给定输入逐字摘录的连续原文（4-300 字，不编造、不改写）；没有真实原文依据就不要写。",
   "7. 不要重复当前已生效的自我学习；与用户最新要求冲突时以最新要求为准。近期轨迹显示同类问题重复发生才提炼跨任务根因，偶发问题不泛化；被拒绝/回滚的改进不要原样重复，除非有新证据或明显不同做法。",
-  "8. capabilityGaps 只在轨迹显示反复失败、反复被守卫拒绝、反复写一次性脚本或被迫绕行，说明缺少可复用能力（技能/工具/脚本）时输出，最多 2 条；evidence 必须从给定轨迹/工具输出/摘要中逐字摘录连续原文（4-300 字，不编造、不改写），没有真实原文依据就不要写；suggestedSkill 可选，小写英文/数字/点/下划线/连字符，3-40 字符且以字母或数字开头（^[a-z0-9][a-z0-9._-]{2,39}$）；不要输出泛泛建议。输出 capabilityGaps 时，应同时在 lessons 中给出对应的 runbook（填写 skillName，steps 写清可复用的脚本/命令/验证方式），让后续复用验证通过后能晋升为技能资产。",
+  "8. capabilityGaps 只在轨迹显示反复失败、反复被守卫拒绝、反复写一次性脚本或被迫绕行，说明缺少可复用能力（技能/工具/脚本）时输出，最多 2 条；evidence 必须从给定轨迹/工具输出/摘要中逐字摘录连续原文（4-300 字，不编造、不改写），没有真实原文依据就不要写；suggestedSkill 可选，小写英文/数字/点/下划线/连字符，3-40 字符且以字母或数字开头（^[a-z0-9][a-z0-9._-]{2,39}$）；不要输出泛泛建议。若轨迹出现 SKILL_WRAPPER_PREFERRED / SKILL_SCRIPT_PREFERRED 等技能门禁拒绝，优先分析是技能正文/封装命令说明不足、禁用写法与项目约定冲突，还是缺少合适封装命令：在 lessons 的 pitfall（## 已知坑）写清正确写法与替代命令，必要时用 capabilityGaps 建议技能改进；不要建议绕过门禁或直接改用户已有技能文件。输出 capabilityGaps 时，应同时在 lessons 中给出对应的 runbook（填写 skillName，steps 写清可复用的脚本/命令/验证方式），让后续复用验证通过后能晋升为技能资产。",
 ].join("\n");
 
 function lessonDrafts(value: unknown): LessonDraft[] {
