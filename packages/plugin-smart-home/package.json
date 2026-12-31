@@ -1,0 +1,18 @@
+{
+  "name": "@hl/plugin-smart-home",
+  "version": "0.0.11",
+  "private": true,
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    }
+  },
+  "dependencies": {
+    "@hl/agent-core": "workspace:*",
+    "@hl/contracts": "workspace:*",
+    "@hl/plugin-sdk": "workspace:*"
+  }
+}

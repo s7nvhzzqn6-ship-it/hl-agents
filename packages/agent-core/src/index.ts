@@ -24,7 +24,17 @@ export type {
   PluginPermission,
   PluginManifest,
   PluginContribution,
+  PluginToolDefinition,
+  PluginUiContribution,
+  PluginContributes,
+  PluginRuntimeSpec,
+  PluginTimeouts,
   TrustPolicy,
   PermissionReport,
 } from "./plugin.ts";
-export { checkPluginPermissions } from "./plugin.ts";
+export {
+  checkPluginPermissions,
+  PLUGIN_PROMPT_SECTION_MAX,
+  PLUGIN_TOOL_TIMEOUT_MAX_MS,
+  PLUGIN_UI_TIMEOUT_MAX_MS,
+} from "./plugin.ts";

@@ -8,6 +8,7 @@ import type { UiFontSize, UiTheme } from "./_workspace.ts";
 import type { ContextUsageView, ConversationMeta } from "./_common.ts";
 import type { AttachmentView, MessageView, PlanView, TurnStatus, TurnView } from "./_conversation.ts";
 import type { RoomApprovalView, RoomNoticeView, RoomRootView, RoomSummary } from "./_room.ts";
+import type { PluginRuntimeStatus } from "./plugin.ts";
 
 export interface WebMeta {
   apiVersion: number;
@@ -290,6 +291,17 @@ export type HostEvent =
   | {
       type: "profile.changed";
       botId?: string;
+    }
+  | {
+      type: "plugin.event";
+      pluginId: string;
+      event: { type: string; payload: unknown };
+    }
+  | {
+      type: "plugin.status";
+      pluginId: string;
+      status: PluginRuntimeStatus;
+      error?: string;
     };
 
 /** 远程访问信息（配对二维码/链接） */

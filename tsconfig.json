@@ -29,6 +29,8 @@
       "@hl/domain-observability": ["./packages/domain-observability/src/index.ts"],
       "@hl/capabilities": ["./packages/capabilities/src/index.ts"],
       "@hl/orchestration": ["./packages/orchestration/src/index.ts"],
+      "@hl/plugin-sdk": ["./packages/plugin-sdk/src/index.ts"],
+      "@hl/plugin-smart-home": ["./packages/plugin-smart-home/src/index.ts"],
       "@hl/client": ["./packages/client/src/index.ts"],
       "@hl/client/core": ["./packages/client/src/core/index.ts"],
       "@hl/client-next": ["./packages/client-next/src/index.ts"]

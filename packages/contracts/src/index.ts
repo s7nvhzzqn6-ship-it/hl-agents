@@ -32,3 +32,5 @@ export * from "./_template.ts";
 export * from "./_task.ts";
 export * from "./_workspace.ts";
 export * from "./_voice.ts";
+export * from "./plugin.ts";
+export * from "./smart-home.ts";

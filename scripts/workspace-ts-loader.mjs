@@ -22,6 +22,8 @@ const paths = {
   "@hl/domain-observability": "domain-observability/src/index.ts",
   "@hl/capabilities": "capabilities/src/index.ts",
   "@hl/orchestration": "orchestration/src/index.ts",
+  "@hl/plugin-sdk": "plugin-sdk/src/index.ts",
+  "@hl/plugin-smart-home": "plugin-smart-home/src/index.ts",
   "@hl/client": "client/src/index.ts",
   "@hl/client/core": "client/src/core/index.ts",
   "@hl/client-next": "client-next/src/index.ts",
