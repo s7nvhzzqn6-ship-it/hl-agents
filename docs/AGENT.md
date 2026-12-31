@@ -45,7 +45,7 @@
 - 子代理不得再派生下级（不注册 `delegate_task`/`bot_delegate`，也不能用 `computer_task`）；`research` 仅注册 `risk === "read"` 的工具。
 - `execute` 默认全局串行：已有执行任务且写入范围冲突/未声明时，再次派发会被**良性忽略**并提示等待结果（不排队堆积，`meta.delegate.existing=true`）。若两个执行任务分别声明互不重叠的 `writeScopes`，可以并行；父子目录视为重叠。
 - `writeScopes` 不是只靠口头约定：worker 的 `write/edit` 目标路径、`run_script` 的 `cwd`、`bash` 命令里可识别的重定向/`tee`/`touch`/`mkdir`/`rm`/`cp`/`mv` 写入目标都会在工具门禁层校验，越界返回 `WRITE_SCOPE_VIOLATION` 且不会落盘。（复杂解释器内动态写文件仍建议在主模型分配范围时留足目录。）
-- 后台子任务可用 `delegate_task({ cancelWorker: "<workerId>" })` 单独取消，其他任务和当前回合不受影响；聊天页「后台任务」面板也会列出运行中的 `job_*` 与后台子代理并提供取消按钮（`GET /api/bots/:id/background`、`POST .../background/jobs/:jobId/cancel`、`POST .../background/workers/:workerId/cancel`）。
+- 后台子任务可用 `delegate_task({ cancelWorker: "<workerId>" })` 单独取消，其他任务和当前回合不受影响；聊天页「后台任务」面板仅展示运行中的 `job_*` 与后台子代理并提供取消按钮（全部结束后自动隐藏，`GET /api/bots/:id/background`、`POST .../background/jobs/:jobId/cancel`、`POST .../background/workers/:workerId/cancel`）。
 - 后台子任务的 running 记录持久化在 `<bot>/learning/background-workers.json`；宿主重启后，24 小时内未完成的旧任务会被标记为 interrupted，并自动发起恢复回合（原任务 + 检查产物/补做提示）让 Bot 继续完成，而不是悄悄丢失。
 - 子任务返回 `blocked / budget / error` 时：
   - 工具结果附带自动调整指引；
@@ -77,7 +77,7 @@
 - `job_wait` 最长可等待 300 秒，超时返回当前进度；主动查询与自动通知二选一即可，不会重复打扰。
 - 需要非交互命令，命令内 `exit` 只结束子 shell，不会跳过退出码落盘。
 - 支持本机（Git Bash）、WSL、以及 remote/节点工作区（经 SSH 或节点执行器远端后台运行）。
-- 聊天页「后台任务」面板统一展示工作区 `job_*` 与后台子代理（最近记录），支持单独停止 job / 取消 worker；接口见上一节。
+- 聊天页「后台任务」面板统一展示运行中的工作区 `job_*` 与后台子代理，支持单独停止 job / 取消 worker，全部结束后自动隐藏；接口见上一节。
 - 任务的 `jobId` 形如 `job-...`；`delegate_task` 的 `workerId` 不是 shell job，不能用 `job_status` 查询。
 
 ## 5. 技能资产（script / template）

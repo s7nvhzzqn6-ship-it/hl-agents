@@ -199,12 +199,14 @@ test("新前端自学习页与后台任务面板：技能草稿编辑/发布、h
     await page.getByText("后台任务", { exact: true }).waitFor({ timeout: 15_000 });
     await page.getByText(/job-ui-demo/).waitFor();
     await page.getByText(/端到端后台子任务/).waitFor();
-    await page.getByRole("button", { name: "停止 job-ui-demo" }).click();
-    await page.getByText("已停止").waitFor({ timeout: 10_000 });
-    await page.getByRole("button", { name: "取消子任务 w-ui-demo" }).click();
-    await page.getByText("已中断/取消").waitFor({ timeout: 10_000 });
     await page.screenshot({ path: "tmp/ui-check-background.png", fullPage: true });
-    assert.equal(await page.getByRole("button", { name: "停止 job-ui-demo" }).count(), 0);
+    // 停止 job 后该行消失；后台子代理仍在运行时面板保留
+    await page.getByRole("button", { name: "停止 job-ui-demo" }).click();
+    await page.getByText(/job-ui-demo/).waitFor({ state: "detached", timeout: 10_000 });
+    await page.getByText(/端到端后台子任务/).waitFor();
+    // 取消最后一个运行中任务后面板整体收起，不长期占用输入区空间
+    await page.getByRole("button", { name: "取消子任务 w-ui-demo" }).click();
+    await page.getByText("后台任务", { exact: true }).waitFor({ state: "detached", timeout: 10_000 });
     assert.deepEqual(errors, [], errors.join("\n"));
     await context.close();
   } finally {
