@@ -21,7 +21,7 @@ import {
 import { AppRoutes } from "./routes.tsx";
 import { useMobileViewportKeyboard } from "./mobile-viewport.ts";
 
-function BootScreen({ label = "正在连接工作台…" }: { label?: string }) {
+function BootScreen({ label = "正在连接个人助手…" }: { label?: string }) {
   return (
     <>
       <DesktopWindowChrome />
@@ -131,7 +131,7 @@ function AppInner() {
         <DesktopWindowChrome />
         <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] p-6">
           <ErrorState
-            title="无法连接工作台"
+            title="无法连接个人助手"
             message={message}
             onRetry={() => void metaQuery.refetch()}
           />

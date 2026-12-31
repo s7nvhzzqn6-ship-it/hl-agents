@@ -2,7 +2,7 @@
   "id": "/",
   "name": "HL Agents",
   "short_name": "HL",
-  "description": "个人 AI 助手与多 Bot 协作工作台",
+  "description": "个人 AI 助手与多助理协作",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",

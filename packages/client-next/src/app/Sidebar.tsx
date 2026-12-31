@@ -468,7 +468,7 @@ export function AppSidebar({
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-1)]">hl-agents</div>
-          <div className="text-[10.5px] text-[var(--text-3)]">工作台</div>
+          <div className="text-[10.5px] text-[var(--text-3)]">个人助手</div>
         </div>
         <TransportStatusBadge />
         <ThemeToggle />

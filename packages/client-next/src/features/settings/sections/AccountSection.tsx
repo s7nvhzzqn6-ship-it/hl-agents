@@ -227,7 +227,7 @@ export function AccountSection({ view }: Pick<SectionProps, "view">) {
           if (!logoutBusy) setLogoutOpen(open);
         }}
         title="退出登录？"
-        description="退出后需要重新登录才能访问工作台。"
+        description="退出后需要重新登录才能访问个人助手。"
         confirmLabel="退出登录"
         destructive
         busy={logoutBusy}
