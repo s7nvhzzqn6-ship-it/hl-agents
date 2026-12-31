@@ -87,3 +87,13 @@ iPhone 要求：
 - **自签证书引导**：全局设置 → 手机端与通知里提供 Gateway 根证书下载入口（`/ca.crt`，用户入口 2026 与后台 2025 均提供）和 iOS 信任步骤，自签 IP 部署时可对照操作。
 - **iOS 启动图**：`apps/web/public/splash/` 下为常见 iPhone 竖屏尺寸生成浅色/深色启动图，`apps/web/index.html` 用 `apple-touch-startup-image` 匹配；改设备清单后运行 `node scripts/make-ios-splash.mjs` 重新生成。
 - **自动化冒烟**：`pnpm web:build && pnpm ios:smoke` 用 Chromium 移动仿真检查 16px 输入、横屏字号、visualViewport 键盘避让、通知深链高亮、Service Worker 更新提示与启动图/manifest；真机仍需人工验收锁屏推送、来电中断后的“恢复音频”和自签证书信任。
+
+## 9. 手机端布局与适配
+
+- **统一移动端判定**：`(max-width: 767px), (pointer: coarse) and (max-height: 500px)`；横屏手机（如 844×390）同样走移动端布局，不显示 268px 桌面侧栏，主内容占满宽度，侧栏以底部抽屉（Modal）打开。
+- **移动端页头**：状态徽标收敛为紧凑圆点；根页面 `/chats` 不显示关闭/返回按钮，非根页面显示「返回」；「今天 / 插件 / 技能 / 资源库 / 自动任务」等页面的次要控件通过 `mobileActions` 放入第二行，标题（如「插件」「今天」）不被截断。
+- **聊天可读性**：移动端 Markdown 正文字号为 15px（`data-font-size=md` 时整体缩放 1.08）；代码块顶部有独立标题条，始终显示「复制代码」按钮且不遮挡 `<pre>`；消息占满可用宽度；表格外层 `.md-table-scroll` 横向滚动（可滚动时带 `is-scrollable`）。
+- **触控目标**：`pointer: coarse` 下页头 `IconButton` / `Button` 至少 40px 宽高（输入区按钮已为 44px）。
+- **安全区与主题色**：`.app-shell` 使用 `env(safe-area-inset-top/left/right)` 留白，无 footer 的弹窗底部使用 `env(safe-area-inset-bottom)`；`theme-color` 仅保留一个 `<meta name="theme-color" content="#f9f8f6">`，暗色主题由 `ThemeEffect` 切到 `#141413`，manifest 的 `background_color` / `theme_color` 均为 `#f9f8f6`。
+- **其他移动端细节**：能力 / 资源库 / 自动任务首页的 HubCard 在移动端渲染为紧凑横向行（单卡高度 < 120px，桌面端不变）；设置页 Tab 自动换行且容器无横向溢出；PWA 更新提示在移动端位于顶部。
+- **自动化审计**：`pnpm web:build && pnpm mobile:audit` 使用 Chromium 移动仿真（竖屏 390×844 与横屏 844×390）检查上述布局、字号、复制按钮、页面横向溢出、触控尺寸、安全区/主题色与横屏抽屉等；脚本读取 `apps/web/dist`，修改前端后须先重新 `pnpm web:build`，真机仍建议人工复核。

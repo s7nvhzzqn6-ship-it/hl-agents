@@ -24,6 +24,7 @@
     "bundle:check:next": "node scripts/check-frontend-bundle.mjs",
     "web:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ui-smoke.mjs",
     "ios:smoke": "node --import ./scripts/workspace-ts-loader.mjs scripts/ios-pwa-smoke.mjs",
+    "mobile:audit": "node --import ./scripts/workspace-ts-loader.mjs scripts/mobile-layout-audit.mjs",
     "bootstrap": "node scripts/setup-workspace.mjs",
     "check": "tsc --noEmit",
     "lint": "oxlint packages apps scripts tests && oxlint --type-aware -A all -D typescript/no-floating-promises packages apps scripts",
