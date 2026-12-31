@@ -1689,6 +1689,13 @@ export class BotManager {
     );
   }
 
+  private hasBackgroundJobResultTurn(botId: string, jobId: string): boolean {
+    const state = this.states.get(botId);
+    if (!state) return false;
+    const clientTurnId = `job-${jobId}`;
+    return state.record.turns.some((turn) => turn.clientTurnId === clientTurnId);
+  }
+
   /** 后台命令任务完成后把结果写回对话；Bot 空闲时发起新回合继续处理 */
   deliverBackgroundJobResult(
     botId: string,
@@ -1696,6 +1703,8 @@ export class BotManager {
   ): void {
     const state = this.states.get(botId);
     if (!state) return;
+    // 同一 job 已通知/处理过（例如通知落盘前进程退出，恢复逻辑再次扫描到）时不重复唤醒。
+    if (this.hasBackgroundJobResultTurn(botId, info.jobId)) return;
     const statusLabel = info.status === "done" ? "已完成" : info.stopped ? "已停止" : "失败";
     const output = info.output.trim().slice(-2_000);
     const lines = [
@@ -1764,6 +1773,8 @@ export class BotManager {
     const quote = (value: string): string => "'" + value.replace(/'/g, "'\\''") + "'";
     const delivered = new Set<string>();
     const deadline = Date.now() + 2 * 60 * 60_000;
+    // 仅补发刚结束的任务；隔夜旧任务只标记已通知，避免重启后反复唤醒 Bot 处理过期结果。
+    const maxFinishedAgeMs = 2 * 60 * 60_000;
     while (!this.closing && Date.now() < deadline) {
       const jobs = await this.inspectRemoteJobs(run).catch(() => []);
       const now = Date.now();
@@ -1778,6 +1789,13 @@ export class BotManager {
         if (delivered.has(job.jobId)) continue;
         delivered.add(job.jobId);
         await run(`touch ${quote(`.hl/jobs/${job.jobId}/notified.txt`)}`, 5_000).catch(() => undefined);
+        const finishedAt = job.finishedAt ?? job.createdAt;
+        if (
+          now - finishedAt > maxFinishedAgeMs ||
+          this.hasBackgroundJobResultTurn(state.record.botId, job.jobId)
+        ) {
+          continue;
+        }
         const output = await run(
           `tail -c 8000 ${quote(`.hl/jobs/${job.jobId}/output.log`)} 2>/dev/null || true`,
           6_000,
@@ -1803,6 +1821,7 @@ export class BotManager {
   private async watchRecoveredJobs(botId: string, workspace: string): Promise<void> {
     const delivered = new Set<string>();
     const deadline = Date.now() + 2 * 60 * 60_000;
+    const maxFinishedAgeMs = 2 * 60 * 60_000;
     while (!this.closing && Date.now() < deadline) {
       const jobs = await inspectWorkspaceJobs(workspace).catch(() => []);
       const now = Date.now();
@@ -1817,6 +1836,16 @@ export class BotManager {
         if (delivered.has(job.jobId)) continue;
         delivered.add(job.jobId);
         await markWorkspaceJobNotified(workspace, job.jobId);
+        const exitInfo = await stat(path.join(workspace, ".hl", "jobs", job.jobId, "exit.txt")).catch(
+          () => null,
+        );
+        const finishedAt = exitInfo?.mtimeMs ?? job.createdAt;
+        if (
+          now - finishedAt > maxFinishedAgeMs ||
+          this.hasBackgroundJobResultTurn(botId, job.jobId)
+        ) {
+          continue;
+        }
         const output = await readFile(
           path.join(workspace, ".hl", "jobs", job.jobId, "output.log"),
           "utf8",
@@ -2071,6 +2100,7 @@ export class BotManager {
     stopped?: boolean;
     notified: boolean;
     createdAt: number;
+    finishedAt?: number;
     environment: string;
   }>> {
     const quote = (value: string): string => "'" + value.replace(/'/g, "'\\''") + "'";
@@ -2088,6 +2118,7 @@ export class BotManager {
       stopped?: boolean;
       notified: boolean;
       createdAt: number;
+      finishedAt?: number;
       environment: string;
     }> = [];
     for (const jobId of ids) {
@@ -2097,6 +2128,7 @@ export class BotManager {
         `printf 'EXIT:'; cat ${quote(base + "/exit.txt")} 2>/dev/null || true`,
         `printf 'STOPPED:'; test -f ${quote(base + "/stopped.txt")} && echo 1 || echo 0`,
         `printf 'NOTIFIED:'; test -f ${quote(base + "/notified.txt")} && echo 1 || echo 0`,
+        `printf 'FINISHED:'; stat -c %Y ${quote(base + "/exit.txt")} 2>/dev/null || echo 0`,
       ].join("; ");
       const result = await run(script, 8_000);
       if (result.code !== 0 && !result.stdout.includes("META:")) continue;
@@ -2118,6 +2150,8 @@ export class BotManager {
       const notified = field("NOTIFIED") === "1";
       const status: "running" | "done" | "failed" =
         exitCode === undefined ? (stopped ? "failed" : "running") : exitCode === 0 ? "done" : "failed";
+      const finishedRaw = field("FINISHED").trim();
+      const finishedSeconds = finishedRaw ? Number.parseInt(finishedRaw, 10) : NaN;
       out.push({
         jobId,
         command: typeof meta.command === "string" ? meta.command : "",
@@ -2126,6 +2160,9 @@ export class BotManager {
         ...(stopped ? { stopped: true } : {}),
         notified,
         createdAt: typeof meta.createdAt === "number" ? meta.createdAt : Date.now(),
+        ...(Number.isFinite(finishedSeconds) && finishedSeconds > 0
+          ? { finishedAt: finishedSeconds * 1000 }
+          : {}),
         environment: "remote",
       });
     }

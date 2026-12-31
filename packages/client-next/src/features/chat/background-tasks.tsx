@@ -50,18 +50,20 @@ export function BackgroundTasksPanel({ botId }: { botId: string }) {
     onError: (error) => toast.error(error instanceof Error ? error.message : String(error)),
   });
   const data = query.data;
-  if (!data || (data.jobs.length === 0 && data.workers.length === 0)) return null;
-  const recentJobs = data.jobs.slice(-8).reverse();
-  const recentWorkers = data.workers.slice(-8).reverse();
+  if (!data) return null;
+  // 面板只展示当前仍在运行的任务，避免已完成的任务长期占用输入框上方空间。
+  const activeJobs = data.jobs.filter((job) => job.status === "running");
+  const activeWorkers = data.workers.filter((worker) => worker.status === "running");
+  if (activeJobs.length === 0 && activeWorkers.length === 0) return null;
+  const recentJobs = activeJobs.slice(-8).reverse();
+  const recentWorkers = activeWorkers.slice(-8).reverse();
   const busy = cancelJob.isPending || cancelWorker.isPending;
   return (
     <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/90 px-3 py-2 text-[12px]">
       <div className="mb-1.5 flex items-center gap-2 text-[11.5px] font-medium text-[var(--text-2)]">
         <span>后台任务</span>
         <span className="font-normal text-[var(--text-3)]">
-          {data.jobs.filter((job) => job.status === "running").length +
-            data.workers.filter((worker) => worker.status === "running").length}{" "}
-          个运行中
+          {activeJobs.length + activeWorkers.length} 个运行中
         </span>
       </div>
       <div className="thin-scroll max-h-40 space-y-1 overflow-y-auto">
@@ -75,17 +77,15 @@ export function BackgroundTasksPanel({ botId }: { botId: string }) {
               <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-1)]" title={job.command}>
                 {job.jobId} · {job.command}
               </span>
-              {job.status === "running" ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={busy}
-                  aria-label={`停止 ${job.jobId}`}
-                  onClick={() => cancelJob.mutate(job.jobId)}
-                >
-                  <X size={12} /> 停止
-                </Button>
-              ) : null}
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                aria-label={`停止 ${job.jobId}`}
+                onClick={() => cancelJob.mutate(job.jobId)}
+              >
+                <X size={12} /> 停止
+              </Button>
             </div>
           );
         })}
@@ -97,17 +97,15 @@ export function BackgroundTasksPanel({ botId }: { botId: string }) {
               <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-1)]" title={worker.task}>
                 子代理 {worker.workerId} · {worker.task}
               </span>
-              {worker.status === "running" ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={busy}
-                  aria-label={`取消子任务 ${worker.workerId}`}
-                  onClick={() => cancelWorker.mutate(worker.workerId)}
-                >
-                  <X size={12} /> 取消
-                </Button>
-              ) : null}
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                aria-label={`取消子任务 ${worker.workerId}`}
+                onClick={() => cancelWorker.mutate(worker.workerId)}
+              >
+                <X size={12} /> 取消
+              </Button>
             </div>
           );
         })}
