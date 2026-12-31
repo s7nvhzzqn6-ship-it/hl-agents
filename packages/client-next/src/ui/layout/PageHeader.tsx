@@ -17,6 +17,7 @@ export function PageHeader({
   onClose,
   showSidebarToggle = true,
   showClose = true,
+  embedded = false,
   className,
 }: {
   title: ReactNode;
@@ -30,13 +31,16 @@ export function PageHeader({
   onClose?: () => void;
   showSidebarToggle?: boolean;
   showClose?: boolean;
+  /** 嵌入在 IM 右栏等分栏容器内时隐藏侧栏开关、页面关闭与窗口控制，仅保留内容头部。 */
+  embedded?: boolean;
   className?: string;
 }) {
   const shell = useShell();
   const close = onClose ?? shell.closePage;
-  const hasWindowControls = Boolean(shell.windowControls);
+  const hasWindowControls = !embedded && Boolean(shell.windowControls);
   // 桌面端根页面由窗口控制条的关闭按钮负责关闭窗口；浏览器/根页面无窗口控制时保留页面关闭按钮。
-  const showPageClose = showClose && !(shell.isRootPage && hasWindowControls);
+  const showPageClose = !embedded && showClose && !(shell.isRootPage && hasWindowControls);
+  const showSidebarToggleButton = showSidebarToggle && !embedded;
   const closeLabel = shell.isRootPage ? "关闭窗口" : "关闭页面";
   const onDoubleClick = (event: MouseEvent<HTMLElement>): void => {
     const target = event.target as HTMLElement | null;
@@ -48,11 +52,12 @@ export function PageHeader({
     <header
       className={cn(
         "titlebar desktop-drag sticky top-0 z-30 flex shrink-0 items-center gap-2 border-b border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 py-2 backdrop-blur sm:px-4",
+        embedded && "z-20 bg-[var(--surface-1)]/95 py-1.5 sm:px-4",
         className,
       )}
-      onDoubleClick={onDoubleClick}
+      onDoubleClick={embedded ? undefined : onDoubleClick}
     >
-      {showSidebarToggle ? (
+      {showSidebarToggleButton ? (
         <div className="desktop-no-drag flex items-center">
           <button
             type="button"
@@ -81,7 +86,7 @@ export function PageHeader({
         {subtitle ? <div className="desktop-drag truncate text-[11.5px] leading-4 text-[var(--text-3)]">{subtitle}</div> : null}
       </div>
       <div className="desktop-no-drag flex min-w-0 shrink-0 items-center gap-1">
-        {shell.mobileStatus ? (
+        {!embedded && shell.mobileStatus ? (
           <span className="flex shrink-0 items-center md:hidden">{shell.mobileStatus}</span>
         ) : null}
         {actions}

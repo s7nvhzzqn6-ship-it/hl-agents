@@ -69,7 +69,7 @@ export function AgentDetailPage() {
   const header = (
     <PageHeader
       leading={
-        <IconButton label="返回助理团队" tooltip="返回助理团队" onClick={() => navigate("/agents")}>
+        <IconButton label="返回我的助理" tooltip="返回我的助理" onClick={() => navigate("/agents")}>
           <ArrowLeft size={16} />
         </IconButton>
       }
@@ -131,7 +131,7 @@ export function AgentDetailPage() {
           description="它可能已被删除或归档。"
           action={
             <Button variant="secondary" onClick={() => navigate("/agents")}>
-              返回助理团队
+              返回我的助理
             </Button>
           }
         />

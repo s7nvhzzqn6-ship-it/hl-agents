@@ -54,7 +54,7 @@ describe("App shell", () => {
     expect(screen.getByRole("button", { name: "收起侧栏" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "关闭页面" })).toBeInTheDocument();
     expect(screen.getByText("主助手")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "打开 Bot 主助手" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开助理 主助手" })).toBeInTheDocument();
   });
 
   it("renders login screen on 401 meta response", async () => {

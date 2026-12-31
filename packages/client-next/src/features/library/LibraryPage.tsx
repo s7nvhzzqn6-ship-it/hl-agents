@@ -135,8 +135,8 @@ export function LibraryPage() {
   const header = (
     <PageHeader
       icon={<BookOpen size={16} />}
-      title="资源库"
-      subtitle="知识、记忆、文档、密钥与站点手册，按当前 Bot 组织。"
+      title="资料库"
+      subtitle="知识、记忆、文档、密钥与站点手册，按当前助理组织。"
       actions={<BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />}
     />
   );
@@ -144,7 +144,7 @@ export function LibraryPage() {
   if (botsQuery.isLoading && !botsQuery.data) {
     return (
       <PageLayout header={header}>
-        <LoadingState label="正在加载 Bot…" />
+        <LoadingState label="正在加载助理…" />
       </PageLayout>
     );
   }
@@ -153,7 +153,7 @@ export function LibraryPage() {
     return (
       <PageLayout header={header}>
         <ErrorState
-          title="无法加载 Bot 列表"
+          title="无法加载助理列表"
           message={botsQuery.error instanceof Error ? botsQuery.error.message : String(botsQuery.error)}
           onRetry={() => void botsQuery.refetch()}
         />
@@ -165,8 +165,8 @@ export function LibraryPage() {
     return (
       <PageLayout header={header}>
         <EmptyState
-          title="还没有 Bot"
-          description="资源库内容按 Bot 组织。请先到「助理团队」创建或启用一个 Bot。"
+          title="还没有助理"
+          description="资料库内容按助理组织。请先到「我的助理」创建或启用一个助理。"
         />
       </PageLayout>
     );
@@ -188,7 +188,7 @@ export function LibraryPage() {
             </Badge>
           </>
         }
-        subtitle={activeBot.purpose || "资源库内容按当前 Bot 组织；切换页头 Bot 可查看其他 Bot。"}
+        subtitle={activeBot.purpose || "资料库内容按当前助理组织；切换页头助理可查看其他助理。"}
       />
 
       <div className="grid gap-3 sm:grid-cols-2">

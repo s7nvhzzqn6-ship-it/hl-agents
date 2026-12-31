@@ -11,6 +11,7 @@ import type {
   SharedRoomView,
 } from "@hl/contracts";
 import {
+  ArrowLeft,
   Bot,
   Check,
   ChevronDown,
@@ -173,8 +174,17 @@ function sharedRoomReplyHint(text: string, room: SharedRoomView | null): string 
   return text.trim() ? "当前仅 @ Bot 时回答 · 输入 @ 选择 Bot" : "仅 @ Bot 时回答 · 输入 @ 选择成员或 Bot";
 }
 
-export function SharedRoomPage() {
-  const { roomId = "" } = useParams();
+export function SharedRoomPage({
+  roomId: embeddedRoomId,
+  onExit,
+}: {
+  /** 嵌入 IM 右栏时由外层传入共享群聊 id；独立路由不传，使用路径参数。 */
+  roomId?: string;
+  onExit?: () => void;
+} = {}) {
+  const params = useParams();
+  const roomId = embeddedRoomId ?? params.roomId ?? "";
+  const embedded = embeddedRoomId !== undefined;
   const navigate = useNavigate();
   const [view, setView] = useState<SharedRoomTimelineView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -750,7 +760,8 @@ export function SharedRoomPage() {
       await gatewayApi.leaveSharedRoom(roomId);
       toast.success("已退出群聊");
       setLeaveOpen(false);
-      void navigate("/chats", { replace: true });
+      if (embedded && onExit) onExit();
+      else void navigate("/chats", { replace: true });
     } catch (caught) {
       toast.error(errorMessage(caught));
       setLeaving(false);
@@ -841,6 +852,18 @@ export function SharedRoomPage() {
       className="min-w-0"
       header={
         <PageHeader
+          embedded={embedded}
+          leading={
+            embedded && onExit ? (
+              <IconButton
+                label="返回群聊列表"
+                className="md:hidden"
+                onClick={onExit}
+              >
+                <ArrowLeft size={16} />
+              </IconButton>
+            ) : undefined
+          }
           title={room?.name ?? "共享群聊"}
           icon={
             room ? (
@@ -1300,7 +1323,10 @@ export function SharedRoomPage() {
               open={settingsOpen}
               onClose={() => setSettingsOpen(false)}
               onChanged={scheduleRefresh}
-              onRemoved={() => navigate("/chats", { replace: true })}
+              onRemoved={() => {
+                if (embedded && onExit) onExit();
+                else void navigate("/chats", { replace: true });
+              }}
             />
           ) : null}
           <ConfirmDialog

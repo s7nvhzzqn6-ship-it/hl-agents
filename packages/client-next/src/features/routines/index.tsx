@@ -116,11 +116,11 @@ export function RoutinesPage() {
 
   let content: ReactNode;
   if (botsLoading) {
-    content = <LoadingState label="正在加载 Bot…" />;
+    content = <LoadingState label="正在加载助理…" />;
   } else if (botsError) {
     content = (
       <ErrorState
-        title="无法加载 Bot"
+        title="无法加载助理"
         message={errorMessage(botsError)}
         onRetry={() => void refetchBots()}
       />
@@ -129,8 +129,8 @@ export function RoutinesPage() {
     content = (
       <EmptyState
         icon={<Repeat size={20} />}
-        title="还没有可用的 Bot"
-        description="请先到「助理团队」创建或启用一个 Bot，再配置例行任务。"
+        title="还没有可用的助理"
+        description="请先到「我的助理」创建或启用一个助理，再配置自动任务。"
       />
     );
   } else {
@@ -143,7 +143,7 @@ export function RoutinesPage() {
               <>
                 <Badge tone="neutral">
                   {scopedBot.primary || scopedBot.id === "main"
-                    ? "主 Bot"
+                    ? "主助理"
                     : scopedBot.group?.trim() || "未分组"}
                 </Badge>
                 <Badge tone={scopedBot.status === "active" ? "success" : "neutral"}>
@@ -155,14 +155,14 @@ export function RoutinesPage() {
                 </Badge>
               </>
             }
-            subtitle="默认跟随最近打开的对话 Bot；收件箱汇总所有 Bot 的消息。"
+            subtitle="默认跟随最近打开的对话助理；收件箱汇总所有助理的消息。"
           />
         ) : (
           <BotContextBar
-            title="全部 Bot"
+            title="全部助理"
             leading={<Repeat size={14} />}
-            badges={<Badge tone="outline">{bots.length} 个 Bot</Badge>}
-            subtitle={`汇总所有 Bot 的定时任务、工作流与网页任务；新建任务默认归属 ${activeBot?.name ?? "当前 Bot"}。`}
+            badges={<Badge tone="outline">{bots.length} 个助理</Badge>}
+            subtitle={`汇总所有助理的定时任务、工作流与网页任务；新建任务默认归属 ${activeBot?.name ?? "当前助理"}。`}
           />
         )}
 
@@ -197,8 +197,8 @@ export function RoutinesPage() {
       header={
         <PageHeader
           icon={<Repeat size={16} className="text-[var(--text-2)]" />}
-          title="例行任务"
-          subtitle="把重复工作交给定时任务、工作流、网页任务与收件箱"
+          title="自动任务"
+          subtitle="把重复的事交给自动任务：定时执行、工作流、网页任务与收件箱"
           actions={
             bots.length > 0 ? (
               <BotSwitcher

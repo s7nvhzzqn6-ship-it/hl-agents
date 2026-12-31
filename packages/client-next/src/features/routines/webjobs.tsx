@@ -120,7 +120,7 @@ export function WebJobsPage() {
         fill
         icon={<Globe size={20} />}
         title="没有可用的 Bot"
-        description="请先到「助理团队」创建或启用一个 Bot，再配置网页任务。"
+        description="请先到「我的助理」创建或启用一个助理，再配置网页任务。"
       />
     );
   } else if (jobsQuery.isLoading) {

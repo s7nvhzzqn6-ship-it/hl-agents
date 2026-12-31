@@ -103,7 +103,7 @@ export function CreateLocalRoomModal({
           <FieldLabel>选择群成员 Bot</FieldLabel>
           {activeBots.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--hairline-strong)] px-3 py-3 text-[12px] text-[var(--text-3)]">
-              没有活跃的 Bot，请先到「助理团队」创建或启用 Bot。
+              没有活跃的助理，请先到「我的助理」创建或启用助理。
             </div>
           ) : (
             <div className="thin-scroll mt-1 max-h-56 space-y-1 overflow-y-auto pr-1">

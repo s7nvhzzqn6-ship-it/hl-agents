@@ -144,7 +144,7 @@ export function AgentsPage() {
     if (createMutation.isPending) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setCreateError("请输入 Bot 名称");
+      setCreateError("请输入助理名称");
       return;
     }
     const trimmedPurpose = purpose.trim();
@@ -184,18 +184,18 @@ export function AgentsPage() {
       header={
         <PageHeader
           icon={<BotIcon size={16} />}
-          title="助理团队"
+          title="我的助理"
           subtitle="主助理是你的总入口；其他助理按专长分工。需要你决定的事会集中到「今天」。"
           actions={
             <Button
               variant="primary"
               icon={<Plus size={14} />}
               onClick={openCreate}
-              aria-label="新建 Bot"
-              title="新建 Bot"
+              aria-label="新建助理"
+              title="新建助理"
               className="min-h-9 sm:min-h-0"
             >
-              <span className="hidden sm:inline">新建 Bot</span>
+              <span className="hidden sm:inline">新建助理</span>
             </Button>
           }
         />

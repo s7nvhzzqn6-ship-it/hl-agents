@@ -642,10 +642,10 @@ export function ChatPage() {
         <EmptyState
           icon={<MessageCircle size={22} />}
           title="还没有可用的 Bot"
-          description="请先在「助理团队」创建或启用一个 Bot。"
+          description="请先在「我的助理」创建或启用一个助理。"
           action={
             <Button variant="primary" size="sm" onClick={() => navigate("/agents")}>
-              前往助理团队
+              前往我的助理
             </Button>
           }
         />
