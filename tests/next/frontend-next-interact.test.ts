@@ -282,8 +282,8 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await createDialog.getByRole("checkbox", { name: "选择 开发助手" }).click();
     await createDialog.getByRole("checkbox", { name: "选择 运营助手" }).click();
     await createDialog.getByRole("button", { name: "创建群聊" }).click();
-    await page.waitForURL(/\/rooms\/local\//, { timeout: 15_000 });
     await page.getByRole("heading", { name: "人机交互测试群" }).waitFor({ timeout: 15_000 });
+    await page.getByRole("tab", { name: "群聊", exact: true }).waitFor();
     const roomInput = page.getByLabel("群聊输入框");
     await roomInput.waitFor({ timeout: 10_000 });
     // 本地群聊输入框同样支持 @ 候选列表
@@ -301,8 +301,9 @@ test("新前端逐页点击交互 E2E：模拟人工操作", async (t) => {
     await page.getByRole("button", { name: "群设置" }).click();
     await page.getByRole("button", { name: "升级为共享群聊…" }).waitFor({ state: "visible", timeout: 5_000 });
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "关闭页面" }).click();
-    await page.waitForURL(/\/connections/, { timeout: 10_000 });
+    // 嵌入在 IM 内：会话列表与分区仍保留
+    await page.getByRole("tab", { name: "群聊", exact: true }).waitFor();
+    await page.getByRole("button", { name: /打开群聊 人机交互测试群/ }).waitFor();
 
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();

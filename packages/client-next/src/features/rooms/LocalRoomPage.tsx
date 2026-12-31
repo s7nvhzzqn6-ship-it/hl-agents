@@ -9,7 +9,7 @@ import type {
   RoomView,
   SharedRoomImportItem,
 } from "@hl/contracts";
-import { ChevronDown, Lock, RotateCcw, Settings, Square, Users } from "lucide-react";
+import { ArrowLeft, ChevronDown, Lock, RotateCcw, Settings, Square, Users } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, gatewayApi, useHostEvent } from "../../core/index.ts";
 import {
@@ -107,8 +107,17 @@ function localRoomReplyHint(text: string, room: RoomView | null, members: RoomMe
   return text.trim() ? "当前仅 @ 成员时回答 · 输入 @ 选择成员" : "输入 @ 选择成员开始对话";
 }
 
-export function LocalRoomPage() {
-  const { roomId = "" } = useParams();
+export function LocalRoomPage({
+  roomId: embeddedRoomId,
+  onExit,
+}: {
+  /** 嵌入 IM 右栏时由外层传入群聊 id；独立路由不传，使用路径参数。 */
+  roomId?: string;
+  onExit?: () => void;
+} = {}) {
+  const params = useParams();
+  const roomId = embeddedRoomId ?? params.roomId ?? "";
+  const embedded = embeddedRoomId !== undefined;
   const navigate = useNavigate();
   const [view, setView] = useState<RoomTimelineView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -501,6 +510,18 @@ export function LocalRoomPage() {
       className="min-w-0"
       header={
         <PageHeader
+          embedded={embedded}
+          leading={
+            embedded && onExit ? (
+              <IconButton
+                label="返回群聊列表"
+                className="md:hidden"
+                onClick={onExit}
+              >
+                <ArrowLeft size={16} />
+              </IconButton>
+            ) : undefined
+          }
           title={room?.name ?? "群聊"}
           icon={
             room ? (
@@ -828,7 +849,8 @@ export function LocalRoomPage() {
           }}
           onDeleted={() => {
             setSettingsOpen(false);
-            void navigate("/chats", { replace: true });
+            if (embedded && onExit) onExit();
+            else void navigate("/chats", { replace: true });
           }}
           onUpgrade={upgradeToSharedRoom}
         />

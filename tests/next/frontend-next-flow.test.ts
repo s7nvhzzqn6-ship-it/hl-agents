@@ -69,10 +69,11 @@ test("新前端交互基线：对话发送与流式回复、新建本地群聊�
     await dialog.getByRole("checkbox", { name: "选择 测试助手" }).click();
     await dialog.getByRole("checkbox", { name: "选择 第二位助手" }).click();
     await dialog.getByRole("button", { name: "创建群聊" }).click();
-    await page.waitForURL(/\/rooms\/local\//, { timeout: 15_000 });
     await page.getByRole("heading", { name: "新前端交互测试群" }).waitFor({ timeout: 15_000 });
     await page.getByLabel("群聊输入框").waitFor({ timeout: 10_000 });
-    await page.getByRole("button", { name: "关闭页面" }).waitFor();
+    // 群聊在 IM 右栏内直接打开，左侧 IM 分区与群聊列表仍然保留
+    await page.getByRole("tab", { name: "群聊", exact: true }).waitFor();
+    await page.getByRole("button", { name: /打开群聊 新前端交互测试群/ }).waitFor();
 
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();

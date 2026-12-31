@@ -227,11 +227,12 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
     await page.getByRole("button", { name: /接受邀请/ }).waitFor();
     await page.getByRole("button", { name: /请带一个自己的 Bot|带一个/ }).first().waitFor().catch(() => undefined);
 
-    // IM → 共享群聊：点击一行直接进入会话，不再展示中间详情页
+    // IM → 共享群聊：点击一行直接在 IM 右栏打开会话，左侧分区与共享群聊列表保留
     await page.getByRole("tab", { name: /共享群聊/ }).click();
     await page.getByRole("button", { name: /共享测试群/ }).first().click();
-    await page.waitForURL(/\/rooms\/shared\/sroom-1/, { timeout: 10_000 });
     await page.getByRole("heading", { name: "共享测试群", level: 1 }).waitFor({ timeout: 15_000 });
+    await page.getByRole("tab", { name: /共享群聊/ }).waitFor();
+    await page.getByRole("button", { name: /打开共享群聊 共享测试群/ }).waitFor();
     await page.getByText("共享群历史消息").first().waitFor({ timeout: 10_000 });
     const composer = page.getByLabel("共享群聊输入框");
     await composer.waitFor({ timeout: 10_000 });
@@ -318,8 +319,9 @@ test("新前端 Gateway 模式点击交互：好友分组、连接页 Tab、邀�
     await searchDialog.getByRole("button", { name: /共享群历史消息/ }).waitFor({ state: "visible", timeout: 5_000 });
     await searchDialog.getByRole("button", { name: /共享群历史消息/ }).click();
     await searchDialog.waitFor({ state: "detached", timeout: 5_000 });
-    await page.getByRole("button", { name: "关闭页面" }).click();
+    // 仍停留在 IM 内，左侧共享群聊列表可见
     await page.waitForURL(/\/connections/, { timeout: 10_000 });
+    await page.getByRole("button", { name: /打开共享群聊 共享测试群/ }).waitFor();
 
     assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
     await context.close();

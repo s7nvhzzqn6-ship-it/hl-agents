@@ -61,6 +61,8 @@ export function ConnectionsPage() {
   const [autoOpenAdd, setAutoOpenAdd] = useState(false);
   const [createLocalOpen, setCreateLocalOpen] = useState(false);
   const [createSharedOpen, setCreateSharedOpen] = useState(false);
+  const [localRoomId, setLocalRoomId] = useState<string | null>(null);
+  const [sharedRoomId, setSharedRoomId] = useState<string | null>(null);
 
   useEffect(() => {
     if (tabParam && (CONNECTIONS_TABS as string[]).includes(tabParam)) {
@@ -478,7 +480,11 @@ export function ConnectionsPage() {
                 value="rooms"
                 className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
               >
-                <LocalRoomsTab onCreate={() => setCreateLocalOpen(true)} />
+                <LocalRoomsTab
+                  onCreate={() => setCreateLocalOpen(true)}
+                  selectedRoomId={localRoomId}
+                  onSelectRoom={setLocalRoomId}
+                />
               </TabsContent>
 
               <TabsContent
@@ -486,7 +492,11 @@ export function ConnectionsPage() {
                 className="flex min-h-0 min-w-0 flex-1 overflow-hidden data-[state=inactive]:hidden"
               >
                 {gatewayReady ? (
-                  <SharedRoomsTab onCreate={() => setCreateSharedOpen(true)} />
+                  <SharedRoomsTab
+                    onCreate={() => setCreateSharedOpen(true)}
+                    selectedRoomId={sharedRoomId}
+                    onSelectRoom={setSharedRoomId}
+                  />
                 ) : (
                   gatewayGate
                 )}
@@ -538,7 +548,11 @@ export function ConnectionsPage() {
         onOpenChange={setCreateLocalOpen}
         onCreated={(roomId) => {
           void queryClient.invalidateQueries({ queryKey: ["local-rooms"] });
-          void navigate(`/rooms/local/${encodeURIComponent(roomId)}`);
+          setLocalRoomId(roomId);
+          setTab("rooms");
+          const nextParams = new URLSearchParams(searchParams);
+          nextParams.set("tab", "rooms");
+          setSearchParams(nextParams, { replace: true });
         }}
       />
       {metaQuery.data?.gatewayMode !== false ? (
@@ -547,7 +561,11 @@ export function ConnectionsPage() {
           onOpenChange={setCreateSharedOpen}
           onCreated={(roomId) => {
             void queryClient.invalidateQueries({ queryKey: ["shared-rooms"] });
-            void navigate(`/rooms/shared/${encodeURIComponent(roomId)}`);
+            setSharedRoomId(roomId);
+            setTab("shared");
+            const nextParams = new URLSearchParams(searchParams);
+            nextParams.set("tab", "shared");
+            setSearchParams(nextParams, { replace: true });
           }}
         />
       ) : null}
