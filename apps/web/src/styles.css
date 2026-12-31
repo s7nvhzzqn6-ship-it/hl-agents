@@ -91,6 +91,12 @@ select {
   background: transparent;
 }
 
+/* 群聊里“我”的气泡：@提及在强调色背景上使用浅色文字和半透明底，避免看不清。 */
+.local-own-bubble [data-mention] {
+  background: color-mix(in srgb, var(--accent-text) 20%, transparent);
+  color: var(--accent-text);
+}
+
 /* 内联下拉详情：点击展开/收起时平滑过渡，避免瞬间撑开造成生硬跳变。 */
 .hl-disclosure {
   display: grid;

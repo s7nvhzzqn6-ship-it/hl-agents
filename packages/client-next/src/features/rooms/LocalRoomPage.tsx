@@ -9,7 +9,7 @@ import type {
   RoomView,
   SharedRoomImportItem,
 } from "@hl/contracts";
-import { ChevronDown, Lock, RotateCcw, Send, Settings, Square, Users } from "lucide-react";
+import { ChevronDown, Lock, RotateCcw, Settings, Square, Users } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, gatewayApi, useHostEvent } from "../../core/index.ts";
 import {
@@ -806,9 +806,9 @@ export function LocalRoomPage() {
                   onClick={() => void submit()}
                   aria-label="发送"
                   title={mentionMode && !hasValidMention ? "请先 @ 一位成员" : "发送（Enter）"}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-text)] transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+                  className="flex h-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-4 text-[12px] font-medium text-[var(--accent-text)] transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-35"
                 >
-                  <Send size={15} />
+                  发送
                 </button>
               </div>
             </div>
@@ -881,48 +881,64 @@ function LocalTimelineItem({
   if (item.kind === "notice") {
     if (!item.notice) return null;
     return (
-      <div className="flex min-w-0 items-center gap-3 px-2 text-[11.5px] text-[var(--text-3)]" role="separator">
-        <span className="h-px min-w-2 flex-1 bg-[var(--hairline)]" />
-        <span className="min-w-0 max-w-full break-words text-center">{item.notice.text}</span>
-        <span className="h-px min-w-2 flex-1 bg-[var(--hairline)]" />
+      <div className="flex min-w-0 items-center justify-center" role="separator">
+        <span className="max-w-full break-words rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-center text-[11px] text-[var(--text-3)]">
+          {item.notice.text}
+        </span>
       </div>
     );
   }
   if (!item.root) return null;
   const post = item.root.root;
   const replies = item.root.replies;
+  const mentionLabels = ["所有人", ...room.members.map((member) => member.nickname)];
 
   return (
-    <section className="min-w-0 space-y-2.5">
-      <div className="min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-3.5 shadow-[var(--shadow-1)]">
-        <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-3)]">
-          <span className="font-medium text-[var(--text-2)]">你</span>
-          <span>· {hhmm(post.createdAt)}</span>
-        </div>
-        <MentionText
-          text={post.text}
-          labels={["所有人", ...room.members.map((member) => member.nickname)]}
-          className="mt-1.5 text-[14px] leading-6 text-[var(--text-1)]"
-        />
-        {post.attachments && post.attachments.length > 0 ? (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {post.attachments.map((attachment) => (
-              <a
-                key={attachment.id}
-                href={api.roomAttachmentUrl(room.id, attachment.path)}
-                target="_blank"
-                rel="noreferrer"
-                className="max-w-full break-all rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-2 py-1 text-[11.5px] text-[var(--text-2)] hover:text-[var(--text-1)]"
-              >
-                {attachment.name}
-              </a>
-            ))}
+    <section className="min-w-0">
+      <div className="my-2 flex justify-center">
+        <span className="rounded-full bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] px-2 py-0.5 text-[10.5px] text-[var(--text-3)]">
+          {hhmm(post.createdAt)}
+        </span>
+      </div>
+      <div className="flex min-w-0 justify-end" data-message-own="true">
+        <div className="flex min-w-0 max-w-[88%] items-start justify-end gap-2 sm:max-w-[78%]">
+          <div className="flex min-w-0 flex-col items-end">
+            <div className="mb-1 flex items-center gap-1.5 text-[10.5px] text-[var(--text-3)]">
+              <span>我</span>
+              <span>{hhmm(post.createdAt)}</span>
+            </div>
+            <div
+              data-message-bubble="true"
+              className="local-own-bubble min-w-0 rounded-2xl rounded-tr-sm bg-[var(--accent)] px-3 py-2 text-[13px] leading-5 text-[var(--accent-text)] shadow-[var(--shadow-1)]"
+            >
+              <MentionText
+                text={post.text}
+                labels={mentionLabels}
+                className="text-[13px] leading-5 text-inherit"
+              />
+              {post.attachments && post.attachments.length > 0 ? (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {post.attachments.map((attachment) => (
+                    <a
+                      key={attachment.id}
+                      href={api.roomAttachmentUrl(room.id, attachment.path)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="max-w-full break-all rounded-lg bg-[color-mix(in_srgb,var(--accent-text)_16%,transparent)] px-2 py-1 text-[11.5px] text-inherit underline-offset-2 hover:underline"
+                    >
+                      {attachment.name}
+                    </a>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
-        ) : null}
+          <Avatar name="我" seed="local-room-me" size={28} className="mt-[18px] shrink-0" />
+        </div>
       </div>
 
-      {post.turns.length > 0 ? (
-        <div className="ml-1 space-y-3 border-l border-[var(--hairline-strong)] pl-3 sm:ml-2 sm:pl-4">
+      {post.turns.length > 0 || replies.length > 0 ? (
+        <div className="mt-3 flex min-w-0 flex-col gap-3">
           {post.turns.map((turn) => (
             <LocalTurnItem
               key={turn.id}
@@ -936,44 +952,52 @@ function LocalTimelineItem({
               onWake={onWake}
             />
           ))}
+          {replies.map((reply) => {
+            const senderName = reply.author.kind === "bot" ? reply.author.nickname : "成员";
+            return (
+              <div key={reply.id} className="flex min-w-0 items-start gap-2" data-message-own="false">
+                <Avatar
+                  name={senderName}
+                  seed={reply.author.kind === "bot" ? reply.author.botId : reply.id}
+                  size={28}
+                  className="mt-0.5 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-3)]">
+                    <span className="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-1)]">
+                      {senderName}
+                    </span>
+                    <span>{hhmm(reply.createdAt)}</span>
+                  </div>
+                  <div
+                    data-message-bubble="true"
+                    className="inline-block max-w-[92%] min-w-0 rounded-2xl rounded-tl-md border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2 text-[13px] leading-5 text-[var(--text-1)] shadow-[var(--shadow-1)]"
+                  >
+                    <MarkdownBody text={reply.text} className="text-[13px] leading-5" />
+                  </div>
+                  {reply.turns.length > 0 ? (
+                    <div className="mt-2 flex min-w-0 flex-col gap-3">
+                      {reply.turns.map((turn) => (
+                        <LocalTurnItem
+                          key={turn.id}
+                          turn={turn}
+                          rootId={post.id}
+                          room={room}
+                          now={now}
+                          onStop={onStop}
+                          onRetry={onRetry}
+                          onResolve={onResolve}
+                          onWake={onWake}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : null}
-
-      {replies.map((reply) => (
-        <div key={reply.id} className="ml-2 min-w-0 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)]/50 p-3 sm:ml-6">
-          <div className="flex min-w-0 items-center gap-2 text-[11.5px] text-[var(--text-3)]">
-            <Avatar
-              name={reply.author.kind === "bot" ? reply.author.nickname : "成员"}
-              seed={reply.author.kind === "bot" ? reply.author.botId : reply.id}
-              size={20}
-            />
-            <span className="min-w-0 truncate font-medium text-[var(--text-2)]">
-              {reply.author.kind === "bot" ? reply.author.nickname : "成员"}
-            </span>
-            <span className="shrink-0">· {hhmm(reply.createdAt)}</span>
-          </div>
-          <div className="mt-1.5 min-w-0">
-            <MarkdownBody text={reply.text} />
-          </div>
-          {reply.turns.length > 0 ? (
-            <div className="mt-2 space-y-2 border-l border-[var(--hairline-strong)] pl-3">
-              {reply.turns.map((turn) => (
-                <LocalTurnItem
-                  key={turn.id}
-                  turn={turn}
-                  rootId={post.id}
-                  room={room}
-                  now={now}
-                  onStop={onStop}
-                  onRetry={onRetry}
-                  onResolve={onResolve}
-                  onWake={onWake}
-                />
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ))}
     </section>
   );
 }
@@ -1008,18 +1032,18 @@ function LocalTurnItem({
 
   if (turn.status === "queued") {
     return (
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-0.5 text-[12px]">
-        <Avatar name={turn.nickname} seed={turn.botId} src={asAvatar(member?.bot?.avatar)} size={20} />
-        <span className="min-w-0 break-words font-semibold text-[var(--text-1)]">{turn.nickname}</span>
-        <span className="text-[var(--text-3)]">{triggerLabel(turn)}</span>
-        <span className="inline-flex items-center gap-1.5 text-[var(--text-3)]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-0.5 text-[11.5px] text-[var(--text-3)]">
+        <Avatar name={turn.nickname} seed={turn.botId} src={asAvatar(member?.bot?.avatar)} size={22} />
+        <span className="min-w-0 break-words font-semibold text-[var(--text-2)]">{turn.nickname}</span>
+        <span>{triggerLabel(turn)}</span>
+        <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full border border-dashed border-[var(--accent)]" />
           {turn.queueReason || "排队中"}
         </span>
         <button
           type="button"
           onClick={() => onStop(turn.id)}
-          className="ml-auto rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+          className="ml-auto rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
         >
           取消
         </button>
@@ -1028,152 +1052,173 @@ function LocalTurnItem({
   }
 
   return (
-    <div className="min-w-0">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
-        <Avatar name={turn.nickname} seed={turn.botId} src={asAvatar(member?.bot?.avatar)} size={22} />
-        <span className="min-w-0 break-words font-semibold text-[var(--text-1)]">{turn.nickname}</span>
-        <span className="text-[var(--text-3)]">{triggerLabel(turn)}</span>
-        {turn.status === "running" ? (
-          <span className="inline-flex items-center gap-1.5 text-[var(--accent)]">
-            <span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--accent)] border-t-transparent" />
-            处理中 {clock(elapsedMs)}
+    <div className="flex min-w-0 items-start gap-2" data-message-own="false">
+      <Avatar
+        name={turn.nickname}
+        seed={turn.botId}
+        src={asAvatar(member?.bot?.avatar)}
+        size={28}
+        className="mt-0.5 shrink-0"
+      />
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-3)]">
+          <span className="min-w-0 break-words text-[12.5px] font-semibold text-[var(--text-1)]">
+            {turn.nickname}
           </span>
-        ) : turn.status === "waiting_approval" ? (
-          <span className="inline-flex items-center gap-1 text-amber-700">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-            等待批准
-          </span>
-        ) : turn.status === "done" ? (
-          <span className="text-[var(--text-3)]">
-            {turn.tools.length > 0 ? `已处理 ${durationText(elapsedMs)} · ${turn.tools.length} 个步骤` : usedTimeText(elapsedMs)}
-          </span>
-        ) : turn.status === "stopped" ? (
-          <span className="text-[var(--text-3)]">已停止 · {durationText(elapsedMs)}</span>
-        ) : turn.status === "cancelled" ? (
-          <span className="text-[var(--text-3)]">已取消</span>
-        ) : turn.status === "failed" || turn.status === "interrupted" ? (
-          <span className="text-amber-700">执行失败</span>
-        ) : null}
-
-        <span className="ml-auto flex flex-wrap items-center justify-end gap-1">
-          {turn.tools.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => setExpanded((value) => !value)}
-              aria-expanded={expanded}
-              className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
-            >
-              {expanded ? "收起步骤" : `步骤 ${turn.tools.length}`}
-              <ChevronDown size={10} className={expanded ? "rotate-180" : ""} />
-            </button>
+          <span className="text-[10.5px]">{triggerLabel(turn)}</span>
+          {turn.status === "running" ? (
+            <span className="inline-flex items-center gap-1.5 text-[var(--accent)]">
+              <span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--accent)] border-t-transparent" />
+              处理中 {clock(elapsedMs)}
+            </span>
+          ) : turn.status === "waiting_approval" ? (
+            <span className="inline-flex items-center gap-1 text-amber-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              等待批准
+            </span>
+          ) : turn.status === "done" ? (
+            <span className="text-[10.5px]">
+              {turn.tools.length > 0 ? `已处理 ${durationText(elapsedMs)} · ${turn.tools.length} 个步骤` : usedTimeText(elapsedMs)}
+            </span>
+          ) : turn.status === "stopped" ? (
+            <span className="text-[10.5px]">已停止 · {durationText(elapsedMs)}</span>
+          ) : turn.status === "cancelled" ? (
+            <span className="text-[10.5px]">已取消</span>
+          ) : turn.status === "failed" || turn.status === "interrupted" ? (
+            <span className="text-[10.5px] text-amber-700">执行失败</span>
           ) : null}
-          {turn.status === "running" || turn.status === "waiting_approval" ? (
-            <button
-              type="button"
-              onClick={() => onStop(turn.id)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--text-2)] transition hover:bg-rose-50 hover:text-rose-700"
-            >
-              <Square size={9} />
-              停止
-            </button>
-          ) : null}
-        </span>
-      </div>
 
-      {turn.status === "running" ? (
-        <div className="mt-1 pl-7 text-[12px] text-[var(--text-3)]">
-          {currentTool
-            ? currentTool.state === "running"
-              ? `正在${friendlyTool(currentTool.name)}…`
-              : `已${friendlyTool(currentTool.name)}`
-            : "正在思考…"}
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-1">
+            {turn.tools.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setExpanded((value) => !value)}
+                aria-expanded={expanded}
+                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+              >
+                {expanded ? "收起步骤" : `步骤 ${turn.tools.length}`}
+                <ChevronDown size={10} className={expanded ? "rotate-180" : ""} />
+              </button>
+            ) : null}
+            {turn.status === "running" || turn.status === "waiting_approval" ? (
+              <button
+                type="button"
+                onClick={() => onStop(turn.id)}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-2)] transition hover:bg-rose-50 hover:text-rose-700"
+              >
+                <Square size={9} />
+                停止
+              </button>
+            ) : null}
+          </span>
         </div>
-      ) : null}
 
-      {turn.approval ? <LocalApprovalCard approval={turn.approval} now={now} onResolve={onResolve} /> : null}
-
-      {turn.tools.length > 0 && expanded ? (
-        <div className="mt-2 space-y-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)]/70 p-2">
-          {turn.tools.map((tool) => (
-            <div key={tool.callId} className="flex items-start gap-2 text-[11.5px] leading-5">
-              <span
+        {turn.status === "running" || showBodyText ? (
+          <div
+            data-message-bubble="true"
+            className="inline-block max-w-[92%] min-w-0 rounded-2xl rounded-tl-md border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2 text-[13px] leading-5 text-[var(--text-1)] shadow-[var(--shadow-1)]"
+          >
+            {turn.status === "running" ? (
+              <div className="flex items-center gap-2 text-[12px] text-[var(--text-3)]">
+                <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--accent)] border-t-transparent" />
+                {currentTool
+                  ? currentTool.state === "running"
+                    ? `正在${friendlyTool(currentTool.name)}…`
+                    : `已${friendlyTool(currentTool.name)}`
+                  : "正在思考…"}
+              </div>
+            ) : null}
+            {showBodyText ? (
+              <MarkdownBody
+                text={turn.text}
+                streaming={false}
                 className={
-                  "mt-1 h-2 w-2 shrink-0 rounded-full " +
-                  (tool.state === "running"
-                    ? "animate-pulse bg-[var(--accent)]"
-                    : tool.state === "error"
-                      ? "bg-rose-500"
-                      : "bg-emerald-500")
+                  "text-[13px] leading-5 " +
+                  (turn.status === "stopped" || (turn.status === "failed" && turn.partial) ? "opacity-70" : "")
                 }
               />
-              <div className="min-w-0 flex-1">
-                <div className="text-[var(--text-2)]">
-                  {friendlyTool(tool.name)}
-                  {tool.state === "running" ? " · 执行中" : tool.state === "error" ? " · 失败" : ""}
-                </div>
-                {tool.preview ? (
-                  <div className="break-words text-[var(--text-3)]">{tool.preview.slice(0, 180)}</div>
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {showBodyText ? (
-        <div className="mt-2 min-w-0">
-          <MarkdownBody
-            text={turn.text}
-            streaming={false}
-            className={turn.status === "stopped" || (turn.status === "failed" && turn.partial) ? "opacity-70" : undefined}
-          />
-          {turn.status === "stopped" ? (
-            <div className="mt-1 text-[11.5px] text-[var(--text-3)]">已停止，不再继续接龙</div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {turn.status === "failed" || turn.status === "interrupted" ? (
-        <div className="mt-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2.5 text-[12px] text-rose-800">
-          <div className="flex flex-wrap items-start gap-2">
-            <span className="min-w-0 flex-1 break-words">
-              {turn.errorMessage || "执行失败"}
-              {turn.errorCode && turn.errorCode !== "EXECUTION_FAILED" ? (
-                <span className="ml-1 text-[10.5px] text-rose-500">({turn.errorCode})</span>
-              ) : null}
-            </span>
-            {turn.canRetry ? (
-              <Button
-                size="xs"
-                variant="secondary"
-                icon={<RotateCcw size={11} />}
-                className="border-rose-300 text-rose-700"
-                onClick={() => onRetry(turn.id)}
-              >
-                重试
-              </Button>
+            ) : null}
+            {turn.status === "stopped" ? (
+              <div className="mt-1 text-[11px] text-[var(--text-3)]">已停止，不再继续接龙</div>
             ) : null}
           </div>
-        </div>
-      ) : null}
+        ) : null}
 
-      {turn.handoffs && turn.handoffs.some((handoff) => handoff.outcome !== "queued") ? (
-        <div className="mt-2 space-y-1">
-          {turn.handoffs
-            .filter((handoff) => handoff.outcome !== "queued")
-            .map((handoff) => (
-              <LocalHandoffRow
-                key={`${handoff.botId}:${handoff.outcome}`}
-                handoff={handoff}
-                onWake={() => onWake(rootId, handoff.botId, handoff.nickname)}
-              />
+        {turn.approval ? (
+          <div className="mt-1.5">
+            <LocalApprovalCard approval={turn.approval} now={now} onResolve={onResolve} />
+          </div>
+        ) : null}
+
+        {turn.tools.length > 0 && expanded ? (
+          <div className="mt-1.5 max-w-[92%] space-y-1 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-2">
+            {turn.tools.map((tool) => (
+              <div key={tool.callId} className="flex items-start gap-2 text-[11.5px] leading-5">
+                <span
+                  className={
+                    "mt-1 h-2 w-2 shrink-0 rounded-full " +
+                    (tool.state === "running"
+                      ? "animate-pulse bg-[var(--accent)]"
+                      : tool.state === "error"
+                        ? "bg-rose-500"
+                        : "bg-emerald-500")
+                  }
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[var(--text-2)]">
+                    {friendlyTool(tool.name)}
+                    {tool.state === "running" ? " · 执行中" : tool.state === "error" ? " · 失败" : ""}
+                  </div>
+                  {tool.preview ? (
+                    <div className="break-words text-[var(--text-3)]">{tool.preview.slice(0, 180)}</div>
+                  ) : null}
+                </div>
+              </div>
             ))}
-        </div>
-      ) : null}
+          </div>
+        ) : null}
+
+        {turn.status === "failed" || turn.status === "interrupted" ? (
+          <div className="mt-1.5 max-w-[92%] rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-[12px] text-rose-800">
+            <div className="flex flex-wrap items-start gap-2">
+              <span className="min-w-0 flex-1 break-words">
+                {turn.errorMessage || "执行失败"}
+                {turn.errorCode && turn.errorCode !== "EXECUTION_FAILED" ? (
+                  <span className="ml-1 text-[10.5px] text-rose-500">({turn.errorCode})</span>
+                ) : null}
+              </span>
+              {turn.canRetry ? (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  icon={<RotateCcw size={11} />}
+                  className="border-rose-300 text-rose-700"
+                  onClick={() => onRetry(turn.id)}
+                >
+                  重试
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {turn.handoffs && turn.handoffs.some((handoff) => handoff.outcome !== "queued") ? (
+          <div className="mt-1.5 space-y-1">
+            {turn.handoffs
+              .filter((handoff) => handoff.outcome !== "queued")
+              .map((handoff) => (
+                <LocalHandoffRow
+                  key={`${handoff.botId}:${handoff.outcome}`}
+                  handoff={handoff}
+                  onWake={() => onWake(rootId, handoff.botId, handoff.nickname)}
+                />
+              ))}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
-
 function LocalHandoffRow({ handoff, onWake }: { handoff: RoomHandoffView; onWake: () => void }) {
   const blocked = handoff.outcome === "blocked";
   const reason = blocked
@@ -1259,3 +1304,4 @@ function LocalApprovalCard({
     </div>
   );
 }
+
