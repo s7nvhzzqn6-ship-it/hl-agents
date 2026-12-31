@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -100,6 +101,7 @@ function ChatSession({
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
   const handledDeepLinkRef = useRef("");
@@ -146,33 +148,42 @@ function ChatSession({
     return [...history, ...active];
   }, [historyTurns, activeTurns]);
 
+  const hasContent = turns.length > 0;
+
   // 用户停留在底部时自动跟随新消息/流式增量；上滚查看历史时不打扰。
-  useEffect(() => {
+  // 必须在绘制前贴底（layout effect）：否则每次流式增量都会先画出旧滚动位置再跳到底，形成持续晃动。
+  useLayoutEffect(() => {
     if (!stickRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [turns, approvals.length]);
 
-  // 输入框增高或手机键盘弹起时，保持聊天内容贴底（用户主动上滚时不打扰）。
+  // 内容增长/收起、输入框增高或手机键盘弹起时保持贴底；用 rAF 合并多次回调，避免与 ResizeObserver 互相触发的抖动。
   useEffect(() => {
     if (loading || error) return;
-    const dock = dockRef.current;
+    let raf = 0;
     const stickToBottom = (): void => {
-      if (!stickRef.current) return;
-      const el = scrollRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (!stickRef.current || raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        if (!stickRef.current) return;
+        const el = scrollRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
     };
     const observer =
-      typeof ResizeObserver !== "undefined" && dock ? new ResizeObserver(stickToBottom) : null;
-    if (dock) observer?.observe(dock);
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(stickToBottom) : null;
+    if (contentRef.current) observer?.observe(contentRef.current);
+    if (dockRef.current) observer?.observe(dockRef.current);
     const viewport = typeof window !== "undefined" ? window.visualViewport : null;
     viewport?.addEventListener("resize", stickToBottom);
     return () => {
+      if (raf) window.cancelAnimationFrame(raf);
       observer?.disconnect();
       viewport?.removeEventListener("resize", stickToBottom);
     };
-  }, [loading, error]);
+  }, [loading, error, hasContent]);
 
   // 通知深链：定位到指定的回合并短暂高亮（支持 ?turn=<id> 与 SW postMessage 再次触发）。
   const deepLinkTurnId = searchParams.get("turn")?.trim() ?? "";
@@ -423,7 +434,7 @@ function ChatSession({
                 ref={scrollRef}
                 data-page-scroll
                 onScroll={handleScroll}
-                className="thin-scroll min-h-0 flex-1 overflow-y-auto"
+                className="chat-scroll thin-scroll min-h-0 flex-1 overflow-y-auto"
               >
                 {turns.length === 0 ? (
                   <div className="flex h-full items-center justify-center px-4 py-10">
@@ -434,7 +445,7 @@ function ChatSession({
                     />
                   </div>
                 ) : (
-                  <div className="flex w-full flex-col gap-6 px-3 py-3 sm:px-4">
+                  <div ref={contentRef} className="flex w-full flex-col gap-6 px-3 py-3 sm:px-4">
                     {turns.map((turn) => {
                       const systemInput = isSystemInputTurn(turn);
                       return (

@@ -261,3 +261,79 @@ test("新前端执行过程：轮次分组、首次调用摘要、步骤详情�
     await browser?.close().catch(() => undefined);
   }
 });
+
+function runningSnapshot() {
+  const now = Date.now();
+  return makeSnapshot({
+    id: "turn-running",
+    botId: "main",
+    clientTurnId: "ct-running",
+    status: "running",
+    startedAt: now - 8_000,
+    rounds: 2,
+    steps: 3,
+    user: { id: "u-running", role: "user", content: "执行长时间任务", createdAt: now - 9_000 },
+    assistant: { id: "a-running", role: "assistant", content: "", createdAt: now - 9_000 },
+    tools: [
+      makeTool(1, "r1", "bash", "echo step1", "step1", "done"),
+      makeTool(1, "r2", "delegate_task", "子任务", "正在处理", "done"),
+      makeTool(2, "r3", "bash", "sleep 60", "", "running"),
+    ],
+  });
+}
+
+test("新前端运行中布局稳定：计时不引起执行过程头部高度抖动、聊天滚动区固定槽位", async (t) => {
+  const staticDir = path.resolve("apps/web/dist");
+  if (!existsSync(path.join(staticDir, "index.html"))) {
+    t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
+    return;
+  }
+  const host = await createTestHost({
+    provider: new FakeProvider([]),
+    allowBash: false,
+    extraServerOptions: { staticDir },
+  });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let context: BrowserContext | undefined;
+  try {
+    try {
+      browser = await chromium.launch({ headless: true });
+    } catch (error) {
+      t.skip("Playwright Chromium 不可用：" + (error instanceof Error ? error.message : String(error)));
+      return;
+    }
+    context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const page = await context.newPage();
+    await mockConversation(page, runningSnapshot());
+    await openChat(page, host.baseUrl);
+
+    const scroller = page.locator(".chat-scroll");
+    await scroller.waitFor({ timeout: 15_000 });
+    const scrollStyles = await scroller.evaluate((el) => {
+      const style = (globalThis as unknown as { getComputedStyle: (node: unknown) => {
+        overflowAnchor: string;
+        scrollbarGutter: string;
+      } }).getComputedStyle(el);
+      return { overflowAnchor: style.overflowAnchor, scrollbarGutter: style.scrollbarGutter };
+    });
+    assert.equal(scrollStyles.overflowAnchor, "none");
+    assert.ok(scrollStyles.scrollbarGutter.includes("stable"), scrollStyles.scrollbarGutter);
+
+    const section = page.locator('section[aria-label="执行过程"]');
+    await section.waitFor({ timeout: 15_000 });
+    const header = section.locator("> button");
+    const meta = header.locator("div > span.overflow-hidden").first();
+    const whiteSpace = await meta.evaluate((el) =>
+      (globalThis as unknown as { getComputedStyle: (node: unknown) => { whiteSpace: string } }).getComputedStyle(el).whiteSpace,
+    );
+    assert.equal(whiteSpace, "nowrap");
+    const before = await header.boundingBox();
+    await page.waitForTimeout(1_300);
+    const after = await header.boundingBox();
+    assert.ok(before && after);
+    assert.equal(Math.round(after.height), Math.round(before.height), "计时刷新不应改变执行过程头部高度");
+  } finally {
+    await context?.close().catch(() => undefined);
+    await browser?.close().catch(() => undefined);
+  }
+});

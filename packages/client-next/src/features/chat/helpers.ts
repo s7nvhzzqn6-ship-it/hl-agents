@@ -174,7 +174,12 @@ function advanceRound(
 /** 把单个 run 事件合并进活动 Turn（纯函数，便于流式事件按序落地）。 */
 export function applyRun(turn: TurnView, event: RunPayload): TurnView {
   if (event.type === "step") {
-    return { ...turn, ...advanceRound(turn, event.index) };
+    return {
+      ...turn,
+      ...advanceRound(turn, event.index),
+      // 新轮次开始清空上一轮工具调用前的过程旁白，避免和最终回答拼在一起
+      ...(turn.assistant ? { assistant: { ...turn.assistant, content: "" } } : {}),
+    };
   }
   if (event.type === "text" && turn.assistant) {
     return {

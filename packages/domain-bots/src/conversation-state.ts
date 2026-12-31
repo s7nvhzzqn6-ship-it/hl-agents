@@ -477,6 +477,9 @@ export function applyEvent(ctx: ConversationCtx, state: ConversationState, turn:
       turn.steps = (turn.steps ?? 0) + 1;
       const index = typeof event.index === "number" && Number.isFinite(event.index) ? Math.max(1, Math.round(event.index)) : turn.steps;
       turn.rounds = Math.max(turn.rounds ?? 0, index);
+      // 每次新的模型请求开始：上一轮工具调用前输出的进度旁白只属于中间过程，
+      // 不应和后续最终答复拼成同一段正文；清空后只保留最后一轮回复。
+      if (turn.assistant) turn.assistant.content = "";
     } else if (event.type === "text" && turn.assistant) {
       turn.assistant.content += event.delta;
     } else if (event.type === "thinking" && turn.assistant) {
