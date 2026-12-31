@@ -74,6 +74,27 @@ function inputHistoryKey(botId: string): string {
   return "hl.inputHistory." + botId;
 }
 
+function composerDraftKey(botId: string): string {
+  return "hl.composer.draft." + botId;
+}
+
+export function loadComposerDraft(botId: string): string {
+  try {
+    return sessionStorage.getItem(composerDraftKey(botId)) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveComposerDraft(botId: string, draft: string): void {
+  try {
+    if (draft) sessionStorage.setItem(composerDraftKey(botId), draft);
+    else sessionStorage.removeItem(composerDraftKey(botId));
+  } catch {
+    // 隐私模式或存储不可用时忽略
+  }
+}
+
 export function loadInputHistory(botId: string): string[] {
   try {
     const raw = localStorage.getItem(inputHistoryKey(botId));

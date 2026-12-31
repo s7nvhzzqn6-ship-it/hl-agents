@@ -100,6 +100,7 @@ function ChatSession({
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
   const handledDeepLinkRef = useRef("");
 
@@ -152,6 +153,26 @@ function ChatSession({
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [turns, approvals.length]);
+
+  // 输入框增高或手机键盘弹起时，保持聊天内容贴底（用户主动上滚时不打扰）。
+  useEffect(() => {
+    if (loading || error) return;
+    const dock = dockRef.current;
+    const stickToBottom = (): void => {
+      if (!stickRef.current) return;
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    const observer =
+      typeof ResizeObserver !== "undefined" && dock ? new ResizeObserver(stickToBottom) : null;
+    if (dock) observer?.observe(dock);
+    const viewport = typeof window !== "undefined" ? window.visualViewport : null;
+    viewport?.addEventListener("resize", stickToBottom);
+    return () => {
+      observer?.disconnect();
+      viewport?.removeEventListener("resize", stickToBottom);
+    };
+  }, [loading, error]);
 
   // 通知深链：定位到指定的回合并短暂高亮（支持 ?turn=<id> 与 SW postMessage 再次触发）。
   const deepLinkTurnId = searchParams.get("turn")?.trim() ?? "";
@@ -432,8 +453,11 @@ function ChatSession({
                   </div>
                 )}
               </div>
-              <div className="composer-dock shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 backdrop-blur sm:px-4">
-                <div className="w-full space-y-2.5">
+              <div
+                ref={dockRef}
+                className="composer-dock shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-2.5 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:px-4 sm:pb-[max(12px,env(safe-area-inset-bottom))] sm:pt-3"
+              >
+                <div className="mx-auto w-full max-w-[960px] space-y-2.5">
                   <BackgroundTasksPanel botId={bot.id} />
                   {approvals.length > 0 ? (
                     <div className="thin-scroll max-h-[38dvh] space-y-2 overflow-y-auto sm:max-h-64">

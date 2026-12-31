@@ -270,11 +270,11 @@ export function ModelPicker({
           data-testid="model-picker"
           title={`${prettyModel(currentModel)} · ${effortLabel} · 点击切换模型与思考强度`}
           disabled={modelSaving || (settingsQuery.isLoading && !fallbackModel)}
-          className="flex h-8 max-w-[220px] min-w-0 shrink items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] disabled:opacity-50"
+          className="flex h-10 max-w-[118px] min-w-0 shrink items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] disabled:opacity-50 sm:h-8 sm:max-w-[220px] sm:px-2.5"
         >
           <Sparkles size={12} className="shrink-0 text-[var(--accent)]" />
           <span className="truncate font-medium text-[var(--text-1)]">{prettyModel(currentModel)}</span>
-          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--accent)]">
+          <span className="hidden shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--accent)] sm:inline-block">
             {effortLabel}
           </span>
           <ChevronDown
@@ -288,8 +288,9 @@ export function ModelPicker({
         side="top"
         align="end"
         sideOffset={8}
+        collisionPadding={8}
         aria-label="模型与思考强度"
-        className="flex max-h-[min(80dvh,620px)] w-[min(92vw,360px)] flex-col overflow-hidden p-0"
+        className="flex max-h-[min(80dvh,620px)] w-[min(calc(100vw-16px),360px)] flex-col overflow-hidden p-0"
       >
         <div className="flex items-center gap-2.5 border-b border-[var(--hairline)] px-3.5 py-3">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] text-[var(--accent)]">
@@ -552,7 +553,7 @@ export function ContextUsageButton({
           aria-haspopup="dialog"
           aria-expanded={open}
           title={`上下文 ${percent}% · 对话 ${formatChars(conversationUsed)} / ${formatChars(conversationBudget)}（固定占用 ${formatChars(fixedUsed)}）· 点击查看用量并调整预算`}
-          className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
+          className="flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] sm:h-8 sm:px-2.5"
         >
           <svg viewBox="0 0 22 22" className="h-[18px] w-[18px] -rotate-90" aria-hidden="true">
             <circle cx="11" cy="11" r="8" fill="none" stroke="var(--surface-3)" strokeWidth="3" />
@@ -580,8 +581,9 @@ export function ContextUsageButton({
         side="top"
         align="end"
         sideOffset={8}
+        collisionPadding={8}
         aria-label="上下文用量"
-        className="w-[min(92vw,320px)] overflow-hidden p-0"
+        className="w-[min(calc(100vw-16px),320px)] overflow-hidden p-0"
       >
         <div className="thin-scroll max-h-[min(70dvh,460px)] overflow-y-auto p-3.5">
           <div className="flex items-center justify-between gap-2">
