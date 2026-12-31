@@ -266,7 +266,7 @@ function CaptureOverlay({
   const [color, setColor] = useState(COLORS[0]);
   const [strokeWidth, setStrokeWidth] = useState(WIDTHS[1]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
-  const [, setDraft] = useState<Annotation | null>(null);
+  const [draft, setDraft] = useState<Annotation | null>(null);
   const [mouse, setMouse] = useState<Point | null>(null);
   const [textInput, setTextInput] = useState<{ point: Point; value: string } | null>(null);
   const [showStyle, setShowStyle] = useState(false);
@@ -420,7 +420,7 @@ function CaptureOverlay({
       ctx.textBaseline = "middle";
       ctx.fillText(`${px}, ${py}  ${hex}`, mx + 6, my + size + 13);
     }
-  }, [frame, annotations, mouse, scaleX, scaleY, display, source]);
+  }, [frame, annotations, draft, rect, mouse, scaleX, scaleY, display, source]);
 
   const commit = (): void => {
     if (committedRef.current) return;
@@ -591,6 +591,7 @@ function CaptureOverlay({
       ref={rootRef}
       tabIndex={-1}
       role="presentation"
+      data-testid="screen-capture-overlay"
       className="fixed inset-0 z-[10000] select-none outline-none"
       style={{ touchAction: "none", cursor: tool === "select" && current ? "default" : "crosshair" }}
       onKeyDown={handleKeyDown}
@@ -734,16 +735,26 @@ export function useScreenCapture(onCapture: (file: File) => void) {
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const element = document.createElement("video");
       video = element;
-      element.srcObject = stream;
       element.muted = true;
       element.playsInline = true;
       await new Promise<void>((resolve, reject) => {
         timer = setTimeout(() => reject(new Error("读取屏幕画面超时")), 10_000);
         element.onloadedmetadata = () => resolve();
         element.onerror = () => reject(new Error("读取屏幕画面失败"));
+        element.srcObject = stream;
       });
       if (element.videoWidth < 1 || element.videoHeight < 1) throw new Error("屏幕画面尺寸无效");
       await element.play();
+      // 确保已渲染出第一帧再拷贝到画布；部分环境 play() 后会先返回空帧，
+      // 直接 drawImage 会导致截图全黑/透明。
+      if (typeof element.requestVideoFrameCallback === "function") {
+        await Promise.race([
+          new Promise<void>((resolve) => element.requestVideoFrameCallback(() => resolve())),
+          new Promise<void>((resolve) => setTimeout(resolve, 500)),
+        ]);
+      } else {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
       const source = document.createElement("canvas");
       source.width = element.videoWidth;
       source.height = element.videoHeight;
