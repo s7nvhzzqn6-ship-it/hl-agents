@@ -256,12 +256,16 @@ select {
   color: var(--text-1);
 }
 .markdown code {
-  border-radius: 5px;
-  border: 1px solid color-mix(in srgb, var(--text-1) 8%, transparent);
-  background: var(--surface-2);
-  padding: 0.08em 0.38em;
+  border-radius: 4px;
+  border: none;
+  background: color-mix(in srgb, var(--text-1) 5.5%, transparent);
+  padding: 0.04em 0.3em;
   font-family: var(--font-mono);
-  font-size: 0.88em;
+  font-size: 0.86em;
+  color: color-mix(in srgb, var(--text-1) 92%, var(--accent));
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  overflow-wrap: anywhere;
 }
 .markdown pre {
   margin: 0.65em 0;

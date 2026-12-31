@@ -445,7 +445,10 @@ function ChatSession({
                     />
                   </div>
                 ) : (
-                  <div ref={contentRef} className="flex w-full flex-col gap-6 px-3 py-3 sm:px-4">
+                  <div
+                    ref={contentRef}
+                    className="mx-auto flex w-full max-w-[960px] flex-col gap-6 px-3 py-3 sm:px-4"
+                  >
                     {turns.map((turn) => {
                       const systemInput = isSystemInputTurn(turn);
                       return (

@@ -160,12 +160,15 @@ export const TurnItem = memo(function TurnItem({
   return (
     <article id={"turn-" + turn.id} className="group flex flex-col gap-2.5">
       {turn.matterId || turn.matterKind ? (
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+        <div className="flex min-w-0 items-start gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-1.5">
+          <span className="mt-px shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
             {matterKindLabel(turn.matterKind)}
           </span>
           {matterTitle ? (
-            <span className="min-w-0 truncate text-[11.5px] text-[var(--text-2)]" title={matterTitle}>
+            <span
+              className="line-clamp-2 min-w-0 flex-1 break-words text-[11.5px] leading-5 text-[var(--text-2)]"
+              title={matterTitle}
+            >
               {matterTitle}
             </span>
           ) : null}
