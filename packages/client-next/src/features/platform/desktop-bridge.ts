@@ -62,7 +62,21 @@ export interface BrowserBridge {
   onHandoff: (callback: (handoff: { id: string; reason: string }) => void) => () => void;
 }
 
+export interface DesktopScreenshotPayload {
+  base64: string;
+  name: string;
+  mime: string;
+}
+
+export interface DesktopScreenshotBridge {
+  /** 桌面端原生全屏截图：冻结整个桌面并全屏框选，不走 getDisplayMedia */
+  capture: () => Promise<{ ok: boolean; message?: string }>;
+  onCapture: (callback: (payload: DesktopScreenshotPayload) => void) => () => void;
+}
+
 export interface DesktopBridge {
+  /** 桌面端原生截图（全屏覆盖层），由主进程冻结画面后回传选区图片 */
+  screenshot?: DesktopScreenshotBridge;
   /** 桌面端本机偏好（仅 Electron 桌面端提供） */
   preferences?: {
     get: () => Promise<{ ok: boolean; preferences?: DesktopPreferences; message?: string }>;
@@ -148,4 +162,8 @@ export interface DesktopBridge {
 
 export function desktopBridge(): DesktopBridge | undefined {
   return (window as Window & { hlDesktop?: DesktopBridge }).hlDesktop;
+}
+
+export function desktopScreenshotBridge(): DesktopScreenshotBridge | undefined {
+  return desktopBridge()?.screenshot;
 }

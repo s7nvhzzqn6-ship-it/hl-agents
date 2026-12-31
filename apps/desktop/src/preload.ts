@@ -94,6 +94,21 @@ contextBridge.exposeInMainWorld("hlDesktop", {
     toggle: (): void => ipcRenderer.send("hl:overlay-toggle"),
     close: (): void => ipcRenderer.send("hl:overlay-close"),
   },
+  /** 桌面端原生全屏截图（冻结整个桌面后框选、标注，结果回传本窗口） */
+  screenshot: {
+    capture: (): Promise<{ ok: boolean; message?: string }> =>
+      ipcRenderer.invoke("hl-screenshot-capture"),
+    onCapture: (
+      callback: (payload: { base64: string; name: string; mime: string }) => void,
+    ): (() => void) => {
+      const listener = (
+        _event: unknown,
+        payload: { base64: string; name: string; mime: string },
+      ): void => callback(payload);
+      ipcRenderer.on("hl-screenshot-captured", listener);
+      return () => ipcRenderer.removeListener("hl-screenshot-captured", listener);
+    },
+  },
   /** 右侧原生浏览器面板；页面只画工具栏，真实网页由主进程的 WebContentsView 渲染 */
   browser: {
     open: (): Promise<unknown> => ipcRenderer.invoke("hl:browser-open"),

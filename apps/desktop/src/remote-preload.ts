@@ -29,4 +29,18 @@ contextBridge.exposeInMainWorld("hlDesktop", {
   setTheme: (source: "light" | "dark" | "system"): void =>
     ipcRenderer.send("hl:set-theme", source),
   setZoom: (factor: number): void => ipcRenderer.send("hl:set-zoom", factor),
+  screenshot: {
+    capture: (): Promise<{ ok: boolean; message?: string }> =>
+      ipcRenderer.invoke("hl-screenshot-capture"),
+    onCapture: (
+      callback: (payload: { base64: string; name: string; mime: string }) => void,
+    ): (() => void) => {
+      const listener = (
+        _event: unknown,
+        payload: { base64: string; name: string; mime: string },
+      ): void => callback(payload);
+      ipcRenderer.on("hl-screenshot-captured", listener);
+      return () => ipcRenderer.removeListener("hl-screenshot-captured", listener);
+    },
+  },
 });

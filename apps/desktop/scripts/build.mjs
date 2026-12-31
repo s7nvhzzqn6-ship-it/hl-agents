@@ -143,6 +143,14 @@ export async function buildMain() {
     format: "cjs",
   });
 
+  // 桌面原生截图覆盖层专用 preload（只暴露帧接收与确认/取消）
+  await build({
+    ...common,
+    entryPoints: ["src/screenshot-overlay-preload.ts"],
+    outfile: "dist/screenshot-preload.cjs",
+    format: "cjs",
+  });
+
   // 隐藏 WebRTC peer 窗口的最小安全桥（只暴露请求/命令/事件转发）
   await build({
     ...common,
@@ -158,6 +166,6 @@ const invokedDirectly =
 if (invokedDirectly) {
   await buildMain();
   process.stdout.write(
-    "[desktop] built dist/main.mjs + dist/preload.cjs + dist/avatar-preload.cjs + dist/webrtc-peer-preload.cjs\n",
+    "[desktop] built dist/main.mjs + dist/preload.cjs + dist/screenshot-preload.cjs + dist/avatar-preload.cjs + dist/webrtc-peer-preload.cjs\n",
   );
 }

@@ -5,6 +5,7 @@ import { Avatar, Button, IconButton, Textarea, cn } from "../../ui/kit/index.ts"
 import { CameraCaptureDialog, Modal } from "../../ui/overlays/index.ts";
 import { AttachmentChip } from "./content/attachment-chip.tsx";
 import { useScreenCapture } from "./content/screen-capture.tsx";
+import { desktopScreenshotBridge } from "../platform/desktop-bridge.ts";
 import { loadQuickCommands, type QuickCommand } from "./helpers.ts";
 import { ContextUsageButton, ModelPicker } from "./model-picker.tsx";
 import type { ChatComposerController } from "./use-chat-composer.ts";
@@ -139,9 +140,43 @@ export function ChatComposer({
   const capture = useScreenCapture((file) => {
     void addFiles([file]);
   });
+  const desktopScreenshot = desktopScreenshotBridge();
+  useEffect(() => {
+    if (!desktopScreenshot?.onCapture) return;
+    return desktopScreenshot.onCapture((payload) => {
+      try {
+        const binary = atob(payload.base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) {
+          bytes[index] = binary.charCodeAt(index);
+        }
+        const file = new File([bytes], payload.name || "screenshot.png", {
+          type: payload.mime || "image/png",
+        });
+        void addFiles([file]);
+      } catch (error) {
+        console.error("desktop screenshot decode failed", error);
+      }
+    });
+  }, [desktopScreenshot, addFiles]);
+  const startScreenCapture = (): void => {
+    if (desktopScreenshot) {
+      void desktopScreenshot
+        .capture()
+        .then((result) => {
+          if (!result?.ok) capture.reportError(result?.message || "截图失败");
+        })
+        .catch((error) => {
+          capture.reportError(error instanceof Error ? error.message : "截图失败");
+        });
+      return;
+    }
+    void capture.start();
+  };
   const canScreenCapture =
-    typeof navigator !== "undefined" &&
-    typeof navigator.mediaDevices?.getDisplayMedia === "function";
+    Boolean(desktopScreenshot) ||
+    (typeof navigator !== "undefined" &&
+      typeof navigator.mediaDevices?.getDisplayMedia === "function");
   const uploading = attachments.some((item) => item.uploading);
   const canSubmit =
     !disabled && !sending && !uploading && (draft.trim().length > 0 || attachments.length > 0);
@@ -370,7 +405,7 @@ export function ChatComposer({
               subtitle="框选、标注后作为图片发送"
               onClick={() => {
                 setAttachMenuOpen(false);
-                void capture.start();
+                startScreenCapture();
               }}
             />
           ) : null}
@@ -715,7 +750,7 @@ export function ChatComposer({
                   tooltip="截图（框选、标注后作为图片发送）"
                   className="h-9 w-9 rounded-lg"
                   disabled={disabled || capture.busy}
-                  onClick={() => void capture.start()}
+                  onClick={startScreenCapture}
                 >
                   <Scissors size={15} />
                 </IconButton>

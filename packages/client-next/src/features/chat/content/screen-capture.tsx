@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 type Point = { x: number; y: number };
 type Rect = { x: number; y: number; width: number; height: number };
 type Display = { left: number; top: number; width: number; height: number };
-type Frame = { source: HTMLCanvasElement; display: Display };
+export type Frame = { source: HTMLCanvasElement; display: Display };
 type Tool = "select" | "rect" | "ellipse" | "arrow" | "pen" | "mosaic" | "text";
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
@@ -250,14 +250,20 @@ const TOOLS: { id: Tool; label: string }[] = [
   { id: "text", label: "文字" },
 ];
 
-function CaptureOverlay({
+export function CaptureOverlay({
   frame,
   onCancel,
   onConfirm,
+  fullViewport = false,
+  onPresented,
 }: {
   frame: Frame;
   onCancel: () => void;
   onConfirm: (file: File) => void;
+  /** 桌面全屏截图窗口：画面铺满整个窗口，不再按视口居中缩放 */
+  fullViewport?: boolean;
+  /** 首帧绘制到画布后通知宿主显示窗口，避免先黑屏再出现截图 */
+  onPresented?: () => void;
 }) {
   const { source } = frame;
   const [display, setDisplay] = useState<Display>(frame.display);
@@ -277,6 +283,11 @@ function CaptureOverlay({
   const draftRef = useRef<Annotation | null>(null);
   const textCommitted = useRef(false);
   const committedRef = useRef(false);
+  const presentedRef = useRef(false);
+  const onPresentedRef = useRef(onPresented);
+  useEffect(() => {
+    onPresentedRef.current = onPresented;
+  }, [onPresented]);
 
   const sourceCtx = useRef<CanvasRenderingContext2D | null>(source.getContext("2d"));
   const scaleX = source.width / display.width;
@@ -292,13 +303,24 @@ function CaptureOverlay({
   };
 
   useEffect(() => {
-    rootRef.current?.focus();
+    const focusRoot = (): void => rootRef.current?.focus();
+    focusRoot();
+    window.addEventListener("focus", focusRoot);
+    const timer = setTimeout(focusRoot, 0);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", focusRoot);
+    };
   }, []);
 
   useEffect(() => {
     const onResize = (): void => {
       // 视口变化后旧的选区/标注坐标不再对应画面，清空回到框选态
-      setDisplay(fitToViewport(source.width, source.height));
+      setDisplay(
+        fullViewport
+          ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
+          : fitToViewport(source.width, source.height),
+      );
       interaction.current = null;
       rectRef.current = null;
       draftRef.current = null;
@@ -310,7 +332,7 @@ function CaptureOverlay({
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [source]);
+  }, [source, fullViewport]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -419,6 +441,10 @@ function CaptureOverlay({
       ctx.font = '11px ui-monospace, "SFMono-Regular", Consolas, monospace';
       ctx.textBaseline = "middle";
       ctx.fillText(`${px}, ${py}  ${hex}`, mx + 6, my + size + 13);
+    }
+    if (!presentedRef.current) {
+      presentedRef.current = true;
+      onPresentedRef.current?.();
     }
   }, [frame, annotations, draft, rect, mouse, scaleX, scaleY, display, source]);
 
@@ -807,5 +833,5 @@ export function useScreenCapture(onCapture: (file: File) => void) {
     </>
   );
 
-  return { start, busy, overlay };
+  return { start, busy, overlay, reportError: setError };
 }

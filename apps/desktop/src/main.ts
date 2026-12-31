@@ -55,12 +55,14 @@ import {
 import { extractOpenFilePaths } from "./open-file.ts";
 import { browserController, type BrowserBounds } from "./browser-view.ts";
 import { createAvatarController, type AvatarController } from "./avatar.ts";
+import { createScreenshotController, type ScreenshotController } from "./screenshot.ts";
 
 const DIST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CONNECT_PAGE = path.join(DIST_DIR, "connect.html");
 const SETUP_PAGE = path.join(DIST_DIR, "setup.html");
 const REMOTE_PAGE = path.join(DIST_DIR, "remote.html");
 const PRELOAD = path.join(DIST_DIR, "preload.cjs");
+const SCREENSHOT_PRELOAD = path.join(DIST_DIR, "screenshot-preload.cjs");
 const AVATAR_PRELOAD = path.join(DIST_DIR, "avatar-preload.cjs");
 const REMOTE_PRELOAD = path.join(DIST_DIR, "remote-preload.cjs");
 const WEBRTC_PEER_PRELOAD = path.join(DIST_DIR, "webrtc-peer-preload.cjs");
@@ -824,6 +826,7 @@ function openRemoteMain(entryUrl: string): void {
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
   });
+  win.webContents.once("did-finish-load", () => screenshotController?.warmUp());
   void win.loadURL(entryUrl.replace(/\/+$/, "") + "/");
 }
 
@@ -967,6 +970,7 @@ let connectWindow: BrowserWindow | null = null;
 let setupWindow: BrowserWindow | null = null;
 let remoteWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
+let screenshotController: ScreenshotController | null = null;
 /** 当前进程处于 Gateway 远程客户端模式（包含登录/选电脑窗口与远端主窗口） */
 let remoteClientMode = false;
 /** Chromium 网络栈信任的用户入口自签证书信息（只对匹配 host/port 且由指定 CA 签发的证书放行） */
@@ -1132,6 +1136,13 @@ function toggleDesktopOverlay(): void {
   });
 }
 
+/** 全局快捷键 / 托盘触发本机原生截图，结果回到主窗口输入框 */
+function triggerScreenshot(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (screenshotController) void screenshotController.capture(win);
+}
+
 function showMainWindow(): void {
   const win = mainWindow;
   if (win && !win.isDestroyed()) {
@@ -1189,6 +1200,7 @@ function openMain(baseUrl: string, targetUrl: string, allowDevOrigin = false): v
     browserController.unbindWindow(win);
     if (mainWindow === win) mainWindow = null;
   });
+  win.webContents.once("did-finish-load", () => screenshotController?.warmUp());
   void win.loadURL(targetUrl);
   // 首次启动时用户可能先双击文件再完成连接；host 就绪后继续处理排队文件
   void processPendingFiles();
@@ -1290,6 +1302,7 @@ function refreshTrayMenu(): void {
     Menu.buildFromTemplate([
       { label: "显示主窗口", click: showMainWindow },
       { label: "悬浮远程桌面 (Ctrl+Shift+D)", click: toggleDesktopOverlay },
+      { label: "截图 (Alt+A)", click: triggerScreenshot },
       ...(avatarController?.trayMenuItems() ?? []),
       { type: "separator" },
       {
@@ -2317,6 +2330,7 @@ if (elevationResult === "relaunch") {
 
   app.on("before-quit", (event) => {
     avatarController?.dispose();
+    screenshotController?.dispose();
     cancelEmbeddedRestart();
     if (quitting || !embeddedHost) return;
     event.preventDefault();
@@ -2353,7 +2367,7 @@ if (elevationResult === "relaunch") {
         return;
       }
       void desktopCapturer
-        .getSources({ types: ["screen", "window"] })
+        .getSources({ types: ["screen"], fetchWindowIcons: false })
         .then((sources) => {
           const source = sources.find((entry) => entry.id.startsWith("screen")) ?? sources[0];
           callback(source ? { video: source } : null);
@@ -2506,6 +2520,12 @@ if (elevationResult === "relaunch") {
       }
     });
     if (process.platform !== "darwin") Menu.setApplicationMenu(null);
+    screenshotController = createScreenshotController({
+      preloadPath: SCREENSHOT_PRELOAD,
+      getUiBaseUrl: () => currentUiBaseUrl(),
+      getTargetWindow: () => mainWindow,
+      showMainWindow,
+    });
     avatarController = createAvatarController({
       preloadPath: AVATAR_PRELOAD,
       getBaseUrl: () => {
@@ -2523,6 +2543,20 @@ if (elevationResult === "relaunch") {
       globalShortcut.register("CommandOrControl+Shift+Y", () => {
         void avatarController?.toggleVisible();
       });
+      // 微信同款截图热键 Alt+A；被占用时退回 Ctrl+Shift+A
+      let screenshotHotkeyBound = false;
+      try {
+        screenshotHotkeyBound = globalShortcut.register("Alt+A", triggerScreenshot);
+      } catch {
+        screenshotHotkeyBound = false;
+      }
+      if (!screenshotHotkeyBound) {
+        try {
+          globalShortcut.register("CommandOrControl+Shift+A", triggerScreenshot);
+        } catch {
+          // 快捷键被占用时忽略，仍可从托盘或输入框按钮截图
+        }
+      }
     } catch {
       // 快捷键被占用时忽略，仍可从 IPC 入口打开
     }

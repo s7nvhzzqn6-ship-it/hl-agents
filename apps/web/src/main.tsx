@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { App, DesktopOverlay, installDebugCapture } from "@hl/client-next";
+import { App, DesktopOverlay, ScreenshotOverlayApp, installDebugCapture } from "@hl/client-next";
 import "../../../packages/client-next/src/ui/design/tokens.css";
 import "./styles.css";
 
@@ -84,9 +84,19 @@ const root = document.getElementById("root");
 if (!root) throw new Error("root element not found");
 installDebugCapture();
 // Electron 悬浮远程桌面窗：只渲染远程桌面面板，不加载完整 App。
-const isOverlay = new URLSearchParams(window.location.search).get("overlay") === "desktop";
+// Electron 原生截图覆盖层：只渲染全屏截图框选界面，不加载完整 App。
+const overlayMode = new URLSearchParams(window.location.search).get("overlay");
+const isOverlay = overlayMode === "desktop" || overlayMode === "screenshot";
 createRoot(root).render(
-  <AppErrorBoundary>{isOverlay ? <DesktopOverlay /> : <App />}</AppErrorBoundary>,
+  <AppErrorBoundary>
+    {overlayMode === "desktop" ? (
+      <DesktopOverlay />
+    ) : overlayMode === "screenshot" ? (
+      <ScreenshotOverlayApp />
+    ) : (
+      <App />
+    )}
+  </AppErrorBoundary>,
 );
 
 // PWA 只走生产构建：Vite 开发环境不注册 SW，避免热更新被缓存。

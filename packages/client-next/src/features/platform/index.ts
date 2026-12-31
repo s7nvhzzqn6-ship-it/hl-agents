@@ -2,7 +2,12 @@
  * 平台能力出口：桌面壳桥接、悬浮窗、PWA 运行时（推送/更新/安装/通知）、调试捕获。
  * 均为纯客户端模块，不依赖旧 `packages/client/src/ui`。
  */
-export { desktopBridge } from "./desktop-bridge.ts";
+export {
+  desktopBridge,
+  desktopScreenshotBridge,
+  type DesktopScreenshotBridge,
+  type DesktopScreenshotPayload,
+} from "./desktop-bridge.ts";
 export type {
   BrowserBounds,
   BrowserBridge,
@@ -11,6 +16,7 @@ export type {
   DesktopBridge,
 } from "./desktop-bridge.ts";
 export { DesktopOverlay } from "./DesktopOverlay.tsx";
+export { ScreenshotOverlayApp } from "./ScreenshotOverlayApp.tsx";
 export { WindowControls, DesktopWindowChrome } from "./WindowControls.tsx";
 export { PwaBridge, usePwaBridge, useInstallPrompt } from "./PwaBridge.tsx";
 export type {

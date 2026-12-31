@@ -4,6 +4,7 @@ export * from "./core/index.ts";
 export { AvatarApp } from "./features/avatar/index.ts";
 export {
   DesktopOverlay,
+  ScreenshotOverlayApp,
   PwaBridge,
   PwaInstallBanner,
   installDebugCapture,
