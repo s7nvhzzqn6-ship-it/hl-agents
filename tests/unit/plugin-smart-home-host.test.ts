@@ -361,3 +361,94 @@ test("smart-home 结构编辑 RPC：房间/设备/撤销重做/控制与领域�
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("smart-home 生命周期：空闲自动停止、冷启动、租约保活、全局停用与手动停止", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "hl-plugin-home-lifecycle-"));
+  const service = new PluginService({
+    dataDir,
+    externalPluginsDir: path.join(dataDir, "external-plugins"),
+    supervisorOptions: {
+      idleTimeoutMs: 300,
+      leaseTtlMs: 200,
+      heartbeatIntervalMs: 100,
+      heartbeatTimeoutMs: 500,
+      killGraceMs: 1000,
+    },
+  });
+  try {
+    service.registerBuiltins(builtinPluginDescriptors());
+    await service.init();
+
+    const tools = service.toolsFor("bot-a");
+    const listTool = tools.find((tool) => tool.name === "smart_home_list_devices")!;
+    const listed = await listTool.run({}, toolContext());
+    assert.equal(listed.ok, true, listed.content);
+    assert.equal(service.get("smart-home")?.runtime?.status, "ready");
+    const pid = service.get("smart-home")?.runtime?.pid;
+    assert.equal(typeof pid, "number");
+
+    // 空闲自动停止
+    await waitFor(() => service.get("smart-home")?.runtime?.status === "stopped", 10_000);
+    assert.equal(service.get("smart-home")?.runtime?.stoppedReason, "idle");
+    assert.equal(service.get("smart-home")?.runtime?.pid, undefined);
+    await waitFor(() => !isProcessAlive(pid!), 5_000);
+
+    // RPC 触发冷启动
+    const state = (await service.rpc("smart-home", "getState", undefined)) as SmartHomeState;
+    assert.ok(state.devices.length > 0);
+    assert.equal(service.get("smart-home")?.runtime?.status, "ready");
+    assert.equal(typeof service.get("smart-home")?.runtime?.pid, "number");
+
+    // 租约续约保活超过空闲阈值
+    const lease = (await service.lease("smart-home", "acquire")) as { leaseId: string; ttlMs: number };
+    assert.equal(typeof lease.leaseId, "string");
+    assert.equal(lease.ttlMs, 200);
+    const started = Date.now();
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.deepEqual(await service.lease("smart-home", "renew", lease.leaseId), { ok: true });
+    }
+    assert.ok(Date.now() - started >= 300, "should stay alive beyond idle timeout");
+    assert.equal(service.get("smart-home")?.runtime?.status, "ready");
+
+    // 释放租约后按空闲超时停止
+    assert.deepEqual(await service.lease("smart-home", "release", lease.leaseId), { ok: true });
+    await waitFor(() => service.get("smart-home")?.runtime?.status === "stopped", 10_000);
+    assert.equal(service.get("smart-home")?.runtime?.stoppedReason, "idle");
+
+    // 全局停用：隐藏工具/提示词，状态 stopped，RPC 403
+    await service.setDisabled("smart-home", true);
+    assert.equal(service.toolsFor("bot-a").length, 0);
+    assert.equal(service.promptSectionFor("bot-a"), "");
+    assert.equal(service.get("smart-home")?.runtime?.status ?? "stopped", "stopped");
+    await assert.rejects(
+      service.rpc("smart-home", "getState", undefined),
+      (error: unknown) => error instanceof HttpError && error.status === 403 && error.code === "PLUGIN_DISABLED",
+    );
+
+    // 重新启用：恢复工具，按需启动
+    await service.setDisabled("smart-home", false);
+    assert.ok(service.toolsFor("bot-a").some((tool) => tool.name === "smart_home_list_devices"));
+    await service.rpc("smart-home", "getState", undefined);
+    assert.equal(service.get("smart-home")?.runtime?.status, "ready");
+
+    // 手动停止
+    await service.stop("smart-home");
+    const stopped = service.get("smart-home");
+    assert.equal(stopped?.runtime?.status, "stopped");
+    assert.equal(stopped?.runtime?.stoppedReason, "manual");
+    assert.equal(stopped?.runtime?.pid, undefined);
+  } finally {
+    await service.close().catch(() => undefined);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
