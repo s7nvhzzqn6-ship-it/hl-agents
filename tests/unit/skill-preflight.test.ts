@@ -493,7 +493,65 @@ test("skills: 技能已加载后，普通 python 读文件/解析结果不被脚
   }
 });
 
-test("skills: 已加载技能资产的 # skill-asset 标记可放行临时脚本门禁，未标记仍被拦", async () => {
+test("skills: 内联脚本仅编辑包含触发词/旧别名的本地文件时不误判为绕过技能命令", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-script-edit-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-script-edit-ws-"));
+  try {
+    await mkdir(path.join(root, "device"), { recursive: true });
+    await writeFile(
+      path.join(root, "device", "SKILL.md"),
+      skillMarkdown("device", ["adr-en", "clish"], [
+        "commands:",
+        "  - ndclish",
+        "avoid:",
+        '  - "clish -x"',
+      ]),
+    );
+    const registry = new SkillRegistry({ roots: async () => [{ dir: root, origin: "local" }] });
+    await registry.refresh();
+    const editScript =
+      "python3 - <<'PY'\np='scripts/run_007.sh'\ns=open(p).read().replace('adr-en \"show rule\"','adr-en \"show rule id\"')\nopen(p,'w').write(s)\nPY";
+    const provider = new ScriptedProvider([
+      [{ type: "tool_call", id: "load1", name: "skill_load", input: { name: "device" } }],
+      [{ type: "tool_call", id: "edit1", name: "bash", input: { command: editScript } }],
+      [{ type: "text", delta: "done" }],
+    ]);
+    const { runtime } = createHarness({
+      config: {
+        apiKey: "fake",
+        baseUrl: "http://fake",
+        model: "fake",
+        workspace,
+        maxSteps: 6,
+        maxToolCalls: 12,
+        configPath: null,
+      },
+      provider,
+      allowBash: false,
+      skillMenu: registry.menuText(["device"]),
+      skillRegistry: registry,
+      enabledSkills: ["device"],
+      skillTools: createSkillTools(registry, { enabledIds: ["device"] }),
+    });
+    const results: Array<{ id: string; code?: string }> = [];
+    for await (const event of runtime.run("编辑项目脚本", new AbortController().signal)) {
+      if (event.type === "tool_result") {
+        results.push({ id: event.call.id, code: event.result.error?.code });
+      }
+    }
+    assert.equal(results.find((item) => item.id === "load1")?.code, undefined);
+    assert.equal(
+      results.find((item) => item.id === "edit1")?.code,
+      "PERMISSION",
+      "editing local script mentioning adr-en should not be blocked as bypassing device commands",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("skills: 已加载技能资产的 #skill-asset 标记可放行临时脚本门禁，未标记仍被拦", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hl-skill-asset-gate-"));
   const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-skill-asset-gate-ws-"));
   try {

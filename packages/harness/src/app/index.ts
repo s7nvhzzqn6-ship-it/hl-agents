@@ -460,16 +460,10 @@ export function createHarness(options: HarnessOptions): Harness {
    */
   const skillTouchesCommand = (
     command: string,
-    skill: { name: string; commands?: string[]; avoid?: string[]; triggers?: string[] },
+    skill: { name: string; commands?: string[]; avoid?: string[] },
   ): boolean => {
-    if (
-      gateRegistry &&
-      gateRegistry
-        .matchCommand(command, options.enabledSkills ?? null)
-        .some((match) => match.name === skill.name)
-    ) {
-      return true;
-    }
+    // 只按技能显式 commands / avoid / 技能名判断内联脚本是否真的调用该领域能力；
+    // 不用触发词子串匹配命令全文，避免“python 只是编辑本地脚本/解析结果里出现的命令名”被误拦。
     const lower = command.toLowerCase();
     for (const pattern of skill.avoid ?? []) {
       const needle = pattern.trim().toLowerCase();
@@ -484,9 +478,6 @@ export function createHarness(options: HarnessOptions): Harness {
       tokens.add(normalized);
     };
     for (const name of skill.commands ?? []) addToken(name.trim().split(/\s+/)[0] ?? "");
-    for (const trigger of skill.triggers ?? []) {
-      if (!/[\u4e00-\u9fff]/.test(trigger)) addToken(trigger);
-    }
     addToken(skill.name);
     for (const token of tokens) {
       if (usesCommand(command, token)) return true;
