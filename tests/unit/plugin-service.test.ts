@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HttpError } from "@hl/contracts";
+import type { ToolContext } from "@hl/agent-core";
 import { pluginApi, type PluginRecord } from "@hl/domain-bots";
 import { PluginService } from "../../packages/host/src/plugins/service.ts";
 import { builtinPluginDescriptors } from "../../packages/host/src/plugins/builtin.ts";
@@ -323,9 +324,146 @@ test("PluginService: 旧版工具级插件安装/执行/卸载兼容", async () 
     const view = views.find((item) => item.id === "demo-plugin");
     assert.equal(view?.kind, "legacy");
     assert.equal(view?.status, "stopped");
+    assert.equal(view?.disabled, false);
+
+    await assert.rejects(
+      service.setDisabled("demo-plugin", true),
+      (error: unknown) => error instanceof HttpError && error.status === 409 && error.code === "PLUGIN_NOT_V2",
+    );
+    await assert.rejects(
+      service.lease("demo-plugin", "acquire"),
+      (error: unknown) => error instanceof HttpError && error.status === 409 && error.code === "PLUGIN_NOT_V2",
+    );
 
     assert.equal(await service.uninstall("demo-plugin"), true);
     assert.equal(service.list().length, 0);
+    await service.close();
+    service = undefined;
+  } finally {
+    await service?.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+function toolContext(): ToolContext {
+  return {
+    turnId: "t",
+    runId: "r",
+    workspace: ".",
+    signal: new AbortController().signal,
+    log: () => {},
+    budget: { maxSteps: 8, maxToolCalls: 8 },
+    callId: "c",
+  };
+}
+
+test("PluginService: 全局停用持久化、门禁、重新启用与租约/停止/统计", async () => {
+  const root = await makeRoot();
+  const dataDir = path.join(root, "web");
+  const externalDir = path.join(root, "external");
+  let service: PluginService | undefined;
+  try {
+    await writeExternalPlugin(externalDir);
+    service = new PluginService({ dataDir, externalPluginsDir: externalDir });
+    await service.init();
+    await service.setTrusted(EXTERNAL_ID, true);
+
+    const enabledTools = service.toolsFor("bot-a");
+    assert.deepEqual(enabledTools.map((tool) => tool.name), ["demo_ext_tool"]);
+    assert.match(service.promptSectionFor("bot-a"), /demo_ext_tool/);
+    const viewBefore = pluginApi.pluginView.call({ plugins: service }).find((item) => item.id === EXTERNAL_ID);
+    assert.equal(viewBefore?.disabled, false);
+
+    assert.equal(await service.setDisabled(EXTERNAL_ID, true), true);
+    assert.equal(service.get(EXTERNAL_ID)?.disabled, true);
+    assert.equal(service.visibleFor("bot-a").some((r) => r.manifest.id === EXTERNAL_ID), false);
+    assert.equal(service.toolsFor("bot-a").length, 0);
+    assert.equal(service.promptSectionFor("bot-a"), "");
+    const viewDisabled = pluginApi.pluginView.call({ plugins: service }).find((item) => item.id === EXTERNAL_ID);
+    assert.equal(viewDisabled?.disabled, true);
+
+    const state = JSON.parse(await readFile(path.join(dataDir, "plugins", "state.json"), "utf8")) as Record<
+      string,
+      { disabled?: boolean }
+    >;
+    assert.equal(state[EXTERNAL_ID]?.disabled, true);
+
+    const disabledToolResult = await enabledTools[0]!.run({}, toolContext());
+    assert.equal(disabledToolResult.ok, false);
+    assert.equal(disabledToolResult.error?.code, "PLUGIN_DISABLED");
+
+    await assert.rejects(
+      service.rpc(EXTERNAL_ID, "ping", {}),
+      (error: unknown) => error instanceof HttpError && error.status === 403 && error.code === "PLUGIN_DISABLED",
+    );
+    await assert.rejects(
+      service.restart(EXTERNAL_ID),
+      (error: unknown) => error instanceof HttpError && error.status === 403 && error.code === "PLUGIN_DISABLED",
+    );
+    await assert.rejects(
+      service.lease(EXTERNAL_ID, "acquire"),
+      (error: unknown) => error instanceof HttpError && error.status === 403 && error.code === "PLUGIN_DISABLED",
+    );
+    await assert.rejects(
+      service.readUiAsset(EXTERNAL_ID, "index.html"),
+      (error: unknown) => error instanceof HttpError && error.status === 403 && error.code === "PLUGIN_DISABLED",
+    );
+    await assert.rejects(
+      service.stop(EXTERNAL_ID),
+      (error: unknown) => error instanceof HttpError && error.status === 403 && error.code === "PLUGIN_DISABLED",
+    );
+
+    await service.close();
+    service = new PluginService({ dataDir, externalPluginsDir: externalDir });
+    await service.init();
+    assert.equal(service.get(EXTERNAL_ID)?.disabled, true);
+    assert.equal(service.visibleFor("bot-a").some((r) => r.manifest.id === EXTERNAL_ID), false);
+    assert.equal(service.toolsFor("bot-a").length, 0);
+    assert.equal(service.promptSectionFor("bot-a"), "");
+
+    // 重新启用：恢复工具，且仅注册 Supervisor（不立即拉起进程）
+    assert.equal(await service.setDisabled(EXTERNAL_ID, false), true);
+    assert.equal(service.get(EXTERNAL_ID)?.disabled, false);
+    assert.deepEqual(service.toolsFor("bot-a").map((tool) => tool.name), ["demo_ext_tool"]);
+    assert.match(service.promptSectionFor("bot-a"), /demo_ext_tool/);
+    assert.equal(service.get(EXTERNAL_ID)?.runtime?.status ?? "stopped", "stopped");
+
+    // 租约 acquire / renew / release 与过期错误
+    const lease = await service.lease(EXTERNAL_ID, "acquire");
+    assert.ok("leaseId" in lease && typeof lease.leaseId === "string");
+    assert.ok("ttlMs" in lease && typeof lease.ttlMs === "number" && lease.ttlMs > 0);
+    const leaseId = (lease as { leaseId: string }).leaseId;
+    assert.deepEqual(await service.lease(EXTERNAL_ID, "renew", leaseId), { ok: true });
+    await assert.rejects(
+      service.lease(EXTERNAL_ID, "renew", "expired-lease"),
+      (error: unknown) => error instanceof HttpError && error.status === 404 && error.code === "PLUGIN_LEASE_EXPIRED",
+    );
+    assert.deepEqual(await service.lease(EXTERNAL_ID, "release", leaseId), { ok: true });
+
+    // 插件视图门面方法
+    const facadeLease = await pluginApi.pluginLease.call({ plugins: service }, EXTERNAL_ID, "acquire");
+    assert.ok("leaseId" in facadeLease);
+    const facadeViews = await pluginApi.pluginSetGlobalEnabled.call({ plugins: service }, EXTERNAL_ID, false);
+    assert.equal(facadeViews.find((item) => item.id === EXTERNAL_ID)?.disabled, true);
+    const reenabledViews = await pluginApi.pluginSetGlobalEnabled.call({ plugins: service }, EXTERNAL_ID, true);
+    assert.equal(reenabledViews.find((item) => item.id === EXTERNAL_ID)?.disabled, false);
+
+    // 手动停止（未启动进程也应同步为 stopped/manual）与统计刷新
+    await service.stop(EXTERNAL_ID);
+    const stoppedRecord = service.get(EXTERNAL_ID);
+    assert.equal(stoppedRecord?.runtime?.status, "stopped");
+    assert.equal(stoppedRecord?.runtime?.stoppedReason, "manual");
+    assert.equal(stoppedRecord?.runtime?.pid, undefined);
+    await service.refreshStats();
+    const refreshed = pluginApi.pluginView.call({ plugins: service }).find((item) => item.id === EXTERNAL_ID);
+    assert.equal(refreshed?.status, "stopped");
+    assert.equal(refreshed?.stoppedReason, "manual");
+    assert.equal(refreshed?.disabled, false);
+    assert.equal(typeof refreshed?.idleTimeoutMs, "number");
+
+    const stopViews = await pluginApi.pluginStop.call({ plugins: service }, EXTERNAL_ID);
+    assert.equal(stopViews.find((item) => item.id === EXTERNAL_ID)?.status, "stopped");
+
     await service.close();
     service = undefined;
   } finally {
