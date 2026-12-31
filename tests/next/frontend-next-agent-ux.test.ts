@@ -310,7 +310,9 @@ test("新前端执行过程：子代理步骤与护栏拦截使用警告样式�
     await section.locator("> button").click();
     await section.getByRole("button", { name: /^第 1 轮/ }).click();
     await section.getByRole("button", { name: "展开 子任务 详情" }).click();
+    await section.getByText("子代理执行", { exact: true }).waitFor();
     await section.getByText("子代理步骤 · 2").waitFor();
+    assert.equal(await page.getByRole("button", { name: "跟随最新" }).count(), 0);
     await section.getByText("npm test").waitFor();
     await section.getByText("PASS").waitFor();
     await section.getByRole("button", { name: /^第 2 轮/ }).click();

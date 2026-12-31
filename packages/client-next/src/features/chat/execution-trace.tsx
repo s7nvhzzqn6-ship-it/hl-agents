@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ToolDataView, ToolView, TurnView } from "@hl/contracts";
-import { AlertCircle, Check, ChevronDown, Wrench, X } from "lucide-react";
+import type { ToolDataView, ToolStepView, ToolView, TurnView } from "@hl/contracts";
+import { AlertCircle, Bot, Check, ChevronDown, Wrench, X } from "lucide-react";
 import {
   errorLabel as toolErrorLabel,
   executionRoundLabel,
@@ -101,6 +101,213 @@ function ToolDataTable({ data }: { data: ToolDataView }) {
   );
 }
 
+function SubagentStepItem({
+  step,
+  isLast,
+}: {
+  step: ToolStepView;
+  isLast: boolean;
+}) {
+  const running = step.state === "running";
+  const failed = step.state === "error";
+  const label = toolLabel(step.name);
+  const known = label !== step.name;
+  const summary = step.summary?.trim() ?? "";
+  const preview = step.preview?.trim() ?? "";
+  return (
+    <div className="flex min-w-0 gap-2">
+      <div className="flex w-4 shrink-0 flex-col items-center">
+        <span
+          className={cn(
+            "mt-0.5 flex h-4 w-4 items-center justify-center rounded-full border text-[9px]",
+            running
+              ? "border-[color-mix(in_srgb,var(--warning)_45%,var(--hairline))] bg-[color-mix(in_srgb,var(--warning)_12%,var(--surface-1))]"
+              : failed
+                ? "border-[color-mix(in_srgb,var(--danger)_45%,var(--hairline))] bg-[color-mix(in_srgb,var(--danger)_10%,var(--surface-1))]"
+                : "border-[color-mix(in_srgb,var(--success)_45%,var(--hairline))] bg-[color-mix(in_srgb,var(--success)_10%,var(--surface-1))]",
+          )}
+        >
+          {running ? (
+            <Spinner size={9} />
+          ) : failed ? (
+            <AlertCircle size={10} className="text-[var(--danger)]" />
+          ) : (
+            <Check size={10} className="text-[var(--success)]" />
+          )}
+        </span>
+        {!isLast ? (
+          <span className="mt-0.5 w-px flex-1 bg-[color-mix(in_srgb,var(--text-1)_10%,transparent)]" />
+        ) : null}
+      </div>
+      <div
+        className={cn(
+          "mb-1.5 min-w-0 flex-1 rounded-xl border px-2.5 py-1.5 text-[11px] transition-colors",
+          running
+            ? "border-[color-mix(in_srgb,var(--warning)_32%,var(--hairline))] bg-[color-mix(in_srgb,var(--warning)_5%,var(--surface-1))]"
+            : failed
+              ? "border-[color-mix(in_srgb,var(--danger)_28%,var(--hairline))] bg-[color-mix(in_srgb,var(--danger)_4%,var(--surface-1))]"
+              : "border-[var(--hairline)] bg-[var(--surface-1)]",
+        )}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-medium text-[var(--text-1)]">{known ? label : step.name}</span>
+          {known ? (
+            <span className="shrink-0 rounded bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1 font-mono text-[9px] leading-4 text-[var(--text-3)]">
+              {step.name}
+            </span>
+          ) : null}
+          {summary ? (
+            <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[var(--text-3)]" title={summary}>
+              {summary}
+            </span>
+          ) : null}
+          {running ? (
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--warning)]">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--warning)]" />
+              执行中
+            </span>
+          ) : failed && step.errorCode ? (
+            <span className="ml-auto shrink-0 text-[10px] text-[var(--danger)]">{step.errorCode}</span>
+          ) : null}
+        </div>
+        {preview ? (
+          <pre
+            className={cn(
+              "thin-scroll mt-1.5 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border px-2 py-1.5 font-mono text-[10px] leading-4",
+              failed
+                ? "border-[color-mix(in_srgb,var(--danger)_18%,var(--hairline))] bg-[color-mix(in_srgb,var(--danger)_4%,var(--surface-2))] text-[var(--text-2)]"
+                : "border-[color-mix(in_srgb,var(--text-1)_6%,transparent)] bg-[var(--surface-2)] text-[var(--text-3)]",
+            )}
+          >
+            {preview}
+          </pre>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** 子代理专用执行面板：任务说明、实时输出与步骤时间线，区别于普通工具的一行日志。 */
+function SubagentPanel({
+  tool,
+  summary,
+  preview,
+  running,
+  seconds,
+}: {
+  tool: ToolView;
+  summary: string;
+  preview: string;
+  running: boolean;
+  seconds: number | null;
+}) {
+  const steps = tool.steps ?? [];
+  const failed = tool.state === "error";
+  const statusLabel = running ? "运行中" : failed ? "执行失败" : "已完成";
+  const outputTitle = running ? "实时输出" : failed ? "结果输出" : "执行结果";
+  const activeStep = [...steps].reverse().find((step) => step.state === "running");
+  const activeLabel = activeStep
+    ? `${toolLabel(activeStep.name)}${activeStep.summary ? " · " + activeStep.summary : ""}`
+    : "";
+  return (
+    <div
+      className={cn(
+        "mb-2 ml-[22px] mr-1.5 mt-1 overflow-hidden rounded-2xl border bg-[var(--surface-1)] shadow-[0_1px_2px_color-mix(in_srgb,var(--text-1)_5%,transparent)]",
+        running
+          ? "border-[color-mix(in_srgb,var(--accent)_30%,var(--hairline))]"
+          : failed
+            ? "border-[color-mix(in_srgb,var(--danger)_25%,var(--hairline))]"
+            : "border-[var(--hairline)]",
+      )}
+    >
+      <div className="flex items-center gap-2.5 border-b border-[var(--hairline)] bg-[color-mix(in_srgb,var(--accent)_7%,var(--surface-1))] px-3 py-2">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[color-mix(in_srgb,var(--accent)_22%,transparent)] bg-[color-mix(in_srgb,var(--accent)_14%,var(--surface-1))] text-[var(--accent)]">
+          <Bot size={15} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 text-[12px] font-semibold text-[var(--text-1)]">子代理执行</span>
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[10px] font-medium",
+                running
+                  ? "bg-[color-mix(in_srgb,var(--warning)_14%,transparent)] text-[var(--warning)]"
+                  : failed
+                    ? "bg-[color-mix(in_srgb,var(--danger)_12%,transparent)] text-[var(--danger)]"
+                    : "bg-[color-mix(in_srgb,var(--success)_13%,transparent)] text-[var(--success)]",
+              )}
+            >
+              {running ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--warning)]" /> : null}
+              {statusLabel}
+            </span>
+            <span className="min-w-0 truncate text-[10px] text-[var(--text-3)]">
+              {running && activeLabel ? activeLabel : summary}
+            </span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-[10px] tabular-nums text-[var(--text-3)]">
+            <span>{steps.length} 步</span>
+            {tool.skill ? <span className="rounded bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1">{tool.skill}</span> : null}
+            {running && seconds !== null && seconds > 0 ? <span>{formatDuration(seconds)}</span> : null}
+          </div>
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-col gap-2.5 p-3">
+        {summary ? (
+          <div className="min-w-0">
+            <div className="mb-1 text-[10px] font-medium tracking-wide text-[var(--text-3)]">任务说明</div>
+            <pre className="thin-scroll max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[10.5px] leading-4 text-[var(--text-2)]">
+              {summary}
+            </pre>
+          </div>
+        ) : null}
+        {preview || running ? (
+          <div className="min-w-0">
+            <div className="mb-1 flex items-center gap-1.5 text-[10px] font-medium tracking-wide text-[var(--text-3)]">
+              <span>{outputTitle}</span>
+              {running ? (
+                <span className="inline-flex items-center gap-1 text-[var(--warning)]">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--warning)]" />
+                  持续接收
+                </span>
+              ) : null}
+            </div>
+            <pre
+              className={cn(
+                "thin-scroll max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl border px-2.5 py-2 font-mono text-[10.5px] leading-4",
+                running
+                  ? "border-[color-mix(in_srgb,var(--accent)_22%,var(--hairline))] bg-[color-mix(in_srgb,var(--accent)_4%,var(--surface-2))] text-[var(--text-2)]"
+                  : failed
+                    ? "border-[color-mix(in_srgb,var(--danger)_25%,transparent)] bg-[color-mix(in_srgb,var(--danger)_6%,var(--surface-2))] text-[var(--text-2)]"
+                    : "border-[var(--hairline)] bg-[var(--surface-2)] text-[var(--text-2)]",
+              )}
+            >
+              {preview || "等待子代理返回输出…"}
+            </pre>
+          </div>
+        ) : null}
+        <div className="min-w-0">
+          <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium tracking-wide text-[var(--text-3)]">
+            <Wrench size={10} />
+            <span>子代理步骤 · {steps.length}</span>
+          </div>
+          {steps.length > 0 ? (
+            <div className="flex flex-col gap-0">
+              {steps.map((step, stepIndex) => (
+                <SubagentStepItem key={stepIndex} step={step} isLast={stepIndex === steps.length - 1} />
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 rounded-xl border border-dashed border-[var(--hairline)] px-2.5 py-2 text-[10.5px] text-[var(--text-3)]">
+              {running ? <Spinner size={10} /> : <Bot size={11} />}
+              {running ? "子代理正在启动并规划步骤…" : "本次子代理没有记录步骤。"}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 单步工具调用：轮次内单行摘要，点击展开参数、输出与子代理步骤。 */
 function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
   const running = tool.state === "running";
@@ -109,22 +316,16 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
   const seconds = useStepSeconds(running);
   const summary = tool.summary?.trim() ?? "";
   const preview = tool.preview?.trim() ?? "";
+  const isSubagent = tool.name === "delegate_task" || tool.name === "computer_task";
   const label = toolLabel(tool.name);
   const knownTool = label !== tool.name;
   const hasDetail = Boolean(summary || preview || tool.data || (tool.steps && tool.steps.length > 0));
   const [open, setOpen] = useState(false);
   const [userToggled, setUserToggled] = useState(false);
-  const stepsRef = useRef<HTMLDivElement | null>(null);
   // 子代理刚开始执行出步骤时自动展开，让用户能看到实时进度（用户手动收起后不再抢回）
   useEffect(() => {
     if (running && (tool.steps?.length ?? 0) > 0 && !userToggled) setOpen(true);
   }, [running, tool.steps?.length, userToggled]);
-  // 子代理运行中自动跟随最新步骤，避免长步骤列表停在顶部看不到新进度
-  useEffect(() => {
-    if (running && open && stepsRef.current) {
-      stepsRef.current.scrollTop = stepsRef.current.scrollHeight;
-    }
-  }, [running, open, tool.steps?.length]);
   const expanded = hasDetail && open;
   const argsLabel =
     tool.name === "bash" || tool.name === "http_request" || tool.name.startsWith("browser_")
@@ -135,7 +336,9 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
     <div
       className={cn(
         "rounded-lg transition-colors",
-        expanded && "bg-[color-mix(in_srgb,var(--text-1)_3%,transparent)]",
+        isSubagent &&
+          "border border-[color-mix(in_srgb,var(--accent)_18%,var(--hairline))] bg-[color-mix(in_srgb,var(--accent)_3%,transparent)]",
+        expanded && !isSubagent && "bg-[color-mix(in_srgb,var(--text-1)_3%,transparent)]",
       )}
     >
       <button
@@ -172,6 +375,7 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
           )}
           title={tool.name}
         >
+          {isSubagent ? <Bot size={11} className="shrink-0 text-[var(--accent)]" /> : null}
           <span className="truncate">{label}</span>
           {tool.skill ? (
             <Badge tone="outline" className="hidden px-1.5 py-0 text-[10px] sm:inline-flex">
@@ -215,7 +419,15 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
         </span>
       </button>
 
-      {expanded ? (
+      {expanded && isSubagent ? (
+        <SubagentPanel
+          tool={tool}
+          summary={summary}
+          preview={preview}
+          running={running}
+          seconds={seconds}
+        />
+      ) : expanded ? (
         <div className="mb-2 ml-[22px] mr-1.5 mt-0.5 flex min-w-0 flex-col gap-2 rounded-lg border border-[var(--hairline)] bg-[color-mix(in_srgb,var(--surface-2)_60%,transparent)] p-2.5">
           {summary ? (
             <div className="min-w-0">
@@ -261,7 +473,7 @@ function ExecutionStepRow({ tool, index }: { tool: ToolView; index: number }) {
               <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-3)]">
                 子代理步骤 · {tool.steps.length}
               </div>
-              <div ref={stepsRef} className="thin-scroll mt-1 flex max-h-56 flex-col gap-1 overflow-y-auto">
+              <div className="thin-scroll mt-1 flex max-h-56 flex-col gap-1 overflow-y-auto">
                 {tool.steps.map((step, stepIndex) => (
                   <div
                     key={stepIndex}
@@ -473,9 +685,6 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
     [tools],
   );
   const [open, setOpen] = useState(running);
-  const [following, setFollowing] = useState(true);
-  const autoFollowRef = useRef(false);
-  const bodyRef = useRef<HTMLDivElement | null>(null);
   const [expandedRounds, setExpandedRounds] = useState<Set<string>>(new Set());
   const currentGroup = groups.groups[groups.groups.length - 1];
   const currentRound = currentGroup?.round ?? null;
@@ -495,12 +704,6 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
     group.round === null ? "legacy" : String(group.round),
   );
   const allExpanded = roundKeys.length > 0 && roundKeys.every((key) => expandedRounds.has(key));
-  const traceSignature = `${groups.rounds ?? ""}:${tools
-    .map(
-      (tool) =>
-        `${tool.callId}:${tool.round ?? ""}:${tool.state}:${tool.summary?.length ?? 0}:${tool.preview?.length ?? 0}`,
-    )
-    .join("|")}`;
   const runningTool = running
     ? [...tools].reverse().find((tool) => tool.state === "running")
     : undefined;
@@ -514,10 +717,7 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
   const previewSummary = previewTool?.summary?.trim() ?? "";
 
   useEffect(() => {
-    if (running) {
-      setOpen(true);
-      setFollowing(true);
-    }
+    if (running) setOpen(true);
   }, [running]);
 
   useEffect(() => {
@@ -534,21 +734,6 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
       setExpandedRounds(new Set());
     }
   }, [running, currentKey]);
-
-  useEffect(() => {
-    if (!running || !open || !following) return;
-    const node = bodyRef.current;
-    if (!node) return;
-    autoFollowRef.current = true;
-    node.scrollTop = node.scrollHeight;
-    const timer = window.setTimeout(() => {
-      autoFollowRef.current = false;
-    }, 280);
-    return () => {
-      window.clearTimeout(timer);
-      autoFollowRef.current = false;
-    };
-  }, [running, open, following, traceSignature, expandedRounds]);
 
   return (
     <section
@@ -642,28 +827,7 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
 
       {open ? (
         <div className="relative border-t border-[var(--hairline)]">
-          <div
-            ref={bodyRef}
-            onWheel={() => {
-              autoFollowRef.current = false;
-              setFollowing(false);
-            }}
-            onPointerDown={() => {
-              autoFollowRef.current = false;
-              setFollowing(false);
-            }}
-            onTouchStart={() => {
-              autoFollowRef.current = false;
-              setFollowing(false);
-            }}
-            onScroll={(event) => {
-              if (autoFollowRef.current) return;
-              const node = event.currentTarget;
-              const next = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
-              setFollowing((value) => (value === next ? value : next));
-            }}
-            className="thin-scroll max-h-[min(56vh,420px)] space-y-1.5 overflow-y-auto px-2.5 py-2.5"
-          >
+          <div className="thin-scroll max-h-[min(56vh,420px)] space-y-1.5 overflow-y-auto px-2.5 py-2.5">
             {groups.legacy ? (
               <LegacyExecutionSteps
                 tools={groups.groups[0]?.tools ?? []}
@@ -677,7 +841,6 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
                     <button
                       type="button"
                       onClick={() => {
-                        setFollowing(false);
                         setExpandedRounds(allExpanded ? new Set() : new Set(roundKeys));
                       }}
                       className="rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[10.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
@@ -694,7 +857,6 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
                       group={group}
                       expanded={expandedRounds.has(key)}
                       onToggle={() => {
-                        setFollowing(false);
                         setExpandedRounds((current) => {
                           const next = new Set(current);
                           if (next.has(key)) next.delete(key);
@@ -725,20 +887,6 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
               </>
             )}
           </div>
-          {running && open && !following ? (
-            <button
-              type="button"
-              onClick={() => {
-                setFollowing(true);
-                const node = bodyRef.current;
-                if (node) node.scrollTop = node.scrollHeight;
-              }}
-              className="absolute bottom-2.5 right-3 inline-flex items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-2)] shadow-[var(--shadow-2)] backdrop-blur transition hover:text-[var(--text-1)]"
-            >
-              <ChevronDown size={12} />
-              跟随最新
-            </button>
-          ) : null}
         </div>
       ) : null}
     </section>
