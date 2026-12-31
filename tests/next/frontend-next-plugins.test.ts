@@ -259,6 +259,89 @@ test("智能家居编辑模式：添加房间、表单添加设备、改名、�
   }
 });
 
+test("插件按需启停：手动停止/启动、宿主页停止提示、全局停用/启用", async (t) => {
+  const staticDir = path.resolve("apps/web/dist");
+  if (!existsSync(path.join(staticDir, "index.html"))) {
+    t.skip("前端静态资源未构建（apps/web/dist），请先执行 pnpm web:build");
+    return;
+  }
+  const host = await createTestHost({
+    provider: new FakeProvider([[{ type: "text", delta: "启停测试", stopReason: "end" }]]),
+    allowBash: false,
+    overrides: { maxSteps: 3, maxToolCalls: 3 },
+    extraServerOptions: { staticDir },
+  });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const readSmartHome = async () => {
+      const body = await json<{
+        plugins: Array<{
+          id: string;
+          disabled: boolean;
+          status: string;
+          stoppedReason?: string;
+          pid?: number;
+          rssMb?: number;
+          idleTimeoutMs?: number;
+        }>;
+      }>(await fetch(host.baseUrl + "/api/plugins"));
+      const plugin = body.plugins.find((item) => item.id === "smart-home");
+      assert.ok(plugin, "smart-home missing");
+      return plugin;
+    };
+
+    browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await page.goto(host.baseUrl + "/plugins/smart-home", { waitUntil: "domcontentloaded" });
+    await page.locator('[data-testid="smart-home-device-list"]').waitFor({ timeout: 15_000 });
+
+    const running = await readSmartHome();
+    assert.equal(running.status, "ready");
+    assert.equal(typeof running.idleTimeoutMs, "number");
+    assert.ok(running.pid, "running plugin should expose pid");
+
+    // 手动停止 → 宿主页显示已停止卡片，不自动重启
+    await page.getByRole("button", { name: "停止", exact: true }).click();
+    await page.locator('[data-testid="plugin-stopped-card"]').waitFor({ timeout: 10_000 });
+    const stopped = await readSmartHome();
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.stoppedReason, "manual");
+    assert.equal(stopped.pid, undefined);
+
+    // 点击启动 → 恢复界面
+    await page.locator('[data-testid="plugin-stopped-card"]').getByRole("button", { name: "启动" }).click();
+    await page.locator('[data-testid="smart-home-device-list"]').waitFor({ timeout: 15_000 });
+    assert.equal((await readSmartHome()).status, "ready");
+
+    // 返回插件中心 → 全局停用 → 打开按钮禁用、卡片显示已停用、进程停止
+    await page.getByRole("button", { name: "返回插件列表" }).click();
+    await page.waitForURL(/\/plugins$/, { timeout: 10_000 });
+    const card = page.locator('[data-testid="plugin-card-smart-home"]');
+    await card.waitFor({ timeout: 10_000 });
+    await card.getByRole("switch", { name: "停用插件 智能家居" }).click();
+    await card.getByText("已停用").first().waitFor({ timeout: 10_000 });
+    const disabled = await readSmartHome();
+    assert.equal(disabled.disabled, true);
+    assert.equal(disabled.status, "stopped");
+    assert.equal(await card.getByRole("button", { name: "打开" }).isDisabled(), true);
+
+    // 重新启用 → 打开恢复可用
+    await card.getByRole("switch", { name: "启用插件 智能家居" }).click();
+    await card.getByRole("button", { name: "打开" }).waitFor({ state: "visible", timeout: 10_000 });
+    const enabled = await readSmartHome();
+    assert.equal(enabled.disabled, false);
+
+    assert.deepEqual(pageErrors, [], pageErrors.join("\n"));
+    await context.close();
+  } finally {
+    await browser?.close().catch(() => undefined);
+  }
+});
+
 test("外置目录插件：hello-iframe 扫描、信任、iframe Bridge 握手与 uiApi 调用", async (t) => {
   const staticDir = path.resolve("apps/web/dist");
   if (!existsSync(path.join(staticDir, "index.html"))) {

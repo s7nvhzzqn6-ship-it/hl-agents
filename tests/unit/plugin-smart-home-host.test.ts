@@ -400,6 +400,7 @@ test("smart-home 生命周期：空闲自动停止、冷启动、租约保活、
     await waitFor(() => service.get("smart-home")?.runtime?.status === "stopped", 10_000);
     assert.equal(service.get("smart-home")?.runtime?.stoppedReason, "idle");
     assert.equal(service.get("smart-home")?.runtime?.pid, undefined);
+    assert.equal(service.get("smart-home")?.runtime?.rssMb, undefined);
     await waitFor(() => !isProcessAlive(pid!), 5_000);
 
     // RPC 触发冷启动

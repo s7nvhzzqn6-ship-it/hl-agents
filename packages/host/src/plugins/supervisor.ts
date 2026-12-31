@@ -65,6 +65,7 @@ const MAX_LOG_LINES = 500;
 const MAX_LOG_BYTES = 256 * 1024;
 const MAX_TOOL_TIMEOUT_MS = 120_000;
 const MAX_UI_TIMEOUT_MS = 30_000;
+const SHUTDOWN_WAIT_MS = 3_000;
 
 type KillIntent = "none" | "stop" | "crash" | "failed" | "restart";
 
@@ -582,6 +583,8 @@ export class PluginSupervisor {
     rt.consecutiveCrashes = 0;
     rt.crashTimestamps = [];
     rt.lastError = undefined;
+    rt.stoppedReason = undefined;
+    this.clearIdleTimer(rt);
 
     const old = rt.childState;
     const oldStart = rt.startPromise;
@@ -615,7 +618,9 @@ export class PluginSupervisor {
 
   async shutdownAll(): Promise<void> {
     const runtimes = [...this.plugins.values()];
-    await Promise.allSettled(runtimes.map((rt) => this.stopRuntime(rt, undefined)));
+    await Promise.allSettled(
+      runtimes.map((rt) => this.stopRuntime(rt, undefined, SHUTDOWN_WAIT_MS)),
+    );
     for (const rt of runtimes) {
       rt.stopping = false;
     }
@@ -625,7 +630,11 @@ export class PluginSupervisor {
   // 停止 / 租约 / 空闲回收 / 统计
   // ---------------------------------------------------------------------------
 
-  private async stopRuntime(rt: Runtime, reason: "idle" | "manual" | undefined): Promise<void> {
+  private async stopRuntime(
+    rt: Runtime,
+    reason: "idle" | "manual" | undefined,
+    maxWaitMs?: number,
+  ): Promise<void> {
     this.clearRestartTimer(rt);
     this.clearStableTimer(rt);
     this.clearIdleTimer(rt);
@@ -642,6 +651,9 @@ export class PluginSupervisor {
       }
       return;
     }
+    const deadline = maxWaitMs !== undefined ? Date.now() + maxWaitMs : undefined;
+    const remainingMs = (): number | undefined =>
+      deadline === undefined ? undefined : Math.max(0, deadline - Date.now());
     rt.lifecycleToken += 1;
     rt.stopping = true;
     if (reason !== undefined) rt.stoppedReason = reason;
@@ -661,7 +673,11 @@ export class PluginSupervisor {
       if (cs && !cs.gone) {
         let shutdownOk = false;
         if (wasReady) {
-          const timeoutMs = Math.max(1, Math.min(this.options.killGraceMs, 1500));
+          const remaining = remainingMs();
+          const timeoutMs = Math.max(
+            1,
+            Math.min(this.options.killGraceMs, 1500, remaining ?? Number.POSITIVE_INFINITY),
+          );
           try {
             await this.sendRpc(rt, cs, PLUGIN_METHODS.shutdown, {}, timeoutMs, "shutdown");
             shutdownOk = true;
@@ -671,11 +687,24 @@ export class PluginSupervisor {
         }
         if (!cs.gone) {
           if (shutdownOk) {
-            await this.waitForChildExit(cs, this.options.killGraceMs);
+            const remaining = remainingMs();
+            const waitMs = Math.min(
+              this.options.killGraceMs,
+              remaining ?? this.options.killGraceMs,
+            );
+            if (waitMs > 0) await this.waitForChildExit(cs, waitMs);
           }
           if (!cs.gone) {
+            cs.killIntent = "stop";
+            cs.killReason = reason ?? "stop";
+            cs.alive = false;
             this.killProcess(cs);
-            await this.waitForChildExit(cs, this.options.killGraceMs + 1_000);
+            const remaining = remainingMs();
+            const killWait = Math.min(
+              this.options.killGraceMs + 1_000,
+              remaining ?? this.options.killGraceMs + 1_000,
+            );
+            if (killWait > 0) await this.waitForChildExit(cs, killWait);
           }
         }
       }

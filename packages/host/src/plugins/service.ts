@@ -522,12 +522,22 @@ export class PluginService implements PluginFacade {
     });
     await Promise.all(
       records.map(async (record) => {
-        const stats = this.supervisorStats(record.manifest.id);
-        if (!stats) return;
+        const initial = this.supervisorStats(record.manifest.id);
+        if (!initial) return;
+        const running = initial.status !== "stopped" && initial.status !== "failed";
+        const rssMb =
+          running && initial.pid !== undefined ? await this.readRssCached(initial.pid) : undefined;
+        // 异步读取 RSS 期间状态可能已变化：重新读取最新 stats，避免旧快照覆盖新状态
+        const stats = this.supervisorStats(record.manifest.id) ?? initial;
         const runtime = this.runtimeFromStats(stats.status, stats);
-        if (stats.pid !== undefined && stats.status !== "stopped" && stats.status !== "failed") {
-          const rssMb = await this.readRssCached(stats.pid);
-          if (rssMb !== undefined) runtime.rssMb = rssMb;
+        if (
+          rssMb !== undefined &&
+          stats.pid !== undefined &&
+          stats.pid === initial.pid &&
+          stats.status !== "stopped" &&
+          stats.status !== "failed"
+        ) {
+          runtime.rssMb = rssMb;
         }
         record.runtime = runtime;
       }),
