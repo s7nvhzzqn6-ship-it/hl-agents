@@ -27,6 +27,27 @@ const diffPhrases = EditorState.phrases.of({
   "$ unchanged lines": "$ 行未修改（点击展开）",
 });
 
+const SPLIT_RATIO_KEY = "hl.diffSplitRatio";
+
+function readSplitRatio(): number {
+  if (typeof window === "undefined") return 0.5;
+  try {
+    const raw = Number(window.localStorage.getItem(SPLIT_RATIO_KEY));
+    if (Number.isFinite(raw) && raw >= 0.15 && raw <= 0.85) return raw;
+  } catch {
+    // 本地存储不可用时使用默认均分
+  }
+  return 0.5;
+}
+
+function saveSplitRatio(value: number): void {
+  try {
+    window.localStorage.setItem(SPLIT_RATIO_KEY, String(value));
+  } catch {
+    // 忽略持久化失败
+  }
+}
+
 function contentAttributes(label: string): Extension {
   return EditorView.contentAttributes.of({
     "aria-label": label,
@@ -95,6 +116,7 @@ export function WorkspaceDiffViewer({
   className,
 }: WorkspaceDiffViewerProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const splitRatioRef = useRef<number>(readSplitRatio());
 
   useEffect(() => {
     const host = hostRef.current;
@@ -103,6 +125,7 @@ export function WorkspaceDiffViewer({
     let disposed = false;
     let applyLanguage: (extension: Extension) => void;
     let destroy: () => void;
+    let cleanupSplitter: (() => void) | null = null;
 
     if (inline) {
       const language = new Compartment();
@@ -180,6 +203,74 @@ export function WorkspaceDiffViewer({
         merge.b.dispatch({ effects: languageB.reconfigure(extension) });
       };
       destroy = () => merge.destroy();
+
+      // 并排模式下在左右差异视图之间插入可拖拽分隔条，实时调整两侧宽度
+      host.style.setProperty("--diff-split", `${(splitRatioRef.current * 100).toFixed(2)}%`);
+      const splitter = document.createElement("div");
+      splitter.className = "hl-diff-splitter";
+      splitter.setAttribute("role", "separator");
+      splitter.setAttribute("aria-orientation", "vertical");
+      splitter.setAttribute("aria-label", "拖动调整左右差异宽度");
+      splitter.title = "拖动调整左右宽度，双击恢复均分";
+      let dragging = false;
+      const onPointerDown = (event: PointerEvent): void => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        dragging = true;
+        splitter.classList.add("is-dragging");
+        try {
+          splitter.setPointerCapture(event.pointerId);
+        } catch {
+          // 忽略不支持捕获的环境
+        }
+        document.body.style.cursor = "col-resize";
+        document.body.style.userSelect = "none";
+      };
+      const onPointerMove = (event: PointerEvent): void => {
+        if (!dragging) return;
+        const rect = host.getBoundingClientRect();
+        if (rect.width < 1) return;
+        const next = Math.min(0.85, Math.max(0.15, (event.clientX - rect.left) / rect.width));
+        splitRatioRef.current = next;
+        host.style.setProperty("--diff-split", `${(next * 100).toFixed(2)}%`);
+        saveSplitRatio(next);
+      };
+      const finishDrag = (event: PointerEvent): void => {
+        if (!dragging) return;
+        dragging = false;
+        splitter.classList.remove("is-dragging");
+        try {
+          splitter.releasePointerCapture(event.pointerId);
+        } catch {
+          // 忽略已释放的捕获
+        }
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+      };
+      const onDoubleClick = (event: MouseEvent): void => {
+        event.preventDefault();
+        splitRatioRef.current = 0.5;
+        host.style.setProperty("--diff-split", "50%");
+        saveSplitRatio(0.5);
+      };
+      splitter.addEventListener("pointerdown", onPointerDown);
+      splitter.addEventListener("pointermove", onPointerMove);
+      splitter.addEventListener("pointerup", finishDrag);
+      splitter.addEventListener("pointercancel", finishDrag);
+      splitter.addEventListener("dblclick", onDoubleClick);
+      host.appendChild(splitter);
+      cleanupSplitter = () => {
+        splitter.removeEventListener("pointerdown", onPointerDown);
+        splitter.removeEventListener("pointermove", onPointerMove);
+        splitter.removeEventListener("pointerup", finishDrag);
+        splitter.removeEventListener("pointercancel", finishDrag);
+        splitter.removeEventListener("dblclick", onDoubleClick);
+        if (dragging) {
+          document.body.style.cursor = "";
+          document.body.style.userSelect = "";
+        }
+        splitter.remove();
+      };
     }
 
     // Language support loads lazily; ignore results that arrive after cleanup
@@ -199,6 +290,7 @@ export function WorkspaceDiffViewer({
 
     return () => {
       disposed = true;
+      cleanupSplitter?.();
       destroy();
       host.replaceChildren();
     };

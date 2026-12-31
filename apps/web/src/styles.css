@@ -793,9 +793,46 @@ html.keyboard-open .composer-dock {
   min-width: 0;
   align-items: stretch;
 }
+/* 并排模式：左右宽度可由中间拖拽条调节 */
+.hl-diff-viewer[data-diff-mode="split"] .cm-mergeViewEditor:first-child {
+  flex: 0 0 var(--diff-split, 50%);
+  width: var(--diff-split, 50%);
+  max-width: var(--diff-split, 50%);
+}
+.hl-diff-viewer[data-diff-mode="split"] .cm-mergeViewEditor:last-child {
+  flex: 1 1 0%;
+}
 .hl-diff-viewer .cm-mergeViewEditor {
   min-width: 0;
   overflow: hidden;
+}
+.hl-diff-splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--diff-split, 50%);
+  z-index: 20;
+  display: flex;
+  width: 12px;
+  justify-content: center;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  touch-action: none;
+}
+.hl-diff-splitter::before {
+  content: "";
+  width: 1px;
+  height: 100%;
+  background: var(--hairline);
+  transition: width 0.12s ease, background 0.12s ease;
+}
+.hl-diff-splitter:hover::before,
+.hl-diff-splitter.is-dragging::before {
+  width: 2px;
+  background: var(--accent);
+}
+.hl-diff-viewer[data-diff-mode="unified"] .hl-diff-splitter {
+  display: none;
 }
 .hl-diff-viewer .cm-mergeViewEditor + .cm-mergeViewEditor {
   border-left: 1px solid var(--hairline);

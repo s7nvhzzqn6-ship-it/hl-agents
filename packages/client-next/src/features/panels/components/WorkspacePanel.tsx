@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   FileText,
   Folder,
@@ -149,6 +149,20 @@ function TreeRows({
   );
 }
 
+const WORKSPACE_SIDEBAR_WIDTH_KEY = "hl.workspace.sidebarWidth";
+const DEFAULT_SIDEBAR_WIDTH = 280;
+
+function readSidebarWidth(): number {
+  if (typeof window === "undefined") return DEFAULT_SIDEBAR_WIDTH;
+  try {
+    const raw = Number(window.localStorage.getItem(WORKSPACE_SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= 150 && raw <= 760) return raw;
+  } catch {
+    // 本地存储不可用时使用默认宽度
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
 export function WorkspacePanel({
   botId,
   initialPath,
@@ -163,6 +177,10 @@ export function WorkspacePanel({
   const controller = useWorkspaceTree(botId);
   const [sidebarTab, setSidebarTab] = useState<"files" | "git">("files");
   const [activeDiffPath, setActiveDiffPath] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
+  const [sidebarDragging, setSidebarDragging] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [activeFile, setActiveFile] = useState<ViewerFile | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -267,13 +285,65 @@ export function WorkspacePanel({
     setActiveFile(next);
   }
 
+  function clampSidebarWidth(value: number): number {
+    const total = rootRef.current?.getBoundingClientRect().width ?? 1200;
+    const min = Math.min(150, Math.floor(total * 0.3));
+    const max = Math.max(min + 60, Math.min(760, total - 220));
+    return Math.round(Math.min(max, Math.max(min, value)));
+  }
+
+  function beginSidebarDrag(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sidebarDragRef.current = { startX: event.clientX, startWidth: sidebarWidth };
+    setSidebarDragging(true);
+  }
+
+  function moveSidebarDrag(event: ReactPointerEvent<HTMLDivElement>): void {
+    const drag = sidebarDragRef.current;
+    if (!drag) return;
+    const next = clampSidebarWidth(drag.startWidth + event.clientX - drag.startX);
+    setSidebarWidth(next);
+    try {
+      window.localStorage.setItem(WORKSPACE_SIDEBAR_WIDTH_KEY, String(next));
+    } catch {
+      // 忽略持久化失败
+    }
+  }
+
+  function endSidebarDrag(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (!sidebarDragRef.current) return;
+    sidebarDragRef.current = null;
+    setSidebarDragging(false);
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // 忽略已释放的捕获
+    }
+  }
+
+  function resetSidebarWidth(): void {
+    sidebarDragRef.current = null;
+    setSidebarDragging(false);
+    setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+    try {
+      window.localStorage.removeItem(WORKSPACE_SIDEBAR_WIDTH_KEY);
+    } catch {
+      // 忽略清理失败
+    }
+  }
+
   if (!botId) {
     return <ErrorState title="未选择 Bot" message="请先选择或创建一个 Bot 后再查看工作区。" className="m-4" />;
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full bg-[var(--surface-1)] text-[var(--text-1)]">
-      <div className="flex w-[42%] min-w-[200px] max-w-[320px] shrink-0 flex-col border-r border-[var(--hairline)]">
+    <div
+      ref={rootRef}
+      className="flex h-full min-h-0 w-full bg-[var(--surface-1)] text-[var(--text-1)]"
+    >
+      <div style={{ width: sidebarWidth }} className="flex min-w-0 shrink-0 flex-col">
         <div className="shrink-0 border-b border-[var(--hairline)] px-3 py-2">
           <div className="flex items-center gap-1.5">
             <Folder size={14} className="shrink-0 text-[var(--text-3)]" />
@@ -424,6 +494,27 @@ export function WorkspacePanel({
             刷新
           </Button>
         </div>
+      </div>
+
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整工作区侧栏宽度"
+        title="拖动调整侧栏宽度，双击恢复默认"
+        onPointerDown={beginSidebarDrag}
+        onPointerMove={moveSidebarDrag}
+        onPointerUp={endSidebarDrag}
+        onPointerCancel={endSidebarDrag}
+        onDoubleClick={resetSidebarWidth}
+        className={`relative w-1.5 shrink-0 touch-none select-none cursor-col-resize ${
+          sidebarDragging ? "bg-[color-mix(in_srgb,var(--accent)_22%,transparent)]" : ""
+        }`}
+      >
+        <span
+          className={`pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors ${
+            sidebarDragging ? "bg-[var(--accent)]" : "bg-[var(--hairline)]"
+          }`}
+        />
       </div>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
