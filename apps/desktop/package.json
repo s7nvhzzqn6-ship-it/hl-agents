@@ -35,7 +35,8 @@
     "asar": true,
     "npmRebuild": false,
     "asarUnpack": [
-      "**/node_modules/node-pty/**/*"
+      "**/node_modules/node-pty/**/*",
+      "dist/plugins/**/*"
     ],
     "directories": {
       "output": "release",

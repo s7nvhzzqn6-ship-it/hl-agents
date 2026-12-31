@@ -102,7 +102,7 @@ import { vaultApi, type VaultApi } from "./manager/index.ts";
 import { skillsApi, type SkillsApi } from "./manager/index.ts";
 import { mcpApi, hasRunningTurn as mcpHasRunningTurn, reloadMcp as mcpReload, type McpApi } from "./manager/index.ts";
 import { CapabilityChangeCoordinator } from "./manager/index.ts";
-import { PluginRegistry } from "@hl/domain-bots";
+import { PluginRegistry, type PluginFacade } from "@hl/domain-bots";
 import { pluginApi, type PluginApi } from "./manager/index.ts";
 import { collaborationTools, type CollaborationTools } from "./manager/index.ts";
 import { diagnosticsTools, type DiagnosticsTools } from "./manager/index.ts";
@@ -297,8 +297,8 @@ interface ManagerOptions {
   codeAgentViews?: CodeAgentProviderView[];
   /** 连接器包库；省略时按 dataDir 默认创建 */
   connectors?: ConnectorLibrary;
-  /** 插件仓库；省略时按 dataDir 默认创建 */
-  plugins?: PluginRegistry;
+  /** 插件仓库/服务；省略时按 dataDir 默认创建 */
+  plugins?: PluginFacade;
   /** 主 Bot 的 Gateway 社交客户端（主电脑 Host 凭证出站调用；未配置 Gateway 时省略） */
   gatewaySocial?: GatewaySocialClient;
   epoch: string;
@@ -449,7 +449,7 @@ export class BotManager {
   private readonly notes: PrivateNotesStore;
   private readonly mcpServers: McpServerStore;
   private readonly connectors: ConnectorLibrary;
-  private readonly plugins: PluginRegistry;
+  private readonly plugins: PluginFacade;
   private connectorPackagesCache: ConnectorToolPackage[] = [];
   private connectorViewsCache: ConnectorView[] = [];
   private mcp: McpManager;
@@ -7110,6 +7110,7 @@ export class BotManager {
     // 关闭时丢弃挂起的能力变更，避免退出前触发一次重建
     this.capabilityCoordinatorValue?.dispose();
     await this.mcp.close().catch(() => undefined);
+    await this.plugins.close?.().catch(() => undefined);
     const states = [...this.states.values()];
     const runs = states
       .map((state) => state.activeRun)

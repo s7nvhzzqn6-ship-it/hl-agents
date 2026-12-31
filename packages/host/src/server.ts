@@ -39,7 +39,8 @@ import { SkillLibrary } from "@hl/domain-bots";
 import { ConnectorLibrary } from "@hl/domain-bots";
 import { McpServerStore } from "@hl/domain-bots";
 import { BotManager, HttpError, MAX_UPLOAD_BYTES } from "./manager.ts";
-import { PluginRegistry } from "@hl/domain-bots";
+import { PluginService } from "./plugins/service.ts";
+import { builtinPluginDescriptors } from "./plugins/builtin.ts";
 import { extractWorkspaceText } from "@hl/domain-bots";
 import type {
   ApiErrorBody,
@@ -381,12 +382,14 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
     dataDir,
     autoStartBridge: options.autoStartBridge === true,
   });
-  const pluginRegistry = new PluginRegistry(
-    { dataDir, logger: options.logger },
-    async ({ pluginId, tool, args }) => {
+  let pluginService!: PluginService;
+  pluginService = new PluginService({
+    dataDir,
+    logger: options.logger,
+    legacyExecutor: async ({ pluginId, tool, args }) => {
       // 安全闸门：插件自身必须已信任且无校验错误，才能借用连接器通道执行。
       // 不能只依赖连接器的 trusted —— 否则未信任插件可声明与已信任连接器相同的 id 绕过信任。
-      const plugin = pluginRegistry.get(pluginId);
+      const plugin = pluginService.get(pluginId);
       if (!plugin || !plugin.trusted || plugin.error) {
         return {
           ok: false,
@@ -402,7 +405,9 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
         ...(result.error ? { error: result.error } : {}),
       };
     },
-  );
+    onHostEvent: (event) => managerRef?.emitHostEvent(event),
+  });
+  pluginService.registerBuiltins(builtinPluginDescriptors());
   const sessionState = new SessionStateStore(registry.root);
   const facts = new FactStore(registry.root);
   const episodes = new EpisodeStore(registry.root);
@@ -453,7 +458,7 @@ export async function startWebServer(options: WebServerOptions): Promise<Running
       skills,
       mcpServers,
       connectors,
-      plugins: pluginRegistry,
+      plugins: pluginService,
       mcpImportPaths: options.mcpImportPaths,
       codeAgentViews: options.codeAgentViews,
       inbox,
@@ -3349,6 +3354,43 @@ if (segments[1] === "plugins") {
   if (segments.length === 4 && segments[3] === "enable" && method === "PATCH") {
     const body = await readJson(req);
     sendJson(res, 200, { plugins: await ctx.manager.pluginSetEnabled(pluginId, String(body.botId ?? ""), body.enabled === true) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "logs" && method === "GET") {
+    sendJson(res, 200, { logs: await ctx.manager.pluginLogs(pluginId) });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "rpc" && method === "POST") {
+    const body = await readJson(req);
+    sendJson(res, 200, {
+      ok: true,
+      result: await ctx.manager.pluginRpc(pluginId, String(body.method ?? ""), body.params),
+    });
+    return true;
+  }
+  if (segments.length === 4 && segments[3] === "restart" && method === "POST") {
+    sendJson(res, 200, { plugins: await ctx.manager.pluginRestart(pluginId) });
+    return true;
+  }
+  if (segments[3] === "ui" && segments.length >= 4 && method === "GET") {
+    let relPath: string;
+    try {
+      relPath = segments.slice(4).map((part) => decodeURIComponent(part)).join("/");
+    } catch {
+      throw new HttpError(400, "INVALID_PATH", "invalid path");
+    }
+    const asset = await ctx.manager.pluginReadUiAsset(pluginId, relPath);
+    if (!asset) throw new HttpError(404, "NOT_FOUND", "not found");
+    // 全局默认 X-Frame-Options: DENY 会阻止宿主页面内嵌插件 iframe；这里只允许同源页面嵌入。
+    res.removeHeader("X-Frame-Options");
+    res.writeHead(200, {
+      "Content-Type": asset.contentType,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-cache",
+      "Content-Security-Policy":
+        "default-src 'self' 'unsafe-inline' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'self'",
+    });
+    res.end(asset.content);
     return true;
   }
   throw new HttpError(404, "NOT_FOUND", "unknown plugin route");

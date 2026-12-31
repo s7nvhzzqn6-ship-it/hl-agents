@@ -111,6 +111,14 @@ export async function buildMain() {
     },
   });
 
+  // 内置插件后端单独打包为独立进程入口（Electron 内嵌 host 运行的是 bundle，不能按源码相对路径启动 .ts）
+  await build({
+    ...common,
+    entryPoints: ["../../packages/plugin-smart-home/src/server.ts"],
+    outfile: "dist/plugins/smart-home-server.mjs",
+    format: "esm",
+  });
+
   // sandbox: true 的 preload 必须是 CommonJS
   await build({
     ...common,

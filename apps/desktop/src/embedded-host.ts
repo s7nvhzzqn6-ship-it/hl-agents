@@ -1,11 +1,19 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { RunningWebServer } from "@hl/host";
 import type { HostEvent, UpdateStatusView } from "@hl/contracts";
 import type { PsResult } from "@hl/harness";
 import { startEmbeddedHost } from "./host.ts";
 import { createP2pPeerFactory } from "./p2p-peer-factory.ts";
 import type { P2pMainEvent } from "./p2p-rpc.ts";
+
+// 内置插件后端的打包产物目录（build.mjs 输出到 dist/plugins；打包后经 asarUnpack 位于 app.asar.unpacked）
+const bundledPluginDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "plugins");
+const unpackedPluginDir = bundledPluginDir.replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
+process.env.HL_BUILTIN_PLUGIN_DIR = existsSync(path.join(unpackedPluginDir, "smart-home-server.mjs"))
+  ? unpackedPluginDir
+  : bundledPluginDir;
 
 const hostLogFile = process.env.HL_DESKTOP_HOST_LOG?.trim() ?? "";
 function logHost(line: string): void {
