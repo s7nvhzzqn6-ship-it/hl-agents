@@ -56,13 +56,13 @@ export function SettingsPage() {
         </div>
       ) : null}
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
-        <div className="thin-scroll max-w-full min-w-0 overflow-x-auto overscroll-x-contain pb-1">
-          <TabsList className="h-auto w-max" aria-label="设置分类">
+        <div className="thin-scroll max-w-full min-w-0 overflow-x-auto overscroll-x-contain pb-1 mobile:overflow-visible mobile:pb-0">
+          <TabsList className="h-auto w-max mobile:flex mobile:w-full mobile:flex-wrap mobile:gap-1" aria-label="设置分类">
             {TABS.map((item) => (
               <TabsTrigger
                 key={item.value}
                 value={item.value}
-                className="min-h-9 shrink-0 whitespace-nowrap px-3 sm:min-h-7 sm:px-2.5"
+                className="min-h-9 shrink-0 whitespace-nowrap px-3 sm:min-h-7 sm:px-2.5 mobile:basis-[calc(25%-4px)] mobile:flex-1 mobile:justify-center mobile:px-2"
               >
                 {item.label}
               </TabsTrigger>

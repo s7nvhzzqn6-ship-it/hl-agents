@@ -145,14 +145,14 @@ export function usePwaBridge(options: PwaBridgeOptions = {}): PwaBridgeState {
 /**
  * 挂在 App 内的轻量 PWA 桥接组件：
  * 负责后台推送同步/角标/Service Worker 更新提示（`hl:update-ready`）。
- * 更新就绪时渲染底部刷新提示条，可"刷新"或"稍后"。
+ * 更新就绪时渲染刷新提示条（移动端顶部、桌面端右下角），可"刷新"或"稍后"。
  */
 export function PwaBridge(props: PwaBridgeOptions = {}): React.JSX.Element | null {
   const { updateReady, dismissUpdate, reload } = usePwaBridge(props);
   if (!updateReady) return null;
   return (
     <div
-      className="fixed inset-x-3 bottom-[max(12px,env(safe-area-inset-bottom))] z-[220] flex items-center justify-between gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--elevated)] px-3 py-2 text-[12px] text-[var(--text-1)] shadow-[var(--shadow-3)] sm:left-auto sm:right-4 sm:w-[360px]"
+      className="fixed inset-x-3 top-[max(12px,env(safe-area-inset-top))] z-[220] flex items-center justify-between gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--elevated)] px-3 py-2 text-[12px] text-[var(--text-1)] shadow-[var(--shadow-3)] sm:bottom-[max(12px,env(safe-area-inset-bottom))] sm:top-auto sm:left-auto sm:right-4 sm:w-[360px]"
       role="status"
       aria-live="polite"
     >

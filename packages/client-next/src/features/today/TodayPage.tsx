@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { ActionGateMode } from "@hl/contracts";
-import { Inbox, Plus, RefreshCw, Shield, UserRound } from "lucide-react";
+import { Inbox, Loader2, Plus, RefreshCw, Shield, UserRound } from "lucide-react";
 import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
@@ -162,6 +162,45 @@ export function TodayPage() {
                 >
                   <span className="hidden sm:inline">新建事项</span>
                 </Button>
+                <IconButton
+                  label="个人档案"
+                  tooltip="个人档案"
+                  variant="secondary"
+                  onClick={() => setProfileOpen(true)}
+                >
+                  <UserRound size={15} />
+                </IconButton>
+                <IconButton
+                  label="刷新"
+                  tooltip="刷新"
+                  onClick={() => void refreshAll()}
+                  disabled={todayQuery.isFetching}
+                >
+                  <RefreshCw size={15} className={todayQuery.isFetching ? "animate-spin" : ""} />
+                </IconButton>
+              </>
+            }
+            mobileActions={
+              <>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={<Plus size={13} />}
+                  aria-label="新建事项"
+                  title="新建事项"
+                  onClick={() => setCreateOpen(true)}
+                >
+                  新建事项
+                </Button>
+                <IconButton
+                  label={gateTitle}
+                  tooltip={gateTitle}
+                  variant="secondary"
+                  disabled={!gateMode || gateBusy}
+                  onClick={toggleGate}
+                >
+                  {gateBusy ? <Loader2 size={15} className="animate-spin" /> : <Shield size={15} />}
+                </IconButton>
                 <IconButton
                   label="个人档案"
                   tooltip="个人档案"

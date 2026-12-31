@@ -100,6 +100,21 @@ export function CapabilitiesPage() {
               </Button>
             </>
           }
+          mobileActions={
+            <>
+              <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<RefreshCw size={13} />}
+                onClick={refreshAll}
+                aria-label="刷新技能概览"
+                title="刷新技能概览"
+              >
+                刷新
+              </Button>
+            </>
+          }
         />
       }
     >
@@ -131,7 +146,7 @@ export function CapabilitiesPage() {
             ) : undefined
           }
         />
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 mobile:gap-2 sm:grid-cols-2">
           <HubCard
             to={`/skills${querySuffix}`}
             icon={<Wrench size={16} />}

@@ -176,7 +176,7 @@ export function RoutinesPage() {
           </div>
         ) : null}
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 mobile:gap-2 sm:grid-cols-2">
           {cards.map((card) => (
             <HubCard
               key={card.to}
@@ -200,6 +200,16 @@ export function RoutinesPage() {
           title="自动任务"
           subtitle="把重复的事交给自动任务：定时执行、工作流、网页任务与收件箱"
           actions={
+            bots.length > 0 ? (
+              <BotSwitcher
+                bots={bots}
+                activeBotId={scopeBotId}
+                includeAll
+                onChange={(value) => setScopeBotId(value === "all" ? null : value)}
+              />
+            ) : undefined
+          }
+          mobileActions={
             bots.length > 0 ? (
               <BotSwitcher
                 bots={bots}

@@ -170,6 +170,32 @@ export function PluginsPage() {
               </Button>
             </>
           }
+          mobileActions={
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Plus size={13} />}
+                onClick={() => {
+                  setInstallError(null);
+                  setInstallOpen(true);
+                }}
+                aria-label="安装"
+                title="安装"
+              >
+                安装
+              </Button>
+              <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<RefreshCw size={13} />}
+                aria-label="刷新插件"
+                loading={pluginsQuery.isFetching && !pluginsQuery.isLoading}
+                onClick={() => void pluginsQuery.refetch()}
+              />
+            </>
+          }
         />
       }
     >

@@ -138,6 +138,7 @@ export function LibraryPage() {
       title="资料库"
       subtitle="知识、记忆、文档、密钥与站点手册，按当前助理组织。"
       actions={<BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />}
+      mobileActions={<BotSwitcher bots={bots} activeBotId={activeBotId} onChange={setActiveBot} />}
     />
   );
 
@@ -191,7 +192,7 @@ export function LibraryPage() {
         subtitle={activeBot.purpose || "资料库内容按当前助理组织；切换页头助理可查看其他助理。"}
       />
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 mobile:gap-2 sm:grid-cols-2">
         {cards.map((card) => {
           const Icon = card.icon;
           return (

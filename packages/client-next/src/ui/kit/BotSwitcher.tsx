@@ -32,7 +32,7 @@ export function BotSwitcher({
   return (
     <span
       className={cn(
-        "relative inline-flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] pl-1.5 pr-1 text-[12px] transition hover:border-[var(--hairline-strong)] focus-within:border-[var(--focus)]",
+        "relative inline-flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] pl-1.5 pr-1 text-[12px] transition hover:border-[var(--hairline-strong)] focus-within:border-[var(--focus)] pointer-coarse:h-10",
         className,
       )}
     >
@@ -42,7 +42,7 @@ export function BotSwitcher({
         title={`当前 Bot：${displayName}`}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-full min-w-0 max-w-[150px] cursor-pointer appearance-none truncate bg-transparent pr-4 text-[12px] font-medium text-[var(--text-1)] focus:outline-none"
+        className="h-full min-w-0 max-w-[150px] cursor-pointer appearance-none truncate bg-transparent pr-4 text-[12px] font-medium text-[var(--text-1)] focus:outline-none pointer-coarse:text-[13px]"
       >
         {includeAll ? <option value="all">全部 Bot</option> : null}
         {bots.map((bot) => (
