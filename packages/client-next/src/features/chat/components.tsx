@@ -87,7 +87,7 @@ export function CopyButton({
         });
       }}
       className={cn(
-        "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]",
+        "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-3)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)] pointer-coarse:h-9 pointer-coarse:w-9",
         className,
       )}
       aria-label={label}

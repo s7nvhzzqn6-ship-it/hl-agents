@@ -295,9 +295,9 @@ export const TurnItem = memo(function TurnItem({
             <CopyButton
               text={userText}
               label="复制消息"
-              className="mb-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 sm:opacity-40"
+              className="mb-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 sm:opacity-40 pointer-coarse:opacity-100 mobile:opacity-100"
             />
-            <div className="min-w-0 whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[var(--surface-2)] px-3.5 py-2.5 text-[13.5px] leading-6 text-[var(--text-1)]">
+            <div className="min-w-0 whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[var(--surface-2)] px-3.5 py-2.5 text-[13.5px] leading-6 text-[var(--text-1)] mobile:text-[15px] mobile:leading-[1.7]">
               {userText}
             </div>
           </div>
@@ -343,12 +343,12 @@ export const TurnItem = memo(function TurnItem({
         ) : null}
         {(turn.userMessages ?? []).map((message) => (
           <div key={message.id} className="flex max-w-[88%] flex-col items-end gap-1 sm:max-w-[78%]">
-            <span className="text-[11px] text-[var(--text-3)]">
+            <span className="text-[11px] text-[var(--text-3)] mobile:text-[12px]">
               插话 · {formatClock(message.createdAt)}
             </span>
             <div className="flex max-w-full items-end gap-1">
               <CopyButton text={message.content} label="复制消息" className="mb-1" />
-              <div className="min-w-0 whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[var(--surface-2)] px-3.5 py-2.5 text-[13.5px] leading-6 text-[var(--text-1)] ring-1 ring-[var(--hairline)]">
+              <div className="min-w-0 whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-[var(--surface-2)] px-3.5 py-2.5 text-[13.5px] leading-6 text-[var(--text-1)] ring-1 ring-[var(--hairline)] mobile:text-[15px] mobile:leading-[1.7]">
                 {message.content}
               </div>
             </div>
@@ -369,9 +369,12 @@ export const TurnItem = memo(function TurnItem({
       </div>
 
       <div className="flex items-start gap-2.5">
-        <Avatar name={botName} seed={botId} size={28} square className="mt-0.5" />
+        <Avatar name={botName} seed={botId} size={28} square className="mt-0.5 mobile:hidden" />
         <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-3)]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-3)] mobile:text-[12px]">
+            <span className="hidden mobile:inline-flex">
+              <Avatar name={botName} seed={botId} size={20} square />
+            </span>
             <span className="font-medium text-[var(--text-2)]">{botName}</span>
             {turn.startedAt ? <span>{formatClock(turn.startedAt)}</span> : null}
             {turn.channel === "voice" ? <Badge tone="info">语音通话</Badge> : null}
@@ -449,7 +452,7 @@ export const TurnItem = memo(function TurnItem({
             </div>
           ) : null}
           {meta ? (
-            <div className="text-[11px] leading-5 text-[var(--text-3)]">{meta}</div>
+            <div className="text-[11px] leading-5 text-[var(--text-3)] mobile:text-[12px]">{meta}</div>
           ) : null}
           {!running && (onRegenerate || onEdit || (onQuote && replyText)) ? (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -479,7 +482,7 @@ export const TurnItem = memo(function TurnItem({
       </div>
 
       {!running && turn.files && turn.files.length > 0 ? (
-        <div className="space-y-2 pl-10">
+        <div className="space-y-2 pl-10 mobile:pl-0">
           {turn.files.map((file) => (
             <ArtifactCard
               key={file.path}
@@ -495,7 +498,7 @@ export const TurnItem = memo(function TurnItem({
         </div>
       ) : null}
       {!running && turn.changes && turn.changes.files.length > 0 ? (
-        <details className="ml-10 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2">
+        <details className="ml-10 rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 mobile:ml-0">
           <summary className="cursor-pointer list-none text-[12px] text-[var(--text-2)]">
             本轮改动 {turn.changes.files.length} 个文件
             <span className="ml-2 tabular-nums text-[11px] text-[var(--text-3)]">

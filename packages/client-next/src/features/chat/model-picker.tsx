@@ -270,7 +270,7 @@ export function ModelPicker({
           data-testid="model-picker"
           title={`${prettyModel(currentModel)} · ${effortLabel} · 点击切换模型与思考强度`}
           disabled={modelSaving || (settingsQuery.isLoading && !fallbackModel)}
-          className="flex h-10 max-w-[118px] min-w-0 shrink items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] disabled:opacity-50 sm:h-8 sm:max-w-[220px] sm:px-2.5"
+          className="flex h-10 max-w-[104px] min-w-0 shrink items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-[11.5px] text-[var(--text-2)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] disabled:opacity-50 sm:h-8 sm:max-w-[220px] sm:px-2.5"
         >
           <Sparkles size={12} className="shrink-0 text-[var(--accent)]" />
           <span className="truncate font-medium text-[var(--text-1)]">{prettyModel(currentModel)}</span>

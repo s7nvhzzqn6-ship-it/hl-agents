@@ -255,12 +255,15 @@ select {
   font-size: 0.9em;
 }
 .markdown pre {
-  margin: 0.5em 0;
+  margin: 0;
   overflow-x: auto;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
-  background: var(--surface-2);
-  padding: 0.75em 0.9em;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.65em 0.9em;
+  line-height: 1.55;
+  font-size: 12.5px;
+  -webkit-overflow-scrolling: touch;
 }
 .markdown pre code {
   background: transparent;
@@ -283,6 +286,16 @@ select {
   padding: 0.35em 0.55em;
   text-align: left;
 }
+.markdown table td {
+  overflow-wrap: anywhere;
+}
+.md-table-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.md-table-scroll.is-scrollable {
+  box-shadow: inset -12px 0 12px -12px color-mix(in srgb, var(--text-1) 18%, transparent);
+}
 .markdown img {
   max-width: 100%;
   border-radius: var(--radius-md);
@@ -291,6 +304,18 @@ select {
   margin: 0.8em 0;
   border: none;
   border-top: 1px solid var(--hairline);
+}
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .markdown pre {
+    font-size: 13px;
+  }
+  .markdown table {
+    font-size: 12.5px;
+  }
+  .markdown th,
+  .markdown td {
+    padding: 0.4em 0.5em;
+  }
 }
 
 /* iOS 软键盘弹起：壳层锁定到 visualViewport，输入区底部收紧 */

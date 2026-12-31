@@ -23,6 +23,25 @@ function codeBlockText(node: ReactNode): string {
   return "";
 }
 
+function codeBlockLanguage(node: ReactNode): string | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const language = codeBlockLanguage(child);
+      if (language) return language;
+    }
+    return null;
+  }
+  if (node && typeof node === "object" && "props" in node) {
+    const props = (node as { props?: { className?: unknown; children?: ReactNode } }).props;
+    if (typeof props?.className === "string") {
+      const match = /language-([\w-]+)/.exec(props.className);
+      if (match?.[1]) return match[1];
+    }
+    return codeBlockLanguage(props?.children);
+  }
+  return null;
+}
+
 function CodeBlock({
   children,
   preProps,
@@ -32,6 +51,7 @@ function CodeBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const language = codeBlockLanguage(children) ?? "代码";
 
   useEffect(() => {
     return () => {
@@ -40,32 +60,37 @@ function CodeBlock({
   }, []);
 
   return (
-    <div className="group/code relative my-2">
-      <button
-        type="button"
-        onClick={() => {
-          const clipboard = navigator.clipboard;
-          if (!clipboard) return;
-          const code = codeBlockText(children).replace(/\n$/, "");
-          void clipboard
-            .writeText(code)
-            .then(() => {
-              setCopied(true);
-              if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-              timerRef.current = window.setTimeout(() => {
-                timerRef.current = null;
-                setCopied(false);
-              }, 1500);
-            })
-            .catch(() => undefined);
-        }}
-        className="absolute right-2 top-2 z-10 inline-flex h-6 items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-1.5 text-[11px] text-[var(--text-3)] opacity-70 transition hover:text-[var(--text-1)] group-hover/code:opacity-100"
-        aria-label="复制代码"
-        title="复制代码"
-      >
-        {copied ? <Check size={11} className="text-[var(--success)]" /> : <Copy size={11} />}
-        {copied ? "已复制" : "复制"}
-      </button>
+    <div className="group/code relative my-2 overflow-hidden rounded-[var(--radius-md)] border border-[var(--hairline)] bg-[var(--surface-2)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-3 py-1">
+        <span className="truncate font-mono text-[10.5px] uppercase tracking-wide text-[var(--text-3)]">
+          {language}
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            const clipboard = navigator.clipboard;
+            if (!clipboard) return;
+            const code = codeBlockText(children).replace(/\n$/, "");
+            void clipboard
+              .writeText(code)
+              .then(() => {
+                setCopied(true);
+                if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+                timerRef.current = window.setTimeout(() => {
+                  timerRef.current = null;
+                  setCopied(false);
+                }, 1500);
+              })
+              .catch(() => undefined);
+          }}
+          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-3)] transition hover:bg-[var(--surface-3)] hover:text-[var(--text-1)] pointer-coarse:h-9 pointer-coarse:px-2.5"
+          aria-label="复制代码"
+          title="复制代码"
+        >
+          {copied ? <Check size={11} className="text-[var(--success)]" /> : <Copy size={11} />}
+          {copied ? "已复制" : "复制"}
+        </button>
+      </div>
       <pre {...preProps} className={cn("thin-scroll max-w-full overflow-x-auto", preProps.className)}>
         {children}
       </pre>
@@ -127,6 +152,43 @@ function InlineMedia({
   );
 }
 
+function TableScroll(props: ComponentPropsWithoutRef<"table">) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const [scrollable, setScrollable] = useState(false);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = (): void => {
+      setScrollable(el.scrollWidth > el.clientWidth + 1);
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    if (tableRef.current) observer?.observe(tableRef.current);
+    window.addEventListener("resize", measure);
+    el.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+      el.removeEventListener("scroll", measure);
+    };
+  }, []);
+
+  return (
+    <div
+      ref={scrollRef}
+      className={cn(
+        "md-table-scroll thin-scroll my-2 max-w-full overflow-x-auto",
+        scrollable && "is-scrollable",
+      )}
+    >
+      <table ref={tableRef} {...props} />
+    </div>
+  );
+}
+
 const componentsCache = new Map<string, Components>();
 
 function markdownComponentsFor(botId: string): Components {
@@ -134,11 +196,7 @@ function markdownComponentsFor(botId: string): Components {
   if (!cached) {
     cached = {
       pre: MarkdownPre,
-      table: ({ node: _node, ...props }) => (
-        <div className="thin-scroll max-w-full overflow-x-auto">
-          <table {...props} />
-        </div>
-      ),
+      table: ({ node: _node, ...props }) => <TableScroll {...props} />,
       img: ({ node: _node, src, alt, ...props }) => {
         const media = resolveWorkspaceMedia(src ?? "", botId);
         if (!media) return <img {...props} src={src} alt={alt} />;
@@ -191,7 +249,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   return (
     <div
       className={cn(
-        "markdown min-w-0 max-w-full break-words text-[13.5px] leading-6 text-[var(--text-1)]",
+        "markdown min-w-0 max-w-full break-words text-[13.5px] leading-6 text-[var(--text-1)] mobile:text-[15px] mobile:leading-[1.7]",
         streaming &&
           "after:inline-block after:h-3 after:w-1.5 after:animate-pulse after:bg-[var(--accent)]",
         className,

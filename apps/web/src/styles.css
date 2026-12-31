@@ -330,13 +330,15 @@ select {
   overflow-wrap: anywhere;
 }
 .markdown pre {
-  margin: 0.65em 0;
+  margin: 0;
   overflow-x: auto;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
-  background: var(--surface-2);
-  padding: 0.75em 0.9em;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.65em 0.9em;
   line-height: 1.55;
+  font-size: 12.5px;
+  -webkit-overflow-scrolling: touch;
 }
 .markdown pre code {
   border: none;
@@ -376,6 +378,9 @@ select {
   color: var(--text-1);
   white-space: nowrap;
 }
+.markdown table td {
+  overflow-wrap: anywhere;
+}
 .markdown th:last-child,
 .markdown td:last-child {
   border-right: none;
@@ -398,6 +403,25 @@ select {
 .markdown input[type="checkbox"] {
   margin-right: 0.35em;
   vertical-align: middle;
+}
+.md-table-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+.md-table-scroll.is-scrollable {
+  box-shadow: inset -12px 0 12px -12px color-mix(in srgb, var(--text-1) 18%, transparent);
+}
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .markdown pre {
+    font-size: 13px;
+  }
+  .markdown table {
+    font-size: 12.5px;
+  }
+  .markdown th,
+  .markdown td {
+    padding: 0.4em 0.5em;
+  }
 }
 
 /* iOS 软键盘弹起：壳层锁定到 visualViewport，输入区底部收紧 */
