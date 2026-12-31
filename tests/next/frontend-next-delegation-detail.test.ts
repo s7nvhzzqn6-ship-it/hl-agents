@@ -7,9 +7,12 @@ import { FakeProvider } from "../fixtures/fake-provider.ts";
 import { createTestHost } from "../fixtures/test-host.ts";
 
 const LONG_RESULT =
-  "设备实测：clish 5 条中 3 条报错，opencli 4 条均接受但告警；" +
+  "### 实测结论\n\n" +
+  "- **clish**：5 条中 3 条报错\n" +
+  "- **opencli**：4 条均接受但告警\n\n" +
+  "细节：" +
   "A".repeat(280) +
-  "；详细结果结束标记 END_OF_DELEGATION";
+  "\n\n详细结果结束标记 END_OF_DELEGATION";
 
 function snapshot() {
   const now = Date.now();
@@ -51,7 +54,7 @@ function snapshot() {
         endedAt: now - 5_000,
         forwardedBy: "researcher",
         forwardedTask: "完整委托任务正文：逐条实测设备命令",
-        forwardedContext: "补充说明：只读实测，不要改设备配置",
+        forwardedContext: "补充说明：**只读实测**，不要改设备配置",
         user: {
           id: "u-forwarded",
           role: "user",
@@ -147,15 +150,20 @@ test("新前端委托详情：进展汇总可查看委托结果全文，转发�
     await page.goto(host.baseUrl + "/chats?bot=main", { waitUntil: "domcontentloaded" });
     await page.getByLabel("输入消息").waitFor({ timeout: 15_000 });
 
-    // 进展汇总头部入口 → 打开事项详情，展示完整委派结果（不截断）
-    await page.getByRole("button", { name: "查看委托详情" }).click();
-    await page.getByText("时间线").waitFor({ timeout: 10_000 });
-    await page.getByText("END_OF_DELEGATION").waitFor();
-    await page.keyboard.press("Escape");
+    // 进展汇总头部入口 → 原地展开下拉详情，不弹窗；委派结果全文按 Markdown 格式化展示
+    await page.getByRole("button", { name: /查看委托详情/ }).click();
+    const detailPanel = page.getByTestId("matter-delegation-details");
+    await detailPanel.getByText("委托详情", { exact: true }).waitFor({ timeout: 10_000 });
+    await detailPanel.getByText("END_OF_DELEGATION").waitFor();
+    await detailPanel.getByRole("heading", { name: "实测结论" }).waitFor();
+    await detailPanel.locator("ul li strong").first().waitFor();
+    assert.equal(await page.getByRole("dialog").count(), 0, "委托详情应内联展开而不是弹窗");
+    await page.getByRole("button", { name: /收起详情/ }).click();
 
-    // 转发回合的委托内容可展开查看任务与补充说明
+    // 转发回合的委托内容可展开查看任务与补充说明，并按 Markdown 格式化
     await page.getByText("查看委托内容").click();
-    await page.getByText("补充说明：只读实测，不要改设备配置").waitFor();
+    await page.getByText("只读实测").waitFor();
+    assert.equal(await page.getByText("不要改设备配置", { exact: false }).count() > 0, true);
     assert.equal(await page.getByText("完整委托任务正文：逐条实测设备命令").count() > 0, true);
   } finally {
     await browser?.close().catch(() => undefined);

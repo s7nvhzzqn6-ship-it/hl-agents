@@ -68,11 +68,7 @@ const HistoryDialog = lazy(() =>
 const CheckpointDialog = lazy(() =>
   import("./dialogs/checkpoint-dialog.tsx").then((module) => ({ default: module.CheckpointDialog })),
 );
-const MatterDetailModal = lazy(() =>
-  import("../today/MatterDetailModal.tsx").then((module) => ({
-    default: module.MatterDetailModal,
-  })),
-);
+
 
 function ChatSession({
   bot,
@@ -125,7 +121,6 @@ function ChatSession({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFocusId, setHistoryFocusId] = useState<string | null>(null);
   const [checkpointOpen, setCheckpointOpen] = useState(false);
-  const [matterOpenId, setMatterOpenId] = useState<string | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettingsView | null>(null);
   const sidePanel = useSidePanel();
@@ -471,7 +466,6 @@ function ChatSession({
                           onRegenerate={canReplay && !systemInput ? handleRegenerate : undefined}
                           onQuote={handleQuote}
                           onOpenArtifact={handleOpenArtifact}
-                          onOpenMatter={setMatterOpenId}
                         />
                       );
                     })}
@@ -570,15 +564,6 @@ function ChatSession({
               setCheckpointOpen(false);
               void refresh();
             }}
-          />
-        </Suspense>
-      ) : null}
-      {matterOpenId ? (
-        <Suspense fallback={null}>
-          <MatterDetailModal
-            matterId={matterOpenId}
-            bots={bots}
-            onClose={() => setMatterOpenId(null)}
           />
         </Suspense>
       ) : null}

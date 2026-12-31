@@ -14,6 +14,7 @@ import { CopyButton } from "./components.tsx";
 import { ArtifactCard } from "./content/artifact-card.tsx";
 import { AttachmentChip } from "./content/attachment-chip.tsx";
 import { botIdFromArtifactUrl, cleanAssistantMarkdown, type ArtifactRef } from "./content/artifacts.ts";
+import { MatterDelegationDetails } from "./content/delegation-details.tsx";
 import { RichMarkdown } from "./content/markdown.tsx";
 import { ExecutionTrace } from "./execution-trace.tsx";
 import { errorLabel, formatClock, isInternalTraceTool, isSystemInputTurn, turnUserText } from "./helpers.ts";
@@ -115,7 +116,6 @@ export interface TurnItemProps {
   onRegenerate?: (turn: TurnView) => void;
   onQuote?: (text: string) => void;
   onOpenArtifact?: (file: ArtifactRef) => void;
-  onOpenMatter?: (matterId: string) => void;
 }
 
 export const TurnItem = memo(function TurnItem({
@@ -127,7 +127,6 @@ export const TurnItem = memo(function TurnItem({
   onRegenerate,
   onQuote,
   onOpenArtifact,
-  onOpenMatter,
 }: TurnItemProps) {
   const running = turn.status === "running";
   const queued = Boolean(turn.queued);
@@ -152,6 +151,7 @@ export const TurnItem = memo(function TurnItem({
   const systemInput = isSystemInputTurn(turn);
   const matterTitle = turn.matterTitle?.trim() || turn.displayInput?.trim() || "";
   const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [matterOpen, setMatterOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(userText);
 
@@ -165,27 +165,37 @@ export const TurnItem = memo(function TurnItem({
   return (
     <article id={"turn-" + turn.id} className="group flex flex-col gap-2.5">
       {turn.matterId || turn.matterKind ? (
-        <div className="flex min-w-0 items-start gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-1.5">
-          <span className="mt-px shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
-            {matterKindLabel(turn.matterKind)}
-          </span>
-          {matterTitle ? (
-            <span
-              className="line-clamp-2 min-w-0 flex-1 break-words text-[11.5px] leading-5 text-[var(--text-2)]"
-              title={matterTitle}
-            >
-              {matterTitle}
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 items-start gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-1.5">
+            <span className="mt-px shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+              {matterKindLabel(turn.matterKind)}
             </span>
-          ) : null}
-          {turn.matterId && onOpenMatter ? (
-            <button
-              type="button"
-              onClick={() => onOpenMatter(turn.matterId as string)}
-              className="mt-px inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[10.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
-            >
-              <ListTree size={11} />
-              查看委托详情
-            </button>
+            {matterTitle ? (
+              <span
+                className="line-clamp-2 min-w-0 flex-1 break-words text-[11.5px] leading-5 text-[var(--text-2)]"
+                title={matterTitle}
+              >
+                {matterTitle}
+              </span>
+            ) : null}
+            {turn.matterId ? (
+              <button
+                type="button"
+                aria-expanded={matterOpen}
+                onClick={() => setMatterOpen((value) => !value)}
+                className="mt-px inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[10.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+              >
+                <ListTree size={11} />
+                {matterOpen ? "收起详情" : "查看委托详情"}
+                <ChevronDown
+                  size={11}
+                  className={cn("transition-transform", matterOpen && "rotate-180")}
+                />
+              </button>
+            ) : null}
+          </div>
+          {turn.matterId && matterOpen ? (
+            <MatterDelegationDetails matterId={turn.matterId} botId={turn.botId} />
           ) : null}
         </div>
       ) : systemInput ? (
@@ -212,24 +222,30 @@ export const TurnItem = memo(function TurnItem({
           <div className="mt-2 space-y-2 text-[var(--text-2)]">
             <div>
               <div className="text-[10.5px] font-medium text-[var(--text-3)]">委托任务</div>
-              <div className="mt-0.5 whitespace-pre-wrap break-words leading-5">
-                {forwardedBrief?.task || rawUserText}
-              </div>
+              <RichMarkdown
+                text={forwardedBrief?.task || rawUserText}
+                botId={botId}
+                className="mt-0.5 text-[12.5px]"
+              />
             </div>
             {forwardedBrief?.context ? (
               <div>
                 <div className="text-[10.5px] font-medium text-[var(--text-3)]">补充说明</div>
-                <div className="mt-0.5 whitespace-pre-wrap break-words leading-5">
-                  {forwardedBrief.context}
-                </div>
+                <RichMarkdown
+                  text={forwardedBrief.context}
+                  botId={botId}
+                  className="mt-0.5 text-[12.5px]"
+                />
               </div>
             ) : null}
             {forwardedBrief?.background ? (
               <div>
                 <div className="text-[10.5px] font-medium text-[var(--text-3)]">用户背景</div>
-                <div className="mt-0.5 whitespace-pre-wrap break-words leading-5">
-                  {forwardedBrief.background}
-                </div>
+                <RichMarkdown
+                  text={forwardedBrief.background}
+                  botId={botId}
+                  className="mt-0.5 text-[12.5px]"
+                />
               </div>
             ) : null}
           </div>
