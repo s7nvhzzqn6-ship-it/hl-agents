@@ -158,7 +158,24 @@ test("新前端委托详情：进展汇总可查看委托结果全文，转发�
     await detailPanel.getByRole("heading", { name: "实测结论" }).waitFor();
     await detailPanel.locator("ul li strong").first().waitFor();
     assert.equal(await page.getByRole("dialog").count(), 0, "委托详情应内联展开而不是弹窗");
+    const disclosure = page.locator(".hl-disclosure").first();
+    assert.equal(await disclosure.getAttribute("data-open"), "true");
+    const motion = await disclosure.evaluate((el) =>
+      (globalThis as unknown as { getComputedStyle: (node: unknown) => { transitionDuration: string } })
+        .getComputedStyle(el).transitionDuration,
+    );
+    assert.ok(motion.split(",").some((part) => Number.parseFloat(part) > 0), motion);
     await page.getByRole("button", { name: /收起详情/ }).click();
+    await page.waitForFunction(() => {
+      const doc = (
+        globalThis as unknown as {
+          document: {
+            querySelector: (selector: string) => { getAttribute: (name: string) => string | null } | null;
+          };
+        }
+      ).document;
+      return doc.querySelector(".hl-disclosure")?.getAttribute("data-open") === "false";
+    });
 
     // 转发回合的委托内容可展开查看任务与补充说明，并按 Markdown 格式化
     await page.getByText("查看委托内容").click();

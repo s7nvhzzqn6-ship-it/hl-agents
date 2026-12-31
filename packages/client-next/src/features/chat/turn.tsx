@@ -152,6 +152,7 @@ export const TurnItem = memo(function TurnItem({
   const matterTitle = turn.matterTitle?.trim() || turn.displayInput?.trim() || "";
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [matterOpen, setMatterOpen] = useState(false);
+  const [forwardedOpen, setForwardedOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(userText);
 
@@ -165,7 +166,7 @@ export const TurnItem = memo(function TurnItem({
   return (
     <article id={"turn-" + turn.id} className="group flex flex-col gap-2.5">
       {turn.matterId || turn.matterKind ? (
-        <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col">
           <div className="flex min-w-0 items-start gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-1.5">
             <span className="mt-px shrink-0 rounded-full bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
               {matterKindLabel(turn.matterKind)}
@@ -183,19 +184,30 @@ export const TurnItem = memo(function TurnItem({
                 type="button"
                 aria-expanded={matterOpen}
                 onClick={() => setMatterOpen((value) => !value)}
-                className="mt-px inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[10.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+                className={cn(
+                  "mt-px inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[10.5px] transition-colors duration-200 hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]",
+                  matterOpen ? "text-[var(--accent)]" : "text-[var(--text-2)]",
+                )}
               >
                 <ListTree size={11} />
                 {matterOpen ? "收起详情" : "查看委托详情"}
                 <ChevronDown
                   size={11}
-                  className={cn("transition-transform", matterOpen && "rotate-180")}
+                  className={cn("transition-transform duration-200", matterOpen && "rotate-180")}
                 />
               </button>
             ) : null}
           </div>
-          {turn.matterId && matterOpen ? (
-            <MatterDelegationDetails matterId={turn.matterId} botId={turn.botId} />
+          {turn.matterId ? (
+            <div
+              className="hl-disclosure"
+              data-open={matterOpen ? "true" : "false"}
+              aria-hidden={!matterOpen}
+            >
+              <div className="hl-disclosure-inner">
+                <MatterDelegationDetails matterId={turn.matterId} botId={turn.botId} open={matterOpen} />
+              </div>
+            </div>
           ) : null}
         </div>
       ) : systemInput ? (
@@ -211,45 +223,71 @@ export const TurnItem = memo(function TurnItem({
         </div>
       ) : null}
       {turn.forwardedBy ? (
-        <details className="group rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-2 text-[11.5px]">
-          <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 text-[var(--text-3)]">
-            <ChevronDown size={12} className="shrink-0 transition group-open:rotate-180" />
+        <div className="overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] text-[11.5px]">
+          <button
+            type="button"
+            aria-expanded={forwardedOpen}
+            onClick={() => setForwardedOpen((value) => !value)}
+            className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-2 text-left text-[var(--text-3)] transition-colors duration-200 hover:bg-[color-mix(in_srgb,var(--text-1)_3%,transparent)]"
+          >
+            <ChevronDown
+              size={12}
+              className={cn(
+                "shrink-0 transition-transform duration-200",
+                forwardedOpen && "rotate-180",
+              )}
+            />
             <span className="min-w-0 truncate">
               来自 {forwardedBrief?.source || sourceBotName || turn.forwardedBy} 的委托
             </span>
-            <span className="ml-auto shrink-0 text-[10.5px]">查看委托内容</span>
-          </summary>
-          <div className="mt-2 space-y-2 text-[var(--text-2)]">
-            <div>
-              <div className="text-[10.5px] font-medium text-[var(--text-3)]">委托任务</div>
-              <RichMarkdown
-                text={forwardedBrief?.task || rawUserText}
-                botId={botId}
-                className="mt-0.5 text-[12.5px]"
-              />
+            <span
+              className={cn(
+                "ml-auto shrink-0 text-[10.5px] transition-colors duration-200",
+                forwardedOpen ? "text-[var(--accent)]" : "text-[var(--text-3)]",
+              )}
+            >
+              {forwardedOpen ? "收起" : "查看委托内容"}
+            </span>
+          </button>
+          <div
+            className="hl-disclosure hl-disclosure-tight"
+            data-open={forwardedOpen ? "true" : "false"}
+            aria-hidden={!forwardedOpen}
+          >
+            <div className="hl-disclosure-inner">
+              <div className="space-y-2 border-t border-[var(--hairline)] px-2.5 py-2.5 text-[var(--text-2)]">
+                <div>
+                  <div className="text-[10.5px] font-medium text-[var(--text-3)]">委托任务</div>
+                  <RichMarkdown
+                    text={forwardedBrief?.task || rawUserText}
+                    botId={botId}
+                    className="mt-0.5 text-[12.5px]"
+                  />
+                </div>
+                {forwardedBrief?.context ? (
+                  <div>
+                    <div className="text-[10.5px] font-medium text-[var(--text-3)]">补充说明</div>
+                    <RichMarkdown
+                      text={forwardedBrief.context}
+                      botId={botId}
+                      className="mt-0.5 text-[12.5px]"
+                    />
+                  </div>
+                ) : null}
+                {forwardedBrief?.background ? (
+                  <div>
+                    <div className="text-[10.5px] font-medium text-[var(--text-3)]">用户背景</div>
+                    <RichMarkdown
+                      text={forwardedBrief.background}
+                      botId={botId}
+                      className="mt-0.5 text-[12.5px]"
+                    />
+                  </div>
+                ) : null}
+              </div>
             </div>
-            {forwardedBrief?.context ? (
-              <div>
-                <div className="text-[10.5px] font-medium text-[var(--text-3)]">补充说明</div>
-                <RichMarkdown
-                  text={forwardedBrief.context}
-                  botId={botId}
-                  className="mt-0.5 text-[12.5px]"
-                />
-              </div>
-            ) : null}
-            {forwardedBrief?.background ? (
-              <div>
-                <div className="text-[10.5px] font-medium text-[var(--text-3)]">用户背景</div>
-                <RichMarkdown
-                  text={forwardedBrief.background}
-                  botId={botId}
-                  className="mt-0.5 text-[12.5px]"
-                />
-              </div>
-            ) : null}
           </div>
-        </details>
+        </div>
       ) : null}
       <div className="flex flex-col items-end gap-1.5">
         {!systemInput && userText ? (

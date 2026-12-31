@@ -44,13 +44,16 @@ function filesOf(data: Record<string, unknown>): DelegationFile[] {
 export function MatterDelegationDetails({
   matterId,
   botId,
+  open,
 }: {
   matterId: string;
   botId: string;
+  open: boolean;
 }) {
   const query = useQuery({
     queryKey: ["matter", matterId],
     queryFn: () => api.matter(matterId),
+    enabled: open,
   });
   const results = (query.data?.events ?? [])
     .filter((event) => event.type === "delegation_result")
@@ -60,7 +63,7 @@ export function MatterDelegationDetails({
   return (
     <div
       data-testid="matter-delegation-details"
-      className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-2.5"
+      className="rounded-xl border border-[color-mix(in_srgb,var(--hairline)_75%,transparent)] bg-[color-mix(in_srgb,var(--surface-2)_45%,transparent)] px-3 py-2.5"
     >
       <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-[var(--text-3)]">
         <span className="font-medium text-[var(--text-2)]">委托详情</span>
@@ -91,7 +94,7 @@ export function MatterDelegationDetails({
             return (
               <div
                 key={event.id}
-                className="min-w-0 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)]/50 px-3 py-2"
+                className="min-w-0 rounded-lg border border-[color-mix(in_srgb,var(--hairline)_65%,transparent)] bg-[var(--surface-1)] px-3 py-2"
               >
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="font-medium text-[var(--text-1)]">{targetName}</span>
