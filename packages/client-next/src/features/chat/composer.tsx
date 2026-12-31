@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { BotSummary, ContextUsageView } from "@hl/contracts";
-import { Camera, Paperclip, Scissors, Send, Square } from "lucide-react";
+import { AtSign, Camera, Paperclip, Plus, Scissors, Send, Square } from "lucide-react";
 import { Avatar, Button, IconButton, Textarea, cn } from "../../ui/kit/index.ts";
-import { CameraCaptureDialog } from "../../ui/overlays/index.ts";
+import { CameraCaptureDialog, Modal } from "../../ui/overlays/index.ts";
 import { AttachmentChip } from "./content/attachment-chip.tsx";
 import { useScreenCapture } from "./content/screen-capture.tsx";
 import { loadQuickCommands, type QuickCommand } from "./helpers.ts";
@@ -17,6 +17,55 @@ interface SuggestionRange {
 
 function mentionToken(entry: BotSummary): string {
   return /\s/.test(entry.name) ? entry.id : entry.name;
+}
+
+function useMobileComposerInteraction(): boolean {
+  const query = "(max-width: 639px), (pointer: coarse)";
+  const [matches, setMatches] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia(query).matches;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(query);
+    const update = (): void => setMatches(media.matches);
+    update();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    media.addListener(update);
+    return () => media.removeListener(update);
+  }, []);
+  return matches;
+}
+
+function AttachmentAction({
+  icon,
+  title,
+  subtitle,
+  onClick,
+}: {
+  icon: ReactNode;
+  title: string;
+  subtitle: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5 text-left transition hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
+    >
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-2)] text-[var(--text-2)]">
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-medium text-[var(--text-1)]">{title}</span>
+        <span className="mt-0.5 block text-[11.5px] leading-4 text-[var(--text-3)]">{subtitle}</span>
+      </span>
+    </button>
+  );
 }
 
 function HighlightMatch({ text, query }: { text: string; query: string }) {
@@ -84,7 +133,9 @@ export function ChatComposer({
   const [slash, setSlash] = useState<SuggestionRange | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [quickCommands] = useState<QuickCommand[]>(() => loadQuickCommands());
+  const mobileInteraction = useMobileComposerInteraction();
   const capture = useScreenCapture((file) => {
     void addFiles([file]);
   });
@@ -94,6 +145,7 @@ export function ChatComposer({
   const uploading = attachments.some((item) => item.uploading);
   const canSubmit =
     !disabled && !sending && !uploading && (draft.trim().length > 0 || attachments.length > 0);
+  const hasMentionTargets = bots.some((entry) => entry.id !== botId && entry.status === "active");
 
   const mentionCandidates = useMemo(() => {
     if (!mention) return [];
@@ -124,13 +176,21 @@ export function ChatComposer({
     const el = textareaRef.current;
     if (!el) return;
     const fit = (): void => {
+      const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+      const maxHeight = mobileInteraction
+        ? Math.max(88, Math.min(132, Math.floor(viewportHeight * 0.32)))
+        : 240;
       el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 200) + "px";
+      el.style.height = Math.min(el.scrollHeight, maxHeight) + "px";
     };
     fit();
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [draft]);
+    window.visualViewport?.addEventListener("resize", fit);
+    return () => {
+      window.removeEventListener("resize", fit);
+      window.visualViewport?.removeEventListener("resize", fit);
+    };
+  }, [draft, mobileInteraction]);
 
   useEffect(() => {
     if (!draft) {
@@ -219,6 +279,34 @@ export function ChatComposer({
     void submit();
   };
 
+  const openMentionPicker = (): void => {
+    if (disabled || !hasMentionTargets) return;
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? start;
+    const before = draft.slice(0, start);
+    const after = draft.slice(end);
+    const separator = before.length > 0 && !/\s$/.test(before) ? " " : "";
+    const tokenStart = before.length + separator.length;
+    const next = before + separator + "@" + after;
+    skipSelectSyncRef.current = true;
+    suggestionsDismissedRef.current = false;
+    setDraft(next);
+    setSlash(null);
+    setMention({ query: "", start: tokenStart, end: tokenStart + 1 });
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (!target) return;
+      target.focus();
+      const caret = tokenStart + 1;
+      target.setSelectionRange(caret, caret);
+      window.setTimeout(() => {
+        skipSelectSyncRef.current = false;
+      }, 0);
+    });
+  };
+
   return (
     <form
       onSubmit={(event) => {
@@ -249,6 +337,45 @@ export function ChatComposer({
           void addFiles([file]);
         }}
       />
+      <Modal
+        open={attachMenuOpen}
+        onOpenChange={setAttachMenuOpen}
+        title="添加附件"
+        description="选择图片、文件、拍照或截图"
+        size="sm"
+      >
+        <div className="space-y-1.5">
+          <AttachmentAction
+            icon={<Paperclip size={17} />}
+            title="文件或图片"
+            subtitle="从相册或文件中选择"
+            onClick={() => {
+              setAttachMenuOpen(false);
+              fileInputRef.current?.click();
+            }}
+          />
+          <AttachmentAction
+            icon={<Camera size={17} />}
+            title="拍照或录像"
+            subtitle="使用摄像头拍摄并上传"
+            onClick={() => {
+              setAttachMenuOpen(false);
+              setCameraOpen(true);
+            }}
+          />
+          {canScreenCapture ? (
+            <AttachmentAction
+              icon={<Scissors size={17} />}
+              title="截图"
+              subtitle="框选、标注后作为图片发送"
+              onClick={() => {
+                setAttachMenuOpen(false);
+                void capture.start();
+              }}
+            />
+          ) : null}
+        </div>
+      </Modal>
       <input
         ref={fileInputRef}
         type="file"
@@ -267,7 +394,7 @@ export function ChatComposer({
           role="listbox"
           aria-label="快捷指令"
           data-testid="slash-command-menu"
-          className="absolute bottom-full left-0 z-30 mb-2 w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--elevated)] p-1.5 shadow-[var(--shadow-2)]"
+          className="thin-scroll absolute bottom-full left-0 right-0 z-30 mb-2 max-h-[min(40dvh,380px)] w-full overflow-y-auto rounded-xl border border-[var(--hairline)] bg-[var(--elevated)] p-1.5 shadow-[var(--shadow-2)] sm:right-auto sm:w-[min(20rem,calc(100vw-2rem))] sm:max-h-none sm:overflow-visible"
         >
           <div className="px-2 pb-1 pt-1 text-[11px] text-[var(--text-3)]">
             快捷指令 · /{slash.query}
@@ -288,7 +415,7 @@ export function ChatComposer({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => applyQuickCommand(command)}
                 className={cn(
-                  "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition",
+                  "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition sm:min-h-0",
                   index === slashIndex
                     ? "bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)]"
                     : "hover:bg-[color-mix(in_srgb,var(--text-1)_4%,transparent)]",
@@ -309,7 +436,7 @@ export function ChatComposer({
             ))
           )}
           {slashCandidates.length > 0 ? (
-            <div className="mt-1 flex items-center gap-2 border-t border-[var(--hairline)] px-2 pb-0.5 pt-1.5 text-[10.5px] text-[var(--text-3)]">
+            <div className="mt-1 hidden items-center gap-2 border-t border-[var(--hairline)] px-2 pb-0.5 pt-1.5 text-[10.5px] text-[var(--text-3)] sm:flex">
               <span>↑↓ 选择</span>
               <span>Tab/Enter 确认</span>
               <span className="ml-auto">Esc 关闭</span>
@@ -322,7 +449,7 @@ export function ChatComposer({
           role="listbox"
           aria-label="选择要 @ 的 Bot"
           data-testid="mention-menu"
-          className="absolute bottom-full left-0 z-30 mb-2 w-[min(18rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--elevated)] p-1.5 shadow-[var(--shadow-2)]"
+          className="thin-scroll absolute bottom-full left-0 right-0 z-30 mb-2 max-h-[min(40dvh,380px)] w-full overflow-y-auto rounded-xl border border-[var(--hairline)] bg-[var(--elevated)] p-1.5 shadow-[var(--shadow-2)] sm:right-auto sm:w-[min(18rem,calc(100vw-2rem))] sm:max-h-none sm:overflow-visible"
         >
           <div className="px-2 pb-1 pt-1 text-[11px] text-[var(--text-3)]">发送给其他 Bot</div>
           {mentionCandidates.length === 0 ? (
@@ -339,7 +466,7 @@ export function ChatComposer({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => applyMention(candidate)}
                 className={cn(
-                  "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition",
+                  "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition sm:min-h-0",
                   index === mentionIndex
                     ? "bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)]"
                     : "hover:bg-[color-mix(in_srgb,var(--text-1)_4%,transparent)]",
@@ -358,7 +485,7 @@ export function ChatComposer({
             ))
           )}
           {mentionCandidates.length > 0 ? (
-            <div className="mt-1 flex items-center gap-2 border-t border-[var(--hairline)] px-2 pb-0.5 pt-1.5 text-[10.5px] text-[var(--text-3)]">
+            <div className="mt-1 hidden items-center gap-2 border-t border-[var(--hairline)] px-2 pb-0.5 pt-1.5 text-[10.5px] text-[var(--text-3)] sm:flex">
               <span>↑↓ 选择</span>
               <span>Tab/Enter 确认</span>
               <span className="ml-auto">Esc 关闭</span>
@@ -368,7 +495,7 @@ export function ChatComposer({
       ) : null}
       <div
         className={cn(
-          "rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-1)] shadow-[var(--shadow-1)] transition focus-within:border-[var(--focus)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--focus)_16%,transparent)]",
+          "relative rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-1)] shadow-[var(--shadow-1)] transition focus-within:border-[var(--focus)] focus-within:ring-2 focus-within:ring-[color-mix(in_srgb,var(--focus)_16%,transparent)]",
           dragging && "border-[var(--accent)] ring-2 ring-[color-mix(in_srgb,var(--accent)_22%,transparent)]",
         )}
       >
@@ -378,20 +505,20 @@ export function ChatComposer({
           </div>
         ) : null}
         {attachments.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+          <div className="thin-scroll flex gap-1.5 overflow-x-auto px-3 pb-1 pt-3 sm:flex-wrap sm:overflow-visible sm:pb-0">
             {attachments.map((attachment) => (
-              <AttachmentChip
-                key={attachment.id}
-                botId=""
-                attachment={attachment}
-                pending={attachment.uploading}
-                onRemove={() => removeAttachment(attachment.id)}
-              />
+              <div key={attachment.id} className="shrink-0">
+                <AttachmentChip
+                  botId=""
+                  attachment={attachment}
+                  pending={attachment.uploading}
+                  onRemove={() => removeAttachment(attachment.id)}
+                />
+              </div>
             ))}
           </div>
         ) : null}
-        <div className="flex items-end gap-1 p-1.5 pl-2">
-          <Textarea
+        <Textarea
             ref={textareaRef}
             value={draft}
             onChange={(event) => {
@@ -447,7 +574,7 @@ export function ChatComposer({
                   return;
                 }
                 if (
-                  (event.key === "Tab" || event.key === "Enter") &&
+                  (event.key === "Tab" || (event.key === "Enter" && !mobileInteraction)) &&
                   !event.shiftKey &&
                   !event.nativeEvent.isComposing
                 ) {
@@ -482,7 +609,7 @@ export function ChatComposer({
                   return;
                 }
                 if (
-                  (event.key === "Tab" || event.key === "Enter") &&
+                  (event.key === "Tab" || (event.key === "Enter" && !mobileInteraction)) &&
                   !event.shiftKey &&
                   !event.nativeEvent.isComposing
                 ) {
@@ -521,83 +648,118 @@ export function ChatComposer({
                 return;
               }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                if (mobileInteraction) return;
                 event.preventDefault();
                 handleSubmit();
               }
             }}
             rows={1}
-            enterKeyHint="send"
+            enterKeyHint={mobileInteraction ? "enter" : "send"}
             data-testid="composer-input"
             disabled={disabled}
-            placeholder={`给 ${botName} 发消息…（@ 提及，/ 指令）`}
+            placeholder={
+              mobileInteraction
+                ? `给 ${botName} 发消息…`
+                : `给 ${botName} 发消息…（@ 提及，/ 指令）`
+            }
             aria-label="输入消息"
             spellCheck={false}
-            className="thin-scroll min-h-[40px] max-h-[200px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[16px] leading-6 shadow-none focus:border-transparent focus:ring-0 sm:pointer-fine:text-[13.5px]"
+            className="thin-scroll block min-h-[44px] max-h-[min(132px,32dvh)] w-full flex-none resize-none border-0 bg-transparent px-3.5 pb-1 pt-3 text-[16px] leading-6 shadow-none focus:border-transparent focus:ring-0 sm:min-h-[48px] sm:max-h-[240px] sm:pointer-fine:text-[13.5px]"
           />
-          {running && onStop ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="md"
-              className="h-9 w-9 shrink-0 rounded-xl px-0"
-              loading={stopping}
-              aria-label="停止生成"
-              title="停止生成"
-              icon={!stopping ? <Square size={13} /> : undefined}
-              onClick={onStop}
-            />
+        <div className="flex min-h-11 items-center gap-1 px-2 pb-1.5 pt-0.5 sm:min-h-9">
+          {mobileInteraction ? (
+            <>
+              <IconButton
+                label="添加附件"
+                tooltip="添加文件或图片"
+                className="h-11 w-11 rounded-xl"
+                disabled={disabled}
+                onClick={() => setAttachMenuOpen(true)}
+              >
+                <Plus size={18} />
+              </IconButton>
+              <IconButton
+                label="提及其他 Bot"
+                tooltip={hasMentionTargets ? "提及其他 Bot" : "暂无其他活跃 Bot"}
+                className="h-11 w-11 rounded-xl"
+                disabled={disabled || !hasMentionTargets}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={openMentionPicker}
+              >
+                <AtSign size={17} />
+              </IconButton>
+            </>
           ) : (
-            <Button
-              type="submit"
-              variant="primary"
-              size="md"
-              className="h-9 w-9 shrink-0 rounded-xl px-0"
-              disabled={!canSubmit}
-              loading={sending}
-              aria-label="发送消息"
-              icon={!sending ? <Send size={15} /> : undefined}
-              onMouseDown={(event) => event.preventDefault()}
-            />
+            <>
+              <IconButton
+                label="添加附件"
+                tooltip="添加文件或图片"
+                className="h-9 w-9 rounded-lg"
+                disabled={disabled}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip size={15} />
+              </IconButton>
+              <IconButton
+                label="拍照或录像"
+                tooltip="拍照 / 录像（使用摄像头拍摄并上传）"
+                className="h-9 w-9 rounded-lg"
+                disabled={disabled}
+                onClick={() => setCameraOpen(true)}
+              >
+                <Camera size={15} />
+              </IconButton>
+              {canScreenCapture ? (
+                <IconButton
+                  label="截图"
+                  tooltip="截图（框选、标注后作为图片发送）"
+                  className="h-9 w-9 rounded-lg"
+                  disabled={disabled || capture.busy}
+                  onClick={() => void capture.start()}
+                >
+                  <Scissors size={15} />
+                </IconButton>
+              ) : null}
+            </>
           )}
-        </div>
-        <div className="flex items-center gap-1 px-2 pb-1.5">
-          <IconButton
-            label="添加附件"
-            tooltip="添加文件或图片"
-            className="h-8 w-8 rounded-lg"
-            disabled={disabled}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <Paperclip size={15} />
-          </IconButton>
-          <IconButton
-            label="拍照或录像"
-            tooltip="拍照 / 录像（使用摄像头拍摄并上传）"
-            className="h-8 w-8 rounded-lg"
-            disabled={disabled}
-            onClick={() => setCameraOpen(true)}
-          >
-            <Camera size={15} />
-          </IconButton>
-          {canScreenCapture ? (
-            <IconButton
-              label="截图"
-              tooltip="截图（框选、标注后作为图片发送）"
-              className="h-8 w-8 rounded-lg"
-              disabled={disabled || capture.busy}
-              onClick={() => void capture.start()}
-            >
-              <Scissors size={15} />
-            </IconButton>
-          ) : null}
-          <div className="ml-auto flex min-w-0 items-center gap-2">
+          <div className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2">
             {sending || uploading ? (
-              <span className={cn("truncate text-[11px]", sending && "text-[var(--text-2)]")}>
+              <span
+                className={cn(
+                  "hidden truncate text-[11px] sm:inline",
+                  sending && "text-[var(--text-2)]",
+                )}
+              >
                 {sending ? "正在发送…" : "附件上传中…"}
               </span>
             ) : null}
             {contextUsage ? <ContextUsageButton botId={botId} contextUsage={contextUsage} /> : null}
             <ModelPicker botId={botId} fallbackModel={botModel} />
+            {running && onStop ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                className="h-11 w-11 shrink-0 rounded-xl px-0 sm:h-9 sm:w-9"
+                loading={stopping}
+                aria-label="停止生成"
+                title="停止生成"
+                icon={!stopping ? <Square size={13} /> : undefined}
+                onClick={onStop}
+              />
+            ) : (
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                className="h-11 w-11 shrink-0 rounded-xl px-0 sm:h-9 sm:w-9"
+                disabled={!canSubmit}
+                loading={sending}
+                aria-label="发送消息"
+                icon={!sending ? <Send size={15} /> : undefined}
+                onMouseDown={(event) => event.preventDefault()}
+              />
+            )}
           </div>
         </div>
       </div>

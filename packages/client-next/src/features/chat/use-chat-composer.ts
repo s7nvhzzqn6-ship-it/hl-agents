@@ -13,7 +13,9 @@ import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
   errorMessage,
+  loadComposerDraft,
   loadInputHistory,
+  saveComposerDraft,
   saveInputHistory,
   type PendingAttachment,
 } from "./helpers.ts";
@@ -29,7 +31,7 @@ export function useChatComposer({
   botId: string;
   onSend: (text: string, attachments: AttachmentView[]) => Promise<boolean>;
 }) {
-  const [draft, setDraftState] = useState("");
+  const [draft, setDraftState] = useState(() => loadComposerDraft(botId));
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [inputHistory, setInputHistory] = useState<string[]>([]);
@@ -38,16 +40,38 @@ export function useChatComposer({
   const attachmentsRef = useRef<PendingAttachment[]>(attachments);
   const uploadSlotsRef = useRef(0);
   const historyDraftRef = useRef("");
+  const skipDraftSaveRef = useRef(false);
+  const previousBotIdRef = useRef(botId);
+  const draftRef = useRef(draft);
 
   useEffect(() => {
     attachmentsRef.current = attachments;
   }, [attachments]);
 
   useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  useEffect(() => {
     setInputHistory(loadInputHistory(botId));
     setHistoryIndex(-1);
     historyDraftRef.current = "";
+    if (previousBotIdRef.current !== botId) {
+      saveComposerDraft(previousBotIdRef.current, draftRef.current);
+      previousBotIdRef.current = botId;
+      skipDraftSaveRef.current = true;
+      setDraftState(loadComposerDraft(botId));
+    }
   }, [botId]);
+
+  useEffect(() => {
+    if (skipDraftSaveRef.current) {
+      skipDraftSaveRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => saveComposerDraft(botId, draft), 300);
+    return () => window.clearTimeout(timer);
+  }, [botId, draft]);
 
   useEffect(() => {
     return () => {
@@ -56,6 +80,13 @@ export function useChatComposer({
       }
     };
   }, []);
+
+  useEffect(
+    () => () => {
+      saveComposerDraft(botId, draftRef.current);
+    },
+    [botId],
+  );
 
   const setDraft = useCallback((next: string | ((current: string) => string)) => {
     setHistoryIndex(-1);
