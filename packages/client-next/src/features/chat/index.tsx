@@ -447,7 +447,7 @@ function ChatSession({
                 ) : (
                   <div
                     ref={contentRef}
-                    className="mx-auto flex w-full max-w-[960px] flex-col gap-6 px-3 py-3 sm:px-4"
+                    className="mx-auto flex w-full max-w-[1200px] flex-col gap-6 px-2.5 py-3 sm:px-4"
                   >
                     {turns.map((turn) => {
                       const systemInput = isSystemInputTurn(turn);
@@ -471,7 +471,7 @@ function ChatSession({
                 ref={dockRef}
                 className="composer-dock shrink-0 border-t border-[var(--hairline)] bg-[var(--canvas)]/95 px-2.5 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 backdrop-blur sm:px-4 sm:pb-[max(12px,env(safe-area-inset-bottom))] sm:pt-3"
               >
-                <div className="mx-auto w-full max-w-[960px] space-y-2.5">
+                <div className="mx-auto w-full max-w-[1200px] space-y-2.5">
                   <BackgroundTasksPanel botId={bot.id} />
                   {approvals.length > 0 ? (
                     <div className="thin-scroll max-h-[38dvh] space-y-2 overflow-y-auto sm:max-h-64">
