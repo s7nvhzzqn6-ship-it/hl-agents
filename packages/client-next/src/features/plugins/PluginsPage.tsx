@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Puzzle, RefreshCw, Trash2 } from "lucide-react";
-import { api } from "../../core/index.ts";
+import { useNavigate } from "react-router-dom";
+import { FileText, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import type { PluginView } from "@hl/contracts";
+import { useActiveBot, useHostEvent } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
   Badge,
@@ -15,19 +17,17 @@ import {
   Textarea,
 } from "../../ui/kit/index.ts";
 import { ConfirmDialog, Modal, toast } from "../../ui/overlays/index.ts";
-import { errorMessage, useActiveBot } from "./shared.tsx";
-
-interface PluginView {
-  id: string;
-  version: string;
-  description: string;
-  trusted: boolean;
-  enabledFor: string[];
-  tools: string[];
-  error?: string;
-}
-
-const PLUGINS_KEY = ["capabilities", "plugins"] as const;
+import { PluginLogsModal } from "./PluginLogsModal.tsx";
+import {
+  errorMessage,
+  KIND_LABEL,
+  PLUGINS_KEY,
+  PluginIcon,
+  PluginStatusBadge,
+  pluginApi,
+  pluginDisplayName,
+  type PluginListData,
+} from "./shared.tsx";
 
 const MANIFEST_PLACEHOLDER =
   '{"manifest":{"id":"my-plugin","version":"1.0.0","description":"...","permissions":[{"kind":"tools","names":["my_tool"]}]},"contribution":{"tools":[{"name":"my_tool","description":"...","inputSchema":{"type":"object"},"risk":"read","idempotent":true}]},"trusted":false}';
@@ -61,6 +61,7 @@ function parseManifest(text: string): { input?: Record<string, unknown>; error?:
 }
 
 export function PluginsPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { bots, bot, botId, setBotId } = useActiveBot();
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -68,15 +69,23 @@ export function PluginsPage() {
   const [manifestText, setManifestText] = useState("");
   const [installError, setInstallError] = useState<string | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<PluginView | null>(null);
+  const [logsTarget, setLogsTarget] = useState<PluginView | null>(null);
 
-  const pluginsQuery = useQuery({
+  const pluginsQuery = useQuery<PluginListData>({
     queryKey: PLUGINS_KEY,
-    queryFn: () => api.pluginList(),
+    queryFn: () => pluginApi.pluginList(),
   });
-  const plugins: PluginView[] = pluginsQuery.data?.plugins ?? [];
+  const plugins = pluginsQuery.data?.plugins ?? [];
+
+  useHostEvent("plugin.status", () => {
+    void queryClient.invalidateQueries({ queryKey: PLUGINS_KEY });
+  });
+  useHostEvent("plugin.changed", () => {
+    void queryClient.invalidateQueries({ queryKey: PLUGINS_KEY });
+  });
 
   interface ActionInput {
-    action: () => Promise<{ plugins: PluginView[] }>;
+    action: () => Promise<PluginListData>;
     success: string;
   }
 
@@ -90,7 +99,7 @@ export function PluginsPage() {
   });
 
   const install = useMutation({
-    mutationFn: (input: Record<string, unknown>) => api.pluginInstall(input),
+    mutationFn: (input: Record<string, unknown>) => pluginApi.pluginInstall(input),
     onSuccess: (data) => {
       queryClient.setQueryData(PLUGINS_KEY, data);
       setInstallOpen(false);
@@ -105,7 +114,7 @@ export function PluginsPage() {
     },
   });
 
-  async function run(key: string, action: () => Promise<{ plugins: PluginView[] }>, success: string): Promise<boolean> {
+  async function run(key: string, action: () => Promise<PluginListData>, success: string): Promise<boolean> {
     setBusyKey(key);
     try {
       await act.mutateAsync({ action, success });
@@ -131,10 +140,10 @@ export function PluginsPage() {
     <PageLayout
       header={
         <PageHeader
-          icon={<Puzzle size={16} />}
+          icon={<PluginIcon size={16} />}
           title="插件"
           badges={plugins.length > 0 ? <Badge tone="neutral">{plugins.length} 个</Badge> : null}
-          subtitle="工具级能力插件：安装后对下一轮对话生效，无需重启。"
+          subtitle="插件应用：有自己界面的应用，同时给 AI 提供工具。"
           actions={
             <>
               <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
@@ -176,9 +185,9 @@ export function PluginsPage() {
         ) : plugins.length === 0 ? (
           <EmptyState
             fill
-            icon={<Puzzle size={20} />}
+            icon={<PluginIcon size={20} />}
             title="还没有安装插件"
-            description="粘贴插件 manifest JSON 即可安装工具级能力插件；安装后对下一轮对话生效，无需重启。"
+            description="粘贴插件 manifest JSON 即可安装；也可以把 manifest v2 外置插件目录放到 ~/.hl/plugins 后刷新。"
             action={
               <Button
                 variant="primary"
@@ -197,44 +206,61 @@ export function PluginsPage() {
             {plugins.map((plugin) => {
               const enabled = botId ? plugin.enabledFor.includes(botId) : false;
               const busy = busyKey !== null;
-              const uninstalling = busyKey === `uninstall:${plugin.id}`;
+              const name = pluginDisplayName(plugin);
+              const restarting = busyKey === `restart:${plugin.id}`;
               return (
-                <Card key={plugin.id} className="p-4">
+                <Card key={plugin.id} className="p-4" data-testid={`plugin-card-${plugin.id}`}>
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
-                          {plugin.id}
-                        </span>
-                        <Badge tone="neutral">v{plugin.version}</Badge>
-                        <Badge tone={plugin.trusted ? "success" : "warning"}>
-                          {plugin.trusted ? "已信任" : "未信任"}
-                        </Badge>
-                        {botId ? (
-                          <Badge tone={enabled ? "info" : "neutral"}>
-                            {enabled ? "当前 Bot 已启用" : "当前 Bot 未启用"}
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] text-[var(--text-2)]">
+                        <PluginIcon token={plugin.icon} size={17} />
+                      </span>
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="min-w-0 max-w-full truncate text-[13.5px] font-semibold text-[var(--text-1)]">
+                            {name}
+                          </span>
+                          <Badge tone="outline">{KIND_LABEL[plugin.kind] ?? plugin.kind}</Badge>
+                          <Badge tone="neutral">v{plugin.version}</Badge>
+                          <PluginStatusBadge status={plugin.status} />
+                          <Badge tone={plugin.trusted ? "success" : "warning"}>
+                            {plugin.trusted ? "已信任" : "未信任"}
                           </Badge>
-                        ) : null}
-                        {plugin.enabledFor.length > 0 ? (
-                          <Badge tone="outline">{plugin.enabledFor.length} 个 Bot 启用</Badge>
-                        ) : null}
-                      </div>
-                      {plugin.description ? (
-                        <p className="text-[12px] leading-5 text-[var(--text-2)]">
-                          {plugin.description}
-                        </p>
-                      ) : null}
-                      <div className="flex items-start gap-1.5 text-[11.5px] leading-4 text-[var(--text-3)]">
-                        <span className="shrink-0 font-medium">工具</span>
-                        <span className="min-w-0 break-words font-mono">
-                          {plugin.tools.length ? plugin.tools.join(", ") : "无"}
-                        </span>
-                      </div>
-                      {plugin.error ? (
-                        <div className="rounded-lg bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--danger)]">
-                          {plugin.error}
+                          {botId ? (
+                            <Badge tone={enabled ? "info" : "neutral"}>
+                              {enabled ? "当前 Bot 已启用" : "当前 Bot 未启用"}
+                            </Badge>
+                          ) : null}
+                          {plugin.enabledFor.length > 0 ? (
+                            <Badge tone="outline">{plugin.enabledFor.length} 个 Bot 启用</Badge>
+                          ) : null}
                         </div>
-                      ) : null}
+                        {plugin.description ? (
+                          <p className="text-[12px] leading-5 text-[var(--text-2)]">{plugin.description}</p>
+                        ) : null}
+                        <div className="flex items-start gap-1.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+                          <span className="shrink-0 font-medium">工具</span>
+                          <span className="min-w-0 break-words font-mono">
+                            {plugin.tools.length ? plugin.tools.join(", ") : "无"}
+                          </span>
+                        </div>
+                        {plugin.uiApi.length > 0 ? (
+                          <div className="flex items-start gap-1.5 text-[11.5px] leading-4 text-[var(--text-3)]">
+                            <span className="shrink-0 font-medium">界面接口</span>
+                            <span className="min-w-0 break-words font-mono">{plugin.uiApi.join(", ")}</span>
+                          </div>
+                        ) : null}
+                        {plugin.error ? (
+                          <div className="rounded-lg bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--danger)]">
+                            {plugin.error}
+                          </div>
+                        ) : null}
+                        {plugin.runtimeError ? (
+                          <div className="rounded-lg bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-2.5 py-1.5 text-[12px] text-[var(--danger)]">
+                            {plugin.runtimeError}
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                       {botId ? (
@@ -247,43 +273,84 @@ export function PluginsPage() {
                             onCheckedChange={(checked) =>
                               void run(
                                 `enable:${plugin.id}`,
-                                () => api.pluginSetEnabled(plugin.id, botId, checked),
+                                () => pluginApi.pluginSetEnabled(plugin.id, botId, checked),
                                 checked
-                                  ? `已为 ${bot?.name ?? "当前 Bot"} 启用 ${plugin.id}`
-                                  : `已停用 ${plugin.id}`,
+                                  ? `已为 ${bot?.name ?? "当前 Bot"} 启用 ${name}`
+                                  : `已停用 ${name}`,
                               )
                             }
                           />
                         </div>
                       ) : null}
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={busy}
-                        loading={busyKey === `trust:${plugin.id}`}
-                        onClick={() =>
-                          void run(
-                            `trust:${plugin.id}`,
-                            () => api.pluginSetTrusted(plugin.id, !plugin.trusted),
-                            plugin.trusted
-                              ? `已取消信任 ${plugin.id}`
-                              : `已信任 ${plugin.id}`,
-                          )
-                        }
-                      >
-                        {plugin.trusted ? "取消信任" : "信任"}
-                      </Button>
-                      <Button
-                        variant="danger-ghost"
-                        size="sm"
-                        icon={<Trash2 size={12} />}
-                        disabled={busy}
-                        loading={uninstalling}
-                        onClick={() => setUninstallTarget(plugin)}
-                        aria-label={`卸载插件 ${plugin.id}`}
-                      >
-                        卸载
-                      </Button>
+                      {plugin.hasUi ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void navigate(`/plugins/${encodeURIComponent(plugin.id)}`)}
+                        >
+                          打开
+                        </Button>
+                      ) : null}
+                      {plugin.status === "failed" ? (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={<RotateCw size={12} />}
+                            disabled={busy}
+                            loading={restarting}
+                            onClick={() =>
+                              void run(
+                                `restart:${plugin.id}`,
+                                () => pluginApi.pluginRestart(plugin.id),
+                                `已重启 ${name}`,
+                              )
+                            }
+                          >
+                            重试
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            icon={<FileText size={12} />}
+                            disabled={busy}
+                            onClick={() => setLogsTarget(plugin)}
+                          >
+                            查看日志
+                          </Button>
+                        </>
+                      ) : null}
+                      {plugin.kind !== "builtin" ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy}
+                          loading={busyKey === `trust:${plugin.id}`}
+                          onClick={() =>
+                            void run(
+                              `trust:${plugin.id}`,
+                              () => pluginApi.pluginSetTrusted(plugin.id, !plugin.trusted),
+                              plugin.trusted ? `已取消信任 ${name}` : `已信任 ${name}`,
+                            )
+                          }
+                        >
+                          {plugin.trusted ? "取消信任" : "信任"}
+                        </Button>
+                      ) : null}
+                      {plugin.kind === "legacy" ? (
+                        <Button
+                          variant="danger-ghost"
+                          size="sm"
+                          icon={<Trash2 size={12} />}
+                          disabled={busy}
+                          loading={busyKey === `uninstall:${plugin.id}`}
+                          onClick={() => setUninstallTarget(plugin)}
+                          aria-label={`卸载插件 ${plugin.id}`}
+                        >
+                          卸载
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 </Card>
@@ -299,7 +366,7 @@ export function PluginsPage() {
           if (!install.isPending) setInstallOpen(open);
         }}
         title="安装插件"
-        description="粘贴插件 manifest JSON；安装后仅对启用的 Bot 生效，带敏感权限的插件需要再信任。"
+        description="粘贴插件 manifest JSON；安装后仅对启用的 Bot 生效，带敏感权限的插件需要再信任。外置插件目录位于 ~/.hl/plugins。"
         size="lg"
         footer={
           <>
@@ -341,7 +408,8 @@ export function PluginsPage() {
             </div>
           ) : null}
           <p className="text-[11.5px] leading-4 text-[var(--text-3)]">
-            安装后可在列表中为当前 Bot 启用，敏感权限插件需先点击「信任」。
+            manifest v2 外置插件也可直接放入 ~/.hl/plugins 下的独立目录后刷新列表；安装后可为当前 Bot
+            启用，带敏感权限的插件需先点击「信任」。
           </p>
         </div>
       </Modal>
@@ -354,7 +422,7 @@ export function PluginsPage() {
         title="卸载插件"
         description={
           uninstallTarget
-            ? `卸载插件「${uninstallTarget.id}」？卸载后其对所有 Bot 立即失效。`
+            ? `卸载插件「${pluginDisplayName(uninstallTarget)}」？卸载后其对所有 Bot 立即失效。`
             : undefined
         }
         confirmLabel="卸载"
@@ -365,11 +433,18 @@ export function PluginsPage() {
           const target = uninstallTarget;
           void run(
             `uninstall:${target.id}`,
-            () => api.pluginUninstall(target.id),
-            `已卸载 ${target.id}`,
+            () => pluginApi.pluginUninstall(target.id),
+            `已卸载 ${pluginDisplayName(target)}`,
           ).then((ok) => {
             if (ok) setUninstallTarget(null);
           });
+        }}
+      />
+
+      <PluginLogsModal
+        plugin={logsTarget}
+        onOpenChange={(open) => {
+          if (!open) setLogsTarget(null);
         }}
       />
     </PageLayout>

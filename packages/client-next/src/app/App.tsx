@@ -145,6 +145,7 @@ function AppInner() {
   const bots = botsQuery.data ?? [];
   const gatewayMode = meta.gatewayMode !== false;
   const isRootPage = location.pathname === "/" || location.pathname === "/chats";
+  const isPluginHost = /^\/plugins\/[^/]+\/?$/.test(location.pathname);
 
   const closeCurrentPage = (): void => {
     if (isRootPage) {
@@ -157,6 +158,15 @@ function AppInner() {
     }
     void navigate("/chats");
   };
+
+  if (isPluginHost) {
+    const host = (
+      <div className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--canvas)] text-[var(--text-1)]">
+        <AppRoutes />
+      </div>
+    );
+    return gatewayMode ? <GatewayEventsProvider>{host}</GatewayEventsProvider> : host;
+  }
 
   const hasDesktopWindow = Boolean(desktopBridge()?.windowControls);
   const shellValue = {

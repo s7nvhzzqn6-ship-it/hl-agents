@@ -63,6 +63,13 @@ export default defineConfig({
           ) {
             return "code-editor";
           }
+          if (
+            /\/node_modules\/(?:three|@react-three|three-stdlib|troika-|maath|its-fine|suspend-react|camera-controls|react-use-measure|meshline|@use-gesture|@mediapipe|glsl-noise|bidi-js|webgl-sdf-generator|potpack|@monogrid)\//.test(
+              id,
+            )
+          ) {
+            return "three";
+          }
           if (/@radix-ui|sonner|cmdk/.test(id)) return "ui-vendor";
           if (/react-markdown|remark-|rehype-|unified|micromark|mdast|hast|highlight\.js|lowlight/.test(id)) {
             return "markdown";

@@ -140,6 +140,8 @@ import type {
   VaultProposalView,
   WebMeta,
 } from "@hl/contracts";
+import type { PluginView } from "@hl/contracts";
+export type { PluginView } from "@hl/contracts";
 import { resolveClientTransport } from "./transport-bridge.ts";
 import type { ClientTransportBody } from "./transport-bridge.ts";
 
@@ -153,17 +155,6 @@ export interface PushSendResult {
   ok?: boolean;
   sent: number;
   failed: number;
-}
-
-/** 插件视图（工具级插件，v1）；与 host plugin-api 的 PluginView 对齐 */
-export interface PluginView {
-  id: string;
-  version: string;
-  description: string;
-  trusted: boolean;
-  enabledFor: string[];
-  tools: string[];
-  error?: string;
 }
 
 export class ApiError extends Error {
@@ -1873,6 +1864,17 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ botId, enabled }),
     }),
+  pluginRpc: <T = unknown>(id: string, method: string, params?: unknown): Promise<{ ok: true; result: T }> =>
+    request<{ ok: true; result: T }>("/api/plugins/" + encodeURIComponent(id) + "/rpc", {
+      method: "POST",
+      body: JSON.stringify({ method, params }),
+    }),
+  pluginRestart: (id: string): Promise<{ plugins: PluginView[] }> =>
+    request<{ plugins: PluginView[] }>("/api/plugins/" + encodeURIComponent(id) + "/restart", {
+      method: "POST",
+    }),
+  pluginLogs: (id: string): Promise<{ logs: string[] }> =>
+    request<{ logs: string[] }>("/api/plugins/" + encodeURIComponent(id) + "/logs"),
   mcpList: (): Promise<{ servers: McpServerView[] }> =>
     request<{ servers: McpServerView[] }>("/api/mcp"),
   mcpCreate: (input: Record<string, unknown>): Promise<{ servers: McpServerView[] }> =>

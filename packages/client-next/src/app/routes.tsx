@@ -29,7 +29,8 @@ const TemplatesPage = lazyNamed(() => import("../features/capabilities/index.tsx
 const SkillsPage = lazyNamed(() => import("../features/capabilities/index.tsx"), "SkillsPage");
 const McpPage = lazyNamed(() => import("../features/capabilities/index.tsx"), "McpPage");
 const ConnectorsPage = lazyNamed(() => import("../features/capabilities/index.tsx"), "ConnectorsPage");
-const PluginsPage = lazyNamed(() => import("../features/capabilities/index.tsx"), "PluginsPage");
+const PluginsPage = lazyNamed(() => import("../features/plugins/index.tsx"), "PluginsPage");
+const PluginHostPage = lazyNamed(() => import("../features/plugins/index.tsx"), "PluginHostPage");
 const LibraryPage = lazyNamed(() => import("../features/library/index.tsx"), "LibraryPage");
 const KnowledgePage = lazyNamed(() => import("../features/library/index.tsx"), "KnowledgePage");
 const MemoryPage = lazyNamed(() => import("../features/library/index.tsx"), "MemoryPage");
@@ -131,6 +132,7 @@ export function AppRoutes() {
           <Route path="/mcp" element={<McpPage />} />
           <Route path="/connectors" element={<ConnectorsPage />} />
           <Route path="/plugins" element={<PluginsPage />} />
+          <Route path="/plugins/:pluginId" element={<PluginHostPage />} />
           <Route path="/library" element={<LibraryPage />} />
           <Route path="/knowledge" element={<KnowledgePage />} />
           <Route path="/memory" element={<MemoryPage />} />

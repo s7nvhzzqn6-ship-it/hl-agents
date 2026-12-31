@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Blocks,
   Bot,
   ChevronDown,
   Library,
@@ -36,7 +37,8 @@ const NAV_ITEMS = [
   { path: "/today", label: "今天", icon: Sun, match: (p: string) => p === "/today" },
   { path: "/agents", label: "我的助理", icon: Bot, match: (p: string) => p === "/agents" || p.startsWith("/agents/") },
   { path: "/connections", label: "连接", icon: Users, match: (p: string) => p === "/connections" },
-  { path: "/capabilities", label: "能力", icon: Sparkles, match: (p: string) => ["/capabilities", "/templates", "/skills", "/mcp", "/connectors", "/plugins"].includes(p) },
+  { path: "/capabilities", label: "能力", icon: Sparkles, match: (p: string) => ["/capabilities", "/templates", "/skills", "/mcp", "/connectors"].includes(p) },
+  { path: "/plugins", label: "插件", icon: Blocks, match: (p: string) => p === "/plugins" },
   { path: "/library", label: "资源库", icon: Library, match: (p: string) => ["/library", "/knowledge", "/memory", "/documents", "/vault", "/sites"].includes(p) },
   { path: "/routines", label: "例行任务", icon: Repeat, match: (p: string) => ["/routines", "/scheduled", "/workflows", "/webjobs", "/inbox"].includes(p) },
   { path: "/settings", label: "设置", icon: Settings, match: (p: string) => p === "/settings" },
