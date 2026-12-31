@@ -341,6 +341,9 @@ export class PluginService implements PluginFacade {
         if (error.code === "PLUGIN_METHOD_NOT_ALLOWED" || error.code === "PLUGIN_NOT_TRUSTED") status = 403;
         else if (error.code === "PLUGIN_UNKNOWN") status = 404;
         else if (error.code === "PLUGIN_UI_ERROR") status = 400;
+        else if (error.code === "SMART_HOME_VERSION_CONFLICT") status = 409;
+        else if (error.code.endsWith("_NOT_FOUND")) status = 404;
+        else if (error.code.startsWith("SMART_HOME_")) status = 400;
         throw new HttpError(status, error.code, error.message);
       }
       throw error;

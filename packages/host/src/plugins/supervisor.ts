@@ -877,10 +877,15 @@ export class PluginSupervisor {
         this.protocolViolation(rt, cs, "invalid JSON-RPC error response");
         return;
       }
+      let dataCode: string | undefined;
+      if (isRecord(error.data)) {
+        const rawCode = error.data.code;
+        if (typeof rawCode === "string" && rawCode.trim().length > 0) dataCode = rawCode;
+      }
       this.rejectPending(
         cs,
         pending,
-        new PluginSupervisorError("PLUGIN_RPC_ERROR", error.message, false),
+        new PluginSupervisorError(dataCode ?? "PLUGIN_RPC_ERROR", error.message, false),
       );
       return;
     }

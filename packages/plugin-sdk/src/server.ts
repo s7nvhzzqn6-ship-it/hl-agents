@@ -93,8 +93,21 @@ export function createPluginServer(definition: PluginDefinition, io: PluginIo): 
     writeLine(io.output, { jsonrpc: "2.0", id, result } satisfies JsonRpcResponse);
   };
 
-  const respondError = (id: JsonRpcRequest["id"], code: number, message: string): void => {
-    writeLine(io.output, { jsonrpc: "2.0", id, error: { code, message } } satisfies JsonRpcResponse);
+  const respondError = (
+    id: JsonRpcRequest["id"],
+    code: number,
+    message: string,
+    data?: unknown,
+  ): void => {
+    const error: { code: number; message: string; data?: unknown } = { code, message };
+    if (data !== undefined) error.data = data;
+    writeLine(io.output, { jsonrpc: "2.0", id, error } satisfies JsonRpcResponse);
+  };
+
+  const errorData = (error: unknown): { code: string } | undefined => {
+    if (typeof error !== "object" || error === null) return undefined;
+    const code = (error as { code?: unknown }).code;
+    return typeof code === "string" && code.length > 0 ? { code } : undefined;
   };
 
   const ensureContext = (): PluginCallContext => {
@@ -174,7 +187,7 @@ export function createPluginServer(definition: PluginDefinition, io: PluginIo): 
       try {
         respond(id, await handler(input.params, ensureContext()));
       } catch (error) {
-        respondError(id, PLUGIN_RPC_ERRORS.internal, errorMessage(error));
+        respondError(id, PLUGIN_RPC_ERRORS.internal, errorMessage(error), errorData(error));
       }
       return;
     }
