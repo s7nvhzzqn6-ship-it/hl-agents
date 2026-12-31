@@ -91,6 +91,51 @@ select {
   background: transparent;
 }
 
+/* 内联下拉详情：点击展开/收起时平滑过渡，避免瞬间撑开造成生硬跳变。 */
+.hl-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-top: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1),
+    margin-top 300ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 220ms ease,
+    visibility 0s linear 300ms;
+}
+.hl-disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+  margin-top: var(--hl-disclosure-gap, 0.375rem);
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    margin-top 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 300ms ease 60ms,
+    visibility 0s;
+}
+.hl-disclosure.hl-disclosure-tight[data-open="true"] {
+  margin-top: 0;
+}
+.hl-disclosure > * {
+  min-height: 0;
+  overflow: hidden;
+}
+.hl-disclosure-inner {
+  transform: translateY(-5px);
+  transition: transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.hl-disclosure[data-open="true"] .hl-disclosure-inner {
+  transform: translateY(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hl-disclosure,
+  .hl-disclosure-inner {
+    transition: none !important;
+  }
+}
+
 /* 聊天滚动区：保留滚动条槽位（避免内容增减时出现/消失导致横向抖动），
    并关闭浏览器滚动锚定（由前端贴底逻辑统一控制，避免两套机制互相拉扯）。 */
 .chat-scroll {
@@ -256,12 +301,16 @@ select {
   color: var(--text-1);
 }
 .markdown code {
-  border-radius: 5px;
-  border: 1px solid color-mix(in srgb, var(--text-1) 8%, transparent);
-  background: var(--surface-2);
-  padding: 0.08em 0.38em;
+  border-radius: 4px;
+  border: none;
+  background: color-mix(in srgb, var(--text-1) 5.5%, transparent);
+  padding: 0.04em 0.3em;
   font-family: var(--font-mono);
-  font-size: 0.88em;
+  font-size: 0.86em;
+  color: color-mix(in srgb, var(--text-1) 92%, var(--accent));
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  overflow-wrap: anywhere;
 }
 .markdown pre {
   margin: 0.65em 0;

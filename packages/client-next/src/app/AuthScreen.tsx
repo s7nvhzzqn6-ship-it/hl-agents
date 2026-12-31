@@ -68,7 +68,7 @@ export function AuthScreen({ onSuccess }: { onSuccess: () => void }) {
           </span>
           <div>
             <h1 className="text-[15px] font-semibold text-[var(--text-1)]">登录 hl-agents</h1>
-            <p className="text-[11.5px] text-[var(--text-3)]">使用 Gateway 账号登录你的工作台</p>
+            <p className="text-[11.5px] text-[var(--text-3)]">使用 Gateway 账号登录你的个人助手</p>
           </div>
         </div>
         <div className="space-y-3">

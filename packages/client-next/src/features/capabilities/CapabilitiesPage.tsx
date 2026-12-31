@@ -84,7 +84,7 @@ export function CapabilitiesPage() {
         <PageHeader
           icon={<Layers size={16} />}
           title="能力"
-          subtitle="管理这个工作台可以调用的技能、MCP、连接器、插件与模板。"
+          subtitle="管理这个助手可以调用的技能、MCP、连接器、插件与模板。"
           actions={
             <>
               <BotSwitcher bots={bots} activeBotId={botId ?? null} onChange={setBotId} />
@@ -157,7 +157,7 @@ export function CapabilitiesPage() {
             to={`/plugins${querySuffix}`}
             icon={<Puzzle size={16} />}
             title="插件"
-            description="浏览、安装和启用运行时插件，扩展工作台工具能力。"
+            description="浏览、安装和启用运行时插件，扩展助手能力。"
             meta={hubMeta(pluginsQuery.isLoading, pluginsQuery.isError, pluginMeta)}
           />
           <HubCard
