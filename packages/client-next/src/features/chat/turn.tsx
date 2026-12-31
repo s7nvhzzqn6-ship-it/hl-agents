@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ChevronDown,
   ListChecks,
+  ListTree,
   Pencil,
   Quote,
   RotateCcw,
@@ -109,20 +110,24 @@ export interface TurnItemProps {
   botName: string;
   botId: string;
   active?: boolean;
+  sourceBotName?: string;
   onEdit?: (turn: TurnView, input: string) => void;
   onRegenerate?: (turn: TurnView) => void;
   onQuote?: (text: string) => void;
   onOpenArtifact?: (file: ArtifactRef) => void;
+  onOpenMatter?: (matterId: string) => void;
 }
 
 export const TurnItem = memo(function TurnItem({
   turn,
   botName,
   botId,
+  sourceBotName,
   onEdit,
   onRegenerate,
   onQuote,
   onOpenArtifact,
+  onOpenMatter,
 }: TurnItemProps) {
   const running = turn.status === "running";
   const queued = Boolean(turn.queued);
@@ -172,6 +177,16 @@ export const TurnItem = memo(function TurnItem({
               {matterTitle}
             </span>
           ) : null}
+          {turn.matterId && onOpenMatter ? (
+            <button
+              type="button"
+              onClick={() => onOpenMatter(turn.matterId as string)}
+              className="mt-px inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[10.5px] text-[var(--text-2)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text-1)]"
+            >
+              <ListTree size={11} />
+              查看委托详情
+            </button>
+          ) : null}
         </div>
       ) : systemInput ? (
         <div className="flex min-w-0 items-center gap-1.5">
@@ -186,9 +201,39 @@ export const TurnItem = memo(function TurnItem({
         </div>
       ) : null}
       {turn.forwardedBy ? (
-        <div className="text-[11.5px] text-[var(--text-3)]">
-          来自 {forwardedBrief?.source || turn.forwardedBy} 的委托
-        </div>
+        <details className="group rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-2 text-[11.5px]">
+          <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 text-[var(--text-3)]">
+            <ChevronDown size={12} className="shrink-0 transition group-open:rotate-180" />
+            <span className="min-w-0 truncate">
+              来自 {forwardedBrief?.source || sourceBotName || turn.forwardedBy} 的委托
+            </span>
+            <span className="ml-auto shrink-0 text-[10.5px]">查看委托内容</span>
+          </summary>
+          <div className="mt-2 space-y-2 text-[var(--text-2)]">
+            <div>
+              <div className="text-[10.5px] font-medium text-[var(--text-3)]">委托任务</div>
+              <div className="mt-0.5 whitespace-pre-wrap break-words leading-5">
+                {forwardedBrief?.task || rawUserText}
+              </div>
+            </div>
+            {forwardedBrief?.context ? (
+              <div>
+                <div className="text-[10.5px] font-medium text-[var(--text-3)]">补充说明</div>
+                <div className="mt-0.5 whitespace-pre-wrap break-words leading-5">
+                  {forwardedBrief.context}
+                </div>
+              </div>
+            ) : null}
+            {forwardedBrief?.background ? (
+              <div>
+                <div className="text-[10.5px] font-medium text-[var(--text-3)]">用户背景</div>
+                <div className="mt-0.5 whitespace-pre-wrap break-words leading-5">
+                  {forwardedBrief.background}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </details>
       ) : null}
       <div className="flex flex-col items-end gap-1.5">
         {!systemInput && userText ? (

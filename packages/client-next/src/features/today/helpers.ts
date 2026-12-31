@@ -103,10 +103,12 @@ export function eventText(event: MatterEvent): string {
       return "更换了负责助理";
     case "delegated":
       return "交给了一位助理处理";
-    case "delegation_result":
-      return typeof data.summary === "string"
-        ? `助理结果：${data.summary.slice(0, 240)}`
-        : "助理返回了结果";
+    case "delegation_result": {
+      const targetName = typeof data.targetName === "string" ? data.targetName : "助理";
+      const done = data.done === true;
+      const summary = typeof data.summary === "string" ? data.summary.trim() : "";
+      return `${targetName} ${done ? "已完成" : "未完成"}：${summary || "（无文字结论）"}`;
+    }
     case "action_requested":
       return typeof data.toolName === "string" ? `请求你确认：${data.toolName}` : "有一个动作等你确认";
     case "action_resolved":
