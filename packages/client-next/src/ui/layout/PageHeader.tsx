@@ -48,6 +48,13 @@ export function PageHeader({
   // 移动端根页面（/chats）不显示关闭/返回按钮。
   const showCloseButton = showPageClose && !(isMobile && shell.isRootPage);
   const showSidebarToggleButton = showSidebarToggle && !embedded;
+  const sidebarToggleLabel = isMobile
+    ? shell.mobileSidebarOpen
+      ? "收起侧栏"
+      : "展开侧栏"
+    : shell.sidebarCollapsed
+      ? "展开侧栏"
+      : "收起侧栏";
   const closeLabel = isMobile ? "返回" : shell.isRootPage ? "关闭窗口" : "关闭页面";
   const showMobileActions = isMobile && Boolean(mobileActions);
   const onDoubleClick = (event: MouseEvent<HTMLElement>): void => {
@@ -70,14 +77,14 @@ export function PageHeader({
           <button
             type="button"
             onClick={shell.toggleSidebar}
-            aria-label={shell.sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            title={shell.sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-2)] transition hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
+            aria-label={sidebarToggleLabel}
+            title={sidebarToggleLabel}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-2)] transition hover:bg-[color-mix(in_srgb,var(--text-1)_6%,transparent)] hover:text-[var(--text-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)] pointer-coarse:h-10 pointer-coarse:w-10"
           >
-            <span className="mobile:hidden">
+            <span className="hidden mobile:inline-flex">
               <Menu size={17} />
             </span>
-            <span className="hidden mobile:inline-flex">
+            <span className="mobile:hidden">
               {shell.sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
             </span>
           </button>

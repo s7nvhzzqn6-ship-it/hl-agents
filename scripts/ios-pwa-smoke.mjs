@@ -207,9 +207,9 @@ try {
     .catch(() => false);
   check("键盘收起后恢复 100dvh", keyboardClosed);
 
-  // 3.1) 多行输入自动长高 + 回车键显示“发送”
+  // 3.1) 多行输入自动长高 + 触屏移动端回车键为换行（enter），由发送按钮提交
   const composer = page.getByTestId("composer-input");
-  check("输入框回车键类型为发送", (await composer.getAttribute("enterkeyhint")) === "send");
+  check("触屏输入框回车键类型为换行", (await composer.getAttribute("enterkeyhint")) === "enter");
   const baseHeight = await composer.evaluate((el) => el.getBoundingClientRect().height);
   await composer.fill("第一行\n第二行\n第三行\n第四行\n第五行\n第六行");
   const grownHeight = await composer.evaluate((el) => el.getBoundingClientRect().height);

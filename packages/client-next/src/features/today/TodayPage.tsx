@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { ActionGateMode } from "@hl/contracts";
-import { Inbox, Loader2, Plus, RefreshCw, Shield, UserRound } from "lucide-react";
+import { Inbox, Plus, RefreshCw, Shield, UserRound } from "lucide-react";
 import { api } from "../../core/index.ts";
 import { PageHeader, PageLayout } from "../../ui/layout/index.ts";
 import {
@@ -192,15 +192,18 @@ export function TodayPage() {
                 >
                   新建事项
                 </Button>
-                <IconButton
-                  label={gateTitle}
-                  tooltip={gateTitle}
+                <Button
+                  size="sm"
                   variant="secondary"
+                  icon={<Shield size={13} />}
+                  title={gateTitle}
+                  aria-label={gateTitle}
+                  loading={gateBusy}
                   disabled={!gateMode || gateBusy}
                   onClick={toggleGate}
                 >
-                  {gateBusy ? <Loader2 size={15} className="animate-spin" /> : <Shield size={15} />}
-                </IconButton>
+                  {gateMode === "open" ? "门禁全开" : gateMode === "standard" ? "门禁先问" : "门禁"}
+                </Button>
                 <IconButton
                   label="个人档案"
                   tooltip="个人档案"

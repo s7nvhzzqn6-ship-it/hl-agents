@@ -3,7 +3,11 @@
 @source "../../../packages/client-next/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
-@custom-variant mobile (@media (max-width: 767px), (pointer: coarse) and (max-height: 500px));
+@custom-variant mobile {
+  @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+    @slot;
+  }
+}
 
 /* 安全区适配（刘海屏/横屏） */
 .app-shell {
@@ -834,8 +838,17 @@ html.keyboard-open .composer-dock {
   font-family: var(--font-ui);
   font-size: 11px;
 }
+/* 主区域差异视图：占满右侧剩余高度，而不是固定高度嵌入窄侧栏 */
+.hl-diff-viewer.hl-diff-viewer-fill {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
 @media (max-width: 640px) {
   .hl-diff-viewer {
     height: clamp(200px, 50vh, 360px);
+  }
+  .hl-diff-viewer.hl-diff-viewer-fill {
+    height: 100%;
   }
 }

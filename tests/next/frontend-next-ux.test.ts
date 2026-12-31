@@ -207,11 +207,11 @@ test("新前端 UX 基线：分组侧栏、头部固定、关闭语义、窗口�
     }
     // 侧栏抽屉：Esc 关闭、角色语义、关闭按钮
     await mobilePage.goto(host.baseUrl + "/ui-kit", { waitUntil: "domcontentloaded" });
-    await mobilePage.getByRole("button", { name: "收起侧栏" }).click();
+    await mobilePage.getByRole("button", { name: "展开侧栏" }).click();
     await mobilePage.getByRole("dialog", { name: "侧栏" }).waitFor({ timeout: 10_000 });
     await mobilePage.keyboard.press("Escape");
     assert.equal(await mobilePage.getByRole("dialog", { name: "侧栏" }).count(), 0);
-    await mobilePage.getByRole("button", { name: "收起侧栏" }).click();
+    await mobilePage.getByRole("button", { name: "展开侧栏" }).click();
     await mobilePage.getByRole("dialog", { name: "侧栏" }).waitFor();
     await mobilePage.getByRole("button", { name: "关闭侧栏" }).last().click();
     assert.equal(await mobilePage.getByRole("dialog", { name: "侧栏" }).count(), 0);

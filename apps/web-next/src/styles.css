@@ -3,7 +3,11 @@
 @source "../../../packages/client-next/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
-@custom-variant mobile (@media (max-width: 767px), (pointer: coarse) and (max-height: 500px));
+@custom-variant mobile {
+  @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+    @slot;
+  }
+}
 
 /* 安全区适配（刘海屏/横屏） */
 .app-shell {

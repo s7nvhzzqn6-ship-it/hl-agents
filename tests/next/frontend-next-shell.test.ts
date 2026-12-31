@@ -58,11 +58,12 @@ test("新前端壳层：路由、统一 PageHeader 按钮、旧深链重定向�
     await mobilePage.goto(host.baseUrl + "/ui-kit", { waitUntil: "domcontentloaded" });
     await mobilePage.getByRole("heading", { name: "UI Kit" }).waitFor({ timeout: 15_000 });
     assert.equal(await mobilePage.locator("aside").first().isVisible(), false);
-    await mobilePage.getByRole("button", { name: "收起侧栏" }).click();
-    await mobilePage.locator("aside").nth(1).waitFor({ timeout: 10_000 });
-    assert.equal(await mobilePage.locator("aside").nth(1).isVisible(), true);
-    await mobilePage.getByRole("button", { name: "关闭侧栏" }).last().click();
-    await mobilePage.locator("aside").nth(1).waitFor({ state: "detached", timeout: 10_000 });
+    await mobilePage.getByRole("button", { name: "展开侧栏" }).click();
+    const drawer = mobilePage.getByRole("dialog", { name: "侧栏" });
+    await drawer.waitFor({ timeout: 10_000 });
+    assert.equal(await drawer.isVisible(), true);
+    await drawer.getByRole("button", { name: "关闭侧栏", exact: true }).click();
+    await drawer.waitFor({ state: "detached", timeout: 10_000 });
     await mobile.close();
   } finally {
     await browser?.close().catch(() => undefined);
