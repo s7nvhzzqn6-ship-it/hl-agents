@@ -617,6 +617,10 @@ export interface LearningSkillDraftView {
   createdAt: string;
   updatedAt: string;
   skill?: string;
+  /** create=新建技能草稿；improve=针对已有技能元数据的改进草稿 */
+  kind?: "create" | "improve";
+  /** improve 草稿对应的目标技能 */
+  targetSkill?: string;
 }
 
 export interface LearningView {

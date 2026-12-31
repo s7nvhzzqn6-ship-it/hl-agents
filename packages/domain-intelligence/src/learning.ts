@@ -86,6 +86,10 @@ export interface TurnTrace {
   /** 客观验证结果（mdrun 报告 / 测试命令退出码），有则用于任务结果判定与界面排查 */
   verification?: LearningVerification;
   signals: LearningSignal[];
+  /** 主模型或执行子代理触发技能门禁拒绝（SKILL_WRAPPER_PREFERRED / SKILL_SCRIPT_PREFERRED）的次数 */
+  skillGuardRejections?: number;
+  /** 按技能聚合的门禁拒绝明细，供复盘与技能改进草稿使用 */
+  skillGuardFriction?: Array<{ skill: string; code: string; count: number }>;
   user: string;
   assistant: string;
   tools: LearningToolTrace[];
@@ -246,6 +250,10 @@ export interface SkillDraftRecord {
   updatedAt: string;
   /** 发布后的实际技能名（approved 时） */
   skill?: string;
+  /** create=新建自建技能；improve=针对已有技能的门禁/元数据改进草稿 */
+  kind?: "create" | "improve";
+  /** kind=improve 时建议修改的目标技能名 */
+  targetSkill?: string;
 }
 
 export interface SkillDraftsFile {
@@ -261,6 +269,33 @@ export interface SkillDraftInput {
   triggers: string[];
   body: string;
   assets?: SkillDraftAssetRecord[];
+  kind?: "create" | "improve";
+  targetSkill?: string;
+}
+
+/** 单轮里技能门禁拒绝的客观证据（用于任务后生成技能改进草稿） */
+export interface SkillGuardFrictionEvent {
+  skill: string;
+  code: string;
+  evidence: string;
+}
+
+interface SkillFrictionFile {
+  version: 1;
+  skills: Record<
+    string,
+    {
+      skill: string;
+      count: number;
+      wrapper: number;
+      script: number;
+      lastCode: string;
+      evidence: string;
+      turnId: string;
+      updatedAt: string;
+    }
+  >;
+  updatedAt: string;
 }
 
 const MAX_FIXTURES = 40;
@@ -436,11 +471,57 @@ function hasFriction(
   return false;
 }
 
+function skillNameFromGuardEvidence(preview: string | undefined): string {
+  const firstLine = /(?:^|\n)技能：([^\n]+)/.exec(preview ?? "")?.[1];
+  if (firstLine) {
+    const name = firstLine.split(/[,，、]/)[0]?.trim();
+    if (name) return name.slice(0, 64);
+  }
+  const legacy = /已加载技能「([^」]+)」/.exec(preview ?? "")?.[1];
+  if (legacy?.trim()) return legacy.trim().slice(0, 64);
+  // 旧文案没有技能名：保留空技能名，仍计入门禁拒绝总数。
+  return "";
+}
+
+function collectSkillGuardFriction(turn: TurnView): SkillGuardFrictionEvent[] {
+  const events: SkillGuardFrictionEvent[] = [];
+  const add = (code: string | undefined, preview: string | undefined): void => {
+    if (!code || !FRICTION_GUARD_CODES.has(code)) return;
+    events.push({
+      skill: skillNameFromGuardEvidence(preview),
+      code,
+      evidence: clip(preview ?? "", 800),
+    });
+  };
+  for (const tool of turn.tools) {
+    add(tool.errorCode, tool.preview);
+    for (const step of tool.steps ?? []) {
+      add(step.errorCode, step.preview);
+    }
+  }
+  return events;
+}
+
+function aggregateSkillGuardFriction(
+  events: readonly SkillGuardFrictionEvent[],
+): Array<{ skill: string; code: string; count: number }> {
+  const byKey = new Map<string, { skill: string; code: string; count: number }>();
+  for (const event of events) {
+    if (!event.skill) continue;
+    const key = event.skill + "\0" + event.code;
+    const existing = byKey.get(key);
+    if (existing) existing.count += 1;
+    else byKey.set(key, { skill: event.skill, code: event.code, count: 1 });
+  }
+  return [...byKey.values()];
+}
+
 function signalsOf(
   turn: TurnView,
   toolErrors: number,
   corrections: readonly string[],
   subagentFailed = false,
+  skillGuardRejections = 0,
 ): LearningSignal[] {
   const signals: LearningSignal[] = [];
   if (turn.status === "failed") signals.push("failed");
@@ -455,7 +536,7 @@ function signalsOf(
   if (turn.forwardedBy) signals.push("delegated");
   if (turn.clientTurnId.startsWith("sched-")) signals.push("scheduled");
   if (subagentFailed) signals.push("subagent_failure");
-  if (hasFriction(turn.tools, toolErrors)) signals.push("friction");
+  if (hasFriction(turn.tools, toolErrors) || skillGuardRejections >= 2) signals.push("friction");
   return [...new Set(signals)];
 }
 
@@ -503,6 +584,124 @@ export class LearningStore {
 
   skillDraftsPath(botId: string): string {
     return path.join(this.learningDir(botId), "skill-drafts.json");
+  }
+
+  skillFrictionPath(botId: string): string {
+    return path.join(this.learningDir(botId), "skill-friction.json");
+  }
+
+  private async readSkillFriction(botId: string): Promise<SkillFrictionFile> {
+    try {
+      const raw = JSON.parse(await readFile(this.skillFrictionPath(botId), "utf8")) as Partial<SkillFrictionFile>;
+      if (raw && raw.version === 1 && raw.skills && typeof raw.skills === "object" && !Array.isArray(raw.skills)) {
+        return {
+          version: 1,
+          skills: raw.skills as SkillFrictionFile["skills"],
+          updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : this.now().toISOString(),
+        };
+      }
+    } catch {
+      // 首次或损坏：从空记录开始
+    }
+    return { version: 1, skills: {}, updatedAt: this.now().toISOString() };
+  }
+
+  /**
+   * 记录技能门禁拒绝；同一技能累计 >=2 次时生成待确认的技能改进草稿。
+   * 只写草稿，不改动任何已有技能文件；用户可在学习页查看证据后决定是否应用。
+   */
+  private async recordSkillGuardFriction(
+    botId: string,
+    turnId: string,
+    events: readonly SkillGuardFrictionEvent[],
+  ): Promise<void> {
+    assertSafe(botId, "bot id");
+    assertSafe(turnId, "turn id");
+    const at = this.now().toISOString();
+    const touched = await this.serial(botId, async () => {
+      const file = await this.readSkillFriction(botId);
+      const changed = new Map<string, SkillFrictionFile["skills"][string]>();
+      for (const event of events) {
+        if (!event.skill) continue;
+        const key = event.skill.toLowerCase();
+        const existing =
+          file.skills[key] ?? {
+            skill: event.skill,
+            count: 0,
+            wrapper: 0,
+            script: 0,
+            lastCode: event.code,
+            evidence: "",
+            turnId,
+            updatedAt: at,
+          };
+        existing.skill = event.skill;
+        existing.count += 1;
+        if (event.code === "SKILL_WRAPPER_PREFERRED") existing.wrapper += 1;
+        else if (event.code === "SKILL_SCRIPT_PREFERRED") existing.script += 1;
+        existing.lastCode = event.code;
+        if (event.evidence) existing.evidence = event.evidence;
+        existing.turnId = turnId;
+        existing.updatedAt = at;
+        file.skills[key] = existing;
+        changed.set(key, existing);
+      }
+      if (changed.size > 0) {
+        file.updatedAt = at;
+        await atomicWriteJson(this.skillFrictionPath(botId), file);
+      }
+      return [...changed.values()];
+    });
+    if (touched.length === 0) return;
+    const existingDrafts = await this.listSkillDrafts(botId, 100).catch(() => []);
+    for (const item of touched) {
+      if (item.count < 2) continue;
+      const gapId = `skill-friction:${item.skill}`;
+      if (existingDrafts.some((draft) => draft.gapId === gapId && draft.status !== "dismissed")) continue;
+      const slug =
+        item.skill
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^[^a-z0-9]+/, "")
+          .slice(0, 30) || "skill";
+      const name = `${slug}-improve`.slice(0, 40);
+      const codeSummary =
+        [
+          item.wrapper > 0 ? `SKILL_WRAPPER_PREFERRED ${item.wrapper} 次` : "",
+          item.script > 0 ? `SKILL_SCRIPT_PREFERRED ${item.script} 次` : "",
+        ]
+          .filter(Boolean)
+          .join("、") || item.lastCode;
+      const body = [
+        "## 触发条件",
+        `技能「${item.skill}」在任务中被技能门禁反复拒绝（累计 ${item.count} 次：${codeSummary}），造成额外回合与 token 消耗。`,
+        "",
+        "## 前置检查",
+        "核对技能 SKILL.md 的 avoid / commands 与项目工作区 scripts/aliases.sh 约定，确认是 avoid 误伤合法别名、封装命令说明不足，还是缺少批量执行入口。",
+        "",
+        "## 步骤",
+        `1. 打开技能「${item.skill}」的 SKILL.md，对照最近一次拒绝证据定位冲突写法或缺失命令。`,
+        "2. 若 avoid 中的写法属于项目约定的合法别名/入口，从 avoid 移除或补充“项目工作区别名优先”的说明。",
+        "3. 若批处理任务反复被拦，补充对应封装命令或推荐脚本写法（批量脚本放工作区 scripts/，不要写进技能目录）。",
+        "4. 保留 `# custom: 原因` 作为技能确实未覆盖时的显式放行方式，不要直接绕过门禁。",
+        "",
+        "## 验证",
+        "用同类命令重跑，确认不再触发 SKILL_WRAPPER_PREFERRED / SKILL_SCRIPT_PREFERRED，并检查技能正文与 commands/avoid 保持自洽。",
+        "",
+        "## 已知坑",
+        `- 门禁拒绝证据摘要：${safeClip(item.evidence.replace(/\s+/g, " ").trim(), 400) || codeSummary}`,
+        "- 不要自动修改用户已有技能文件；确认后再更新技能元数据。",
+      ].join("\n");
+      await this.upsertSkillDraft(botId, {
+        gapId,
+        kind: "improve",
+        targetSkill: item.skill,
+        name,
+        description: `改进技能「${item.skill}」：减少技能门禁误拦（${item.count} 次）`,
+        triggers: [item.skill],
+        body,
+      }).catch(() => undefined);
+    }
   }
 
   private async readSkillDrafts(botId: string): Promise<SkillDraftsFile> {
@@ -557,6 +756,10 @@ export class LearningStore {
             updatedAt:
               typeof draft.updatedAt === "string" ? draft.updatedAt : this.now().toISOString(),
             ...(typeof draft.skill === "string" && draft.skill ? { skill: draft.skill } : {}),
+            ...(draft.kind === "improve" || draft.kind === "create" ? { kind: draft.kind } : {}),
+            ...(typeof draft.targetSkill === "string" && draft.targetSkill
+              ? { targetSkill: draft.targetSkill }
+              : {}),
           });
         }
         return {
@@ -609,6 +812,8 @@ export class LearningStore {
               })),
             }
           : {}),
+        ...(input.kind ? { kind: input.kind } : {}),
+        ...(input.targetSkill ? { targetSkill: safeClip(input.targetSkill, 64) } : {}),
         status: "pending",
         createdAt: at,
         updatedAt: at,
@@ -940,6 +1145,9 @@ export class LearningStore {
             info.patterns.length > 0),
       );
     });
+    const skillGuardEvents = collectSkillGuardFriction(turn);
+    const skillGuardRejections = skillGuardEvents.length;
+    const skillGuardFriction = aggregateSkillGuardFriction(skillGuardEvents);
     const trace: TurnTrace = {
       version: 1,
       turnId: turn.id,
@@ -964,7 +1172,9 @@ export class LearningStore {
       corrections,
       ...(correctionInstructions.length > 0 ? { correctionInstructions } : {}),
       ...(verification ? { verification } : {}),
-      signals: signalsOf(turn, toolErrors, corrections, subagentFailed),
+      ...(skillGuardRejections > 0 ? { skillGuardRejections } : {}),
+      ...(skillGuardFriction.length > 0 ? { skillGuardFriction } : {}),
+      signals: signalsOf(turn, toolErrors, corrections, subagentFailed, skillGuardRejections),
       user: safeClip(turn.user.content, MAX_USER_CHARS),
       assistant: safeClip(turn.assistant?.content, MAX_ASSISTANT_CHARS),
       tools: sampleTools(turn.tools, MAX_TOOLS).map((tool) => ({
@@ -984,6 +1194,9 @@ export class LearningStore {
       ...(options.delegated || turn.forwardedBy ? { delegated: true } : {}),
     };
     await atomicWriteJson(this.tracePath(botId, turn.id), trace);
+    if (skillGuardEvents.length > 0) {
+      await this.recordSkillGuardFriction(botId, turn.id, skillGuardEvents).catch(() => undefined);
+    }
     if (correctionInstructions.length > 0) {
       await this.serial(botId, () => this.updateFixture(botId, trace)).catch(() => undefined);
     }

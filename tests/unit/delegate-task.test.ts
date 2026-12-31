@@ -1,6 +1,6 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CompletionRequest, Provider, ProviderEvent, UsageCall } from "@hl/ai";
@@ -467,10 +467,19 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
           type: "tool_call",
           call: { id: "worker_bash_1", name: "bash", arguments: JSON.stringify({ command: "echo progress-ok" }) },
         },
+        { type: "usage", usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 80, promptCacheMissTokens: 20 } },
         { type: "done", stopReason: "tool_use" },
       ],
-      [{ type: "text", delta: "已修改 a.txt" }, { type: "done", stopReason: "end" }],
-      [{ type: "text", delta: "补充了验证结果" }, { type: "done", stopReason: "end" }],
+      [
+        { type: "text", delta: "已修改 a.txt" },
+        { type: "usage", usage: { inputTokens: 120, outputTokens: 10, cacheReadTokens: 100, promptCacheMissTokens: 20 } },
+        { type: "done", stopReason: "end" },
+      ],
+      [
+        { type: "text", delta: "补充了验证结果" },
+        { type: "usage", usage: { inputTokens: 50, outputTokens: 8, cacheReadTokens: 40, promptCacheMissTokens: 10 } },
+        { type: "done", stopReason: "end" },
+      ],
     ]);
     const progress: DelegateProgressUpdate[] = [];
     let parentRefreshCalls = 0;
@@ -524,10 +533,28 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
       "progress should include finished tool step",
     );
     assert.equal(first.content, "已修改 a.txt");
-    const delegate = first.meta?.delegate as { workerId: string; status: string; mode: string };
+    const delegate = first.meta?.delegate as {
+      workerId: string;
+      status: string;
+      mode: string;
+      durationMs: number;
+      usage?: {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens: number;
+        promptCacheMissTokens: number;
+      };
+    };
     assert.equal(delegate.status, "done");
     assert.equal(delegate.mode, "execute");
     assert.ok(delegate.workerId);
+    assert.ok((delegate.durationMs ?? 0) >= 0);
+    assert.deepEqual(delegate.usage, {
+      inputTokens: 220,
+      outputTokens: 30,
+      cacheReadTokens: 180,
+      promptCacheMissTokens: 40,
+    });
     // execute 模式拥有读写/命令工具，但仍不能嵌套委派
     assert.ok(exec.requests[0]!.toolNames.includes("write"));
     assert.ok(exec.requests[0]!.toolNames.includes("bash"));
@@ -544,10 +571,24 @@ test("delegate_task: execute 模式可写、支持 continueWorker 续聊，且�
     );
     assert.equal(second.ok, true);
     assert.equal(second.content, "补充了验证结果");
-    const meta2 = second.meta?.delegate as { continuations: number; workerId: string };
+    const meta2 = second.meta?.delegate as {
+      continuations: number;
+      workerId: string;
+      usage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; promptCacheMissTokens: number };
+    };
     assert.equal(meta2.workerId, delegate.workerId);
     assert.equal(meta2.continuations, 1);
+    assert.deepEqual(meta2.usage, {
+      inputTokens: 50,
+      outputTokens: 8,
+      cacheReadTokens: 40,
+      promptCacheMissTokens: 10,
+    });
     assert.equal(exec.requests.length, 3, "continuation reuses the same worker runtime");
+    // worker 提示词包含批处理、输出收敛与脚本落盘约束
+    assert.ok(exec.requests[0]!.system.includes("批处理优先"));
+    assert.ok(exec.requests[0]!.system.includes("批量脚本先落盘"));
+    assert.ok(exec.requests[0]!.system.includes("控制输出体积"));
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
@@ -974,6 +1015,110 @@ test("delegate_task: worker 达到步数预算后自动续跑一次并合并步�
     assert.equal(meta.status, "done");
     assert.equal(exec.requests.length, 3, "budget summary + one automatic continuation");
     assert.ok((meta.steps ?? 0) >= 2);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: worker 在软步数预算后收到收尾提示，仍能完成", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-soft-"));
+  try {
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "read_missing", name: "read", arguments: JSON.stringify({ path: "missing.txt" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "已收敛并完成" }, { type: "done", stopReason: "end" }],
+    ]);
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        maxSteps: 4,
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "做一个需要多步的任务", mode: "execute" },
+      {
+        turnId: "turn-soft",
+        runId: "run-soft",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-soft",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    const secondRequest = JSON.stringify(exec.requests[1]?.messages);
+    assert.match(secondRequest, /【步骤预算】/);
+    assert.match(secondRequest, /剩余 2 回合/);
+    assert.match(secondRequest, /合并/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+  }
+});
+
+test("delegate_task: worker 本地上下文超过预算时折叠旧输出，不污染主模型且保留工具配对", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "hl-delegate-context-"));
+  try {
+    const big = "BIG-OUTPUT-".repeat(2_000);
+    await writeFile(path.join(workspace, "big.txt"), big, "utf8");
+    const main = new ScriptedProvider([]);
+    const exec = new ScriptedProvider([
+      [
+        {
+          type: "tool_call",
+          call: { id: "read_big", name: "read", arguments: JSON.stringify({ path: "big.txt" }) },
+        },
+        { type: "done", stopReason: "tool_use" },
+      ],
+      [{ type: "text", delta: "已读完大文件并完成" }, { type: "done", stopReason: "end" }],
+    ]);
+    const logs: Array<Record<string, unknown>> = [];
+    const harness = createHarness({
+      config: config(workspace),
+      provider: main,
+      modelName: "main-model",
+      allowBash: true,
+      logger: (event) => logs.push(event),
+      delegate: {
+        execution: { provider: exec, model: "flash-model", modelName: "flash" },
+        strong: { provider: main, model: "main-model", modelName: "main-model" },
+        maxContextChars: 16_000,
+      },
+    });
+    const tool = harness.registry.get(DELEGATE_TASK_TOOL_NAME);
+    assert.ok(tool);
+    const result = await tool.run(
+      { task: "读取大文件并总结", mode: "execute" },
+      {
+        turnId: "turn-context",
+        runId: "run-context",
+        workspace,
+        signal: new AbortController().signal,
+        log: () => {},
+        budget: { maxSteps: 8, maxToolCalls: 16 },
+        callId: "call-context",
+      },
+    );
+    assert.equal(result.ok, true, result.content);
+    const secondMessages = JSON.stringify(exec.requests[1]?.messages);
+    assert.ok(secondMessages.includes("已压缩"), "oversized old tool output should be compacted");
+    assert.equal(secondMessages.includes("BIG-OUTPUT-".repeat(2_000)), false);
+    // 工具调用与工具结果仍成对保留，避免破坏 Provider 协议
+    assert.ok(secondMessages.includes("read_big"));
+    assert.ok(logs.some((event) => event.event === "subagent.context_compacted"));
   } finally {
     await rm(workspace, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
   }

@@ -308,6 +308,22 @@ async function applyTurnUsage(
   if (!aggregate) return;
   turn.usage = aggregate;
   state.record.usage = mergeUsage(state.record.usage, aggregate);
+  // 只用主模型自己的调用判断前缀缓存冷暖（子代理/flash 调用不计入主上下文缓存）；
+  // provider 不返回缓存口径时按冷处理，保留原有 70% 软压缩行为。
+  const mainCalls =
+    callList.length > 0
+      ? callList.filter((call) => call.model === state.profile.model)
+      : [];
+  const lastMainUsage =
+    mainCalls.length > 0
+      ? mainCalls[mainCalls.length - 1]!.usage
+      : callList.length === 0
+        ? aggregate
+        : undefined;
+  if (lastMainUsage) {
+    state.contextCacheWarm = cacheReadOf(lastMainUsage) > 0;
+    state.contextCacheModel = state.profile.model;
+  }
   if (callList.length > 0) {
     for (const call of callList) {
       await recordUsageCall(ctx.usage, { botId: turn.botId, source: "turn", call });

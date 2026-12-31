@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { Provider, ReasoningEffort, UsageCall } from "@hl/ai";
+import type { Provider, ReasoningEffort, Usage, UsageCall } from "@hl/ai";
 import type { AgentRuntime, RunEvent, Tool, ToolContext, ToolResult } from "@hl/agent-core";
 import { DELEGATE_TASK_TOOL_NAME, summarizeToolArgs, type DelegateTaskStatus } from "@hl/contracts";
 
@@ -93,11 +93,20 @@ export interface DelegateBackgroundEnd {
   status: Exclude<DelegateTaskStatus, "running"> | "interrupted";
 }
 
+export interface DelegateUsageSummary {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  promptCacheMissTokens: number;
+}
+
 export interface DelegateTaskToolOptions {
   /** 执行模型（默认 tier=fast） */
   execution: DelegateTaskModel;
   /** 思考/强模型（tier=strong 升级时使用） */
   strong: DelegateTaskModel;
+  /** 前台子代理用量回调（宿主用来把子代理用量并入当前回合账本） */
+  onUsage?: (call: UsageCall) => void;
   /** 由 harness 注入：用同一套工具/工作区配置创建隔离的 worker runtime */
   createWorker: (params: DelegateWorkerParams) => AgentRuntime;
   workspace: string;
@@ -168,6 +177,8 @@ interface WorkerSession {
   controller?: AbortController;
   /** 已自动续跑次数（预算耗尽时最多自动续 1 次，避免无限延长阶段） */
   autoContinues: number;
+  /** 该 worker 累计模型用量（含缓存命中/未命中口径） */
+  usage: DelegateUsageSummary;
 }
 
 interface WorkerOutcome {
@@ -175,10 +186,51 @@ interface WorkerOutcome {
   summary: string;
   steps: number;
   toolCalls: number;
+  durationMs: number;
+  toolErrors: number;
+  guardRejections: number;
+  usage: DelegateUsageSummary;
   artifacts: string[];
   helperAssets?: Array<{ path: string; content: string }>;
   errorCode?: string;
   errorMessage?: string;
+}
+
+function emptyUsageSummary(): DelegateUsageSummary {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, promptCacheMissTokens: 0 };
+}
+
+function accumulateUsage(target: DelegateUsageSummary, usage: Usage): void {
+  const input = Math.max(0, usage.inputTokens || 0);
+  const output = Math.max(0, usage.outputTokens || 0);
+  const cacheRead = Math.max(0, usage.cacheReadTokens ?? 0);
+  const miss =
+    usage.promptCacheMissTokens ?? Math.max(0, input - cacheRead);
+  target.inputTokens += input;
+  target.outputTokens += output;
+  target.cacheReadTokens += cacheRead;
+  target.promptCacheMissTokens += Math.max(0, miss);
+}
+
+function diffUsage(current: DelegateUsageSummary, before: DelegateUsageSummary): DelegateUsageSummary {
+  return {
+    inputTokens: Math.max(0, current.inputTokens - before.inputTokens),
+    outputTokens: Math.max(0, current.outputTokens - before.outputTokens),
+    cacheReadTokens: Math.max(0, current.cacheReadTokens - before.cacheReadTokens),
+    promptCacheMissTokens: Math.max(0, current.promptCacheMissTokens - before.promptCacheMissTokens),
+  };
+}
+
+function sumUsage(
+  left: DelegateUsageSummary,
+  right: DelegateUsageSummary,
+): DelegateUsageSummary {
+  return {
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    cacheReadTokens: left.cacheReadTokens + right.cacheReadTokens,
+    promptCacheMissTokens: left.promptCacheMissTokens + right.promptCacheMissTokens,
+  };
 }
 
 interface ActiveExecute {
@@ -332,12 +384,16 @@ export function buildDelegateSystemPrompt(options: DelegatePromptOptions): strin
     options.mode === "research"
       ? "- 如果任务要求运行命令（如 ls/cat/ps/脚本）或修改文件：不要尝试调用 bash 等不存在的工具；在结果第一行直接写 `BLOCKED: 当前为只读调研模式，无法执行命令/修改，需要主助手用 mode=execute 重新派发`，并列出已能通过只读工具确认的信息。"
       : "- 需要查看目录、运行命令、执行脚本时直接使用 bash/read/write 等已提供工具；一次任务内组合好命令，避免反复小步试探。",
+    "- **批处理优先**：同一阶段中的状态查询、等待、执行、验证尽量合并到 1–2 个 bash 脚本/命令；无分支步骤不要逐条拆成多轮。等待/轮询写成一个带 timeout 的循环命令，满足即退，不要拆成多条 sleep 或多个回合。",
+    "- **批量脚本先落盘**：需要多步批量逻辑时，用 write 工具把脚本写到项目工作区 scripts/ 后执行；不要用 python/node heredoc 或 cat > 临时脚本（已加载技能的门禁会拦截这类写法并浪费回合）。",
+    "- **控制输出体积（缓存/成本敏感）**：大日志、完整输出重定向到文件；stdout 只打印关键判定行、计数、PASS/FAIL、文件路径或失败摘要（可用 tail/grep/awk 过滤）。禁止把整段日志、整页正文或已读过的内容回灌上下文；后续只按需 grep 出错行。",
+    "- **步骤收敛**：目标在 6–8 步内完成一个阶段；接近预算时优先合并命令、输出当前已验证进度与下一步建议，不要用大量小命令硬拖到上限。",
     "- 不要向用户提问；缺少必要信息、权限不足或连续两次尝试仍无法推进时停止，最终回复第一行写 `BLOCKED: 原因`，后面说明已确认的事实、已尝试的做法和需要什么。",
     "- 同一问题连续两次失败必须换思路或停止，不要原样重复同一调用；不要反复清场或重复验证已经成功的结果。",
     "- 完成后用简短文字总结：做了什么、结果/证据、产物路径、未解决问题；不要编造未执行或未验证的操作。",
-    "- 最终摘要格式固定：第一行结论；随后最多 3 条 `- **标签**：一句话证据/数字`；产物路径单独列出；不贴大段日志或原始输出。",
+    "- 最终摘要固定且紧凑（尽量不超过 600 字）：第一行结论；随后最多 3 条 `- **标签**：一句话证据/数字`；产物路径单独列出；不贴大段日志或原始输出。",
     "- 工具输出只保留判定所需的关键片段；不要粘贴大段日志或整页正文。",
-    "- 有现成的技能/脚本/工具优先复用；操作不熟悉的应用或命令前先查已有知识或帮助。",
+    "- 有现成的技能/脚本/工具优先复用；操作不熟悉的应用或命令前先查已有知识或帮助。使用已加载技能时，避开技能声明的禁用底层写法，优先使用其封装命令。",
     "- 只返回结论与关键证据，主助手会把你的结果直接用于验收和回复用户。",
   ];
   if (options.skillMenu?.trim()) {
@@ -483,6 +539,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
     opts: { parentSignal?: AbortSignal; useResearchSlot: boolean; callId: string },
   ): Promise<WorkerOutcome> => {
     const started = Date.now();
+    const usageBefore = { ...session.usage };
     const controller = new AbortController();
     session.controller = controller;
     const onParentAbort = (): void => controller.abort();
@@ -496,6 +553,8 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
 
     let steps = 0;
     let toolCalls = 0;
+    let toolErrors = 0;
+    let guardRejections = 0;
     let currentStepText = "";
     let currentThinking = "";
     let lastStreamEmit = 0;
@@ -538,8 +597,14 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
     session.createdAt = Date.now();
 
     if (opts.useResearchSlot) await acquireResearchSlot();
+    const softSteps = Math.max(2, Math.min(8, Math.floor(maxSteps * 0.6)));
     try {
-      for await (const event of session.runtime.run(prompt, controller.signal) as AsyncIterable<RunEvent>) {
+      for await (const event of session.runtime.run(
+        prompt,
+        controller.signal,
+        undefined,
+        { softSteps },
+      ) as AsyncIterable<RunEvent>) {
         if (event.type === "step") {
           if (currentStepText.trim()) lastText = currentStepText;
           currentStepText = "";
@@ -606,12 +671,17 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             artifactByCall.delete(event.call.id);
             if (event.result.ok) artifacts.add(path);
           }
+          if (!event.result.ok) toolErrors += 1;
+          const errorCode = event.result.error?.code;
+          if (errorCode === "SKILL_WRAPPER_PREFERRED" || errorCode === "SKILL_SCRIPT_PREFERRED") {
+            guardRejections += 1;
+          }
           const step = progressStepByCall.get(event.call.id);
           if (step) {
             step.state = event.result.ok ? "done" : "error";
             const previewText = event.result.content.trim();
             if (previewText) step.preview = previewText.slice(0, 2_000);
-            if (event.result.error?.code) step.errorCode = event.result.error.code;
+            if (errorCode) step.errorCode = errorCode;
           }
           emitProgress();
         } else if (event.type === "done") {
@@ -644,13 +714,16 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
     const summary = truncateSummary(lastText);
     const durationMs = Date.now() - started;
     const artifactsList = [...artifacts];
+    const usage = diffUsage(session.usage, usageBefore);
     let outcome: WorkerOutcome;
+    const stats = { durationMs, toolErrors, guardRejections, usage };
     if (abortedByParent) {
       outcome = {
         status: "error",
         summary,
         steps,
         toolCalls,
+        ...stats,
         artifacts: artifactsList,
         errorCode: "DELEGATE_TASK_ABORTED",
         errorMessage: "子代理已中止：本轮已取消。",
@@ -661,6 +734,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         summary,
         steps,
         toolCalls,
+        ...stats,
         artifacts: artifactsList,
         errorCode: "DELEGATE_TIMEOUT",
         errorMessage: `子代理超时（${Math.round(durationMs / 1000)}s）已停止；可缩小任务范围或拆成更小任务重试。`,
@@ -675,6 +749,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         summary,
         steps,
         toolCalls,
+        ...stats,
         artifacts: artifactsList,
         errorCode: errorInfo.code,
       };
@@ -684,6 +759,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         summary,
         steps,
         toolCalls,
+        ...stats,
         artifacts: artifactsList,
         errorCode: errorInfo.code ?? "SUBAGENT_FAILED",
         errorMessage: errorInfo.message,
@@ -694,6 +770,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
         summary,
         steps,
         toolCalls,
+        ...stats,
         artifacts: artifactsList,
         ...(helperAssets.length > 0 ? { helperAssets } : {}),
       };
@@ -740,14 +817,20 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
       const first = outcome;
       const continued = await runSession(
         session,
-        "上一次执行达到步数/工具调用预算上限，但任务尚未完成。请从当前进度继续完成剩余部分：" +
-          "先复核已完成的操作与当前状态，不要重复已完成步骤，必要时改用更高效的方式，最后给出完整、可核对的摘要。",
+        "上一次执行达到步数/工具调用预算上限，但任务尚未完成。请从当前进度继续：" +
+          "先基于已有结果判断还缺什么，不要重复已完成步骤或重新探索；" +
+          "把剩余操作合并进尽量少的批量命令/脚本（大输出落文件，只打印关键计数/失败摘要）尽快完成。" +
+          "若确实无法在剩余预算内完成，直接给出当前已验证结果、产物路径、未完成项与下一步建议，不要空跑。",
         opts,
       );
       outcome = {
         ...continued,
         steps: first.steps + continued.steps,
         toolCalls: first.toolCalls + continued.toolCalls,
+        durationMs: first.durationMs + continued.durationMs,
+        toolErrors: first.toolErrors + continued.toolErrors,
+        guardRejections: first.guardRejections + continued.guardRejections,
+        usage: sumUsage(first.usage, continued.usage),
         artifacts: [...new Set([...first.artifacts, ...continued.artifacts])],
         summary: continued.summary || first.summary,
       };
@@ -766,9 +849,11 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
       "tier=strong 可升级用强模型执行（默认 fast 用执行模型）。" +
       "取消某个后台子任务可传 cancelWorker=<workerId>。" +
       "task 必须自包含：写清目标、背景、约束、允许改动的范围、验收标准和期望输出；不要假设子代理知道当前对话。" +
+      "task 内明确要求子代理批量脚本执行（脚本用 write 落盘工作区 scripts/ 再跑）、只回传关键计数/PASS/FAIL/产物路径（大日志落文件不贴全文），并尽量将阶段控制在 6–8 步内。" +
       "按阶段指挥：每次 delegate_task 只派发一个能独立验收的清晰阶段（例如清场、跑一个用户/一组表、排查某个失败、收尾），子代理完成后返回结果，你再根据结果思考和安排下一步；不要把整个多阶段长流程塞进一个 task 让子代理自己跑完。" +
+      "同一设备/环境连续收尾或小补充优先用 continueWorker 复用子代理会话与缓存；跨大阶段或上下文已污染时再新建 worker。" +
       "常规阶段用前台调用（等该阶段结果回来再继续）；只有确实需要并行或用户明确要求后台时才用 background=true。" +
-      "子代理返回后先核对验收标准；不通过或需补充时用 continueWorker 带具体反馈打回重做，或按结果派发下一阶段；无法推进或预算耗尽时自动调整继续，不要谎称完成。",
+      "子代理已返回通过/失败证据且满足验收标准时直接采信并转述，不要重复执行同一条验证命令；不通过或需补充时才用 continueWorker 带具体反馈打回重做，或按结果派发下一阶段；无法推进或预算耗尽时自动调整继续，不要谎称完成。",
     risk: "read",
     idempotent: false,
     // 内部对 execute 做写入范围互斥与同步预占；并行批次可安全同时进入 run，由工具自身裁决。
@@ -851,9 +936,17 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
       pruneSessions(ctx.turnId);
 
       let session: WorkerSession | undefined;
+      let sessionRef: WorkerSession | undefined;
       let isContinuation = false;
       let mode: DelegateMode;
       let tier: DelegateTier;
+      const sessionUsage = emptyUsageSummary();
+      const workerOnUsage = (call: UsageCall): void => {
+        accumulateUsage(sessionUsage, call.usage);
+        const isBackground = sessionRef?.background ?? background;
+        if (isBackground) options.onBackgroundUsage?.(call);
+        else options.onUsage?.(call);
+      };
       if (continueWorker) {
         session = sessions.get(continueWorker);
         if (!session) {
@@ -883,6 +976,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           );
         }
         isContinuation = true;
+        sessionRef = session;
       } else {
         mode = parseMode(rawMode);
         tier = parseTier(rawTier);
@@ -904,9 +998,7 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             maxSteps,
             maxToolCalls,
             maxContextChars,
-            ...(background && options.onBackgroundUsage
-              ? { onUsage: options.onBackgroundUsage }
-              : {}),
+            onUsage: workerOnUsage,
           });
         } catch (error) {
           return failWith(
@@ -927,7 +1019,9 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           background,
           writeScopes,
           autoContinues: 0,
+          usage: sessionUsage,
         };
+        sessionRef = session;
         sessions.set(workerId, session);
       }
 
@@ -974,6 +1068,10 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
             ? {
                 steps: outcome.steps,
                 toolCalls: outcome.toolCalls,
+                durationMs: outcome.durationMs,
+                toolErrors: outcome.toolErrors,
+                guardRejections: outcome.guardRejections,
+                usage: outcome.usage,
                 continuations: Math.max(0, session!.turns - 1),
                 ...(outcome.artifacts.length > 0 ? { artifacts: outcome.artifacts } : {}),
               }
@@ -999,7 +1097,17 @@ export function createDelegateTaskTool(options: DelegateTaskToolOptions): Delega
           background,
           steps: outcome?.steps ?? 0,
           toolCalls: outcome?.toolCalls ?? 0,
-          durationMs,
+          durationMs: outcome?.durationMs ?? durationMs,
+          ...(outcome
+            ? {
+                toolErrors: outcome.toolErrors,
+                guardRejections: outcome.guardRejections,
+                inputTokens: outcome.usage.inputTokens,
+                outputTokens: outcome.usage.outputTokens,
+                cacheReadTokens: outcome.usage.cacheReadTokens,
+                promptCacheMissTokens: outcome.usage.promptCacheMissTokens,
+              }
+            : {}),
           ...(outcome?.errorCode ? { code: outcome.errorCode } : {}),
         });
       };

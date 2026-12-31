@@ -161,7 +161,7 @@ export function LearningSkillDrafts({
   return (
     <SectionCard
       title="技能草稿"
-      hint="能力缺口重复出现后自动生成；可编辑正文后发布为自建技能，或忽略"
+      hint="能力缺口或反复被技能门禁误拦时自动生成改进草稿；可编辑后发布/更新自建技能，或忽略"
       count={pending.length}
     >
       {pending.length === 0 && recentResolved.length === 0 ? (
@@ -225,6 +225,9 @@ function SkillDraftEditor({
     <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="warning">待确认草稿</Badge>
+        {draft.kind === "improve" ? (
+          <Badge tone="info">改进技能 {draft.targetSkill ?? draft.name}</Badge>
+        ) : null}
         {draft.assets && draft.assets.length > 0 ? (
           <Badge tone="info">附带 {draft.assets.length} 个资产</Badge>
         ) : null}
@@ -264,7 +267,7 @@ function SkillDraftEditor({
             保存修改
           </Button>
           <Button size="xs" disabled={busy} onClick={() => onApprove(draft.id, input())}>
-            发布技能
+            {draft.kind === "improve" ? "更新技能" : "发布技能"}
           </Button>
           <Button size="xs" variant="ghost" disabled={busy} onClick={() => onDismiss(draft.id)}>
             忽略

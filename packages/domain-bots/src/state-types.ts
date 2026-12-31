@@ -217,6 +217,10 @@ export interface ConversationState {
   precomputing?: boolean;
   /** 本回合开始时刚做过上下文压缩；本回合结束不再额外跑隐藏的会话状态 Writer */
   compactedThisTurn?: boolean;
+  /** 最近一次主模型调用是否命中输入前缀缓存；软压缩只在缓存已冷时触发，避免中途破坏稳定前缀 */
+  contextCacheWarm?: boolean;
+  /** 记录 contextCacheWarm 对应的主模型条目名；切换模型视为缓存已冷 */
+  contextCacheModel?: string;
   /** 当前正在执行的 Turn id（含静默回合），供上下文投影增量同步使用 */
   contextActiveTurnId?: string;
   /** runtime 消息中已经追加进事件日志的前缀长度（含 system） */

@@ -3110,6 +3110,8 @@ export class BotManager {
       state,
       events,
       initial,
+      // 回合进行中不因 70% 软阈值改写前缀；仅保留硬安全阀兜底（必要时才牺牲一次缓存）。
+      { allowSoft: false },
     );
     const systemCount = messages[0]?.role === "system" ? 1 : 0;
     state.contextSyncedMessageCount = systemCount + projection.messages.length;
@@ -3523,27 +3525,38 @@ export class BotManager {
     state: ConversationState,
     events: Awaited<ReturnType<ContextStore["readEvents"]>>,
     projection: ContextProjection,
+    options: { allowSoft?: boolean } = {},
   ): Promise<{ events: Awaited<ReturnType<ContextStore["readEvents"]>>; projection: ContextProjection; folded: boolean }> {
     const budgetChars = this.contextConversationBudgetChars(state);
     const conversationChars = (value: ContextProjection): number => messagesChars(value.messages);
-    if (conversationChars(projection) < budgetChars * AUTO_COMPACT_RATIO) {
+    // 缓存热时只允许硬安全阀，不因 70% 软阈值改写稳定前缀；缓存冷（首次/换模型/上次未命中）
+    // 且上下文确实偏大时再预压缩，避免为省一点上下文反而支付整段未命中缓存。
+    const cacheWarm =
+      state.contextCacheWarm === true && state.contextCacheModel === state.profile.model;
+    const softAllowed = options.allowSoft !== false && !cacheWarm;
+    const beforeChars = conversationChars(projection);
+    const shouldSoft = softAllowed && beforeChars >= budgetChars * AUTO_COMPACT_RATIO;
+    const shouldHard = beforeChars >= budgetChars;
+    if (!shouldSoft && !shouldHard) {
       return { events, projection, folded: false };
     }
     let currentEvents = events;
     let currentProjection = projection;
     let folded = false;
-    const soft = await this.foldContextProjection(state, currentEvents, currentProjection, {
-      reason: "auto_compact",
-      policy: "soft-auto-fold",
-      header: AUTO_COMPACT_HEADER,
-      keepChars: Math.floor(budgetChars * AUTO_COMPACT_KEEP_RATIO),
-      logEvent: "web.context.auto_compact",
-      semantic: true,
-    });
-    if (soft.folded) {
-      currentEvents = soft.events;
-      currentProjection = soft.projection;
-      folded = true;
+    if (shouldSoft) {
+      const soft = await this.foldContextProjection(state, currentEvents, currentProjection, {
+        reason: "auto_compact",
+        policy: "soft-auto-fold",
+        header: AUTO_COMPACT_HEADER,
+        keepChars: Math.floor(budgetChars * AUTO_COMPACT_KEEP_RATIO),
+        logEvent: "web.context.auto_compact",
+        semantic: true,
+      });
+      if (soft.folded) {
+        currentEvents = soft.events;
+        currentProjection = soft.projection;
+        folded = true;
+      }
     }
     if (conversationChars(currentProjection) >= budgetChars) {
       const hard = await this.foldContextProjection(state, currentEvents, currentProjection, {
@@ -3570,6 +3583,10 @@ export class BotManager {
           folded = true;
         }
       }
+    }
+    if (folded) {
+      state.contextCacheWarm = false;
+      state.contextCacheModel = state.profile.model;
     }
     return { events: currentEvents, projection: currentProjection, folded };
   }
@@ -4672,20 +4689,34 @@ export class BotManager {
       const updated = await this.learning.updateSkillDraft(botId, id, patch);
       if (updated) Object.assign(existing, updated);
     }
-    const response = await this.skillAuthorFor(botId)({
-      action: "create",
-      name: existing.name,
-      description: existing.description,
-      triggers: existing.triggers,
-      body: existing.body,
-      ...(existing.assets && existing.assets.length > 0 ? { assets: existing.assets } : {}),
-    });
+    const isImprove = existing.kind === "improve" && Boolean(existing.targetSkill);
+    const response = await this.skillAuthorFor(botId)(
+      isImprove
+        ? {
+            action: "update",
+            name: existing.targetSkill,
+            description: existing.description,
+            triggers: existing.triggers,
+            body: existing.body,
+            ...(existing.assets && existing.assets.length > 0 ? { assets: existing.assets } : {}),
+          }
+        : {
+            action: "create",
+            name: existing.name,
+            description: existing.description,
+            triggers: existing.triggers,
+            body: existing.body,
+            ...(existing.assets && existing.assets.length > 0 ? { assets: existing.assets } : {}),
+          },
+    );
     if (!response.ok) {
       throw new HttpError(400, "SKILL_DRAFT_APPROVE_FAILED", response.message);
     }
-    const skill = response.name ?? existing.name;
+    const skill = response.name ?? existing.targetSkill ?? existing.name;
     const draft = await this.learning.setSkillDraftStatus(botId, id, "approved", skill);
-    await this.learning.markCapabilityGapSkillDrafted(botId, existing.gapId, skill).catch(() => null);
+    if (!isImprove) {
+      await this.learning.markCapabilityGapSkillDrafted(botId, existing.gapId, skill).catch(() => null);
+    }
     await this.learning
       .audit(botId, {
         turnId: "learning-skill-draft",

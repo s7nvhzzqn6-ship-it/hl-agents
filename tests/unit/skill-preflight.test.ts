@@ -333,6 +333,8 @@ test("skills: 加载后优先用技能声明的封装命令，底层写法被拦
     // 未加载前命中技能，自动加载正文后按技能声明的 avoid 拦截底层别名 adr 并给出改法
     assert.equal(byId("c1")?.code, "SKILL_WRAPPER_PREFERRED");
     assert.match(byId("c1")?.content ?? "", /ndclish/);
+    assert.match(byId("c1")?.content ?? "", /禁用写法/);
+    assert.match(byId("c1")?.content ?? "", /adr/);
     // 底层 clish -x 被引导改用封装命令
     assert.equal(byId("c3")?.code, "SKILL_WRAPPER_PREFERRED");
     assert.match(byId("c3")?.content ?? "", /ndclish/);
@@ -424,10 +426,9 @@ test("skills: 已加载技能有现成命令时拦截临时 python heredoc/脚�
       }
     }
     const byId = (id: string) => results.find((item) => item.id === id);
-    // 临时 python 脚本里实际操作技能命令：被引导用技能/工作区现成命令
-    assert.equal(byId("c2")?.code, "SKILL_SCRIPT_PREFERRED");
-    assert.match(byId("c2")?.content ?? "", /run-task/);
-    assert.match(byId("c2")?.content ?? "", /工作区 scripts\//);
+    // 临时 python 脚本批量调用已加载技能的封装命令：属于合法批处理，直接放行到 bash 本体
+    assert.equal(byId("c2")?.code, "PERMISSION");
+    assert.ok(!byId("c2")?.content?.includes("SKILL_SCRIPT_PREFERRED"));
     // 显式 # custom: 说明技能没覆盖：放行到 bash 本体（allowBash=false → PERMISSION）
     assert.equal(byId("c3")?.code, "PERMISSION");
     // 直接用技能命令 run-task：放行
