@@ -11,7 +11,9 @@
 | `packages/ai` | Provider 契约、每供应商独立适配器、流式输出与用量；`src/voice/` 为协议无关的语音适配（STT/TTS HTTP 与流式解析、OpenAI Realtime 事件映射与端点推导、分句/朗读文本处理），零运行时依赖 |
 | `packages/agent-core` | Agent 循环、工具与事件类型 |
 | `packages/harness` | 共享 Agent 运行时、配置解析、内置工具（`read/write/edit/bash`、`http_request`、`browser`、`web_search`、`workspace_search`、`image_generate` / `image_view`、`parallel`、`update_plan`）、远程工作区 SSH/SFTP 抽象、MCP / Skills / Connectors 客户端与电脑操作后端（`src/computer/`：本机 Windows PowerShell 脚本、远端 SSH Linux Python helper、21 个 `computer_*` 工具与门禁） |
-| `packages/contracts` | host 与 client 共享的 Bot、Memory、Schedule、Workflow、Computer、Voice 等类型与工具数据解析（原 `protocol`） |
+| `packages/plugin-sdk` | 应用型插件协议（stdio NDJSON JSON-RPC）与插件侧 SDK（`runPlugin` / `definePlugin` / 原子 JSON 存储），零依赖 |
+| `packages/plugin-smart-home` | 内置「智能家居」插件后端：独立 Node 进程、模拟户型与 22 个设备、3 个 `smart_home_*` 工具、`getState`/`setDevice` uiApi、`device.changed` 事件 |
+| `packages/contracts` | host 与 client 共享的 Bot、Memory、Schedule、Workflow、Computer、Voice、Plugin 等类型与工具数据解析（原 `protocol`） |
 | `packages/host` | HTTP/SSE 服务、BotManager、记忆 / 知识库 / 自学习 / 主动思考、MCP、Skills、Connectors、定时任务、工作流、用量与诊断存储；`src/voice/` 为语音通话会话状态机、WS 升级路由、级联/实时引擎与委托工具；`src/manager/` 存放按领域拆出的 API 门面层 |
 | `packages/code-agents` | pi / CodeBuddy 执行手适配、`code_task` 等工具、执行手配置与会话日志存储 |
 | `packages/client` | React UI：App、聊天、语音通话层（`ui/voice-call/`）、工作区面板（产物 / 浏览器 / 终端 / 远程桌面 / 审阅）、设置、记忆、知识库、技能、MCP、连接器、定时任务、工作流、收件箱与历史搜索 |
@@ -55,6 +57,7 @@ host 数据默认在 `~/.hl/web`：
 - `bots/<id>/`：每 Bot 运行设置 `settings.json`、会话 `conversation.json` 与只追加的 `log.jsonl`
 - `inbox.json`、`notification-preferences.json`、`scheduled-tasks.json`、`workflows.json`、`fact-proposals.jsonl`
 - `mcp.json`、`mcp.d/`、`mcp-catalog.json`：MCP 配置
+- `plugins/`：旧版工具级插件记录 `<id>.json` 与内置/外置插件状态 `state.json`；`plugin-data/<id>/`：每个应用型插件的私有数据目录（如智能家居 `state.json`）。外置应用型插件位于 `~/.hl/plugins/<id>/`（`plugin.json` + 后端进程 + 可选 `ui/`），由宿主 `PluginService` + `PluginSupervisor` 以独立子进程托管，详见 [PLUGINS.md](PLUGINS.md)
 - `code-agents/<botId>/`：执行手会话 `session.json` 与分 provider 的运行日志（`pi.log` / `codebuddy.log`，自动轮转）；`code-agents/configs/`：执行手全局配置
 - `vault/`：保管库密文、条目与提案
 - `connectors/`：连接器受管包、本地扫描目录与 manifest

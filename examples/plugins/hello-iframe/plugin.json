@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "id": "hello-iframe",
+  "name": "Hello 外置插件",
+  "version": "1.0.0",
+  "description": "外置目录插件示例：iframe 界面 + AI 工具 + uiApi",
+  "icon": "puzzle",
+  "runtime": { "command": "node", "args": ["server.mjs"] },
+  "permissions": [{ "kind": "tools", "names": ["hello_world"] }],
+  "contributes": {
+    "tools": [
+      {
+        "name": "hello_world",
+        "description": "向外置示例插件打招呼。",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "name": { "type": "string", "description": "要问候的名字" } }
+        },
+        "risk": "read",
+        "idempotent": true
+      }
+    ],
+    "promptSection": "hello_world 是外置插件示例工具，用户要求测试插件时可以调用。",
+    "ui": { "mode": "iframe", "entry": "ui/index.html", "title": "Hello 外置插件" },
+    "uiApi": ["getGreeting", "bump"]
+  }
+}

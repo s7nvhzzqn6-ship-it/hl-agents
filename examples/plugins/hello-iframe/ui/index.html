@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hello 外置插件</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: #10151d;
+        color: #e6edf6;
+      }
+      .card {
+        width: min(420px, calc(100vw - 48px));
+        padding: 28px;
+        border-radius: 18px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.04);
+        text-align: center;
+      }
+      h1 { font-size: 18px; margin: 0 0 8px; }
+      p { margin: 0 0 18px; font-size: 14px; opacity: 0.8; line-height: 1.6; }
+      button {
+        border: 0;
+        border-radius: 10px;
+        padding: 10px 18px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        background: #4f8cff;
+        color: #fff;
+      }
+      button:disabled { opacity: 0.5; cursor: default; }
+      .event { margin-top: 14px; font-size: 12px; opacity: 0.6; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Hello 外置插件</h1>
+      <p id="message">正在连接宿主…</p>
+      <button id="bump" disabled>点我 +1（调用 uiApi bump）</button>
+      <div class="event" id="event">等待事件…</div>
+    </div>
+    <script>
+      // 外置插件 UI 运行在 sandbox="allow-scripts" 的 iframe 中（无法读取宿主 cookie）。
+      // 与宿主的唯一通道：ready 握手 → 宿主转交 MessagePort → RPC + 事件。
+      const messageEl = document.getElementById("message");
+      const eventEl = document.getElementById("event");
+      const button = document.getElementById("bump");
+      let port = null;
+      let nextId = 1;
+      const pending = new Map();
+
+      function invoke(method, params) {
+        return new Promise((resolve, reject) => {
+          if (!port) return reject(new Error("bridge not ready"));
+          const id = nextId++;
+          pending.set(id, { resolve, reject });
+          port.postMessage({ id, method, params });
+        });
+      }
+
+      async function refresh() {
+        try {
+          const data = await invoke("getGreeting");
+          messageEl.textContent = data.message;
+        } catch (error) {
+          messageEl.textContent = "调用失败：" + (error && error.message ? error.message : String(error));
+        }
+      }
+
+      window.addEventListener("message", (event) => {
+        const data = event.data;
+        if (data && data.source === "hl-host" && data.type === "handshake") {
+          // 宿主加载完成时可能补发 handshake（避免 ready 早于宿主监听器而丢失）
+          window.parent.postMessage({ source: "hl-plugin", type: "ready" }, "*");
+          return;
+        }
+        if (!data || data.source !== "hl-host" || data.type !== "init" || !data.port) return;
+        if (port) return;
+        port = data.port;
+        port.onmessage = (portEvent) => {
+          const msg = portEvent.data;
+          if (!msg) return;
+          if (typeof msg.id === "number" && pending.has(msg.id)) {
+            const entry = pending.get(msg.id);
+            pending.delete(msg.id);
+            if (msg.ok) entry.resolve(msg.result);
+            else entry.reject(new Error(msg.error && msg.error.message ? msg.error.message : "RPC failed"));
+            return;
+          }
+          if (msg.type === "event" && msg.event) {
+            eventEl.textContent = `收到事件 ${msg.event.type}：${JSON.stringify(msg.event.payload)}`;
+            refresh();
+            return;
+          }
+          if (msg.type === "status") {
+            eventEl.textContent = `插件状态：${msg.status}`;
+          }
+        };
+        button.disabled = false;
+        void refresh();
+      });
+
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          await invoke("bump");
+          await refresh();
+        } catch (error) {
+          eventEl.textContent = "调用失败：" + (error && error.message ? error.message : String(error));
+        } finally {
+          button.disabled = false;
+        }
+      });
+
+      window.parent.postMessage({ source: "hl-plugin", type: "ready" }, "*");
+    </script>
+  </body>
+</html>

@@ -17,6 +17,7 @@
 - [MCP.md](MCP.md) — MCP server 配置与热加载
 - [SKILLS.md](SKILLS.md) — 技能安装、更新与启用（含远端扫描）
 - [CONNECTORS.md](CONNECTORS.md) — 连接器安装、信任与启用
+- [PLUGINS.md](PLUGINS.md) — 应用型插件（manifest、stdio 协议、Supervisor 故障隔离、UI Bridge、智能家居 3D 示例）
 - [COMPUTER.md](COMPUTER.md) — 电脑操作（computer_*）：桌面截图、UI Automation / AT-SPI 控件、键鼠输入、急停与远程桌面
 - [SCHEDULING.md](SCHEDULING.md) — 定时任务存储、执行路径、事件触发与工作流
 
