@@ -315,7 +315,11 @@ function ExecutionRoundSection({
   currentRound: number | null;
 }) {
   const isCurrent = running && group.round !== null && group.round === currentRound;
-  const status = group.errorCount > 0 ? "error" : isCurrent ? "running" : "done";
+  const guardrailCount = group.tools.filter(
+    (tool) => tool.state === "error" && isGuardrailErrorCode(tool.errorCode),
+  ).length;
+  const realErrorCount = Math.max(0, group.errorCount - guardrailCount);
+  const status = realErrorCount > 0 ? "error" : isCurrent ? "running" : guardrailCount > 0 ? "warning" : "done";
   const brief =
     group.tools
       .slice(0, 3)
@@ -342,7 +346,9 @@ function ExecutionRoundSection({
               ? "bg-[var(--danger)]"
               : status === "running"
                 ? "bg-[var(--warning)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--warning)_16%,transparent)]"
-                : "bg-[var(--success)]",
+                : status === "warning"
+                  ? "bg-[var(--warning)]"
+                  : "bg-[var(--success)]",
           )}
           aria-hidden="true"
         />
@@ -352,9 +358,14 @@ function ExecutionRoundSection({
         <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text-1)_5%,transparent)] px-1.5 py-px tabular-nums text-[var(--text-3)]">
           {group.tools.length} 步操作
         </span>
-        {group.errorCount > 0 ? (
+        {realErrorCount > 0 ? (
           <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-1.5 py-px tabular-nums text-[var(--danger)]">
-            {group.errorCount} 异常
+            {realErrorCount} 异常
+          </span>
+        ) : null}
+        {guardrailCount > 0 ? (
+          <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--warning)_12%,transparent)] px-1.5 py-px tabular-nums text-[var(--warning)]">
+            {guardrailCount} 拦截
           </span>
         ) : null}
         {isCurrent ? (
@@ -472,7 +483,10 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
   const lastAutoKeyRef = useRef<string | null>(null);
   const wasRunningRef = useRef(running);
   const elapsed = useExecElapsed(turn.startedAt, running, turn.endedAt);
-  const errorCount = groups.errorCount;
+  const guardrailErrorCount = tools.filter(
+    (tool) => tool.state === "error" && isGuardrailErrorCode(tool.errorCode),
+  ).length;
+  const errorCount = Math.max(0, groups.errorCount - guardrailErrorCount);
   const turnFailed =
     !running &&
     (turn.status === "failed" || turn.status === "aborted" || turn.status === "interrupted");
@@ -592,6 +606,11 @@ export function ExecutionTrace({ turn }: { turn: TurnView }) {
                   {recoveredErrorCount} 次异常已恢复
                 </span>
               ) : null
+            ) : null}
+            {guardrailErrorCount > 0 ? (
+              <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--warning)_12%,transparent)] px-1.5 py-px tabular-nums text-[var(--warning)]">
+                {guardrailErrorCount} 次护栏拦截
+              </span>
             ) : null}
           </span>
           {running ? (

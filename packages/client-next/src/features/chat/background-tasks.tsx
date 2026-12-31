@@ -66,7 +66,9 @@ export function BackgroundTasksPanel({ botId }: { botId: string }) {
       </div>
       <div className="thin-scroll max-h-40 space-y-1 overflow-y-auto">
         {recentJobs.map((job) => {
-          const status = JOB_STATUS[job.status] ?? { label: job.status, tone: "neutral" as const };
+          const status = job.stopped
+            ? { label: "已停止", tone: "warning" as const }
+            : JOB_STATUS[job.status] ?? { label: job.status, tone: "neutral" as const };
           return (
             <div key={job.jobId} className="flex items-center gap-2 rounded-lg px-1 py-0.5">
               <Badge tone={status.tone}>{status.label}</Badge>
