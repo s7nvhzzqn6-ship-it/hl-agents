@@ -4271,7 +4271,24 @@ if (segments[1] === "bots" && segments[2]) {
       return true;
     }
     if (method === "GET") {
-      const file = await ctx.manager.readUpload(botId, url.searchParams.get("path") ?? "");
+      const relative = url.searchParams.get("path") ?? "";
+      if (url.searchParams.get("variant") === "preview") {
+        // 聊天内嵌图优先走压缩预览（1600px webp）：隧道出口小，原图几 MB 会很慢
+        const preview = await ctx.manager.readUploadPreview(botId, relative).catch(() => null);
+        if (preview) {
+          res.writeHead(200, {
+            "Content-Type": preview.mime,
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "Content-Disposition": "inline",
+            "Content-Length": String(preview.data.length),
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(preview.data);
+          return true;
+        }
+        // 非图片 / 小图 / 预览不可用：回退原图
+      }
+      const file = await ctx.manager.readUpload(botId, relative);
       const total = file.data.length;
       const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined;
       const match = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;

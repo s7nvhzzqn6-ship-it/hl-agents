@@ -125,7 +125,7 @@ async function buildBundle() {
     minify: true,
     legalComments: "none",
     // ssh2 的可选原生加速模块，拿不到也能工作（与桌面端构建一致）
-    external: ["cpu-features"],
+    external: ["cpu-features", "sharp"],
     loader: { ".py": "text", ".ps1": "text", ".cs": "text", ".swift": "text" },
     // 打进产物的 CJS 依赖（ws / web-push 等）仍可能需要 require
     banner: {

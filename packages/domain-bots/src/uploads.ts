@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Sharp, SharpOptions } from "sharp";
 import type { AttachmentView } from "@hl/contracts";
 import { HttpError } from "@hl/contracts";
 
@@ -8,6 +9,59 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_ATTACHMENTS = 8;
 /** 只接受 host 自己写入的上传路径，避免客户端指向任意 workspace 文件 */
 const UPLOAD_PATH = /^\.hl\/uploads\/\d{4}-\d{2}-\d{2}\/att-[A-Za-z0-9-]+(?:\.[A-Za-z0-9]{1,10})?$/;
+
+/** 预览图（聊天内嵌/缩略显示）：长边上限与 webp 质量。原图保持不动，仍供 Agent 与下载使用。 */
+const PREVIEW_MAX_EDGE = 1600;
+const PREVIEW_QUALITY = 80;
+const PREVIEW_MIME = "image/webp";
+/** 小于该体积的图片直接返回原图，转换没有意义 */
+const PREVIEW_MIN_BYTES = 200 * 1024;
+const PREVIEWABLE_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
+
+type SharpFactory = (input: Buffer, options?: SharpOptions) => Sharp;
+let sharpPromise: Promise<SharpFactory | null> | null = null;
+
+/** sharp 是原生模块，桌面端打包版可能拿不到；拿不到就退化为返回原图，不影响功能 */
+async function loadSharp(): Promise<SharpFactory | null> {
+  if (!sharpPromise) {
+    sharpPromise = import("sharp")
+      .then((mod) => {
+        const candidate =
+          (mod as unknown as { default?: SharpFactory }).default ?? (mod as unknown as SharpFactory);
+        return typeof candidate === "function" ? candidate : null;
+      })
+      .catch(() => null);
+  }
+  return sharpPromise;
+}
+
+async function resolveUploadFile(
+  ctx: Ctx,
+  botId: string,
+  relative: string,
+): Promise<{ data: Buffer; mime: string; real: string }> {
+  const state = await ctx.ensureState(botId);
+  const rel = typeof relative === "string" ? relative : "";
+  if (!UPLOAD_PATH.test(rel)) {
+    throw new HttpError(404, "NOT_FOUND", "attachment not found");
+  }
+  const file = path.resolve(state.profile.workspace, rel);
+  const workspaceReal = await realpath(state.profile.workspace).catch(() =>
+    path.resolve(state.profile.workspace),
+  );
+  const real = await realpath(file).catch(() => null);
+  if (!real || !real.startsWith(workspaceReal + path.sep)) {
+    throw new HttpError(404, "NOT_FOUND", "attachment not found");
+  }
+  const data = await readFile(real).catch(() => null);
+  if (!data) throw new HttpError(404, "NOT_FOUND", "attachment not found");
+  return { data, mime: mimeForPath(real), real };
+}
+
+/** 预览缓存与本次上传的原图同目录：att-xxx.preview.webp（不匹配 UPLOAD_PATH，无法被直接请求） */
+function previewCachePath(realPath: string): string {
+  return path.join(path.dirname(realPath), path.basename(realPath, path.extname(realPath)) + ".preview.webp");
+}
 
 interface Ctx {
   ensureState(botId: string): Promise<{ profile: { workspace: string } }>;
@@ -90,26 +144,48 @@ export const uploadsApi = {
   },
 
   /** 读取已上传附件（仅 .hl/uploads 下、host 生成的文件名） */
-  async readUpload(this: Ctx, 
+  async readUpload(
+    this: Ctx,
     botId: string,
     relative: string,
   ): Promise<{ data: Buffer; mime: string }> {
-    const state = await this.ensureState(botId);
-    const rel = typeof relative === "string" ? relative : "";
-    if (!UPLOAD_PATH.test(rel)) {
-      throw new HttpError(404, "NOT_FOUND", "attachment not found");
+    const file = await resolveUploadFile(this, botId, relative);
+    return { data: file.data, mime: file.mime };
+  },
+
+  /**
+   * 读取图片预览（长边 ≤1600 的 webp，落在原图旁边缓存）。
+   * 非图片、小图、生成失败或 sharp 不可用时返回 null，调用方回退原图。
+   */
+  async readUploadPreview(
+    this: Ctx,
+    botId: string,
+    relative: string,
+  ): Promise<{ data: Buffer; mime: string } | null> {
+    const file = await resolveUploadFile(this, botId, relative);
+    if (!PREVIEWABLE_MIMES.has(file.mime) || file.data.length < PREVIEW_MIN_BYTES) return null;
+    const cacheFile = previewCachePath(file.real);
+    const cached = await readFile(cacheFile).catch(() => null);
+    if (cached && cached.length > 0) return { data: cached, mime: PREVIEW_MIME };
+    const sharp = await loadSharp();
+    if (!sharp) return null;
+    try {
+      const output = await sharp(file.data, { failOn: "none", animated: false })
+        .rotate()
+        .resize({
+          width: PREVIEW_MAX_EDGE,
+          height: PREVIEW_MAX_EDGE,
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .webp({ quality: PREVIEW_QUALITY })
+        .toBuffer();
+      if (output.length >= file.data.length) return null;
+      await writeFile(cacheFile, output, { mode: 0o600 }).catch(() => undefined);
+      return { data: output, mime: PREVIEW_MIME };
+    } catch {
+      return null;
     }
-    const file = path.resolve(state.profile.workspace, rel);
-    const workspaceReal = await realpath(state.profile.workspace).catch(() =>
-      path.resolve(state.profile.workspace),
-    );
-    const real = await realpath(file).catch(() => null);
-    if (!real || !real.startsWith(workspaceReal + path.sep)) {
-      throw new HttpError(404, "NOT_FOUND", "attachment not found");
-    }
-    const data = await readFile(real).catch(() => null);
-    if (!data) throw new HttpError(404, "NOT_FOUND", "attachment not found");
-    return { data, mime: mimeForPath(real) };
   },
 
   /** 校验客户端回传的附件：路径只能落在本 Bot workspace 的 .hl/uploads 下 */

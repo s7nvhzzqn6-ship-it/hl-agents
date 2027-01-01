@@ -24,6 +24,10 @@ export function AttachmentChip({
   const url =
     attachment.previewUrl ??
     (attachment.path ? api.attachmentUrl(botId, attachment.path) : undefined);
+  // 图片展示统一走预览地址（host 端 1600px webp）：手机经隧道下载原图太慢，原图仅供下载/查看
+  const imageUrl =
+    attachment.previewUrl ??
+    (attachment.path ? api.attachmentUrl(botId, attachment.path, "preview") : undefined);
 
   if (expanded && isVideo && url) {
     return (
@@ -41,7 +45,7 @@ export function AttachmentChip({
       </div>
     );
   }
-  if (expanded && isImage && url) {
+  if (expanded && isImage && imageUrl) {
     return (
       <>
         <div className="w-fit max-w-full space-y-1 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-1.5 shadow-[var(--shadow-1)]">
@@ -53,18 +57,33 @@ export function AttachmentChip({
             className="block cursor-zoom-in overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus)]"
           >
             <img
-              src={url}
+              src={imageUrl}
               alt={attachment.name}
+              loading="lazy"
+              decoding="async"
               className="max-h-[420px] max-w-full rounded-lg object-contain transition hover:brightness-95"
             />
           </button>
-          <div className="truncate px-1 pb-0.5 text-[12px] text-[var(--text-2)]" title={attachment.name}>
-            {attachment.name}
+          <div className="flex items-center gap-2 px-1 pb-0.5 text-[12px] text-[var(--text-2)]">
+            <span className="min-w-0 flex-1 truncate" title={attachment.name}>
+              {attachment.name}
+            </span>
+            {url && url !== imageUrl ? (
+              <a
+                href={url}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="shrink-0 text-[var(--text-3)] underline-offset-2 hover:underline"
+                title="打开原图"
+              >
+                原图
+              </a>
+            ) : null}
           </div>
         </div>
         <ImageLightbox
           open={previewOpen}
-          src={url}
+          src={imageUrl}
           alt={attachment.name}
           caption={pending || attachment.uploading ? attachment.name : `${attachment.name} · ${formatBytes(attachment.size)}`}
           onClose={() => setPreviewOpen(false)}
@@ -74,10 +93,12 @@ export function AttachmentChip({
   }
   const content = (
     <>
-      {isImage && url ? (
+      {isImage && imageUrl ? (
         <img
-          src={url}
+          src={imageUrl}
           alt={attachment.name}
+          loading="lazy"
+          decoding="async"
           className="h-9 w-9 shrink-0 rounded-lg object-cover"
         />
       ) : (
@@ -98,7 +119,7 @@ export function AttachmentChip({
   const shellClass =
     "flex max-w-[240px] items-center gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-1 shadow-[var(--shadow-1)]";
   if (!onRemove && attachment.path) {
-    if (isImage && url) {
+    if (isImage && imageUrl) {
       return (
         <>
           <button
@@ -111,7 +132,7 @@ export function AttachmentChip({
           </button>
           <ImageLightbox
             open={previewOpen}
-            src={url}
+            src={imageUrl}
             alt={attachment.name}
             caption={attachment.name}
             onClose={() => setPreviewOpen(false)}

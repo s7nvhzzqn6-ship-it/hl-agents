@@ -11,15 +11,16 @@
     }
   },
   "dependencies": {
-    "@hl/contracts": "workspace:*",
-    "@hl/ai": "workspace:*",
     "@hl/agent-core": "workspace:*",
-    "@hl/harness": "workspace:*",
-    "@hl/domain-memory": "workspace:*",
-    "@hl/domain-intelligence": "workspace:*",
-    "@hl/domain-automation": "workspace:*",
+    "@hl/ai": "workspace:*",
     "@hl/code-agents": "workspace:*",
+    "@hl/contracts": "workspace:*",
+    "@hl/domain-automation": "workspace:*",
+    "@hl/domain-intelligence": "workspace:*",
+    "@hl/domain-memory": "workspace:*",
+    "@hl/domain-observability": "workspace:*",
     "@hl/domain-security": "workspace:*",
-    "@hl/domain-observability": "workspace:*"
+    "@hl/harness": "workspace:*",
+    "sharp": "^0.35.6"
   }
 }

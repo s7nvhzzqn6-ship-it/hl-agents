@@ -476,8 +476,12 @@ export const api = {
     if (!response.ok) throw await responseError(response);
     return (await response.json()) as AttachmentView;
   },
-  attachmentUrl: (botId: string, path: string): string =>
-    botPath(botId) + "/uploads?path=" + encodeURIComponent(path),
+  /** 附件地址：variant="preview" 时由 host 按需生成 1600px webp 预览（聊天内嵌显示用），原图仍走默认地址 */
+  attachmentUrl: (botId: string, path: string, variant?: "preview"): string =>
+    botPath(botId) +
+    "/uploads?path=" +
+    encodeURIComponent(path) +
+    (variant === "preview" ? "&variant=preview" : ""),
   /** 工作区产物内联预览地址（图片 / HTML / PDF 直接嵌入页面） */
   workspaceContentUrl: (botId: string, path: string): string =>
     botPath(botId) + "/workspace/content?path=" + encodeURIComponent(path.replace(/\\/g, "/")),

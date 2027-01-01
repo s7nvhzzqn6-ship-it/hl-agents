@@ -26,6 +26,10 @@ export type PendingApproval = PendingApprovalResponse["approvals"][number];
 const RUN_FLUSH_MS = 32;
 const MOBILE_RUN_FLUSH_MS = 64;
 const EMPTY_TURNS: TurnView[] = [];
+/** 完整历史快照的轮数上限（与原先一致）。 */
+const FULL_PAGE_TURNS = 50;
+/** 切换 Bot 时先取最近这么多轮立即渲染，避免等整份快照（可达数 MB）到位才有画面。 */
+const INITIAL_PAGE_TURNS = 8;
 
 /**
  * 单个 Bot 的主会话：React Query 负责快照/审批/列表缓存，本地状态承接 SSE 实时增量。
@@ -145,7 +149,7 @@ export function useChatSession(botId: string) {
 
   const conversationQuery = useQuery({
     queryKey: ["conversation", botId],
-    queryFn: () => api.conversation(botId, 50),
+    queryFn: () => api.conversation(botId, FULL_PAGE_TURNS),
     staleTime: 0,
   });
 
@@ -154,6 +158,23 @@ export function useChatSession(botId: string) {
     if (!data) return;
     applySnapshot(data);
   }, [conversationQuery.data, applySnapshot]);
+
+  // 无缓存首次进入（切换 Bot）：先并行拉一小页最近对话立刻出画面，
+  // 完整历史仍由上面的查询补齐；已从缓存渲染过（回到看过的 Bot）则不需要。
+  useEffect(() => {
+    if (snapshotRef.current) return;
+    let cancelled = false;
+    void api
+      .conversation(botId, INITIAL_PAGE_TURNS)
+      .then((snap) => {
+        if (cancelled || snapshotRef.current) return;
+        applySnapshot(snap);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, applySnapshot]);
 
   const approvalsQuery = useQuery({
     queryKey: ["approvals"],
@@ -169,7 +190,7 @@ export function useChatSession(botId: string) {
     try {
       const snap = await queryClient.fetchQuery({
         queryKey: ["conversation", botId],
-        queryFn: () => api.conversation(botId, 50),
+        queryFn: () => api.conversation(botId, FULL_PAGE_TURNS),
         staleTime: 0,
       });
       applySnapshot(snap);
@@ -179,7 +200,7 @@ export function useChatSession(botId: string) {
     }
   }, [applySnapshot, botId, queryClient]);
 
-  const canStream = Boolean(conversationQuery.data);
+  const canStream = Boolean(conversationQuery.data || snapshot);
   useEffect(() => {
     if (!canStream) return;
     let cancelled = false;
@@ -191,7 +212,7 @@ export function useChatSession(botId: string) {
     function fetchSnapshot(): Promise<ConversationSnapshot> {
       return queryClient.fetchQuery({
         queryKey: ["conversation", botId],
-        queryFn: () => api.conversation(botId, 50),
+        queryFn: () => api.conversation(botId, FULL_PAGE_TURNS),
         staleTime: 0,
       });
     }
