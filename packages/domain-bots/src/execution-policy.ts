@@ -399,6 +399,25 @@ export function matchCapabilityTools(
   return names;
 }
 
+/**
+ * 单步外部任务的最终工具白名单：在能力匹配结果之外，始终保留 Bot 已启用的通用执行/读取工具。
+ *
+ * 很多 Bot 没有专用邮箱/IM 连接器，外部状态查询是按职责写好的脚本，必须经 bash/read 执行；
+ * 若只按关键词匹配收窄，会把用户明确开启的 bash 误锁，导致 `TOOL_NOT_ALLOWED`。
+ * 单步的步数约束仍由预算（maxSteps/maxToolCalls）控制，不依赖砍掉执行工具。
+ */
+export function singleStepAllowedTools(
+  catalog: readonly ToolCatalogEntry[],
+  requirements: readonly CapabilityRequirement[],
+): string[] {
+  const matched = matchCapabilityTools(catalog, requirements);
+  if (matched.length === 0) return [];
+  const general = catalog
+    .filter((entry) => entry.name === "bash" || entry.name === "read")
+    .map((entry) => entry.name);
+  return Array.from(new Set([...matched, ...general]));
+}
+
 /** 启动委派前检查：目标 Bot 是否有具体能力对应的工具（泛化执行要求不在此拦截） */
 export function missingSpecificRequirements(
   catalog: readonly ToolCatalogEntry[],

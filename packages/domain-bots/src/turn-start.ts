@@ -28,9 +28,9 @@ import {
 import {
   buildTaskContract,
   describeMissingCapabilities,
-  matchCapabilityTools,
   missingSpecificRequirements,
   planTurnExecution,
+  singleStepAllowedTools,
   taskContractNote,
   type ExecutionPlan,
 } from "./execution-policy.ts";
@@ -686,7 +686,7 @@ export const turnStart = {
     });
     if (executionPlan.mode === "single_step_external") {
       const catalog = state.runtime.toolCatalog();
-      const matched = matchCapabilityTools(catalog, executionPlan.requirements);
+      const matched = singleStepAllowedTools(catalog, executionPlan.requirements);
       if (matched.length > 0) {
         executionPlan.allowedTools = matched;
       } else if (catalog.some((tool) => tool.name === "bot_delegate")) {

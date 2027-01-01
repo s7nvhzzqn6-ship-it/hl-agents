@@ -7,6 +7,7 @@ import {
   missingSpecificRequirements,
   planTurnExecution,
   resolveTurnLimits,
+  singleStepAllowedTools,
   taskContractNote,
   verifyTaskEvidence,
 } from "@hl/domain-bots";
@@ -138,4 +139,19 @@ test("execution policy: 复杂任务使用更高行动预算", () => {
   const standard = planTurnExecution({ input: "把结果保存到 result.md" });
   assert.equal(standard.mode, "standard");
   assert.equal(standard.budgets.softSteps, 4);
+});
+
+test("execution policy: 单步白名单保留已启用的 bash/read，避免锁死脚本型 Bot", () => {
+  const catalog = [
+    { name: "bash", description: "在 workspace 内执行命令" },
+    { name: "read", description: "读取文件" },
+    { name: "message_inbox_read", description: "读取未读消息" },
+  ];
+  const reqs = inferCapabilityRequirements("今天有啥新消息吗");
+  assert.equal(planTurnExecution({ input: "今天有啥新消息吗" }).mode, "single_step_external");
+  assert.deepEqual(singleStepAllowedTools(catalog, reqs), ["message_inbox_read", "bash", "read"]);
+  // 没启用 bash 时不凭空添加
+  assert.deepEqual(singleStepAllowedTools(catalog.slice(1), reqs), ["message_inbox_read", "read"]);
+  // 完全匹配不到能力时仍交给上层走委派/缺失能力提示
+  assert.deepEqual(singleStepAllowedTools([{ name: "read", description: "读取文件" }], reqs), []);
 });
