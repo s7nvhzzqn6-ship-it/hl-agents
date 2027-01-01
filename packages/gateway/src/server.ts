@@ -773,6 +773,26 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
     ticketTtlSeconds: p2pTicketTtlSeconds,
     onHostEvent: (event) => {
       if (event.type === "p2p.session.created") {
+        // Host needs the same STUN/TURN configuration as the client; otherwise its
+        // RTCPeerConnection only gathers host candidates and cross-NAT P2P can
+        // never connect (LAN works, remote networks always fall back to Relay).
+        let iceServers: ReturnType<typeof buildIceServers> | undefined;
+        try {
+          iceServers = buildIceServers({
+            stunUrls: p2pTurnOnly ? [] : stunUrls,
+            turnUrls,
+            ...(turnSecret !== undefined ? { turnSecret } : {}),
+            userId: event.userId,
+            ttlSeconds: p2pTurnTtlSeconds,
+            now: Date.now(),
+          });
+        } catch (error) {
+          options.logger?.({
+            event: "gateway.p2p.host_ice.error",
+            sessionId: event.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         hostEvents.publish(event.hostId, {
           type: "p2p.session",
           sessionId: event.sessionId,
@@ -783,6 +803,8 @@ export async function startGateway(options: GatewayOptions): Promise<RunningGate
           desktopControl: event.desktopControl,
           scopes: event.scopes,
           expiresAt: event.expiresAt,
+          ...(iceServers ? { iceServers } : {}),
+          iceTransportPolicy: p2pTurnOnly ? "relay" : "all",
         });
       } else if (event.type === "p2p.signal") {
         hostEvents.publish(event.hostId, {

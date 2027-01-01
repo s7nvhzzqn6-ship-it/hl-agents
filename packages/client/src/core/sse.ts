@@ -203,11 +203,17 @@ export function openConversationStream(
 export interface HostStreamHandlers {
   onEvent: (event: HostEvent) => void;
   onError?: (error: unknown) => void;
+  onOpen?: () => void;
 }
 
 export function openHostStream(handlers: HostStreamHandlers): () => void {
-  return startSseRequest("/api/events", "host SSE", handlers, (data) => {
-    const parsed = parseJson(data);
-    if (parsed) handlers.onEvent(parsed as HostEvent);
-  });
+  return startSseRequest(
+    "/api/events",
+    "host SSE",
+    { onError: handlers.onError, onOpen: handlers.onOpen },
+    (data) => {
+      const parsed = parseJson(data);
+      if (parsed) handlers.onEvent(parsed as HostEvent);
+    },
+  );
 }

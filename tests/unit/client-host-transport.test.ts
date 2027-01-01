@@ -755,3 +755,41 @@ test("client <-> host transport v2: abort sends CANCEL and aborts upstream", asy
   await withTimeout(fx.slowAborted, 4000, "upstream slow response closed");
   assert.equal(fx.seen.slowRequests, 1);
 });
+
+test("client transport 心跳：对端回 PONG 时保持连接", async () => {
+  const [clientEndpoint, hostEndpoint] = createCarrierPair();
+  const host = new HostSession({ localPort: 1, hostId: "hb-test", logger: () => {} });
+  host.attachCarrier(hostEndpoint as unknown as HostTransportCarrier);
+  const client = new ClientSession(clientEndpoint as unknown as ClientTransportCarrier, {
+    kind: "relay",
+    heartbeatIntervalMs: 20,
+    heartbeatTimeoutMs: 25,
+  });
+  try {
+    await withTimeout(client.connect(), 2000, "client connect");
+    await sleep(150);
+    assert.equal(client.state, "connected");
+  } finally {
+    client.close();
+    host.close();
+  }
+});
+
+test("client transport 心跳：对端无响应时判定链路失效为 failed", async () => {
+  const [clientEndpoint] = createCarrierPair();
+  const session = new ClientSession(clientEndpoint as unknown as ClientTransportCarrier, {
+    kind: "relay",
+    heartbeatIntervalMs: 20,
+    heartbeatTimeoutMs: 30,
+  });
+  const stateNow = (): string => session.state;
+  try {
+    assert.equal(stateNow(), "connected");
+    const deadline = Date.now() + 1500;
+    while (stateNow() !== "failed" && Date.now() < deadline) await sleep(5);
+    assert.equal(stateNow(), "failed");
+    assert.match(session.lastError?.message ?? "", /heartbeat/i);
+  } finally {
+    session.close();
+  }
+});

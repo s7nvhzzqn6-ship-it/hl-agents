@@ -128,18 +128,22 @@ export class GatewayPushHub {
     );
     const raw = loaded.data;
     if (raw) {
+      // 环境变量优先：老版本把默认的 mailto:hl@localhost 写进了文件，
+      // 这个 subject 会被 Apple Web Push 以 403 拒绝，配置了合法 subject 后应覆盖。
+      const envSubject = process.env.HL_VAPID_SUBJECT?.trim();
       this.vapid = {
         publicKey: raw.publicKey!,
         privateKey: raw.privateKey!,
-        subject: typeof raw.subject === "string" && raw.subject ? raw.subject : process.env.HL_VAPID_SUBJECT?.trim() || DEFAULT_VAPID_SUBJECT,
+        subject: envSubject || (typeof raw.subject === "string" && raw.subject ? raw.subject : DEFAULT_VAPID_SUBJECT),
       };
       return;
     }
     const generated = generateVAPIDKeys();
+    const envSubject = process.env.HL_VAPID_SUBJECT?.trim();
     this.vapid = {
       publicKey: generated.publicKey,
       privateKey: generated.privateKey,
-      subject: process.env.HL_VAPID_SUBJECT?.trim() || DEFAULT_VAPID_SUBJECT,
+      subject: envSubject || DEFAULT_VAPID_SUBJECT,
     };
     // VAPID 新生成后立即持久化；用独立队列文件避免与订阅文件写入耦合
     await new JsonPersistQueue(this.keysFile, this.logger).persist(this.vapid);
@@ -220,7 +224,18 @@ export class GatewayPushHub {
           ? Number((error as { statusCode?: unknown }).statusCode)
           : undefined;
         if (statusCode === 404 || statusCode === 410) expired.add(entry.endpoint);
-        else this.logger?.({ event: "gateway.push.send_failed", statusCode: statusCode ?? 0 });
+        else {
+          const responseBody =
+            error && typeof error === "object" && "body" in error
+              ? String((error as { body?: unknown }).body ?? "").slice(0, 200)
+              : undefined;
+          this.logger?.({
+            event: "gateway.push.send_failed",
+            statusCode: statusCode ?? 0,
+            ...(responseBody ? { body: responseBody } : {}),
+            ...(error instanceof Error && error.message ? { error: error.message.slice(0, 200) } : {}),
+          });
+        }
       }
     }));
     if (this.sqlite) {

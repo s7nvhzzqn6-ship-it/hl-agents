@@ -524,3 +524,18 @@ test("mux：PING 自动回复 PONG，控制通道 0 可收发", () => {
   assert.equal(received.length, 1);
   assert.deepEqual(received[0], new Uint8Array([1, 2, 3]));
 });
+
+test("mux：sendPing 触发对端 PONG 并回调 pong 事件", () => {
+  const { a, b } = createLoopback();
+  const events: Uint8Array[] = [];
+  a.on("pong", (payload) => events.push(payload));
+  b.on("pong", (payload) => events.push(payload));
+
+  a.sendPing();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].byteLength, 0);
+
+  a.sendPing(0, new Uint8Array([1, 2, 3]));
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[1], new Uint8Array([1, 2, 3]));
+});

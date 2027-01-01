@@ -968,8 +968,32 @@ export class TransportRelayHub {
         return;
       }
       this.bridgeSockets.set(bridge, ws);
+      // 客户端（手机 PWA）WebSocket 保活：浏览器只能被动回 pong；设备被系统挂起/
+      // 网络切换后 TCP 可能半开，靠 ping/pong 及时回收，避免僵尸桥占用连接数和通道。
+      let clientAlive = true;
+      const clientPingTimer = setInterval(() => {
+        if (!clientAlive) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        clientAlive = false;
+        try {
+          ws.ping();
+        } catch {
+          // ignore
+        }
+      }, 20_000);
+      clientPingTimer.unref?.();
+      ws.on("pong", () => {
+        clientAlive = true;
+      });
       ws.on("message", (raw, isBinary) => {
         if (!isBinary || bridge.closed) return;
+        clientAlive = true;
         try {
           clientMux.handleFrame(decodeFrame(toBuffer(raw)));
         } catch (error) {
@@ -982,6 +1006,7 @@ export class TransportRelayHub {
         }
       });
       ws.on("close", (code, reason) => {
+        clearInterval(clientPingTimer);
         this.bridgeSockets.delete(bridge);
         if (!bridge.closed) bridge.close(code === 1000 ? "client closed" : "client disconnected");
         this.logger?.({

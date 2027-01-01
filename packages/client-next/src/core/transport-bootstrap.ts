@@ -14,14 +14,20 @@
 import { isClientTransportEligiblePath, setClientTransport } from "@hl/client/core";
 import type { ClientTransportBody, ClientTransportBridge } from "@hl/client/core";
 import { TransportManager } from "./transport/manager.ts";
-import type { TransportAdapterFactories, TransportManagerSnapshot } from "./transport/manager.ts";
+import type {
+  TransportAdapterFactories,
+  TransportManagerSnapshot,
+  TransportManagerStateChange,
+} from "./transport/manager.ts";
 import { createRelayTransport } from "./transport/relay-adapter.ts";
 import { createP2PTransport } from "./transport/p2p-adapter.ts";
 import { readableToStream } from "./transport/streams.ts";
+import { TransportError } from "./transport/types.ts";
 import type {
   HttpResponse,
   SseRequest,
   SseStream,
+  Transport,
   TransportKind,
   WsCloseEventLike,
   WsErrorEventLike,
@@ -43,6 +49,11 @@ interface TransportBootstrapGlobals {
   __hlTransportManager?: TransportManager;
   addEventListener?: (type: string, listener: () => void) => void;
   removeEventListener?: (type: string, listener: () => void) => void;
+  document?: {
+    visibilityState?: string;
+    addEventListener?: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
+  };
 }
 
 const bootstrapGlobals = globalThis as unknown as TransportBootstrapGlobals;
@@ -153,6 +164,21 @@ function toResponse(response: HttpResponse): Response {
       body = readableToStream(new Uint8Array());
     }
   }
+  // 走传输层的请求绕过了浏览器的自动解压（原生 fetch 才会透明处理 Content-Encoding），
+  // 这里按响应头手动解压；解压失败由上层请求错误/回退逻辑处理。
+  const contentEncoding = (headers.get("content-encoding") ?? "").trim().toLowerCase();
+  if (body && (contentEncoding === "gzip" || contentEncoding === "x-gzip")) {
+    if (typeof DecompressionStream !== "undefined") {
+      body = body.pipeThrough(
+        new DecompressionStream("gzip") as unknown as ReadableWritablePair<
+          Uint8Array,
+          Uint8Array
+        >,
+      );
+      headers.delete("content-encoding");
+      headers.delete("content-length");
+    }
+  }
   return new Response(body, {
     status,
     statusText: response.statusText ?? "",
@@ -160,12 +186,22 @@ function toResponse(response: HttpResponse): Response {
   });
 }
 
+/** 断线后自动重连的退避参数：500ms 起，指数增长到 8s。 */
+const RECONNECT_BASE_DELAY_MS = 500;
+const RECONNECT_MAX_DELAY_MS = 8_000;
+/** 请求路径等待传输层就绪的最长时间，超时才回退到原生 HTTP。
+ *  5000ms：覆盖一次 P2P 尝试（默认 4s 超时）后回退中继建链的时间。 */
+const CONNECT_WAIT_TIMEOUT_MS = 5_000;
+
+/**
+ * 确保传输层正在连接/已连接（幂等）。注意：`closed` 不再视为终态，
+ * 中继被网关以 1000 正常关闭后同样需要重新连接。
+ */
 function ensureConnecting(manager: TransportManager): void {
   if (
     manager.state === "connected" ||
     manager.state === "connecting" ||
-    manager.state === "reconnecting" ||
-    manager.state === "closed"
+    manager.state === "reconnecting"
   ) {
     return;
   }
@@ -177,6 +213,33 @@ function ensureConnecting(manager: TransportManager): void {
   } catch (error) {
     debugWarn("[transport] connect failed", error);
   }
+}
+
+/**
+ * 等待传输层可用（最多 `timeoutMs`）：已连接立即返回 true；否则触发连接并
+ * 等待变成 connected；连接失败（所有适配器都失败）或超时返回 false，由调用方
+ * 决定是否回退到原生 HTTP。
+ */
+function waitForConnection(manager: TransportManager, timeoutMs: number): Promise<boolean> {
+  if (manager.state === "connected") return Promise.resolve(true);
+  ensureConnecting(manager);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(ok);
+    };
+    const unsubscribe = manager.onStateChange((change: TransportManagerStateChange) => {
+      if (change.state === "connected") finish(true);
+      else if (change.state === "failed" || change.state === "closed") finish(false);
+    });
+    const timer = setTimeout(() => finish(manager.state === "connected"), Math.max(1, timeoutMs));
+    // 订阅前状态可能已变化，补一次检查
+    if (manager.state === "connected") finish(true);
+  });
 }
 
 /**
@@ -217,19 +280,31 @@ function createClientTransportBridge(manager: TransportManager): ClientTransport
   return {
     isEligible: isClientTransportEligiblePath,
     request: async (input) => {
-      ensureConnecting(manager);
+      await waitForConnection(manager, CONNECT_WAIT_TIMEOUT_MS);
       const cookie = await ensureTransportSessionCookie();
+      const headers: Record<string, string> = {
+        ...(cookie ? { cookie } : {}),
+        ...(input.headers ?? {}),
+      };
+      // 走传输层的响应不经过浏览器自动解压（toResponse 里手动解），
+      // 因此这里主动声明可接受 gzip，让 Host 把大快照/列表压缩后再下发。
+      const hasAcceptEncoding = Object.keys(headers).some(
+        (key) => key.toLowerCase() === "accept-encoding",
+      );
+      if (!hasAcceptEncoding && typeof DecompressionStream !== "undefined") {
+        headers["accept-encoding"] = "gzip";
+      }
       const response = await manager.request({
         method: input.method,
         path: input.path,
-        headers: { ...(cookie ? { cookie } : {}), ...(input.headers ?? {}) },
+        headers,
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
       });
       return toResponse(response);
     },
     openSse: async (input): Promise<SseStream> => {
-      ensureConnecting(manager);
+      await waitForConnection(manager, CONNECT_WAIT_TIMEOUT_MS);
       const cookie = await ensureTransportSessionCookie();
       const request: SseRequest = {
         path: input.path,
@@ -253,7 +328,72 @@ let activeManager: TransportManager | null = null;
 let transportSessionCookie: string | null = null;
 let transportSessionInflight: Promise<string | null> | null = null;
 let unloadHandler: (() => void) | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+let resumeCleanup: (() => void) | null = null;
 const transportStatusListeners = new Set<(snapshot: TransportManagerSnapshot | null) => void>();
+
+function clearReconnectTimer(): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+/** 连接断开（failed / closed）后按指数退避自动重连，直到再次 connected。 */
+function scheduleReconnect(manager: TransportManager): void {
+  if (activeManager !== manager) return;
+  if (reconnectTimer !== null) return;
+  if (
+    manager.state === "connected" ||
+    manager.state === "connecting" ||
+    manager.state === "reconnecting"
+  ) {
+    return;
+  }
+  const base = Math.min(RECONNECT_MAX_DELAY_MS, RECONNECT_BASE_DELAY_MS * 2 ** reconnectAttempt);
+  reconnectAttempt += 1;
+  const delay = Math.round(base * (0.8 + Math.random() * 0.4));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (activeManager !== manager) return;
+    if (
+      manager.state === "connected" ||
+      manager.state === "connecting" ||
+      manager.state === "reconnecting"
+    ) {
+      return;
+    }
+    debugWarn("[transport] auto reconnect attempt", reconnectAttempt);
+    try {
+      const attempt = manager.connect();
+      attempt.catch((error: unknown) => {
+        debugWarn("[transport] auto reconnect failed", error);
+        // connect 失败会走 state=failed 的 onStateChange 再次调度；这里兜底
+        scheduleReconnect(manager);
+      });
+    } catch (error) {
+      debugWarn("[transport] auto reconnect failed", error);
+      scheduleReconnect(manager);
+    }
+  }, delay);
+}
+
+/** 页面回到前台 / 网络恢复时立即重连（不等退避计时器）。 */
+function triggerResume(manager: TransportManager): void {
+  if (activeManager !== manager) return;
+  if (
+    manager.state === "connected" ||
+    manager.state === "connecting" ||
+    manager.state === "reconnecting"
+  ) {
+    return;
+  }
+  clearReconnectTimer();
+  reconnectAttempt = 0;
+  debugWarn("[transport] resume reconnect", manager.state);
+  ensureConnecting(manager);
+}
 
 function notifyTransportStatus(): void {
   const snapshot = activeManager?.snapshot() ?? null;
@@ -310,7 +450,44 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
   const priority: TransportKind[] = ["relay"];
   const hostId = meta.gatewayHostId || meta.host?.id;
   if (isP2PRequested() && typeof hostId === "string" && hostId.length > 0) {
-    factories.p2p = () => createP2PTransport({ hostId });
+    // P2P 熔断：连续多次失败（移动网络下 ICE/TURN 经常打不通）后短时间内跳过
+    // P2P 直接走中继，避免每次重连都白等一整个 P2P 超时。
+    let p2pFailureStreak = 0;
+    let p2pCooldownUntil = 0;
+    factories.p2p = (): Transport => {
+      if (Date.now() < p2pCooldownUntil) {
+        throw new TransportError("P2P 直连暂时熔断，先走中继", "p2p-failed", { kind: "p2p" });
+      }
+      const inner = createP2PTransport({ hostId });
+      return {
+        kind: inner.kind,
+        get state() {
+          return inner.state;
+        },
+        async connect(signal?: AbortSignal) {
+          try {
+            await inner.connect(signal);
+            p2pFailureStreak = 0;
+            p2pCooldownUntil = 0;
+          } catch (error) {
+            const code = (error as { code?: unknown } | null)?.code;
+            if (code !== "superseded" && code !== "aborted") {
+              p2pFailureStreak += 1;
+              if (p2pFailureStreak >= 2) {
+                p2pCooldownUntil = Date.now() + 5 * 60_000;
+                p2pFailureStreak = 0;
+              }
+            }
+            throw error;
+          }
+        },
+        close: () => inner.close(),
+        request: (request) => inner.request(request),
+        openSse: (request) => inner.openSse(request),
+        openWs: (request) => inner.openWs(request),
+        onStateChange: (listener) => inner.onStateChange(listener),
+      } satisfies Transport;
+    };
     priority.unshift("p2p");
   }
 
@@ -322,6 +499,12 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
           (change.activeKind ? ` (${change.activeKind})` : ""),
         change.error ?? "",
       );
+      if (change.state === "connected") {
+        reconnectAttempt = 0;
+        clearReconnectTimer();
+      } else if (change.state === "failed" || change.state === "closed") {
+        scheduleReconnect(manager);
+      }
       notifyTransportStatus();
     },
   });
@@ -335,6 +518,23 @@ export function initClientTransport(meta?: ClientTransportMeta): boolean {
     disposeClientTransport();
   };
   bootstrapGlobals.addEventListener?.("beforeunload", unloadHandler);
+
+  // 移动端 PWA 从后台恢复 / 网络切换回来时，底层连接往往已经死了，
+  // 立刻触发一次重连，而不是等退避计时器。
+  const handleOnline = (): void => triggerResume(manager);
+  const handlePageShow = (): void => triggerResume(manager);
+  const handleVisibility = (): void => {
+    if (bootstrapGlobals.document?.visibilityState === "visible") triggerResume(manager);
+  };
+  bootstrapGlobals.addEventListener?.("online", handleOnline);
+  bootstrapGlobals.addEventListener?.("pageshow", handlePageShow);
+  bootstrapGlobals.document?.addEventListener?.("visibilitychange", handleVisibility);
+  resumeCleanup = () => {
+    bootstrapGlobals.removeEventListener?.("online", handleOnline);
+    bootstrapGlobals.removeEventListener?.("pageshow", handlePageShow);
+    bootstrapGlobals.document?.removeEventListener?.("visibilitychange", handleVisibility);
+    resumeCleanup = null;
+  };
 
   try {
     const attempt = manager.connect();
@@ -358,6 +558,9 @@ export function disposeClientTransport(): void {
   activeManager = null;
   transportSessionCookie = null;
   transportSessionInflight = null;
+  clearReconnectTimer();
+  reconnectAttempt = 0;
+  resumeCleanup?.();
   notifyTransportStatus();
   setClientTransport(null);
   if (bootstrapGlobals.__hlTransportManager === manager) {
@@ -576,9 +779,8 @@ class HostWebSocketFacade {
   private begin(): void {
     void (async () => {
       try {
-        if (this.manager.state === "closed") { this.fallbackToNative(); return; }
         if (this.manager.state !== "connected") {
-          ensureConnecting(this.manager);
+          // connect() 内部对进行中的连接去重；closed/failed 状态会重新发起连接
           await this.manager.connect();
         }
         if (this.closeRequested) { this.finishSyntheticClose(); return; }
@@ -715,7 +917,7 @@ class HostWebSocketFacade {
 export function openHostWebSocket(pathOrUrl: string, protocols?: string | string[]): WebSocket {
   const target = resolveWsTarget(pathOrUrl);
   const manager = activeManager;
-  if (!manager || !target.transportPath || manager.state === "closed") {
+  if (!manager || !target.transportPath) {
     return createNativeWebSocket(target.nativeUrl, protocols);
   }
   const facade = new HostWebSocketFacade(
@@ -757,13 +959,24 @@ function isSafeHostFetchFallback(error: unknown, method: string): boolean {
 export async function hostFetch(path: string, init?: RequestInit): Promise<Response> {
   const nativeFetch = (): Promise<Response> => fetch(path, { credentials: "same-origin", ...init });
   const manager = activeManager;
-  if (!manager || manager.state === "closed" || !isClientTransportEligiblePath(path)) return nativeFetch();
   const method = (init?.method ?? "GET").toUpperCase();
+  // 非幂等方法只有确认“没发出过”时才允许回退原生 fetch；连接等待超时属于未发出
+  // （waitForConnection 返回 false 后 request 抛 not-connected），因此也允许回退。
+  if (!manager || !isClientTransportEligiblePath(path)) return nativeFetch();
   const body = toHostFetchBody(init?.body);
   if (body === UNSUPPORTED_HOST_FETCH_BODY) return nativeFetch();
   const headers = new Headers(init?.headers);
+  // 手机网络下行有限：声明 gzip，让 Host 端把大快照/列表压缩后再经中继下发（toResponse 负责解压）。
+  // DecompressionStream 不可用时保持不压缩，避免拿到无法解析的响应。
+  if (!headers.has("accept-encoding") && typeof DecompressionStream !== "undefined") {
+    headers.set("accept-encoding", "gzip");
+  }
   try {
-    ensureConnecting(manager);
+    const ready = await waitForConnection(manager, CONNECT_WAIT_TIMEOUT_MS);
+    if (!ready) {
+      debugWarn("[transport] hostFetch: transport not ready, fallback native", path);
+      return nativeFetch();
+    }
     const cookie = await ensureTransportSessionCookie();
     if (cookie && !headers.has("cookie")) headers.set("cookie", cookie);
     const response = await manager.request({

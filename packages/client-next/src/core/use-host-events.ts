@@ -8,26 +8,72 @@ type HostListener = (event: HostEvent) => void;
 const listeners = new Map<string, Set<HostListener>>();
 let started = false;
 let stopStream: (() => void) | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
+let generation = 0;
+
+function scheduleHostStreamReconnect(): void {
+  if (!started || reconnectTimer !== null) return;
+  const base = Math.min(8_000, 500 * 2 ** reconnectAttempt);
+  reconnectAttempt += 1;
+  const delay = Math.round(base * (0.8 + Math.random() * 0.4));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (started) connectHostStream();
+  }, delay);
+}
+
+function connectHostStream(): void {
+  const myGeneration = ++generation;
+  try {
+    stopStream?.();
+  } catch {
+    // ignore stop errors from a previously broken stream
+  }
+  try {
+    stopStream = openHostStream({
+      onOpen: () => {
+        if (myGeneration !== generation) return;
+        reconnectAttempt = 0;
+      },
+      onEvent: (event) => {
+        if (myGeneration !== generation) return;
+        reconnectAttempt = 0;
+        for (const listener of listeners.get(event.type) ?? []) listener(event);
+        for (const listener of listeners.get("*") ?? []) listener(event);
+      },
+      onError: () => {
+        // 传输断开/中继重建后 SSE 会跟着断，必须自动重连，否则 Bot 列表、
+        // Inbox 等 host 级事件在手机端会永久停更。
+        if (myGeneration !== generation) return;
+        stopStream = null;
+        scheduleHostStreamReconnect();
+      },
+    });
+  } catch {
+    if (myGeneration !== generation) return;
+    stopStream = null;
+    scheduleHostStreamReconnect();
+  }
+}
 
 function ensureStarted(): void {
   if (started) return;
   started = true;
-  stopStream = openHostStream({
-    onEvent: (event) => {
-      for (const listener of listeners.get(event.type) ?? []) listener(event);
-      for (const listener of listeners.get("*") ?? []) listener(event);
-    },
-    onError: () => {
-      // openHostStream 断开后由调用方/下次订阅重连；简单重连由 hook 清理时重置
-    },
-  });
+  connectHostStream();
 }
 
 function stopIfIdle(): void {
   if (listeners.size > 0) return;
+  generation += 1;
+  started = false;
+  reconnectAttempt = 0;
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   stopStream?.();
   stopStream = null;
-  started = false;
 }
 
 /** 应用外壳挂载一次，保证 Host 事件流全局唯一。 */

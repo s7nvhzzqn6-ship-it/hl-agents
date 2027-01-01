@@ -317,6 +317,14 @@ test("Gateway Transport v2：Host v2 注册、入口 relay 桥接、通道往返
     assert.equal(sessionEvent.sessionId, sessionId);
     assert.equal(sessionEvent.hostId, "admin-pc");
     assert.equal(sessionEvent.userId, setup.userId);
+    assert.equal(sessionEvent.iceTransportPolicy, "all");
+    assert.ok(Array.isArray(sessionEvent.iceServers), "host session event carries iceServers");
+    assert.ok(
+      sessionEvent.iceServers.some((item: any) =>
+        item.urls?.some((u: string) => u.startsWith("turn:")),
+      ),
+      "host receives TURN credentials to gather srflx/relay candidates",
+    );
 
     // Client offer → host poll + host answer → client poll.
     const offer = await api(entry, "POST", `/api/transport/p2p/sessions/${sessionId}/signal`, {

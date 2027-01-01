@@ -85,6 +85,8 @@ export interface TransportMuxEventHandlers {
   reset: (channel: ChannelSnapshot, reason: string | undefined) => void;
   /** Channel was canceled (local or peer cancellation). */
   cancel: (channel: ChannelSnapshot) => void;
+  /** PONG reply received for a PING sent via `sendPing()`. */
+  pong: (payload: Uint8Array) => void;
   /** Non-fatal or protocol error observed while handling frames. */
   error: (error: TransportMuxError) => void;
 }
@@ -472,6 +474,15 @@ export class TransportMux {
   }
 
   /**
+   * Sends a PING control frame to the peer. Peers answer with PONG (see the
+   * `pong` event) without touching any channel; transports use this for
+   * keepalive/liveness probing.
+   */
+  sendPing(channelId: number = CONTROL_CHANNEL_ID, payload: Uint8Array = new Uint8Array(0)): void {
+    this.sendFrame(this.makeFrame(FrameType.PING, channelId, payload));
+  }
+
+  /**
    * Handles an inbound frame, either a decoded {@link TransportFrame} or raw
    * encoded bytes. Dispatches lifecycle/data/credit handling and emits the
    * corresponding events.
@@ -488,8 +499,10 @@ export class TransportMux {
     switch (frame.type) {
       case FrameType.HELLO:
       case FrameType.WELCOME:
-      case FrameType.PONG:
       case FrameType.ERROR:
+        return;
+      case FrameType.PONG:
+        this.emit("pong", new Uint8Array(frame.payload));
         return;
       case FrameType.PING:
         this.sendFrame({

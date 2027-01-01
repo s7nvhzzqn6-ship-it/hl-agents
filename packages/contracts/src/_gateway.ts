@@ -413,6 +413,13 @@ export type GatewayHostEvent =
       desktopControl: boolean;
       scopes: string[];
       expiresAt: number;
+      iceServers?: Array<{
+        urls: string | string[];
+        username?: string;
+        credential?: string;
+        credentialType?: string;
+      }>;
+      iceTransportPolicy?: "all" | "relay";
     }
   | {
       type: "p2p.signal";

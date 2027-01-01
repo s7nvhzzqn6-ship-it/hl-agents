@@ -140,6 +140,10 @@ export interface HostTransportSessionOptions {
   autoCredit?: boolean;
   /** Maximum accepted channel record payload size. Default 16 MiB (matches Host). */
   maxRecordBytes?: number;
+  /** 应用层 PING 发送间隔（毫秒）；`0` 关闭心跳探测。默认 15000。 */
+  heartbeatIntervalMs?: number;
+  /** 发出 PING 后等待任意入站帧/PONG 的最长时间（毫秒）；超时判定链路失效。默认 10000。 */
+  heartbeatTimeoutMs?: number;
 }
 
 export interface AgentChannelHandle {
@@ -508,6 +512,12 @@ export class HostTransportSession implements Transport {
   private readonly carrier: TransportCarrier;
   private readonly connectTimeoutMs: number;
   private readonly maxRecordBytes: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatSentAt = 0;
+  private heartbeatAwaitingPong = false;
+  private lastInboundAt = 0;
   private readonly stateListeners = new Set<TransportStateListener>();
   private readonly channels = new Map<number, ChannelEntry>();
   private readonly pendingOpens = new Map<number, OpenWaiter>();
@@ -526,6 +536,8 @@ export class HostTransportSession implements Transport {
     this.kind = options.kind ?? "relay";
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.maxRecordBytes = options.maxRecordBytes ?? DEFAULT_MAX_RECORD_BYTES;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 10_000;
 
     const carrier = isTransportCarrier(source) ? source : createWebSocketCarrier(source);
     this.carrier = carrier;
@@ -547,6 +559,7 @@ export class HostTransportSession implements Transport {
       this.mux.on("close", (channel) => this.handleMuxClose(channel)),
       this.mux.on("reset", (channel, reason) => this.handleMuxReset(channel, reason)),
       this.mux.on("cancel", (channel) => this.handleMuxCancel(channel)),
+      this.mux.on("pong", () => this.handlePong()),
       this.mux.on("error", (error) => this.handleMuxError(error)),
     );
 
@@ -561,6 +574,9 @@ export class HostTransportSession implements Transport {
     }
     if (carrier.onError) {
       this.subscriptions.push(carrier.onError((error) => this.handleCarrierError(error)));
+    }
+    if (this._state === "connected") {
+      this.startHeartbeat();
     }
   }
 
@@ -1004,7 +1020,63 @@ export class HostTransportSession implements Transport {
     if (this._closing || this._state === "connected" || this._state === "closed") return;
     this._lastError = null;
     this.setState("connected");
+    this.startHeartbeat();
     this.settleConnectWaiters();
+  }
+
+  /**
+   * 心跳：移动端 PWA 被系统挂起、Wi-Fi/蜂窝切换后底层 TCP 可能半开，
+   * 浏览器不会主动报 close。这里按固定间隔发 mux PING，若一个周期内
+   * 既没有 PONG 也没有任何入站帧就判定链路失效（failConnection → failed），
+   * 交给上层自动重连。
+   */
+  private startHeartbeat(): void {
+    if (this.heartbeatTimer || this.heartbeatIntervalMs <= 0) return;
+    this.lastInboundAt = Date.now();
+    this.heartbeatAwaitingPong = false;
+    const timer = setInterval(() => this.heartbeatTick(), this.heartbeatIntervalMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.heartbeatTimer = timer;
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.heartbeatAwaitingPong = false;
+  }
+
+  private handlePong(): void {
+    this.lastInboundAt = Date.now();
+    this.heartbeatAwaitingPong = false;
+  }
+
+  private heartbeatTick(): void {
+    if (this._closing || this._state !== "connected") return;
+    const now = Date.now();
+    if (this.heartbeatAwaitingPong) {
+      if (now - this.heartbeatSentAt >= this.heartbeatTimeoutMs) {
+        this.failConnection(
+          this.makeError(
+            `Transport heartbeat timed out after ${now - this.lastInboundAt}ms without reply`,
+            "connect-timeout",
+          ),
+        );
+        return;
+      }
+      // 仍在上一次 PING 的等待窗口内，不重复发送
+      return;
+    }
+    this.heartbeatAwaitingPong = true;
+    this.heartbeatSentAt = now;
+    try {
+      this.mux.sendPing();
+    } catch (error) {
+      this.failConnection(
+        this.makeError("Transport heartbeat send failed", "connect-failed", error),
+      );
+    }
   }
 
   private handleCarrierError(error: Error): void {
@@ -1062,6 +1134,7 @@ export class HostTransportSession implements Transport {
   }
 
   private cleanupSubscriptions(): void {
+    this.stopHeartbeat();
     for (const unsubscribe of this.subscriptions.splice(0)) {
       try {
         unsubscribe();
@@ -1113,6 +1186,8 @@ export class HostTransportSession implements Transport {
   /* ------------------------------------------------------------------------ */
 
   private handleInboundFrame(frame: TransportFrame): void {
+    this.lastInboundAt = Date.now();
+    this.heartbeatAwaitingPong = false;
     if (frame.type === FrameType.ERROR) {
       this.handleErrorFrame(frame);
       return;
