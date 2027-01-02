@@ -212,8 +212,20 @@ export class ProfileStore {
   async decideProposal(ownerKey: string, id: string, accept: boolean, acceptedBy = "owner"): Promise<ProfileProposalView> {
     await this.load();
     return await this.enqueue(async () => {
+      // 分区始终写入调用方（决策者）的 ownerKey；proposal 本身可能由其他 scope 写入
+      // （例如 Bot 无 ownerUserId 时提案落在 "local" scope），proposal id 是 uuid 全局唯一，故跨 scope 回查。
       const owner = this.owner(ownerKey);
-      const proposal = owner.proposals.find((entry) => entry.id === id);
+      let proposal = owner.proposals.find((entry) => entry.id === id);
+      if (!proposal) {
+        for (const [key, candidate] of Object.entries(this.state.owners)) {
+          if (key === ownerKey) continue;
+          const found = candidate.proposals.find((entry) => entry.id === id);
+          if (found) {
+            proposal = found;
+            break;
+          }
+        }
+      }
       if (!proposal) throw new HttpError(404, "PROFILE_PROPOSAL_NOT_FOUND", "档案建议不存在");
       if (proposal.status !== "pending") return { ...proposal };
       proposal.status = accept ? "accepted" : "declined";
